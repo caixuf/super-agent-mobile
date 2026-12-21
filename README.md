@@ -26,7 +26,7 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
 > 全链确认分，真机翻车须回扣。`npm test` 833/833+smoke+E2E
 > 15 步+verify 末环全绿（基线 `d7ebfb5`）。终局图文报告
 > `report/final-r17/index.html`。
-> 远程仓库未建（本地仓，无 remote）。
+> 公开仓 caixuf/super-agent-mobile，Release v1.0.0 附 APK。
 > 未落地/未真机验的事项在「[未验项与残差](#未验项与残差明说)」逐项明说，不吹。
 
 ### R17 四席分数账（基线 `d7ebfb5`，换人复评，每席门槛 ≥9.5；R17 四席全达标，供应商单列 9.4 未达）
