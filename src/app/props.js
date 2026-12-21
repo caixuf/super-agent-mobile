@@ -69,6 +69,12 @@ export function createProps(ctx) {
       if (action === 'open') { goto('tasks'); return; }
       throw new Error('主机未提供 App 内审批端点（已核实端点只有任务/待处理只读）；请在主机 Workbench 处理，这里不假装已确认');
     },
+    onInterject: async (id, text) => {
+      const r = await connect.interject(id, text);
+      toast('插话已送达主机任务');
+      refreshHost();
+      return r;
+    },
     onTaskOpen: id => {
       const t = getHostCache().tasks.find(x => x.id === id);
       if (t) toast(`${t.title} · 状态 ${t.status}（详情在主机 Workbench）`);
@@ -166,7 +172,20 @@ export function createProps(ctx) {
         lastCheckedAt: h.last_probe_at, lastSeenAt: h.last_ok_at,
         checks: h.state === 'connected'
           ? [{ key: 'probe', label: '探活', state: 'ok', detail: '任务接口可达' }] : [],
+        nextRetryAt: h.next_retry_at, failures: h.consecutive_failures,
+        lastError: h.last_error?.message || null,
       },
+      syncStatus: (() => {
+        try {
+          return {
+            configured: !!sync.configured,
+            queue: sync.queueLength ?? null,
+            lastSyncAt: sync.state?.last_sync_at ?? null,
+            endpoint: sync.state?.host_sync_endpoint || null,
+            authBlocked: !!sync.state?.auth_blocked,
+          };
+        } catch { return null; }
+      })(),
       tasks: hostCache.tasks.map(t => ({
         id: t.id, title: t.title, botName: h.host_name || '主机',
         status: t.needs_you ? 'need-you' : (HOST_STATUS[t.status] || 'queued'),

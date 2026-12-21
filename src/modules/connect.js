@@ -694,6 +694,41 @@ export function createConnect(deps = {}) {
   }
 
   /**
+   * 任务插话（v1.1 连接补强）：POST /api/tasks/{id}/message 提案
+   * 端点。后端未就绪（404/405/501）明说「插话接口待后端接入」，
+   * 不假装已送达；其余错误按连接分类回写状态。
+   */
+  async function interject(taskId, text, { timeoutMs = 10_000, signal } = {}) {
+    gateConfigured();
+    gatePrivate('任务插话');
+    const id = String(taskId ?? '').trim();
+    const msg = String(text ?? '').trim();
+    if (!id) throw makeError(CONNECT_ERR.BAD_RESPONSE, '插话需要任务 id', { detail: 'invalid-task-id' });
+    if (!msg) throw makeError(CONNECT_ERR.BAD_RESPONSE, '插话内容不能为空', { detail: 'invalid-message' });
+    if (msg.length > 2000) throw makeError(CONNECT_ERR.BAD_RESPONSE, '插话内容过长（>2000 字）', { detail: 'invalid-message' });
+    const gen = generation;
+    try {
+      const { res, latencyMs: lat, guard } = await rawRequest(
+        `/api/tasks/${encodeURIComponent(id)}/message`,
+        { method: 'POST', body: { text: msg }, timeoutMs, signal, context: 'interject' });
+      let body = null;
+      try { body = await readJson(res, guard); } catch { body = null; }
+      finally { guard.dispose(); }
+      noteSuccess(gen, { latency: lat, version: versionOf(res, body) });
+      return { ok: true, taskId: id, text: msg };
+    } catch (e) {
+      if (e?.status === 404 || e?.status === 405 || e?.status === 501
+        || /404|405|501/.test(String(e?.message || ''))) {
+        throw makeError(CONNECT_ERR.BAD_RESPONSE,
+          '插话接口待后端接入（主机还没提供 /api/tasks/{id}/message），这句没有送达主机',
+          { detail: 'interject-not-ready', cause: e });
+      }
+      if (e.code !== CONNECT_ERR.ABORTED) noteFailure(gen, e);
+      throw e;
+    }
+  }
+
+  /**
    * 订阅单任务进度：无单任务端点，轮询 /api/tasks 按 id 找（防御式）。
    * 终态返回任务；auth 失败立即抛；离线连续失败超限抛；超时抛 timeout
    * （任务可能仍在主机跑，明说不等于失败）。取消抛 aborted。
@@ -865,6 +900,7 @@ export function createConnect(deps = {}) {
     disconnect,
     unpair,
     dispatch,
+    interject,
     listTasks,
     pendingTasks,
     recallHost,

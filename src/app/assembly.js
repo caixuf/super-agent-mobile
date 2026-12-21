@@ -204,7 +204,15 @@ export function createAssembly(ctx) {
     hostRefreshing = true;
     try {
       const [t, p] = await Promise.all([connect.listTasks(), connect.pendingTasks()]);
+      const hadCache = hostCache.at > 0;
+      const prevPending = new Set(hostCache.pending.map(x => x.id));
+      const fresh = p.tasks.filter(x => !prevPending.has(x.id));
       hostCache = { tasks: t.tasks, pending: p.tasks, at: Date.now() };
+      // 需要你推送（App 内）：新出现的待拍板项即时通知，不等用户进连接页
+      if (fresh.length && hadCache) {
+        toast(`主机有 ${fresh.length} 件事需要你：${String(fresh[0].title || '待确认').slice(0, 40)}`,
+          { type: 'warn' });
+      }
       store.set({ hostPending: p.tasks.length });
       refreshCounts();
       flushForce('connect');
@@ -498,6 +506,16 @@ export function createAssembly(ctx) {
     const screenEl = document.querySelector(`#screen-${route}`);
     requestAnimationFrame(() => router.flushRoute(route, { relatedTarget, screenEl }));
   }
+
+  // 后台任务实时可见：已连接时 15s 轮询任务/需要你（前台才拉，
+  // 离线靠 connect 退避重连，恢复后 connect 订阅立即 refreshHost）。
+  const hostPollTimer = setInterval(() => {
+    if (connect.state === 'connected'
+      && (typeof document === 'undefined' || !document.hidden)) {
+      refreshHost();
+    }
+  }, 15_000);
+  try { hostPollTimer?.unref?.(); } catch { /* 浏览器 timer 无 unref */ }
 
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,

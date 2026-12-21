@@ -469,6 +469,10 @@ export function renderHealth(ctx, st) {
             .join('')}</ul>`
         : ''
     }
+    ${st !== 'connected' && h.nextRetryAt ? `<p class="connect__note">${xicon('refresh', 14)} 断连自动重连中（退避），下次重试 ${esc(fmtWhen(h.nextRetryAt) || '稍后')}${h.failures ? `，已连续失败 ${esc(String(h.failures))} 次` : ''}；也可以点重新连接立即试。</p>` : ''}
+    ${p.syncStatus ? `<p class="connect__note connect__sync-status">${xicon('refresh', 14)} 记忆同步：${p.syncStatus.configured
+      ? `待同步 ${esc(String(p.syncStatus.queue ?? '—'))} 条 · 上次同步 ${esc(fmtWhen(p.syncStatus.lastSyncAt) || '还没同步过')}${p.syncStatus.authBlocked ? ' · 鉴权被拒已停队，重新配对后恢复' : ''}${p.syncStatus.endpoint && p.syncStatus.endpoint !== 'ready' ? ` · 同步端点 ${esc(String(p.syncStatus.endpoint))}（后端增量同步未就绪时队列本地留存，不假装已同步）` : ''}`
+      : '未连接主机，记忆只存手机本地'}。</p>` : ''}
     ${p.error && st === 'connected' ? warnNote(p.error) : ''}
     <div class="connect__row-actions">
       <button type="button" class="prim-btn prim-btn--soft" data-act="test">${xicon('activity', 17)}<span>重新健康检查</span></button>
@@ -574,7 +578,7 @@ export function renderTasks(ctx, st) {
 }
 
 function renderTask(ctx, t, stale) {
-  const { p } = ctx;
+  const { p, ui } = ctx;
   const meta = TASK_META[t.status] || TASK_META.queued;
   const progress = Number.isFinite(t.progress)
     ? Math.min(100, Math.max(0, Math.round(t.progress)))
@@ -599,11 +603,24 @@ function renderTask(ctx, t, stale) {
       <small class="connect__task-meta">${esc(t.botName || '主机')}${fmtWhen(t.updatedAt) ? ` · ${fmtWhen(t.updatedAt)}更新` : ''}${progress != null && t.status === 'running' ? ` · ${progress}%` : ''}${stale ? ' · 离线缓存' : ''}</small>
     </span>
     ${openable ? `<span class="connect__task-chev" aria-hidden="true">${xicon('chevron-right', 18)}</span>` : ''}`;
+  const canInterject = !stale && typeof p.onInterject === 'function'
+    && (t.status === 'running' || t.status === 'queued' || t.status === 'need-you');
+  const interjectOpen = canInterject && ui.interjectId === t.id;
   return `<li>${
     openable
       ? `<button type="button" class="connect__task${t.status === 'need-you' ? ' is-need' : ''}" data-act="task-open" data-id="${esc(t.id)}">${inner}</button>`
       : `<article class="connect__task${t.status === 'need-you' ? ' is-need' : ''}">${inner}</article>`
-  }</li>`;
+  }${canInterject ? `<div class="connect__interject">
+      <button type="button" class="prim-btn prim-btn--ghost" data-act="interject" data-id="${esc(t.id)}" aria-expanded="${interjectOpen}"><span>${interjectOpen ? '收起插话' : '插话改方向'}</span></button>
+      ${interjectOpen ? `<div class="connect__interject-box">
+        <textarea class="connect__dispatch-input" data-field="interjectText" rows="2" maxlength="2000"
+          placeholder="跟正在跑的任务说一句，比如：先别合并，改成只出报告">${esc(ui.interjectText)}</textarea>
+        <button type="button" class="prim-btn prim-btn--primary" data-act="interject-send" data-id="${esc(t.id)}"
+          ${ui.interjectBusy ? 'disabled aria-busy="true"' : ''}><span>${ui.interjectBusy ? '发送中…' : '发送插话'}</span></button>
+        ${ui.interjectNote ? `<p class="connect__ok-note" role="status"><span>${esc(ui.interjectNote)}</span></p>` : ''}
+        ${ui.interjectError ? `<p class="prim-field__err" role="alert"><span>${esc(ui.interjectError)}，内容还留着。</span></p>` : ''}
+      </div>` : ''}
+    </div>` : ''}</li>`;
 }
 
 export function renderManage(ctx, st) {

@@ -1430,3 +1430,25 @@ test('R12-2⑤ dispatch 失败 partial 带 dropped/截断计数明说', async ()
     return true;
   });
 });
+
+test('任务插话：提案端点成功送达，404 明说待后端接入不假装', async () => {
+  await withServer((req, res, rec) => {
+    if (rec.path === '/api/tasks/pending') return json(res, 200, { tasks: [] });
+    if (rec.path === '/api/tasks/t1/message') return json(res, 200, { ok: true });
+    if (rec.path === '/api/tasks/t2/message') return json(res, 404, { error: 'not found' });
+    return json(res, 404, {});
+  }, async (base, requests) => {
+    const c = makeConnect({});
+    await c.configureManual({ base, token: TOKEN });
+    const r = await c.interject('t1', '先别合并，只出报告');
+    assert.equal(r.ok, true);
+    const sent = requests.find(x => x.path === '/api/tasks/t1/message');
+    assert.equal(sent.method, 'POST');
+    assert.equal(sent.body.text, '先别合并，只出报告');
+    assert.ok(authed(sent));
+    await assert.rejects(() => c.interject('t2', '在吗'),
+      /插话接口待后端接入.*没有送达/);
+    await assert.rejects(() => c.interject('', 'x'), /任务 id/);
+    await assert.rejects(() => c.interject('t1', '  '), /不能为空/);
+  });
+});
