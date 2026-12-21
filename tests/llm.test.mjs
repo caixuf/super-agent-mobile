@@ -552,6 +552,49 @@ test('重启水合：新模块实例从安全区读回已保存配置', async ()
   assert.equal(fresh.llm.cfg.model, 'persist-model');
   assert.equal(fresh.llm.cfg.key, TEST_KEY);
   assert.deepEqual(fresh.llm.dependencyFallback, llm.dependencyFallback);
+  // R3 P0 回归：安全区命中分支必须落终态——回头客重启后记忆写入
+  // 不得静默暂停（此前漏置 hydrated，记住/候选全静默丢）。
+  assert.equal(fresh.isMemoryWritePaused(), false, '重启后写入不得暂停');
+  assert.equal(fresh.llm.memoryWritePaused, false);
+  assert.equal(fresh.llm.privateModeUnknown, false);
+  assert.deepEqual(fresh.memoryWritePauseInfo(),
+    { paused: false, kind: null, reason: null, recovery: null });
+});
+
+test('重启水合终态：私密真暂停 / 配置损坏未确证 / 缺失不暂停（R3 P0）', async () => {
+  const { secureStore, SECURE_KEYS } = await import('../src/modules/security.js');
+  // 真私密重启：暂停且 kind=private（UI 才能明说私密）
+  await llm.save({
+    base: 'https://api.example.com/v1', key: TEST_KEY, model: 'm',
+    localBase: 'http://127.0.0.1:11434/v1', localModel: 'local-model',
+  });
+  await llm.setPrivateMode(true);
+  const freshPrivate = await import('../src/modules/llm.js?reload=private');
+  await freshPrivate.llm.ready;
+  assert.equal(freshPrivate.isMemoryWritePaused(), true);
+  assert.equal(freshPrivate.memoryWritePauseInfo().kind, 'private');
+  await llm.setPrivateMode(false);
+
+  // 配置损坏重启：gateUnknown+原因落终态，kind=unknown 不是假私密
+  await secureStore.set(SECURE_KEYS.LLM_CFG, '{corrupt-json');
+  const freshCorrupt = await import('../src/modules/llm.js?reload=corrupt');
+  await freshCorrupt.llm.ready;
+  assert.equal(freshCorrupt.isMemoryWritePaused(), true, '损坏 fail-closed 暂停');
+  assert.equal(freshCorrupt.llm.privateMode, false, '损坏不得误报私密模式开着');
+  const info = freshCorrupt.memoryWritePauseInfo();
+  assert.equal(info.kind, 'unknown');
+  assert.match(info.reason, /损坏/);
+  assert.match(info.recovery, /重新保存/);
+  assert.ok(freshCorrupt.llm.lastError, '损坏显式报错不静默');
+
+  // 配置缺失重启：终态不暂停（首启/已清除用户能记）
+  await secureStore.remove(SECURE_KEYS.LLM_CFG);
+  const freshEmpty = await import('../src/modules/llm.js?reload=empty');
+  await freshEmpty.llm.ready;
+  assert.equal(freshEmpty.isMemoryWritePaused(), false);
+  assert.equal(freshEmpty.llm.privateModeUnknown, false);
+
+  await configure('https://api.example.com/v1'); // 恢复后续用例配置
 });
 
 test('clear 后配置与旧键全清，lastError 复位', async () => {
@@ -658,6 +701,12 @@ test('MODEL_PRESETS 与 CCP 配置逐字一致，默认 MiniMax 秘书档', asyn
   assert.deepEqual(
     [byId['deepseek-flash'].base, byId['deepseek-flash'].model, byId['deepseek-flash'].protocol],
     ['https://api.deepseek.com/anthropic', 'deepseek-flash', 'anthropic']);
+  // MiniMax 端点实测供应 deepseek-flash（2026-12-21 最小请求 200），
+  // CCP 注册表未登记此条目，预设以实测为准。
+  assert.deepEqual(
+    [byId['minimax-deepseek-flash'].base, byId['minimax-deepseek-flash'].model,
+      byId['minimax-deepseek-flash'].protocol],
+    ['https://api.minimax.cn/anthropic', 'deepseek-flash', 'anthropic']);
   for (const p of MODEL_PRESETS) assert.ok(!('key' in p), '预设不内置 key');
 });
 

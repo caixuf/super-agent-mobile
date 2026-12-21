@@ -155,6 +155,51 @@ export function fmtBytes(n) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
+// ---------------------------------------------------------------- 时间人话（R3 收敛单份）
+// greeting/dayLabel/fmtWhen/fmtTime 此前 home/secretary/connect/message-bubble
+// 各一份；口径统一在此，组件只引用。warm=true 是首页亲昵后缀「呀」。
+export function greetingForHour(h, warm = false) {
+  const base = h >= 5 && h < 11 ? '早上好'
+    : h >= 11 && h < 14 ? '中午好'
+    : h >= 14 && h < 18 ? '下午好'
+    : h >= 18 && h < 23 ? '晚上好' : '夜深了';
+  return warm && base !== '夜深了' ? `${base}呀` : base;
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+const hmOf = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const sameDayOf = (a, b) => a.getFullYear() === b.getFullYear()
+  && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+export function dayLabel(d, now = new Date()) {
+  const date = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(date.getTime())) return '';
+  if (sameDayOf(date, now)) return '今天';
+  const tmr = new Date(now); tmr.setDate(tmr.getDate() + 1);
+  if (sameDayOf(date, tmr)) return '明天';
+  const yst = new Date(now); yst.setDate(yst.getDate() - 1);
+  if (sameDayOf(date, yst)) return '昨天';
+  // 跨年带年份（吸收 chat-stream 日期分隔线口径，R3 收口单份）
+  return `${date.getFullYear() === now.getFullYear() ? '' : date.getFullYear() + '年'}${date.getMonth() + 1}月${date.getDate()}日`;
+}
+/** 过去时刻：刚刚 / x 分钟前 / 今天 HH:MM / M月D日 HH:MM；无效返回 null。 */
+export function fmtWhen(ts, now = Date.now()) {
+  const t = typeof ts === 'number' ? ts : Date.parse(ts ?? '');
+  if (!Number.isFinite(t)) return null;
+  const diff = now - t;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  const d = new Date(t);
+  return sameDayOf(d, new Date(now)) ? `今天 ${hmOf(d)}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hmOf(d)}`;
+}
+/** 气泡时间：今天只 HH:MM，跨天带日期；无效返回 ''。 */
+export function fmtTime(at, now = new Date()) {
+  if (!at) return '';
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return '';
+  return sameDayOf(d, now) ? hmOf(d) : `${d.getMonth() + 1}月${d.getDate()}日 ${hmOf(d)}`;
+}
+/** 忘掉/拒绝撤销窗口唯一真源：确认文案与 toast timeout 同源生成（R3 体验 P2）。 */
+export const UNDO_WINDOW_MS = 10_000;
+
 // ---------------------------------------------------------------- 按钮
 // variant: primary（主 CTA）/ soft（浅色填充）/ ghost（描边）/ pill（小胶囊）
 //          danger（破坏性实心）/ danger-soft / text（纯文字）/ icon（44×44 图标钮）

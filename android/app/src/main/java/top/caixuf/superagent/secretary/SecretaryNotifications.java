@@ -81,4 +81,23 @@ public final class SecretaryNotifications {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(notificationId(id));
     }
+
+    /**
+     * 清痕 cancelAll（R3 P0）：已发布通知带标题/备注，清后不许残留
+     * 通知栏。API>=23 回读 active 通知计数证实清净；更低版本无法
+     * 回读，返回 false 未证实（调用方计 remaining 不假报）。
+     */
+    public static boolean cancelAll(Context ctx) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return false;
+        nm.cancelAll();
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                return nm.getActiveNotifications().length == 0;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return false;
+    }
 }

@@ -20,6 +20,7 @@
 // 避免与 M1/M4/M8 并行线耦合；secretary/* 错误码已于集成收口并入
 // errors.js 冻结枚举，SECRETARY_ERR 为其别名（SecretaryError extends SaError）。
 import { SaError, ERR } from './errors.js';
+import { isSecretLike } from './security.js'; // M8 secret 判据单一真相源（补充表已并入 M8）
 
 export const SECRETARY_ERR = Object.freeze({
   INVALID: ERR.SECRETARY_INVALID,
@@ -34,6 +35,8 @@ export const SECRETARY_ERR = Object.freeze({
   SPEECH_UNAVAILABLE: ERR.SECRETARY_SPEECH_UNAVAILABLE,
   STORE_CORRUPT: ERR.SECRETARY_STORE_CORRUPT,
   QUOTA: ERR.SECRETARY_QUOTA,
+  // 未 load 写守卫专用码（R3 P2）：已并入 errors.js 冻结枚举，单一来源。
+  NOT_LOADED: ERR.SECRETARY_NOT_LOADED,
 });
 
 export class SecretaryError extends SaError {
@@ -155,11 +158,10 @@ export function hashText(s) { // cyrb53，非密码学，只作去重键
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
 }
 
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{8,}\b/, /\bapi[_-]?key\s*[:=]\s*\S+/i,
-  /\bBearer\s+[A-Za-z0-9._-]{8,}/, /(密码|password)\s*[:：=]\s*\S+/i,
-];
-export const isSecretLikeText = (t) => SECRET_PATTERNS.some((re) => re.test(String(t || '')));
+// secret 判据单源 M8 security.isSecretLike（原 SECRET_PATTERNS 补充表
+// 已并入 M8 SECRET_SUPPLEMENT_RES，R3 P1）；redactSensitive 是脱敏
+// 替换表（打码口径）而非判据表，保留本地。
+export const isSecretLikeText = (t) => isSecretLike(String(t || ''));
 
 /** 通知/捕获摘要脱敏：验证码、密钥形态一律打码，摘要里不留可直接使用的凭据。 */
 export function redactSensitive(text) {
@@ -395,7 +397,7 @@ export function createSecretary(env = {}) {
   // state 覆盖已持久化数据；load 失败（损坏隔离）后同样禁止写，原数据保留。
   function assertLoaded(op) {
     if (!loaded) {
-      fail(loadFailed ? SECRETARY_ERR.STORE_CORRUPT : SECRETARY_ERR.INVALID,
+      fail(loadFailed ? SECRETARY_ERR.STORE_CORRUPT : SECRETARY_ERR.NOT_LOADED,
         loadFailed
           ? `秘书数据 load 失败（已隔离原文），禁止 ${op} 覆盖原数据；请先处理损坏数据`
           : `秘书尚未 load 完成，禁止 ${op}（先 await load()，防覆盖已持久化数据）`);
@@ -877,6 +879,7 @@ export function createSecretary(env = {}) {
   /** 拍照/选图记事：附件元数据入收件箱；OCR 无 adapter 明说 unavailable；入记忆走注入 sink。 */
   async function capturePhoto(input = {}, now = nowFn()) {
     assertLoaded('capturePhoto');
+    const gen = persistGeneration; // R3 P0：清前发起、清后完成一律丢弃
     const uri = requireText(input.uri, 1000, '图片 uri');
     const mime = clean(input.mime || 'image/jpeg', 60);
     if (!mime.startsWith('image/')) fail(SECRETARY_ERR.INVALID, `只接受图片附件，收到 ${mime}`);
@@ -909,6 +912,11 @@ export function createSecretary(env = {}) {
         : '未入记忆（私密模式暂停写入或记忆层拒绝），附件已存秘书收件箱';
     } else {
       att.memoryLinkNote = '未注入 memorySink：附件只存秘书收件箱，未入记忆';
+    }
+    if (gen !== persistGeneration) {
+      // 清痕已换空 state：att 只在旧 state 里，不 touch/不落盘写回
+      return { ...structuredClone(att), discardedAfterClear: true,
+        memoryLinkNote: '清痕期间发起的捕获已作废丢弃，未入收件箱/记忆' };
     }
     await touchAsync('capture.photo', att.id, att.source, now);
     return structuredClone(att);
@@ -1092,15 +1100,23 @@ export function createSecretary(env = {}) {
    */
   async function drainNative(now = nowFn()) {
     assertLoaded('drainNative');
+    // R3 P0 代际校验：清前发起的 drain 清后完成一律丢弃——不入账
+    // 清前捕获、不 ack、不落盘；明说 discarded。
+    const gen = persistGeneration;
+    const discarded = () => ({ mode: 'discarded-after-clear', captures: 0,
+      notifications: 0, actions: [], failed: [], ackMode: 'not-acked-cleared',
+      warning: 'drain 在清痕前发起，清前捕获已作废丢弃（未入账、未 ack）' });
     const native = resolveNative();
     if (!native?.drainCaptures) {
       return { mode: 'no-native', captures: 0, notifications: 0, actions: [],
         warning: '原生桥不在场：分享/小组件/快捷方式捕获无从读取' };
     }
     const res = await native.drainCaptures();
+    if (gen !== persistGeneration) return discarded();
     let captures = 0; const actions = []; const failed = [];
     const ackIds = [];
     for (const item of res?.captures || []) {
+      if (gen !== persistGeneration) return discarded();
       try {
         if (item.nativeId && (state.captures.some((c) => c.nativeId === item.nativeId)
             || state.attachments.some((a) => a.nativeId === item.nativeId))) {
@@ -1135,8 +1151,10 @@ export function createSecretary(env = {}) {
         if (ev.nativeId) ackIds.push(ev.nativeId);
       } catch { /* 未知围栏事件丢弃并 ack，不阻断 drain */ if (ev.nativeId) ackIds.push(ev.nativeId); }
     }
+    if (gen !== persistGeneration) return discarded();
     // 落盘确认后才 ack：flush 失败抛错且不 ack，原生捕获保留
     await flush();
+    if (gen !== persistGeneration) return discarded();
     let ackMode = 'two-phase';
     let ackWarning = null;
     if (typeof native.ackCaptures === 'function') {

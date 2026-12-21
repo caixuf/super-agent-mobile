@@ -64,6 +64,8 @@ public class SecureStorePlugin extends Plugin {
     // 单线程串行执行：保证 JS 侧 bak->main 轮换等写入顺序，SQLite/加解密不占主线程
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private StoreDb dbHelper;
+    private boolean aadMigrationChecked = false; // 本进程已跑一次性迁移
+    private boolean aadMigrated = false; // 迁移截止已置位：回退永久关闭
 
     @Override
     public void load() {
@@ -191,6 +193,7 @@ public class SecureStorePlugin extends Plugin {
     private void run(PluginCall call, Task task) {
         executor.execute(() -> {
             try {
+                ensureAadMigration();
                 task.run();
             } catch (StoreException e) {
                 call.reject(e.getMessage(), e.code, e);
@@ -296,8 +299,13 @@ public class SecureStorePlugin extends Plugin {
             cipher.updateAAD(key.getBytes(StandardCharsets.UTF_8));
             return new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
         } catch (Exception aadFail) {
-            // 旧版无 AAD 密文回退解密并就地重写为 AAD 版（升级不丢数据）；
-            // 回退也失败才是密钥失效/密文损坏，错误码明说不返回空串。
+            // AAD 回退迁移截止（R3 P2）：一次性全量迁移（ensureAadMigration）
+            // 完成并置截止标记后回退永久关闭——旧行调换/回滚副本无法再
+            // 靠回退解密洗白。截止前回退成功就地重写为 AAD 版。
+            if (aadMigrated) {
+                throw new StoreException(ERR_CORRUPT,
+                        "AES-GCM decrypt failed (key invalidated or data corrupt)", aadFail);
+            }
             try {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, secretKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
@@ -316,6 +324,133 @@ public class SecureStorePlugin extends Plugin {
                 throw new StoreException(ERR_CORRUPT,
                         "AES-GCM decrypt failed (key invalidated or data corrupt)", e);
             }
+        }
+    }
+
+    /**
+     * AAD 一次性全量迁移（R3 P2）：首次调用时遍历全部行，旧版无 AAD
+     * 行解密后过键名 schema 校验才重写为 AAD 版——调换到别键的旧行
+     * 明文形状与目标键不符，不洗白（留原行，截止后不可读，明说于
+     * 代码账目）；双路都解不开的损坏行留原样。全量过完置 meta
+     * 截止标记，此后 decrypt 不再回退。标记存 meta 表，清痕删 kv
+     * 不删标记（新写恒 AAD，无需再开回退窗口）。
+     */
+    private void ensureAadMigration() throws Exception {
+        if (aadMigrationChecked) return;
+        SQLiteDatabase database = db();
+        database.execSQL("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
+        try (Cursor c = database.query("meta", new String[]{"v"}, "k = ?",
+                new String[]{"aad_migrated"}, null, null, null)) {
+            if (c.moveToFirst() && "1".equals(c.getString(0))) {
+                aadMigrated = true;
+                aadMigrationChecked = true;
+                return;
+            }
+        }
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        try (Cursor c = database.query("kv", new String[]{"k", "v"}, null, null, null, null, null)) {
+            while (c.moveToNext()) rows.add(new String[]{c.getString(0), c.getString(1)});
+        }
+        for (String[] row : rows) {
+            String key = row[0];
+            String plain;
+            try {
+                plain = decryptAadOnly(key, row[1]);
+                continue; // 已是 AAD 版
+            } catch (Exception aadFail) {
+                try {
+                    plain = decryptLegacyOnly(row[1]);
+                } catch (Exception legacyFail) {
+                    continue; // 损坏行：留原样，截止后仍报 corrupt 不假装
+                }
+            }
+            if (!legacyPlainMatchesKey(key, plain)) {
+                continue; // 疑似调换旧行：不重写洗白，截止后不可读
+            }
+            ContentValues cv = new ContentValues();
+            cv.put("k", key);
+            cv.put("v", encrypt(key, plain));
+            cv.put("updated", System.currentTimeMillis());
+            database.insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+        ContentValues flag = new ContentValues();
+        flag.put("k", "aad_migrated");
+        flag.put("v", "1");
+        database.insertWithOnConflict("meta", null, flag, SQLiteDatabase.CONFLICT_REPLACE);
+        aadMigrated = true;
+        aadMigrationChecked = true;
+    }
+
+    private String decryptAadOnly(String key, String stored) throws Exception {
+        byte[][] parts = splitIvCt(stored);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(),
+                new GCMParameterSpec(GCM_TAG_BITS, parts[0]));
+        cipher.updateAAD(key.getBytes(StandardCharsets.UTF_8));
+        return new String(cipher.doFinal(parts[1]), StandardCharsets.UTF_8);
+    }
+
+    private String decryptLegacyOnly(String stored) throws Exception {
+        byte[][] parts = splitIvCt(stored);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(),
+                new GCMParameterSpec(GCM_TAG_BITS, parts[0]));
+        return new String(cipher.doFinal(parts[1]), StandardCharsets.UTF_8);
+    }
+
+    private byte[][] splitIvCt(String stored) throws Exception {
+        byte[] raw = Base64.decode(stored, Base64.NO_WRAP);
+        if (raw.length <= GCM_IV_BYTES) throw new StoreException(ERR_CORRUPT, "stored value too short");
+        byte[] iv = new byte[GCM_IV_BYTES];
+        byte[] ct = new byte[raw.length - GCM_IV_BYTES];
+        System.arraycopy(raw, 0, iv, 0, GCM_IV_BYTES);
+        System.arraycopy(raw, GCM_IV_BYTES, ct, 0, ct.length);
+        return new byte[][]{iv, ct};
+    }
+
+    /**
+     * 旧行明文与键名 schema 对账（防调换洗白）：已知键按各自形状
+     * 校验；quarantine 键本就是损坏原文隔离，任意文本放行（调换进
+     * quarantine 无害，调换出 quarantine 进正式键会被正式键 schema 拦）。
+     * 未知键要求 JSON 可解析（新键须登记此处或 ALL_NATIVE_KEYS 账目）。
+     */
+    private boolean legacyPlainMatchesKey(String key, String plain) {
+        try {
+            switch (key) {
+                case "sa_mem_v2":
+                case "sa_mem_v2_bak": {
+                    JSONObject o = new JSONObject(plain);
+                    return o.optInt("schema") == 2 && o.has("checksum")
+                            && o.optJSONArray("items") != null;
+                }
+                case "sa_mem_v1":
+                case "sa_mem_v1_backup":
+                    return new JSONObject(plain).optJSONArray("items") != null;
+                case "sa_device_id":
+                    return plain.startsWith("dev-");
+                case "sa_secretary_v1": {
+                    JSONObject o = new JSONObject(plain);
+                    return o.optJSONArray("reminders") != null
+                            || o.optJSONArray("tasks") != null;
+                }
+                case "sa_sync_queue_v1":
+                case "sec:sa_sync_queue_v1":
+                    return new JSONObject(plain).optJSONArray("ops") != null;
+                case "sec:connect_cfg_v1":
+                case "sec:sync_cfg":
+                    return new JSONObject(plain).optString("base", null) != null;
+                case "sec:sa_sync_token_v1":
+                    return !plain.isEmpty() && !plain.trim().startsWith("{");
+                case "sa_mem_v2_quarantine":
+                case "sa_mem_v2_quarantine_bak":
+                case "sa_secretary_v1_quarantine":
+                    return true;
+                default:
+                    new JSONObject(plain); // 未知键至少须是 JSON 对象
+                    return true;
+            }
+        } catch (Exception e) {
+            return false;
         }
     }
 

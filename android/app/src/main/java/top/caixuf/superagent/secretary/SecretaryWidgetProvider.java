@@ -33,10 +33,16 @@ public class SecretaryWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    public static void refreshAll(Context ctx, String text) {
-        AppWidgetManager manager = AppWidgetManager.getInstance(ctx);
-        int[] ids = manager.getAppWidgetIds(new ComponentName(ctx, SecretaryWidgetProvider.class));
-        for (int id : ids) manager.updateAppWidget(id, buildViews(ctx, text));
+    /** 刷新全部小组件；返回 false=刷新异常未证实（清痕计 remaining）。 */
+    public static boolean refreshAll(Context ctx, String text) {
+        try {
+            AppWidgetManager manager = AppWidgetManager.getInstance(ctx);
+            int[] ids = manager.getAppWidgetIds(new ComponentName(ctx, SecretaryWidgetProvider.class));
+            for (int id : ids) manager.updateAppWidget(id, buildViews(ctx, text));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static RemoteViews buildViews(Context ctx, String text) {

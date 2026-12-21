@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   embedState, embedLocal, embedBatch, hashEmbed, warmupEmbed,
   quantizeVec, dequantizeVec, configureEmbedding, createOrtAdapter,
-  MODEL_ORT, MODEL_HASH, CACHE_CAPACITY,
+  MODEL_ORT, MODEL_HASH, CACHE_CAPACITY, MODEL_FILE_SHA256, verifyModelFiles,
 } from '../src/modules/embedding.js';
 import { ERR, SaError } from '../src/modules/errors.js';
 
@@ -401,3 +401,37 @@ test('真模型 recall 回归：事实批量嵌入 + 查询逐条（生产混合
       assert.ok(c >= 0.98, `批量/单条余弦 ${c} 低于等价界 0.98`);
     }
   });
+
+test('模型完整性清单（R3 收口）：篡改拒绝加载降 hash 明说，清单与仓内文件实测一致', async (t) => {
+  const enc = new TextEncoder();
+  // 篡改/损坏内容必拒，且错误明说哪份文件 + 降级口径
+  await assert.rejects(
+    verifyModelFiles({ vocab: enc.encode('tampered'), model: enc.encode('x') }),
+    (e) => e.code === ERR.EMBED_LOAD_FAILED && /完整性校验失败（vocab\.txt/.test(e.message)
+      && /降级哈希/.test(e.message));
+  // 校验失败走定格降级：warmup false、degraded、hash 后端、原因明说
+  configureEmbedding({
+    loadSession: async () => verifyModelFiles(
+      { vocab: enc.encode('tampered'), model: enc.encode('x') }),
+    retryDelayMs: 0,
+  });
+  assert.equal(await warmupEmbed(), false);
+  assert.equal(embedState.degraded, true);
+  assert.equal(embedState.backend, 'hash-fallback');
+  assert.match(embedState.error, /完整性校验失败/);
+  assert.equal(await embedLocal('文本'), null, '降级后不冒充语义向量');
+  // 清单哈希 = 仓内模型文件实测（文件缺失环境 skip，如 models/ 不进 git 的 CI）
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const vocabPath = join(root, 'models/bge-small-zh-v1.5/vocab.txt');
+  const modelPath = join(root, 'models/bge-small-zh-v1.5/onnx/model_quantized.onnx');
+  if (!existsSync(vocabPath) || !existsSync(modelPath)) {
+    t.diagnostic('仓内模型文件缺失，清单实测对照 skip');
+    return;
+  }
+  const { createHash } = await import('node:crypto');
+  const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
+  assert.equal(sha(vocabPath), MODEL_FILE_SHA256['vocab.txt']);
+  assert.equal(sha(modelPath), MODEL_FILE_SHA256['model_quantized.onnx']);
+  assert.equal(await verifyModelFiles(
+    { vocab: readFileSync(vocabPath), model: readFileSync(modelPath) }), true);
+});

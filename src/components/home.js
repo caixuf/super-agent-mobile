@@ -6,7 +6,7 @@
 // 所有动态文本走 textContent; innerHTML 仅用于下方静态 SVG 图标串(无用户数据)。
 
 // M4 收敛：图标走 C14 primitives 单份，不再私造图标集。
-import { el, iconEl } from './primitives.js';
+import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', spark: 'sparkles', chev: 'chevron-right', alert: 'alert-triangle',
@@ -18,14 +18,8 @@ function icon(name, cls) {
 
 const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
-// 按真实时段问候; props.greeting 传入时以传入为准(C02 可统一注入)。
-export function greetingForHour(h) {
-  if (h >= 5 && h < 11) return '早上好呀';
-  if (h >= 11 && h < 14) return '中午好呀';
-  if (h >= 14 && h < 18) return '下午好呀';
-  if (h >= 18 && h < 23) return '晚上好呀';
-  return '夜深了';
-}
+// 按真实时段问候（共享单份，warm=亲昵后缀）；props.greeting 传入时以传入为准。
+export function greetingForHour(h) { return greetingShared(h, true); }
 
 export function dateLabelFor(d) {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]}`;

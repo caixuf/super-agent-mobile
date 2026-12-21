@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import {
   createSecretary, nextOccurrence, validateRule, parseCaptureIntent,
   summarizeNotifications, redactSensitive, permissionPlan, assessPermissions,
-  PERMISSION_CATALOG, SECRETARY_ERR, STORE_KEY, STORE_QUARANTINE_KEY,
+  PERMISSION_CATALOG, SECRETARY_ERR, STORE_KEY, STORE_QUARANTINE_KEY, isSecretLikeText,
 } from '../src/modules/secretary.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -379,8 +379,9 @@ test('对抗: 未 load 先写显式拒绝，不覆盖已持久化数据', async 
   const s2 = createSecretary({ kv, idGen, now: () => T0 });
   // 未 load 直接写：必须抛错且原数据完好（评审 P0-4 探针）
   assert.throws(() => s2.createReminder({ title: '新提醒', rule: { type: 'daily', time: '10:00' } }, T0),
-    (e) => e.code === SECRETARY_ERR.INVALID);
-  assert.throws(() => s2.captureText({ text: 'x' }, T0), (e) => e.code === SECRETARY_ERR.INVALID);
+    (e) => e.code === SECRETARY_ERR.NOT_LOADED); // R3 P2: not-loaded 语义码
+  assert.equal(SECRETARY_ERR.NOT_LOADED, 'secretary/not-loaded');
+  assert.throws(() => s2.captureText({ text: 'x' }, T0), (e) => e.code === SECRETARY_ERR.NOT_LOADED);
   await s2.load();
   assert.equal(s2.listReminders().length, 1);
   assert.equal(s2.listReminders()[0].title, '旧提醒');
@@ -556,4 +557,37 @@ test('R2 P2: drain 图片分享 note 截断（不灌爆保险箱/记忆）', asy
   assert.equal(r.captures, 1);
   assert.ok(s.listAttachments()[0].note.length <= 4000, 'note 已截断');
   assert.ok(sunk[0].text.length <= 4000, '入记忆文本已截断');
+});
+
+test('R3 P1: secretary secret 判据走 M8 单源（含补充表形态）', () => {
+  assert.equal(isSecretLikeText('验证码是123456'), true);
+  assert.equal(isSecretLikeText('身份证 110101199001011234'), true);
+  assert.equal(isSecretLikeText('用户喜欢喝茶'), false);
+});
+
+test('R3 P0: drain 在途清痕——清前捕获不入账不 ack 不落盘', async () => {
+  let resolveDrain;
+  let acked = false;
+  const kv = memKv();
+  const native = {
+    drainCaptures: () => new Promise((resolve) => {
+      resolveDrain = () => resolve({
+        captures: [{ nativeId: 'cap-clear', text: '清前分享文本', source: 'share' }],
+        notifications: [],
+      });
+    }),
+    ackCaptures: async () => { acked = true; },
+  };
+  const s = createSecretary({ kv, idGen, now: () => T0, native });
+  await s.load();
+  const draining = s.drainNative(T0);
+  await s.resetAfterClear(); // drain 在途时清痕
+  resolveDrain();
+  const r = await draining;
+  assert.equal(r.mode, 'discarded-after-clear');
+  assert.equal(r.captures, 0);
+  assert.equal(acked, false, '清后不 ack');
+  assert.deepEqual(s.listCaptures(), [], '清前捕获未入账');
+  await s.flush();
+  assert.equal(kv.map.has(STORE_KEY), false, '清后 flush 不写回秘书键');
 });

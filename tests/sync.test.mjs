@@ -7,7 +7,7 @@ import {
   configureSync, enqueueOp, enqueueOps, flushSync, syncNow, mergeRemote,
   fetchHostTasks, fetchHostRecall, tickLamport, observeLamport,
   compareVersionTuple, validateSyncEndpoint, itemHash,
-  sanitizeRemoteItem, LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX,
+  sanitizeRemoteItem, LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX, lamportHealth,
 } from '../src/modules/sync.js';
 
 // ---------- 测试替身 ----------
@@ -772,7 +772,8 @@ test('对抗 R2: sanitizeRemoteItem 无免钳制开关（传 local:true 仍按�
   assert.equal(r.verified, false);
   assert.equal(r.evidence, 1);
   assert.deepEqual(r.evidence_sources, ['dream']);
-  assert.deepEqual(r.evidence_ledger, [{ source: 'dream', day: r.evidence_ledger[0].day, via: 'sync' }]);
+  assert.deepEqual(r.evidence_ledger, [{ source: 'dream', day: r.evidence_ledger[0].day, via: 'sync', thash: r.evidence_ledger[0].thash }]);
+  assert.ok(r.evidence_ledger[0].thash, '记账绑文本 thash');
 });
 
 test('对抗 R2: Lamport 棘轮到绝对上限为止，tick 饱和不回绕', async () => {
@@ -847,5 +848,188 @@ test('对抗 R2: 私密闸读失败 fail-closed 拒绝出站明说', async () =>
   assert.equal(r.sent, 0);
   assert.equal(r.error.detail, 'private-mode-unknown');
   assert.equal(sync.queueLength, 1);
+  await setup();
+});
+
+// ---------- R3 线H 对抗（ledger 绑文本 / valid_until / 墓碑 / 水合竞态） ----------
+import { admit, correct, govern, memoryTextHash } from '../src/modules/governance.js';
+
+test('对抗 R3 P0 探针剧本: dream candidate 经 correct 得 manual 记账→远端同 id 换文→govern 不得转正', async () => {
+  await setup();
+  const DAY = 86400e3;
+  const t0 = new Date(2026, 11, 21, 12).getTime();
+  const d = db({ lamport: 0 });
+  const a = admit(d, { text: '用户偏好清晨锻炼', source: 'dream', confidence: 0.6 }, t0).item;
+  assert.equal(a.status, 'candidate');
+  const b = admit(d, { text: '我喜欢喝冰美式', source: 'manual' }, t0).item;
+  // manual 条 correct 成与 A 同文：A 得 manual/correct 记账且中间态收口转 active
+  assert.equal(correct(d, b.id, '用户偏好清晨锻炼', t0 + DAY), true);
+  assert.equal(a.status, 'active'); // 不是 candidate+verified+conf0.95 不一致态
+  assert.equal(a.verified, true);
+  assert.equal(a.confidence, 0.95);
+  assert.ok(a.evidence_ledger.some((e) => e.source === 'manual' && e.via === 'correct'
+    && e.thash === memoryTextHash(a.text)));
+  // 远端 dream 同 id 高 version 换成完全不同文本胜出：不得继承 ledger/evidence_days
+  const r = mergeRemote(d, {
+    items: [item({
+      id: a.id, text: '用户讨厌一切运动只想躺平', source: 'dream', status: 'active',
+      confidence: 0.6, verified: true, version: a.version + 5,
+      created: t0, updated: t0 + 2 * DAY,
+    })],
+  }, t0 + 2 * DAY);
+  // A 已 active，远端 dream candidate 换文不覆盖 active：影子 candidate
+  // 进面板，记账 via=sync 重种子，govern 不得借 A 的 manual 背书转正。
+  assert.equal(r.updated, 0);
+  assert.equal(r.conflicts, 1);
+  const merged = d.items.find((i) => i.id === a.id);
+  assert.equal(merged.text, '用户偏好清晨锻炼');
+  assert.equal(merged.status, 'active');
+  const shadow = d.items.find((i) => i.id.includes('#sync-conflict-'));
+  assert.ok(shadow);
+  assert.equal(shadow.status, 'candidate');
+  assert.deepEqual(shadow.evidence_ledger.map((e) => `${e.source}/${e.via}`), ['sync/sync']);
+  const g = govern(d, t0 + 4 * DAY);
+  assert.equal(g.promoted, 0);
+  assert.equal(shadow.status, 'candidate');
+  // 变体：本地 candidate 带 manual merge 背书（转正资格齐全），远端同 id
+  // 换文胜出替换 → ledger/evidence_days 重种子，govern 不得转正。
+  const d2 = db({ lamport: 5, items: [item({
+    id: 'mx', text: '用户偏好清晨锻炼', source: 'dream', status: 'candidate',
+    confidence: 0.6, verified: false, version: 5, created: t0, updated: t0,
+    evidence_ledger: [
+      { source: 'dream', day: '2026-12-20', via: 'admit', thash: memoryTextHash('用户偏好清晨锻炼') },
+      { source: 'manual', day: '2026-12-21', via: 'merge', thash: memoryTextHash('用户偏好清晨锻炼') },
+    ],
+    evidence_days: ['2026-12-20', '2026-12-21'],
+  })] });
+  const r2 = mergeRemote(d2, {
+    items: [item({
+      id: 'mx', text: '用户讨厌一切运动只想躺平', source: 'dream', status: 'candidate',
+      confidence: 0.6, verified: false, version: 9, created: t0, updated: t0 + 2 * DAY,
+    })],
+  }, t0 + 2 * DAY);
+  assert.equal(r2.updated, 1);
+  const m2 = d2.items.find((i) => i.id === 'mx');
+  assert.deepEqual(m2.evidence_ledger.map((e) => `${e.source}/${e.via}`), ['dream/sync']);
+  assert.equal(m2.evidence_days.length, 1);
+  assert.equal(govern(d2, t0 + 4 * DAY).promoted, 0);
+  assert.equal(m2.status, 'candidate');
+});
+
+test('对抗 R3 P0: sync 胜出同文保留本地记账，换文重种子', async () => {
+  await setup();
+  const local = item({
+    version: 5, text: '用户喜欢喝茶', source: 'dream', status: 'candidate', confidence: 0.6,
+    evidence_ledger: [
+      { source: 'dream', day: '2023-11-13', via: 'admit', thash: memoryTextHash('用户喜欢喝茶') },
+      { source: 'manual', day: '2023-11-14', via: 'merge', thash: memoryTextHash('用户喜欢喝茶') },
+    ],
+    evidence_days: ['2023-11-13', '2023-11-14'],
+  });
+  const d1 = db({ items: [structuredClone(local)], lamport: 5 });
+  mergeRemote(d1, { items: [item({ version: 7, text: '用户喜欢喝茶', source: 'dream', status: 'candidate', confidence: 0.6 })] }, clock);
+  assert.equal(d1.items[0].evidence_ledger.length, 2); // 同文保留
+  assert.equal(d1.items[0].evidence_days.length, 2);
+  const d2 = db({ items: [structuredClone(local)], lamport: 5 });
+  mergeRemote(d2, { items: [item({ version: 7, text: '用户改喝咖啡了', source: 'dream', status: 'candidate', confidence: 0.6 })] }, clock);
+  assert.deepEqual(d2.items[0].evidence_ledger.map((e) => e.via), ['sync']); // 换文作废重种子
+  assert.equal(d2.items[0].evidence_days.length, 1);
+});
+
+test('对抗 R3 P1: valid_until 入境钳制（state 钳 created+7d/已过期即 expired/非法不洗永生）', async () => {
+  await setup();
+  const DAY = 86400e3;
+  const state = sanitizeRemoteItem(item({
+    text: '当前模型是 v9.9 正在运行', source: 'dream', status: 'candidate',
+    created: clock - DAY, valid_until: clock + 365 * DAY,
+  }), clock);
+  assert.ok(state.flags.includes('state-fragment'));
+  assert.equal(state.valid_until, clock - DAY + 7 * DAY); // 钳 created+7d
+  const stateNoVu = sanitizeRemoteItem(item({
+    text: '当前模型是 v9.9 正在运行', source: 'dream', status: 'candidate',
+    created: clock - DAY, valid_until: null,
+  }), clock);
+  assert.equal(stateNoVu.valid_until, clock - DAY + 7 * DAY);
+  const expiredManual = sanitizeRemoteItem(item({ valid_until: clock - 1 }), clock);
+  assert.equal(expiredManual.status, 'expired'); // 已过期入境即 expired
+  for (const bad of [0, -5, 'tomorrow', NaN]) {
+    const r = sanitizeRemoteItem(item({ valid_until: bad }), clock);
+    assert.equal(r.status, 'expired', String(bad));
+    assert.equal(r.valid_until, 0, String(bad)); // 不洗成 null 永生
+  }
+});
+
+test('对抗 R3 P1: manual/chat-rule 撞墓碑同文高 version 不复活，异文新建放行', async () => {
+  await setup();
+  const tomb = { id: 'm1', hash: 'h', thash: memoryTextHash('用户喜欢喝茶'), at: 1000, version: 6, origin: 'phone' };
+  for (const source of ['manual', 'chat-rule']) {
+    const d = db({ tombstones: [structuredClone(tomb)], lamport: 6 });
+    const r = mergeRemote(d, { items: [item({ source, version: 99, text: '用户喜欢喝茶' })] }, clock);
+    assert.equal(r.added, 0, source);
+    assert.equal(r.skipped, 1, source);
+    assert.equal(d.items.length, 0, source);
+    assert.equal(d.tombstones.length, 1, source); // 墓碑保留
+  }
+  const d2 = db({ tombstones: [structuredClone(tomb)], lamport: 6 });
+  const r2 = mergeRemote(d2, { items: [item({ source: 'manual', version: 99, text: '用户改喝咖啡了' })] }, clock);
+  assert.equal(r2.added, 1); // version 严格大于且 thash 不同 = 墓碑后新建
+  assert.equal(d2.tombstones.length, 0);
+});
+
+test('对抗 R3 P2: 二次 configure 水合竞态旧水合不覆盖新状态、缓冲 op 不丢', async () => {
+  const mkQueue = (id) => JSON.stringify({
+    schema: 1, attempts: 0, next_retry_at: 0, auth_blocked: false,
+    ops: [{ op_id: `phone:${id}:1:upsert`, type: 'upsert', item: item({ id, version: 1 }), version: 1, at: 1 }],
+  });
+  let releaseA;
+  const slowA = {
+    backend: 'memory-test',
+    get: (k) => new Promise((res) => { releaseA = () => res(k === 'sa_sync_queue_v1' ? mkQueue('from-a') : null); }),
+    set: () => {}, remove: () => {},
+  };
+  const storeB = fakeStore();
+  storeB.set('sa_sync_queue_v1', mkQueue('from-b'));
+  const readyA = configureSync({ storage: slowA, secureStore: null, now: () => clock, random: () => 0 });
+  enqueueOp({ type: 'upsert', item: item({ id: 'buffered', version: 2 }) }); // 水合期缓冲
+  const readyB = configureSync({ storage: storeB, secureStore: null, now: () => clock, random: () => 0 });
+  await readyB;
+  releaseA(); // 旧水合晚到，不得覆盖 B 的队列
+  await readyA;
+  await new Promise((res) => setTimeout(res, 10));
+  const persisted = JSON.parse(storeB.get('sa_sync_queue_v1'));
+  assert.deepEqual(persisted.ops.map((o) => o.item.id).sort(), ['buffered', 'from-b']);
+  assert.equal(sync.queueLength, 2);
+  await setup();
+});
+
+test('R3 P2: lamportHealth 饱和暴露', () => {
+  assert.deepEqual(lamportHealth({ lamport: LAMPORT_ABSOLUTE_MAX }),
+    { lamport: LAMPORT_ABSOLUTE_MAX, lamport_max: LAMPORT_ABSOLUTE_MAX, lamport_saturated: true });
+  assert.equal(lamportHealth({ lamport: 5 }).lamport_saturated, false);
+});
+
+test('R3 P0: flush 在途 clear(dropQueue)——结果丢弃，队列键不写回，remote 不交回', async () => {
+  let resolveFetch;
+  const fetchImpl = () => new Promise((resolve) => {
+    resolveFetch = () => resolve(resp(200, {
+      accepted_op_ids: [], remote: { items: [item({ id: 'remote-clear' })], tombstones: [] },
+      server_lamport: 9,
+    }));
+  });
+  const st = await setup({ fetchImpl });
+  await sync.save({ base: 'http://192.168.1.10:8765', token: 'tok-test' });
+  enqueueOp({ type: 'upsert', item: item({ id: 'op-clear', version: 2 }) });
+  const flushing = flushSync({ force: true });
+  await new Promise((r) => setTimeout(r, 10)); // 请求已发出在途
+  await sync.clear({ dropQueue: true });
+  const queueAfterClear = st.get('sa_sync_queue_v1');
+  resolveFetch();
+  const r = await flushing;
+  assert.equal(r.discarded, true);
+  assert.equal(r.skipped, 'cleared-during-flush');
+  assert.equal(r.remote, null, 'remote 不交回合并');
+  assert.equal(sync.queueLength, 0);
+  assert.equal(st.get('sa_sync_queue_v1'), queueAfterClear,
+    'flush 完成未 persistQueue 写回');
   await setup();
 });

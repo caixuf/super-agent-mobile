@@ -1,5 +1,5 @@
 // M4 governance —— 记忆治理（核心，防 dream 放大器）
-// 契约 docs/backend-modules-contract.md §2/§4-M4（冻结 v1）。
+// 契约 docs/backend-modules-contract.md §2/§4-M4（冻结 v2）。
 //
 // 职责：candidate 转正、confidence 标定、去重/supersede、冲突、过期、
 // 有害自检、图谱边清理、容量 prune。纯逻辑层：不碰存储/网络/推理，
@@ -26,6 +26,14 @@
 // db 自报 evidence_sources 不作数——无 ledger 的存量条目只按自身来源
 // 种子一条 legacy 记账，伪造清单在 normalize 时被丢弃。导入/同步入境
 // 种子 via=import/sync，trusted 来源经传输渠道入境不构成背书。
+// 背书绑文本不绑 id（R3 P0）：每条记账带 thash=被背书文本的纯文本
+// hash；文本变更（correct 改文/sync 换文胜出）后 thash 不符的记账
+// 一律作废，转正资格随文本走、不随 id 走。无 thash 的旧记账在
+// normalize 时先过自洽校验（见 sanitizeLedger）才绑定当前文本，
+// 不自洽的自报（candidate 挂 foreign trusted admit/approve 记账、
+// verified 无 approve/correct/manual 记账佐证、未来日期等）降级
+// 钳制；自洽伪造与真记账在本机文件内不可区分，属契约 §9.11 明说
+// 的本机文件信任边界（加密库被攻陷=失守，不假装防住）。
 // 4. 冲突不自动覆盖：candidate 撞 active 只标 conflict_with 进面板裁决；
 // 只有 trusted（manual/chat-rule）新条或面板 approve 能 supersede 旧条。
 // 5. 有害自检：secret-like 永不进召回注入（M3 按 flag 排除，本模块负责
@@ -44,7 +52,7 @@
 // 否则 parseEnvelope 完整性校验会把治理产出误判损坏。
 
 import { SaError, ERR } from './errors.js';
-import { isSecretLike } from './security.js'; // M8 secret 判据单一真相源
+import { isSecretLike, ABSOLUTE_RULE_RE, INJECTION_RE, STATE_FRAGMENT_RE } from './security.js'; // M8 判据单一真相源（secret+三正则）
 import { cyrb53, itemHash, LAMPORT_ABSOLUTE_MAX } from './storage.js'; // cyrb53 单一来源（M1）
 export { cyrb53, itemHash };
 
@@ -131,27 +139,79 @@ export function evidenceClassOf(entry) {
   if (EPISTEMIC_UNTRUSTED.has(src)) return 'untrusted';
   return null;
 }
-function sanitizeLedger(raw, ownSource, createdTs) {
+const THASH_RE = /^[0-9a-f]{8,64}$/;
+function isRealDay(day) {
+  if (!DAY_RE.test(day || '')) return false;
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+/**
+ * 记账清洗 + 自洽校验（R3 P0 绑文本 / P1 存量自报）：
+ * - thash 与当前文本不符 → 记账作废（背书是对文本的，不是对 id 的）；
+ *   无 thash 的旧记账过自洽校验后绑定当前文本（迁移绑定）。
+ * - 自洽规则（状态机里不可能出现的组合按伪造丢弃）：
+ *   ① approve/correct 只由本机 manual 写入，且发生后条目必 active——
+ *      candidate 挂 approve/correct 记账、或非 manual 的 approve/correct 丢弃；
+ *      approve/correct 日期早于条目创建日丢弃。
+ *   ② candidate 挂 foreign trusted admit 记账丢弃（trusted 吸收候选
+ *      当场转 active 并改 source，候选态留不住 foreign trusted admit）；
+ *      own-source trusted admit（manual secret 强制候选等）保留。
+ *   ③ import/sync/migrate/legacy 是入境/存量种子，只记自身来源，
+ *      foreign 来源的种子记账丢弃。
+ *   ④ 未来日期（>今天）与非法日期丢弃，防伪造跨天。
+ * 自洽伪造（active+manual/approve 全套形状齐全）与真记账不可区分，
+ * 属本机文件信任边界，契约 §9.11 明说，不在此假装防住。
+ */
+function sanitizeLedger(raw, ownSource, createdTs, { text = null, status = null, now = Date.now() } = {}) {
   const out = [];
   const seen = new Set();
+  const curThash = typeof text === 'string' && text ? textHash(text) : null;
+  const today = dayStr(now);
+  const createdDay = dayStr(createdTs);
   if (Array.isArray(raw)) {
     for (const e of raw) {
       if (!e || typeof e !== 'object') continue;
       const source = evidenceSourceOf(e.source);
       const via = LEDGER_VIAS.has(e.via) ? e.via : null;
-      if (!via || !DAY_RE.test(e.day || '')) continue;
+      if (!via || !isRealDay(e.day) || e.day > today) continue;
+      if ((via === 'approve' || via === 'correct')
+        && (source !== 'manual' || status === 'candidate' || e.day < createdDay)) continue;
+      if (via === 'admit' && status === 'candidate'
+        && TRUSTED_SOURCES.has(source) && source !== ownSource) continue;
+      if (['import', 'sync', 'migrate', 'legacy'].includes(via) && source !== ownSource) continue;
+      const thash = typeof e.thash === 'string' && THASH_RE.test(e.thash) ? e.thash : null;
+      if (thash && curThash && thash !== curThash) continue; // 换文后旧背书作废
       const key = `${source}|${via}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ source, day: e.day, via });
+      out.push({ source, day: e.day, via, ...(curThash ? { thash: curThash } : thash ? { thash } : {}) });
       if (out.length >= 16) break;
     }
   }
   if (!out.length) {
     // 无记账背书的存量/自报条目：只种子自身来源，evidence_sources 自报丢弃
-    out.push({ source: evidenceSourceOf(ownSource), day: dayStr(createdTs), via: 'legacy' });
+    out.push({ source: evidenceSourceOf(ownSource), day: dayStr(createdTs), via: 'legacy',
+      ...(curThash ? { thash: curThash } : {}) });
   }
   return out;
+}
+/** verified 豁免的记账佐证（R3 P1）：active 且 ledger 有绑当前文本的
+ * manual approve/correct/admit 本机记账；或 manual 本人条目带自身
+ * migrate/legacy 种子（v1 本机旧数据保留 verified 的既定口径）且无
+ * 强制候选 flag。candidate 永不 verified（状态机无此态）。 */
+function verifiedBacked(item) {
+  if (item.status !== 'active') return false;
+  const ledger = Array.isArray(item.evidence_ledger) ? item.evidence_ledger : [];
+  if (ledger.some((e) => e.source === 'manual' && ['approve', 'correct'].includes(e.via))) return true;
+  // manual admit 佐证：foreign 吸收确认（source 非 manual）或无强制候选
+  // flag 的本人条目；manual+secret/harmful/state 自报 active+verified
+  // 无 approve/correct 记账不算佐证（manual admit 该形态只会是 candidate）。
+  if (ledger.some((e) => e.source === 'manual' && e.via === 'admit')
+    && (item.source !== 'manual' || !forcesCandidate(item.flags || []))) return true;
+  return item.source === 'manual'
+    && ledger.some((e) => e.source === 'manual' && ['migrate', 'legacy'].includes(e.via))
+    && !forcesCandidate(item.flags || []);
 }
 /** 由 ledger 派生 evidence_sources/evidence_days/evidence（单一派生口径）。 */
 function syncEvidenceFields(item) {
@@ -179,11 +239,13 @@ export function promotionLedgerOk(item) {
 function addLedgerEntry(item, source, now, via) {
   const src = evidenceSourceOf(source);
   if (!Array.isArray(item.evidence_ledger)) {
-    item.evidence_ledger = sanitizeLedger(null, item.source, item.created ?? now);
+    item.evidence_ledger = sanitizeLedger(null, item.source, item.created ?? now,
+      { text: item.text, status: item.status, now });
   }
   const before = countingEvidenceClasses(item).size;
+  const th = typeof item.text === 'string' && item.text ? textHash(item.text) : null;
   if (!item.evidence_ledger.some((e) => e.source === src && e.via === via)) {
-    item.evidence_ledger.push({ source: src, day: dayStr(now), via });
+    item.evidence_ledger.push({ source: src, day: dayStr(now), via, ...(th ? { thash: th } : {}) });
   }
   syncEvidenceFields(item);
   return countingEvidenceClasses(item).size > before; // 是否新增计入类别
@@ -212,7 +274,9 @@ export function dayStr(ts) {
 
 // cyrb53/itemHash 单一来源在 M1 storage（文件头 import 并 re-export 保 API），
 // 本模块不再持副本（评审 P1-10 判据收敛）。
-const textHash = (text) => cyrb53('t:' + normalizeText(text));
+/** 纯文本 hash（墓碑 thash / ledger 绑文本同口径，M7 sync 引用此单源）。 */
+export const memoryTextHash = (text) => cyrb53('t:' + normalizeText(text));
+const textHash = memoryTextHash;
 
 // ---------------------------------------------------------------- 文本规范化与相似度
 // 规范化结果缓存：admit/govern 要对存量条目逐条比相似度，
@@ -474,18 +538,8 @@ function slotValue(text) {
 // ---------------------------------------------------------------- 有害自检
 // secret 判据单一真相源 M8 security.isSecretLike（形态表含 AIza/glpat/hf_/
 // npm_/stripe/JWT/私钥头等），本模块不再持副本（评审 P1-10）。
-const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
-const STATE_RE = new RegExp([
-  String.raw`\bPID\s*[:：]?\s*\d+`,
-  String.raw`进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+`,
-  String.raw`当前(?:模型|版本|进程|运行|使用的?模型)`,
-  String.raw`正在运行|运行中.*(?:版本|模型|进程)`,
-  String.raw`版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+`,
-  String.raw`\bv\d+\.\d+(?:\.\d+)?\b`,
-  String.raw`(?:监听|占用)\s*\d{2,5}\s*端口|端口\s*\d{2,5}\s*(?:正在|被)?(?:监听|占用|运行)`,
-].join('|'), 'i');
-const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
-
+// ABSOLUTE/INJECTION/STATE 三正则单源在 M8 security（文件头 import），
+// 本模块不再持镜像（R3 P1 判据收敛；STATE 取 M4 超集版已并入 M8）。
 export function isSecretLikeText(text) {
   return typeof text === 'string' && !!text && isSecretLike(text);
 }
@@ -501,9 +555,9 @@ export function harmfulScan(item) {
   const verified = typeof item === 'object' && item !== null && item.verified === true;
   const flags = [];
   if (isSecretLikeText(text)) flags.push('secret-like');
-  if (!verified && !trustOf(source).trusted && ABSOLUTE_RE.test(text)) flags.push('absolute-rule');
+  if (!verified && !trustOf(source).trusted && ABSOLUTE_RULE_RE.test(text)) flags.push('absolute-rule');
   if (INJECTION_RE.test(text)) flags.push('harmful-suspect');
-  if (STATE_RE.test(text)) flags.push('state-fragment');
+  if (STATE_FRAGMENT_RE.test(text)) flags.push('state-fragment');
   return flags;
 }
 
@@ -568,6 +622,14 @@ function ensureDb(db) {
 }
 // 到绝对上限饱和不回绕（裁决退化为 updated/origin tie-break，明说不假装递增）
 const nextVersion = (db) => (db.lamport = Math.min(LAMPORT_ABSOLUTE_MAX, db.lamport + 1));
+/** Lamport 饱和状态（R3 P2）：门面 stats/health 应透传此口径明说降级——
+ * 饱和后新写 version 不再递增，裁决退化 updated→origin tie-break，
+ * 墓碑与 item 同 version 共存时墓碑胜（防复活优先）。 */
+export function lamportHealth(db) {
+  const lamport = Number.isFinite(db?.lamport)
+    ? Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(db.lamport))) : 0;
+  return { lamport, lamport_max: LAMPORT_ABSOLUTE_MAX, lamport_saturated: lamport >= LAMPORT_ABSOLUTE_MAX };
+}
 
 function audit(db, now, op, id, detail) {
   db.audit.push({ at: now, op, id: id ?? null, detail: detail ?? null });
@@ -622,7 +684,9 @@ function normalizeItem(it, now) {
   if (!Number.isFinite(it.created)) it.created = now;
   if (!Number.isFinite(it.updated)) it.updated = it.created;
   if (!Number.isFinite(it.valid_from)) it.valid_from = it.created;
-  if (!(it.valid_until === null || Number.isFinite(it.valid_until))) it.valid_until = null;
+  // valid_until 非法（字符串/NaN/≤0）按已过期处理（0=过期标记），
+  // 不洗成 null 永生（R3 P1 入境/存量同口径）；null 才表示无过期。
+  if (it.valid_until !== null && !(Number.isFinite(it.valid_until) && it.valid_until > 0)) it.valid_until = 0;
   if (!Number.isFinite(it.confidence)) it.confidence = trustOf(it.source).initial;
   it.confidence = clamp01(it.confidence);
   if (typeof it.cluster !== 'string' || !it.cluster) it.cluster = clusterKey(it.text);
@@ -630,8 +694,13 @@ function normalizeItem(it, now) {
   // evidence 三字段派生自 evidence_ledger 记账：自报 evidence/
   // evidence_sources/evidence_days（导入/远端/存量伪造）一律不采信，
   // 无 ledger 只种子自身来源（legacy），转正资格不随自报清单旅行。
-  it.evidence_ledger = sanitizeLedger(it.evidence_ledger, it.source, it.created);
+  it.evidence_ledger = sanitizeLedger(it.evidence_ledger, it.source, it.created,
+    { text: it.text, status: it.status, now });
   syncEvidenceFields(it);
+  // verified 自报须记账佐证（R3 P1）：无佐证摘 verified，豁免随之失效，
+  // govern 后续按未 verified 钳 conf/降非法 active。flags 尚未重算，
+  // 此处用存量 flags 判强制候选，govern 复扫会再算一遍。
+  if (it.verified && (it.status === 'candidate' || it.status === 'active') && !verifiedBacked(it)) it.verified = false;
   if (!Number.isFinite(it.hits) || it.hits < 0) it.hits = 0;
   if (!(it.last_recalled === null || Number.isFinite(it.last_recalled))) it.last_recalled = null;
   if (!Array.isArray(it.flags)) it.flags = [];
@@ -969,7 +1038,7 @@ export function admit(db, draft, now = Date.now()) {
     evidence: 1,
     evidence_sources: [evidenceSourceOf(source)],
     evidence_days: [dayStr(isImport ? now : created)],
-    evidence_ledger: [{ source: evidenceSourceOf(source), day: dayStr(isImport ? now : created), via: 'admit' }],
+    evidence_ledger: [{ source: evidenceSourceOf(source), day: dayStr(isImport ? now : created), via: 'admit', thash: textHash(text) }],
     hits: 0,
     last_recalled: null,
     vec: sanitizeVec(draftVec),
@@ -1108,6 +1177,11 @@ export function correct(db, id, text, now = Date.now()) {
     item.text = newText;
     item.vec = null;
   }
+  // 改文即作废旧文本背书（R3 P0 绑文本）：thash 不符的记账当场清除，
+  // 只留本次 correct 对新文本的记账（下方 addLedgerEntry 写入）。
+  const newThash = textHash(newText);
+  item.evidence_ledger = (Array.isArray(item.evidence_ledger) ? item.evidence_ledger : [])
+    .filter((e) => e.thash === newThash);
   item.cluster = clusterKey(newText);
   item.kind = inferKind(newText, item.kind, flags, item.cluster);
   item.flags = [...new Set(flags)];
@@ -1133,8 +1207,12 @@ export function correct(db, id, text, now = Date.now()) {
     if (!normalizeItem(other, now)) continue;
     const c = classify(item.text, item.cluster, null, other, selfProf);
     if (c.exact) {
-      // 纠正成与他条相同：本条并入他条，他条升级确认
+      // 纠正成与他条相同：本条并入他条，他条升级确认。中间态收口
+      // （R3 P0）：candidate 被 correct 确认即转 active，不留
+      // candidate+verified+conf0.95 不一致态。
+      other.status = 'active';
       other.verified = true;
+      other.flags = [...new Set(flags.filter((f) => f !== 'absolute-rule'))];
       addLedgerEntry(other, 'manual', now, 'correct');
       other.confidence = 0.95;
       other.updated = now;
@@ -1174,10 +1252,17 @@ export function govern(db, now = Date.now()) {
   // 1) 复扫：字段补齐、flag 重算、conf 钳制、非法 active 降级、hash 归一
   const items = [];
   let droppedInvalid = 0;
+  const normalizeRepaired = new Set(); // normalize 摘 verified/丢记账也算修复，版本要 bump
   for (const raw of db.items) {
+    const beforeVerified = raw?.verified === true;
+    const beforeLedger = Array.isArray(raw?.evidence_ledger) ? raw.evidence_ledger.length : -1;
     const it = normalizeItem(raw, now);
-    if (it) items.push(it);
-    else droppedInvalid++;
+    if (it) {
+      items.push(it);
+      if ((beforeVerified && !it.verified) || it.evidence_ledger.length !== beforeLedger) {
+        normalizeRepaired.add(it.id);
+      }
+    } else droppedInvalid++;
   }
   db.items = items;
   if (droppedInvalid) {
@@ -1185,7 +1270,7 @@ export function govern(db, now = Date.now()) {
     audit(db, now, 'govern-drop-invalid', null, `count=${droppedInvalid}`);
   }
   for (const it of db.items) {
-    let changed = false;
+    let changed = normalizeRepaired.has(it.id);
     if (it.text.length > GOV_LIMITS.maxTextChars) {
       it.text = it.text.slice(0, GOV_LIMITS.maxTextChars);
       if (!it.flags.includes('truncated')) it.flags.push('truncated');
@@ -1197,10 +1282,19 @@ export function govern(db, now = Date.now()) {
     if ([...newFlags].sort().join(',') !== [...it.flags].sort().join(',')) changed = true;
     it.flags = newFlags;
     if (it.flags.includes('state-fragment') && it.kind !== 'state') { it.kind = 'state'; changed = true; }
-    if (it.flags.includes('state-fragment') && it.valid_until === null) {
-      it.valid_until = it.created + GOV_LIMITS.stateFragmentTtlMs;
-      changed = true;
+    if (it.flags.includes('state-fragment')) {
+      // state-fragment 时效钳 created+7d（R3 P1）：存量/入境自报远未来
+      // valid_until 不许把状态碎片洗成长寿记忆，取早钳制。
+      const capUntil = it.created + GOV_LIMITS.stateFragmentTtlMs;
+      if (it.valid_until === null || it.valid_until > capUntil) {
+        it.valid_until = capUntil;
+        changed = true;
+      }
     }
+    // flags 重算后 verified 佐证复核（normalize 时 flags 未重算）：
+    // secret-like manual 自报 verified 无 approve/correct 记账在此摘除，
+    // 下方强制候选降级随之生效。
+    if (it.verified && (it.status === 'candidate' || it.status === 'active') && !verifiedBacked(it)) { it.verified = false; changed = true; }
     // 合法自动转正条：active + 佐证达标，其 conf=0.7 是契约转正值，不按来源 cap 钳回
     const legitPromoted = it.status === 'active' && !trustOf(it.source).trusted
       && promotionLedgerOk(it)
@@ -1280,9 +1374,13 @@ export function govern(db, now = Date.now()) {
     const dup = c.nearDup || (c.sameCluster && c.sim >= 0.5 && loserUntrusted
       && !(winner.verified && loser.verified));
     if (!dup) continue;
-    // 佐证合并取记账并集（同源/同类副本不增类别），evidence 由 ledger 派生
+    // 佐证合并取记账并集（同源/同类副本不增类别），evidence 由 ledger 派生；
+    // 背书绑文本（R3 P0）：只并入 thash 与胜者文本一致的记账，近重复
+    // 异文副本的背书不转移（同文才保留）。
+    const winnerThash = textHash(winner.text);
     const seenLedger = new Set(winner.evidence_ledger.map((e) => `${e.source}|${e.via}`));
     for (const e of loser.evidence_ledger) {
+      if (e.thash !== winnerThash) continue;
       const key = `${e.source}|${e.via}`;
       if (!seenLedger.has(key)) { seenLedger.add(key); winner.evidence_ledger.push({ ...e }); }
     }

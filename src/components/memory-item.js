@@ -3,7 +3,7 @@
 //          onCorrect(id,text), onForget(id) }  回调可返回 Promise；抛错或返回 false 时条目内显式报错。
 // item 字段以 memory.js 现结构为准：{id,text,kind,source,status,created,updated,hits,score?}
 // 用户文本一律 textContent / 文本节点渲染，禁止拼 innerHTML（契约 §2.3）。
-import { el } from './primitives.js';
+import { el, UNDO_WINDOW_MS } from './primitives.js';
 import { mountInlineConfirm } from './states.js';
 
 const SOURCE_LABEL = {
@@ -44,7 +44,9 @@ export function isDocItem(item) {
 }
 const isDoc = isDocItem;
 
-function fmtTime(ts) {
+// 相对+绝对时间对 {rel,abs}（rel 上屏、abs 进 title）：与 primitives.fmtTime
+// （单字符串气泡时间）语义不同，不强行合并，改名明说（R3 收口）。
+function fmtRelAbsTime(ts) {
   if (!ts) return '';
   const d = new Date(ts);
   const diff = Date.now() - ts;
@@ -221,7 +223,7 @@ export function mountMemoryItem(root, props) {
 
     // ---- 元信息：时间 / 命中 ----
     const meta = el('p', 'mem-item__meta');
-    const t = fmtTime(item.updated || item.created);
+    const t = fmtRelAbsTime(item.updated || item.created);
     if (t) {
       const time = el('time', '', t.rel);
       time.dateTime = new Date(item.updated || item.created).toISOString();
@@ -260,8 +262,8 @@ export function mountMemoryItem(root, props) {
       handle.cancelBtn.classList.add('mem-item__btn', 'mem-item__btn--ghost');
       root.append(strip);
       handle.show(confirming === 'forget'
-        ? '忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 6 秒内可撤销。'
-        : '拒绝后会留下已拒绝记录，不会再重复提出；点完 6 秒内可撤销。');
+        ? `忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`
+        : `拒绝后会留下已拒绝记录，不会再重复提出；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`);
       return;
     }
 

@@ -78,4 +78,5 @@ export const ERR = Object.freeze({
   SECRETARY_SPEECH_UNAVAILABLE: 'secretary/speech-unavailable',
   SECRETARY_STORE_CORRUPT: 'secretary/store-corrupt',
   SECRETARY_QUOTA: 'secretary/quota',
+  SECRETARY_NOT_LOADED: 'secretary/not-loaded', // R3 P2 未 load 写守卫（原 invalid-input 语义误导）
 });

@@ -100,6 +100,7 @@ export function renderError(el, props = {}) {
         <div class="states-error__text">
           <h3>${esc(p.title)}</h3>
           ${p.msg ? `<p>${esc(p.msg)}</p>` : ''}
+          ${p.detail ? `<details class="states-error__detail"><summary>技术详情</summary><code>${esc(p.detail)}</code></details>` : ''}
           ${retryFailed ? `<p class="states-error__again">刚才重试也没成功，检查一下网络再试。</p>` : ''}
         </div>
         ${p.onRetry ? button({
@@ -135,10 +136,14 @@ export function renderError(el, props = {}) {
 // toast(msg, {type:'success'|'error'|'info', actionLabel, onAction, timeout})
 // 返回 {dismiss()}。error 用 role=alert，其余 role=status；带动作默认停留更久。
 const TOAST_MAX = 3;
-// 队列上限（R2 M16）：可见 3 + 排队至多 3，超限丢最旧排队条（不丢正在看的），
-// 防异常刷屏时 toast 无界堆积、关一条补一条永无止境。
+// 队列上限（R2 M16 + R3）：可见 3 + 排队至多 3，超限按优先级丢弃——
+// error 永不被 info/success 挤掉（先丢最旧的非 error，带动作的撤销条
+// 次之保护），实在全是 error 才丢最旧 error；每次丢弃计数并 console.warn
+// 上报（droppedToastCount 可查），不静默消失。
 const TOAST_QUEUE_MAX = 3;
 const toastQueue = [];
+let toastDropped = 0;
+const toastRank = (e) => (e.type === 'error' ? 2 : e.actionLabel ? 1 : 0);
 const toastLive = new Map(); // key -> entry（去重）
 let toastHost = null;
 
@@ -174,9 +179,16 @@ export function toast(msg, { type = 'info', actionLabel = '', onAction = null, t
   toastLive.set(key, entry);
   toastQueue.push(entry);
   while (toastQueue.length > TOAST_QUEUE_MAX) {
-    const dropped = toastQueue.shift();
+    // 丢优先级最低里最旧的一条；新条本身最低时丢它自己也不挤 error。
+    let victim = 0;
+    for (let i = 1; i < toastQueue.length; i++) {
+      if (toastRank(toastQueue[i]) < toastRank(toastQueue[victim])) victim = i;
+    }
+    const [dropped] = toastQueue.splice(victim, 1);
     clearTimeout(dropped.timer);
     toastLive.delete(dropped.key);
+    toastDropped += 1;
+    console.warn(`[toast] 队列满丢弃一条（累计 ${toastDropped}）：${dropped.type}「${dropped.text}」`);
   }
   pumpToasts();
   return entry.handle;
@@ -185,11 +197,19 @@ export function toast(msg, { type = 'info', actionLabel = '', onAction = null, t
 /** 当前排队（未上屏）toast 数，诊断/测试用。 */
 export function pendingToastCount() { return toastQueue.length; }
 
+/** 累计被队列上限丢弃的 toast 数（诊断/测试用，不静默）。 */
+export function droppedToastCount() { return toastDropped; }
+
 function pumpToasts() {
   const host = ensureToastHost();
   const visible = [...host.children].length;
   for (let i = visible; i < TOAST_MAX && toastQueue.length; i++) {
-    showToast(toastQueue.shift(), host);
+    // 上屏也按优先级：error 先于排队的 info，同级保持先来后到。
+    let pick = 0;
+    for (let j = 1; j < toastQueue.length; j++) {
+      if (toastRank(toastQueue[j]) > toastRank(toastQueue[pick])) pick = j;
+    }
+    showToast(toastQueue.splice(pick, 1)[0], host);
   }
 }
 

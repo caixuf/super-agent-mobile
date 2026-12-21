@@ -7,8 +7,12 @@
 // - 切入屏无条件签名比对（R2 N2）：派生快照（秘书/首页/连接）不在 store deps
 //   里，数据真源变了而 store 没变时，flushRoute 也能把新快照送进去，签名
 //   去重保证没变时零 update，成本只是一次 propsFor；
-// - focusout flush 防 click 竞态（R2 N3）：relatedTarget 仍在屏内（用户正点
-//   屏内按钮）时延到下一帧再 flush，click 先落到原按钮上不被重渲染吞掉。
+// - focusout flush 防 click 竞态（R2 N3 + R3 残洞收口）：relatedTarget 仍在
+//   屏内、或为 null（iOS Safari 点按钮不聚焦的常态，click 还没落）时都延
+//   一帧再 flush；延帧 deliver 前复查 isEditing，用户已重新聚焦输入框则
+//   继续延后不冲编辑态；force 只绕过签名外的「切入即比对」门，不绕编辑
+//   保护——force 时正在编辑同样延后并标脏，失焦/切屏补送（数据不丢，
+//   只是不冲草稿）。
 // 本模块不碰 DOM：isEditing 由装配层注入，纯逻辑可单测。
 
 function signature(props) {
@@ -66,15 +70,25 @@ export function createUpdateRouter({ getRoute, isEditing = () => false, schedule
      * N3：传 relatedTarget + screenEl 且焦点仍落屏内时，延一帧 flush，
      * 让 click 先完成（装配层 onFocusOut 透传 e.relatedTarget 与屏元素）。
      */
-    flushRoute(route, { force = false, relatedTarget = null, screenEl = null } = {}) {
+    flushRoute(route, { force = false, relatedTarget = null, screenEl = null, fromFocusOut = false } = {}) {
       const entry = entries.get(route);
       if (!entry) return false;
-      if (route === getRoute() && isEditing(route) && !force) {
-        entry.dirty = true; // 编辑中延后，失焦/切屏再补
+      const editingNow = () => route === getRoute() && isEditing(route);
+      if (editingNow()) {
+        entry.dirty = true; // 编辑中延后（含 force），失焦/切屏再补
         return false;
       }
-      if (!force && relatedTarget && screenEl?.contains?.(relatedTarget)) {
-        raf(() => { if (entries.get(route) === entry) deliver(route, entry); });
+      // relatedTarget 在屏内（正点屏内按钮）或 focusout 时为 null
+      // （iOS 点按钮不聚焦，click 尚未落）：延一帧，deliver 前复查编辑态。
+      const focusRace = relatedTarget
+        ? !!screenEl?.contains?.(relatedTarget)
+        : (fromFocusOut || screenEl != null); // screenEl 只在 focusout 路径传，null relatedTarget 同延帧
+      if (!force && focusRace) {
+        raf(() => {
+          if (entries.get(route) !== entry) return;
+          if (editingNow()) { entry.dirty = true; return; }
+          deliver(route, entry);
+        });
         return false;
       }
       return deliver(route, entry);

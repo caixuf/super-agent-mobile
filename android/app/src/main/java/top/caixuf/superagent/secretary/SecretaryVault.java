@@ -62,12 +62,43 @@ public final class SecretaryVault {
         }
     }
 
-    /** 附件目录当前总字节（分享灌入前查总量上限）。 */
+    /** 附件目录当前总字节（递归，分享灌入前查总量上限）。 */
     public static long attachmentTotalBytes(Context ctx) {
-        File[] files = attachmentDir(ctx).listFiles();
+        return dirBytes(attachmentDir(ctx));
+    }
+
+    private static long dirBytes(File dir) {
+        File[] files = dir.listFiles();
         long total = 0;
-        if (files != null) for (File f : files) if (f.isFile()) total += f.length();
+        if (files != null) for (File f : files) {
+            total += f.isDirectory() ? dirBytes(f) : f.length();
+        }
         return total;
+    }
+
+    /** 递归删除目录内全部文件/子目录，返回删除文件数（R3 P0：子目录不漏账）。 */
+    private static int deleteRecursive(File dir) {
+        int removed = 0;
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        for (File f : files) {
+            if (f.isDirectory()) {
+                removed += deleteRecursive(f);
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            } else if (f.delete()) removed++;
+        }
+        return removed;
+    }
+
+    /** 递归计数目录内仍存在的文件数（删后复扫）。 */
+    private static int countRecursive(File dir) {
+        File[] files = dir.listFiles();
+        int n = 0;
+        if (files != null) for (File f : files) {
+            n += f.isDirectory() ? countRecursive(f) : 1;
+        }
+        return n;
     }
 
     /**
@@ -82,15 +113,9 @@ public final class SecretaryVault {
             File tmp = new File(ctx.getFilesDir(), FILE_NAME + ".tmp");
             if (vault.exists() && vault.delete()) removed++;
             if (tmp.exists() && tmp.delete()) removed++;
-            File[] atts = attachmentDir(ctx).listFiles();
-            if (atts != null) {
-                for (File f : atts) if (f.isFile() && f.delete()) removed++;
-            }
+            removed += deleteRecursive(attachmentDir(ctx));
             File photoCache = new File(ctx.getCacheDir(), "secretary-photos");
-            File[] cached = photoCache.listFiles();
-            if (cached != null) {
-                for (File f : cached) if (f.isFile() && f.delete()) removed++;
-            }
+            removed += deleteRecursive(photoCache);
             // 删 Keystore 密钥（P2）：文件删了密钥还留着，密文残差仍可解；
             // 密钥一并删，残差彻底不可解。下次 save 自动生成新密钥。
             boolean keyDeleted = true;
@@ -108,12 +133,83 @@ public final class SecretaryVault {
             if (!keyDeleted) remaining++;
             if (vault.exists()) remaining++;
             if (tmp.exists()) remaining++;
-            File[] attsAfter = attachmentDir(ctx).listFiles();
-            if (attsAfter != null) for (File f : attsAfter) if (f.isFile()) remaining++;
-            File[] cachedAfter = photoCache.listFiles();
-            if (cachedAfter != null) for (File f : cachedAfter) if (f.isFile()) remaining++;
+            remaining += countRecursive(attachmentDir(ctx));
+            remaining += countRecursive(photoCache);
             return new int[]{removed, remaining};
         }
+    }
+
+    // ---- 闹钟/围栏 id 索引（R3 P0 原生清痕账目）----
+    // 保险箱读不出时靠索引按 requestCode=id.hashCode() 盲取消闹钟/
+    // 围栏（PendingIntent extras 带标题/备注明文，清后不许到点弹）。
+    // 索引只存 id（无标题/备注），与保险箱同目录；scheduleReminders
+    // 全量同步写 complete 索引，addGeofence 增量追加（旧版存量围栏
+    // 可能不在索引内，complete=false 时清痕计 remaining 不假报）。
+    private static File indexFile(Context ctx, String name) {
+        return new File(ctx.getFilesDir(), name);
+    }
+
+    public static void writeIdIndex(Context ctx, String name,
+                                    java.util.Collection<String> ids, boolean complete) {
+        synchronized (LOCK) {
+            try (FileOutputStream fos = new FileOutputStream(indexFile(ctx, name))) {
+                StringBuilder sb = new StringBuilder(complete ? "complete\n" : "partial\n");
+                for (String id : ids) {
+                    if (id != null && !id.isEmpty()) sb.append(id).append('\n');
+                }
+                fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+                // 索引写失败不清痕假报：clearAllData 读不到 complete 索引
+                // 且保险箱读不出时计 remaining（见 SecretaryPlugin）。
+            }
+        }
+    }
+
+    /** 返回 {complete, ids}；索引不存在/读失败返回 null。 */
+    public static Object[] readIdIndex(Context ctx, String name) {
+        synchronized (LOCK) {
+            File f = indexFile(ctx, name);
+            if (!f.exists()) return null;
+            try {
+                byte[] raw = new byte[(int) f.length()];
+                try (FileInputStream in = new FileInputStream(f)) {
+                    int off = 0;
+                    while (off < raw.length) {
+                        int n = in.read(raw, off, raw.length - off);
+                        if (n < 0) break;
+                        off += n;
+                    }
+                }
+                String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n");
+                java.util.List<String> ids = new java.util.ArrayList<>();
+                for (int i = 1; i < lines.length; i++) {
+                    if (!lines[i].trim().isEmpty()) ids.add(lines[i].trim());
+                }
+                return new Object[]{"complete".equals(lines[0].trim()), ids};
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    public static void deleteIdIndex(Context ctx, String name) {
+        synchronized (LOCK) {
+            //noinspection ResultOfMethodCallIgnored
+            indexFile(ctx, name).delete();
+        }
+    }
+
+    // 旧版存量闹钟未证实标记：保险箱读不出且无 complete 索引时置位，
+    // 后续清痕持续计 remaining；JS scheduleReminders 全量对账后解除
+    // （未知旧闹钟靠 ReminderReceiver 保险箱成员校验抑制触发/续排）。
+    public static void markAlarmsUnverified(Context ctx, boolean on) {
+        ctx.getSharedPreferences("sa_secretary_meta", Context.MODE_PRIVATE)
+                .edit().putBoolean("alarms_unverified", on).apply();
+    }
+
+    public static boolean alarmsUnverified(Context ctx) {
+        return ctx.getSharedPreferences("sa_secretary_meta", Context.MODE_PRIVATE)
+                .getBoolean("alarms_unverified", false);
     }
 
     public static JSONObject load(Context ctx) throws Exception {
@@ -135,7 +231,18 @@ public final class SecretaryVault {
                 if (raw.length <= GCM_IV_BYTES) throw new IllegalStateException("secretary vault corrupt: too short");
                 byte[] iv = new byte[GCM_IV_BYTES];
                 System.arraycopy(raw, 0, iv, 0, GCM_IV_BYTES);
-                json = decryptVault(raw, iv);
+                try {
+                    json = decryptWithAad(raw, iv);
+                    markAadMigrated(ctx); // AAD 版已证实，回退永久关闭
+                } catch (Exception aadFail) {
+                    // AAD 回退迁移截止（R3 P2）：仅迁移完成前允许旧版
+                    // 无 AAD 解密；成功后立即全量重写为 AAD 版并置
+                    // 截止标记，此后旧密文（含调换/回滚副本）一律拒绝。
+                    if (aadMigrated(ctx)) throw aadFail;
+                    json = decryptLegacyNoAad(raw, iv);
+                    JSONObject migrated = new JSONObject(json);
+                    save(ctx, migrated); // 一次性重写为 AAD 版（save 内置标记）
+                }
             } else {
                 json = new String(raw, StandardCharsets.UTF_8);
             }
@@ -174,25 +281,38 @@ public final class SecretaryVault {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
+            if (isEncrypted()) markAadMigrated(ctx); // 落盘恒 AAD 版
         }
     }
 
     private static final byte[] AAD = "secretary_vault_v1".getBytes(StandardCharsets.UTF_8);
 
-    /** AAD 解密；旧版无 AAD 密文回退解密（下次 save 自动重写为 AAD 版，不丢数据）。 */
-    private static String decryptVault(byte[] raw, byte[] iv) throws Exception {
-        try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
-            cipher.updateAAD(AAD);
-            return new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
-                    StandardCharsets.UTF_8);
-        } catch (Exception aadFail) {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
-            return new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
-                    StandardCharsets.UTF_8);
-        }
+    private static String decryptWithAad(byte[] raw, byte[] iv) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+        cipher.updateAAD(AAD);
+        return new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
+                StandardCharsets.UTF_8);
+    }
+
+    /** 旧版无 AAD 解密：仅 AAD 迁移截止前调用（见 load）。 */
+    private static String decryptLegacyNoAad(byte[] raw, byte[] iv) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+        return new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
+                StandardCharsets.UTF_8);
+    }
+
+    // AAD 迁移截止标记（SharedPreferences 只存布尔，不含数据）：
+    // 置位后无 AAD 回退永久关闭，旧密文调换/回滚无法洗白。
+    private static boolean aadMigrated(Context ctx) {
+        return ctx.getSharedPreferences("sa_secretary_meta", Context.MODE_PRIVATE)
+                .getBoolean("vault_aad_migrated", false);
+    }
+
+    private static void markAadMigrated(Context ctx) {
+        ctx.getSharedPreferences("sa_secretary_meta", Context.MODE_PRIVATE)
+                .edit().putBoolean("vault_aad_migrated", true).apply();
     }
 
     private static JSONObject empty() throws Exception {

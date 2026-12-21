@@ -1,5 +1,5 @@
 // M2 embedding —— 本地推理、LRU 缓存、批量、诚实降级、延迟统计
-// 契约：docs/backend-modules-contract.md §4 M2（冻结 v1）
+// 契约：docs/backend-modules-contract.md §4 M2（冻结 v2，与契约同版）
 // 依赖：errors.js（唯一跨模块依赖）。门面 src/embed.js re-export 本模块
 //       embedLocal / embedState / warmupEmbed（签名兼容旧版，warmupEmbed 现返回
 //       Promise<boolean>，旧调用方忽略返回值不受影响）。
@@ -54,6 +54,41 @@ export const MODEL_HASH = 'hash-256';
 export const ORT_DIM = 512;
 export const HASH_DIM = 256;
 export const CACHE_CAPACITY = 256;
+
+// 模型文件完整性清单（R3 收口）：fetch 后先 SHA-256 校验、通过才建 ORT
+// session；不符/无法校验一律拒绝加载走定格降级（hash 模式，embedState
+// 明说原因），不拿被篡改/损坏的模型冒充语义向量。哈希来源：2026-12-21
+// 对仓内 models/bge-small-zh-v1.5/{vocab.txt,onnx/model_quantized.onnx}
+// 实测 sha256sum（dist/models/ 副本同哈希）；换模型必须同步更新本清单。
+export const MODEL_FILE_SHA256 = Object.freeze({
+  'vocab.txt': '45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c',
+  'model_quantized.onnx': '15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc',
+});
+
+async function sha256Hex(buf) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle?.digest) {
+    throw new SaError(ERR.EMBED_LOAD_FAILED,
+      '模型文件完整性校验无法完成（当前环境无 SHA-256），拒绝加载语义模型，降级哈希嵌入');
+  }
+  const digest = await subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * 校验 vocab/model 两文件与清单哈希全等；任一不符抛 EMBED_LOAD_FAILED
+ * 明说哪份文件不符。入参 ArrayBuffer/Uint8Array 均可。
+ */
+export async function verifyModelFiles({ vocab, model }) {
+  for (const [name, buf] of [['vocab.txt', vocab], ['model_quantized.onnx', model]]) {
+    const actual = await sha256Hex(buf);
+    if (actual !== MODEL_FILE_SHA256[name]) {
+      throw new SaError(ERR.EMBED_LOAD_FAILED,
+        `模型文件完整性校验失败（${name} SHA-256 不符），拒绝加载语义模型，降级哈希嵌入`);
+    }
+  }
+  return true;
+}
 
 const QUERY_PREFIX = '为这个句子生成表示以用于检索相关文章：';
 const MAX_TOKENS = 512;
@@ -268,12 +303,15 @@ async function defaultLoadSession() {
   const ort = await import('../vendor/ort.wasm.min.mjs');
   ort.env.wasm.wasmPaths = new URL('../vendor/', import.meta.url).href;
   ort.env.wasm.numThreads = 1;
-  const [vocabText, modelBuf] = await Promise.all([
+  const [vocabBuf, modelBuf] = await Promise.all([
     fetch(new URL('../models/vocab.txt', import.meta.url))
-      .then((r) => { if (!r.ok) throw new Error('vocab ' + r.status); return r.text(); }),
+      .then((r) => { if (!r.ok) throw new Error('vocab ' + r.status); return r.arrayBuffer(); }),
     fetch(new URL('../models/model_quantized.onnx', import.meta.url))
       .then((r) => { if (!r.ok) throw new Error('model ' + r.status); return r.arrayBuffer(); }),
   ]);
+  // 完整性校验通过才建 session（失败抛错走定格降级 hash，明说原因）
+  await verifyModelFiles({ vocab: vocabBuf, model: modelBuf });
+  const vocabText = new TextDecoder().decode(vocabBuf);
   return createOrtAdapter(ort, modelBuf, vocabText);
 }
 

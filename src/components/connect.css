@@ -125,18 +125,7 @@
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 }
 .connect__status--accent .connect__status-dot {
-  animation: connect-pulse 1.2s ease-in-out infinite;
-}
-@keyframes connect-pulse {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
-  50% {
-    transform: scale(1.5);
-    opacity: 0.55;
-  }
+  animation: m-pulse-ring 1.2s ease-in-out infinite;
 }
 
 
@@ -324,24 +313,13 @@
   opacity: 0.45;
 }
 .connect__hero-visual--live .connect__hero-link i {
-  animation: connect-flow 1.1s ease-in-out infinite;
+  animation: m-flow-dot 1.1s ease-in-out infinite;
 }
 .connect__hero-visual--live .connect__hero-link i:nth-child(2) {
   animation-delay: 0.18s;
 }
 .connect__hero-visual--live .connect__hero-link i:nth-child(3) {
   animation-delay: 0.36s;
-}
-@keyframes connect-flow {
-  0%,
-  100% {
-    transform: translateY(0) scale(1);
-    opacity: 0.4;
-  }
-  50% {
-    transform: translateY(-0.2rem) scale(1.35);
-    opacity: 1;
-  }
 }
 .connect__hero-title {
   color: var(--hero-text);

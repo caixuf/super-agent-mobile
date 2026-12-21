@@ -236,6 +236,13 @@ public class SecretaryPlugin extends Plugin {
                 resBox[0] = SecretaryScheduler.rescheduleAll(getContext(), reminders);
                 vault.put("alarms", reminders);
             });
+            // 全量对账后写 complete id 索引并解除旧存量未证实标记
+            java.util.List<String> ids = new java.util.ArrayList<>();
+            for (int i = 0; i < reminders.length(); i++) {
+                ids.add(reminders.getJSONObject(i).optString("id"));
+            }
+            SecretaryVault.writeIdIndex(getContext(), "secretary_alarm_ids.txt", ids, true);
+            SecretaryVault.markAlarmsUnverified(getContext(), false);
             JSONObject res = resBox[0];
             JSObject r = new JSObject();
             r.put("scheduled", res.optInt("scheduled"));
@@ -334,31 +341,99 @@ public class SecretaryPlugin extends Plugin {
     }
 
     /**
-     * 清痕 scope=all 原生段：取消已挂闹钟/围栏，删保险箱 + 附件 + 拍照 cache，
-     * 复扫计数回 JS。verified 只在 remaining==0 时为 true，账实相符才报清净。
+     * 清痕 scope=all 原生段（R3 P0 账目补全）：取消全部闹钟/围栏
+     * （保险箱读不出时凭 id 索引盲取消，无 complete 索引计
+     * remaining 并置未证实标记）、cancelAll 已发布通知、刷新小组件
+     * 为空、删保险箱 + 附件（递归）+ 拍照 cache，复扫计数回 JS。
+     * verified 只在 remaining==0 且四项取消/刷新全证实时为 true，
+     * 任一未证实 verified=false，账实相符才报清净。
      */
     @PluginMethod
     public void clearAllData(PluginCall call) {
         try {
+            android.content.Context ctx = getContext();
+            boolean alarmsCancelled = true;
+            boolean geofencesCancelled = true;
+            int unverified = 0;
+            java.util.Set<String> alarmIds = new java.util.HashSet<>();
+            java.util.Set<String> fenceIds = new java.util.HashSet<>();
+            boolean vaultReadable = true;
             try {
-                JSONObject vault = SecretaryVault.load(getContext());
+                JSONObject vault = SecretaryVault.load(ctx);
                 JSONArray alarms = vault.getJSONArray("alarms");
                 for (int i = 0; i < alarms.length(); i++) {
-                    SecretaryScheduler.cancel(getContext(), alarms.getJSONObject(i));
+                    alarmIds.add(alarms.getJSONObject(i).optString("id"));
                 }
                 JSONArray fences = vault.getJSONArray("geofences");
                 for (int i = 0; i < fences.length(); i++) {
-                    GeofenceReceiver.disarm(getContext(), fences.getJSONObject(i).optString("id"));
+                    fenceIds.add(fences.getJSONObject(i).optString("id"));
                 }
-            } catch (Exception ignored) {
-                // 保险箱读不出也要继续删文件本体；闹钟残留由 JS 侧状态清空后不再续排
+            } catch (Exception e) {
+                vaultReadable = false;
             }
-            int[] res = SecretaryVault.clearAll(getContext());
+            if (!vaultReadable) {
+                // 保险箱读不出：凭 id 索引盲取消；索引缺失/partial
+                // 无法证明无存量闹钟/围栏，计 remaining 不假报。
+                Object[] alarmIndex = SecretaryVault.readIdIndex(ctx, "secretary_alarm_ids.txt");
+                if (alarmIndex != null) {
+                    alarmIds.addAll((java.util.List<String>) alarmIndex[1]);
+                    if (!(Boolean) alarmIndex[0]) {
+                        alarmsCancelled = false;
+                        unverified++;
+                        SecretaryVault.markAlarmsUnverified(ctx, true);
+                    }
+                } else {
+                    alarmsCancelled = false;
+                    unverified++;
+                    SecretaryVault.markAlarmsUnverified(ctx, true);
+                }
+                Object[] fenceIndex = SecretaryVault.readIdIndex(ctx, "secretary_geofence_ids.txt");
+                if (fenceIndex != null) {
+                    fenceIds.addAll((java.util.List<String>) fenceIndex[1]);
+                    if (!(Boolean) fenceIndex[0]) {
+                        geofencesCancelled = false;
+                        unverified++;
+                    }
+                } else {
+                    geofencesCancelled = false;
+                    unverified++;
+                }
+            } else if (SecretaryVault.alarmsUnverified(ctx)) {
+                // 旧版存量闹钟曾未证实且保险箱已空：未知闹钟可能仍
+                // 挂载（接收器会抑制触发），JS 全量对账前持续计账。
+                alarmsCancelled = false;
+                unverified++;
+            }
+            for (String id : alarmIds) {
+                if (!SecretaryScheduler.cancelById(ctx, id)) {
+                    alarmsCancelled = false;
+                    unverified++;
+                }
+            }
+            for (String id : fenceIds) {
+                if (!GeofenceReceiver.disarm(ctx, id)) {
+                    geofencesCancelled = false;
+                    unverified++;
+                }
+            }
+            boolean notificationsCancelled = SecretaryNotifications.cancelAll(ctx);
+            if (!notificationsCancelled) unverified++;
+            boolean widgetRefreshed = SecretaryWidgetProvider.refreshAll(ctx, "");
+            if (!widgetRefreshed) unverified++;
+            int[] res = SecretaryVault.clearAll(ctx);
+            SecretaryVault.deleteIdIndex(ctx, "secretary_alarm_ids.txt");
+            SecretaryVault.deleteIdIndex(ctx, "secretary_geofence_ids.txt");
+            int remaining = res[1] + unverified;
             JSObject r = new JSObject();
             r.put("attachmentsRemoved", res[0]);
-            r.put("remaining", res[1]);
+            r.put("remaining", remaining);
             r.put("vaultCleared", res[1] == 0);
-            r.put("verified", res[1] == 0);
+            r.put("alarmsCancelled", alarmsCancelled);
+            r.put("geofencesCancelled", geofencesCancelled);
+            r.put("notificationsCancelled", notificationsCancelled);
+            r.put("widgetRefreshed", widgetRefreshed);
+            r.put("verified", remaining == 0 && alarmsCancelled && geofencesCancelled
+                    && notificationsCancelled && widgetRefreshed);
             call.resolve(r);
         } catch (Exception e) {
             call.reject("clearAllData 失败: " + e.getMessage(), "secretary/native-unavailable", e);
@@ -516,16 +591,24 @@ public class SecretaryPlugin extends Plugin {
             fence.put("radiusM", call.getDouble("radiusM", 200.0));
             fence.put("trigger", call.getString("trigger", "enter"));
             fence.put("title", call.getString("title", ""));
+            java.util.List<String> fenceIds = new java.util.ArrayList<>();
             SecretaryVault.update(getContext(), vault -> {
                 JSONArray fences = vault.getJSONArray("geofences");
                 JSONArray kept = new JSONArray();
                 for (int i = 0; i < fences.length(); i++) {
                     JSONObject f = fences.getJSONObject(i);
-                    if (!fence.getString("id").equals(f.optString("id"))) kept.put(f);
+                    if (!fence.getString("id").equals(f.optString("id"))) {
+                        kept.put(f);
+                        fenceIds.add(f.optString("id"));
+                    }
                 }
                 kept.put(fence);
+                fenceIds.add(fence.optString("id"));
                 vault.put("geofences", kept);
             });
+            // 索引源自保险箱全量列表（刚读改写成功）= complete
+            SecretaryVault.writeIdIndex(getContext(), "secretary_geofence_ids.txt",
+                    fenceIds, true);
             JSObject r = new JSObject();
             r.put("status", GeofenceReceiver.arm(getContext(), fence));
             call.resolve(r);
@@ -548,6 +631,14 @@ public class SecretaryPlugin extends Plugin {
                 }
                 vault.put("geofences", kept);
             });
+            Object[] fenceIndex = SecretaryVault.readIdIndex(getContext(), "secretary_geofence_ids.txt");
+            if (fenceIndex != null) {
+                java.util.List<String> fenceIds = new java.util.ArrayList<>(
+                        (java.util.List<String>) fenceIndex[1]);
+                fenceIds.remove(id);
+                SecretaryVault.writeIdIndex(getContext(), "secretary_geofence_ids.txt",
+                        fenceIds, (Boolean) fenceIndex[0]);
+            }
             call.resolve();
         } catch (Exception e) {
             call.reject("removeGeofence 失败: " + e.getMessage(), "secretary/native-unavailable", e);

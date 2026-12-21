@@ -10,12 +10,12 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
 > 远程仓库未建（本地仓，无 remote）；release 签名未做。未落地/未真机验的事项
 > 在「[未验项与残差](#未验项与残差明说)」逐项明说，不吹。
 
-| 量化锚点（基线 `2658aa0`） | 值 |
+| 量化锚点（R3 修复波集成，基线 `dd8109c` + 五线未提交改动） | 值 |
 |---|---|
 | 包名 / 版本 | `top.caixuf.superagent`，versionName 1.0 / versionCode 1，minSdk 22，target/compileSdk 34 |
-| debug APK | 25,889,400 B（约 24.7 MiB），其中本地 embedding 模型 24,010,842 B 占大头 |
-| 单元/集成测试 | `npm test` 424/424 通过 + smoke PASS（本文作者在基线实跑） |
-| 真渲染 E2E | 9 步（基线提交记录；需 Chromium + mock 模型，非真机、非真 key） |
+| debug APK | 25,835,766 B（约 24.6 MiB），其中本地 embedding 模型 24,010,842 B 占大头 |
+| 单元/集成测试 | `npm test` 487/487 通过 + smoke PASS + E2E gate 9 步 PASS（R3 集成线实跑） |
+| 真渲染 E2E | 9 步（已进 `npm test` 链 e2e-gate；需 Chromium + mock 模型，非真机、非真 key） |
 | 本地语义召回（构造集） | 36 事实 / 20 查询：recall@5 = 1.00，recall@1 = 0.95（小样本，见选型文档） |
 
 ## 定位：双层产品
@@ -72,7 +72,8 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
 
 | 能力 | 现状 | 说明 |
 |---|---|---|
-| 模型接入 | 已实现（真 key 未验） | 用户自己的 OpenAI 兼容 API（base/key/model 自填），key 只进本机安全区；未填 key 明说，记/查记忆照常。验收全走本地 mock，真 key 聊天未验（见残差） |
+| 模型接入 | 已实现（真 key 列表实测） | Hermes 式供应商目录（MiniMax 国内/国际、DeepSeek、Kimi 国内/国际、Anthropic、OpenAI、阿里百炼、Z.AI、火山方舟、OpenRouter、自定义 OpenAI/Anthropic 兼容）：选供应商+填 key，上游模型列表自动出现点选，不用手填模型名；key 只进本机安全区。目录来源=CCP 注册表实登记（MiniMax 国内/DeepSeek 已实测）+ Hermes 原生 provider profile（未实测条目在 UI 明说）；OAuth 桌面流手机端未接，一律走 key。2026-12-21 真 key 实测 MiniMax 国内列表接口 200、11 个模型；真 key 聊天未验（见残差） |
+| 模型自动发现 | 已实现 | 填 key 后 GET 上游 `/v1/models`（Anthropic 协议 `x-api-key`+`anthropic-version`，OpenAI 兼容 Bearer），只带鉴权必需头；默认按秘书便宜档（flash/mini 类，优先目录推荐档）选好可改选，无便宜档选首个并明说。列表缓存 24 小时（带时间戳、手动刷新、过期保留旧列表并明说）；发现失败按 401/402/404 不支持/429/5xx/空列表/形态异常/超时/断网分类人话报错+手填模型名兜底，不假装空列表。私密模式同闸：只走本地端点、远程 key 不外发、无本地端点拒绝；切换模型不丢 key 与会话 |
 | 流式与错误 | 已实现 | SSE 流式渲染；错误分类（鉴权/限流/服务端/网络/超时/流中断）；首字前可重试错误退避重试（尊重 Retry-After），首字后中断不重发、带 partial 供恢复；idle 超时与总超时分离；可取消 |
 | 记忆联动 | 已实现 | 规则抽取（「记住…」类）落盘、本地召回 top5 注入系统提示、模型抽取进 candidate 待确认并在气泡脚注明示 |
 | 私密模式 | 已实现 | 一键切本地模型端点或暂停：远程 key 永不发往本地端点；未设本地端点时**拒绝发送**而非偷偷走远程；记忆写入、同步、派单、主机召回同闸暂停；闸状态无法确认（配置损坏/未水合）时 **fail-closed 拒绝出站并明说原因**，不默认放行 |
@@ -140,9 +141,9 @@ App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机
 npm install                 # 首次或依赖变更时
 npm run build               # src/ + assets/ + 模型 -> dist/（CSS 合并为 bundle.css）
 npm run dev                 # 本地预览 dist/，http://127.0.0.1:5173（先 build）
-npm test                    # node --test tests/*.test.mjs（424 条）+ smoke 守门
-npm run test:e2e            # 真渲染 E2E 9 步：需先 build、需本机 Chromium、mock 模型，
-                            # 会覆写 report/integration-20261221/ 截图，不在 npm test 内
+npm test                    # node --test tests/*.test.mjs（487 条）+ smoke 守门 + e2e-gate
+npm run test:e2e            # 真渲染 E2E 9 步单跑：需先 build、需本机 Chromium、mock 模型，
+                            # 会覆写 report/integration-20261221/ 截图（npm test 内另有 e2e-gate）
 node scripts/test-memory.mjs  # 辅助：记忆引擎落盘/召回/治理真测
 node scripts/test-byok.mjs    # 辅助：BYOK 流式+抽取链路测（本地 mock，非真 key）
 
@@ -159,7 +160,7 @@ cd android && ./gradlew assembleDebug                  # 普通开发机联网�
 ```bash
 # 验签（需 JDK 在 PATH；apksigner 在 SDK build-tools/34.0.0/）
 apksigner verify --print-certs super-agent-mobile-debug.apk
-# 基线包：25,889,400 B，sha256 b61a4f4d88d92fa07aa9443d6943ee38d50e8e30690efc58abd82ffa28b10f05
+# R3 修复波包：25,835,766 B，sha256 f3320182b3c3bc5ef4a7bb1508ff4f7dcd4b42d9695888f208385b5eb5624c67
 # 签名证书 SHA-256：8a38516af5b1577839a74696a0b0da8567760f44ee441c0825220fb3a5401ef2（Android Debug）
 
 adb install -r super-agent-mobile-debug.apk   # 升级安装，保留 App 数据（-r 不卸载不清数据）
@@ -242,6 +243,7 @@ super-agent-mobile/
                            #   states/primitives（+ styles/ 主题 token 与 motion）
     modules/               # 后端模块 M1–M10 + errors 共享件：
                            #   storage/embedding/recall/governance/extraction/llm/
+                           #   providers(供应商目录+模型自动发现)/
                            #   sync/security/connect(+connect/ 九子模块)/secretary
     memory.js llm.js api.js embed.js secretary.js   # 门面（签名冻结，组装模块）
     index.html style.css

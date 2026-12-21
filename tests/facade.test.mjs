@@ -23,7 +23,9 @@ test('errors 并码：connect/secretary/extraction 进冻结枚举且模块别�
   assert.equal(ERR.CONNECT_BAD_TRANSITION, 'connect/bad-transition'); // R2 并入冻结表
   assert.equal(ERR.CONNECT_BAD_TRANSITION, CONNECT_ERR.BAD_TRANSITION);
   assert.equal(Object.keys(ERR).filter(k => k.startsWith('CONNECT_')).length, 16);
-  assert.equal(Object.keys(ERR).filter(k => k.startsWith('SECRETARY_')).length, 12);
+  assert.equal(ERR.SECRETARY_NOT_LOADED, 'secretary/not-loaded'); // R3 P2 并入冻结表
+  assert.equal(ERR.SECRETARY_NOT_LOADED, SECRETARY_ERR.NOT_LOADED);
+  assert.equal(Object.keys(ERR).filter(k => k.startsWith('SECRETARY_')).length, 13);
 });
 
 test('hash 口径三方一致 cyrb53(text+id)', () => {
@@ -150,6 +152,10 @@ test('门面全链：记住→面板列表→召回→候选转正→忘掉墓�
   assert.equal(memory.list('active').find(i => i.id === cand.id)?.verified, true);
   const st = memory.stats();
   for (const k of ['active', 'candidate', 'tombstones', 'bytes']) assert.equal(typeof st[k], 'number', k);
+  // R3 P2：门面 stats 透传 Lamport 健康（饱和显式明说，不静默降级）
+  assert.equal(typeof st.lamport, 'number');
+  assert.equal(st.lamport_max, 100_000_000);
+  assert.equal(st.lamport_saturated, st.lamport >= st.lamport_max);
   assert.equal(memory.forget(it.id), true);
   const tomb = memory._db().tombstones.find(t => t.id === it.id);
   assert.match(tomb.thash, /^[0-9a-f]{14}$/);
@@ -272,4 +278,42 @@ test('R2 P0-1 门面失效: _invalidateAfterClear 后 stats/flush 不写回，�
   assert.ok(fresh);
   assert.ok(!memory.list('active').some(i => i.text.includes('清痕前门面')));
   assert.equal(memory.forget(fresh.id), true);
+});
+
+test('R3 P0 清痕在途竞态: add/recall/correct/syncNow 清前发起清后完成一律丢弃', async () => {
+  await memory.ready;
+  const seed = await memory.add('R3清前种子事实', { source: '手动' });
+  assert.ok(seed);
+  // add 在途（嵌入 await）时清痕：不得解除 cleared 写回清前文本
+  const adding = memory.add('R3清前在途事实', { source: '手动' });
+  await memory._invalidateAfterClear();
+  assert.equal(await adding, null, '清前在途 add 丢弃');
+  assert.equal(memory.stats().cleared, true, 'cleared 未被在途 add 解除');
+  assert.deepEqual(memory.list('active'), []);
+  assert.equal(memory.stats().clear_discard_last.op, 'add');
+  // 清后新发起写入照常解除 cleared
+  const fresh = await memory.add('R3清后新事实', { source: '手动' });
+  assert.ok(fresh, '清后新 add 放行');
+  assert.equal(memory.stats().cleared, false);
+  // recall 在途清痕：不返回已清文本
+  const recalling = memory.recall('R3清后新事实');
+  await memory._invalidateAfterClear();
+  assert.deepEqual(await recalling, [], '清前在途 recall 不返回已清文本');
+  assert.equal(memory.stats().clear_discard_last.op, 'recall');
+  // correct 在途清痕：丢弃
+  const seed2 = await memory.add('R3待纠正事实', { source: '手动' });
+  assert.ok(seed2);
+  const correcting = memory.correct(seed2.id, 'R3纠正后事实');
+  await memory._invalidateAfterClear();
+  assert.equal(await correcting, false, '清前在途 correct 丢弃');
+  assert.deepEqual(memory.list('active'), []);
+  // syncNow 在途清痕：不落盘旧 store、明说 discarded
+  const seed3 = await memory.add('R3同步种子事实', { source: '手动' });
+  assert.ok(seed3);
+  const syncing = memory.syncNow();
+  await memory._invalidateAfterClear();
+  const r = await syncing;
+  assert.equal(r.discarded, true);
+  assert.equal(r.skipped, 'cleared-during-sync');
+  assert.deepEqual(memory.list('active'), [], 'syncNow 未把旧库写回');
 });

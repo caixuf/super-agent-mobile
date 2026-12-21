@@ -5,5 +5,6 @@
 export {
   llm, chatStream, chatComplete, isMemoryWritePaused,
   MODEL_PRESETS, DEFAULT_PRESET_ID,
+  PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError,
 } from './modules/llm.js';
 export { extractByLLM, extractDetailed, extractionState } from './modules/extraction.js';

@@ -3,7 +3,7 @@
 // CSS 由 index.html 静态 <link> 按固定顺序加载（M2），此处不探活不注入。
 import { mountAppShell, createStore, themeMeta, ROUTES } from './components/app-shell.js';
 import { createAssembly } from './app/assembly.js';
-import { memory, extractByRules, embedState } from './memory.js';
+import { memory, extractByRulesDetailed, embedState } from './memory.js';
 import { warmupEmbed } from './embed.js';
 import { llm, chatStream } from './llm.js';
 import { sync, connect } from './api.js';
@@ -18,6 +18,7 @@ const store = createStore({
   llmConfigured: false, modelName: null,
   embed: { ready: false, error: null },
   syncConfigured: false, connectState: 'unpaired', hostPending: 0,
+  writePause: null, // assembly.refreshEnv 透传 llm.memoryWritePauseInfo，modeBar 渲染
   counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
   chatBusy: false,
 });
@@ -35,7 +36,7 @@ function applyTheme(theme) {
 let shell = null;
 const assembly = createAssembly({
   store, getShell: () => shell, applyTheme,
-  memory, extractByRules, embedState, llm, chatStreamRaw: chatStream,
+  memory, extractByRulesDetailed, embedState, llm, chatStreamRaw: chatStream,
   sync, connect, secretary, parseCaptureIntent, drainSecretary,
 });
 

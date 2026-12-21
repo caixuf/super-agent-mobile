@@ -1,4 +1,4 @@
-// M6 llm —— BYOK 接入（契约 docs/backend-modules-contract.md §M6，冻结 v1）
+// M6 llm —— BYOK 接入（契约 docs/backend-modules-contract.md §M6，冻结 v2，与契约同版）
 //
 // 职责：用户自备模型 API（OpenAI 兼容 /chat/completions）的配置、流式聊天、
 // 错误分类、首 delta 前重试、中断带 partial 恢复。记忆库本体不出手机，
@@ -44,6 +44,9 @@ const LEGACY_KEY = 'sa_llm_v1'; // 旧版明文配置（迁移源，迁移后抹
 // CCP 的 minimax/deepseek 都是 Anthropic 协议端点，不是 OpenAI 格式，
 // 所以预设带 protocol，llm 模块双协议。MiniMax 两模型 ping 均 OK；
 // deepseek-flash 当日 ping 返回 402 余额不足，预设保留但不作默认。
+// 另实测（同日）：MiniMax 端点本身也供应 deepseek-flash（CCP 注册表未登记，
+// 最小请求 200、响应模型名 DeepSeek-Flash），故有 minimax-deepseek-flash
+// 一档——用 MiniMax 的 key 走 DeepSeek Flash，绕开 DeepSeek 账户余额。
 // 预设只预填厂商/base/model，用户只需填自己的 key（不内置任何 key）。
 export const MODEL_PRESETS = [
   {
@@ -57,6 +60,12 @@ export const MODEL_PRESETS = [
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M4',
     note: 'CCP 默认编程旗舰，强但贵；填 MiniMax 的 key。',
+  },
+  {
+    id: 'minimax-deepseek-flash', label: 'MiniMax 通道 · DeepSeek Flash', vendor: 'MiniMax',
+    protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
+    model: 'deepseek-flash',
+    note: 'MiniMax 家供应的 DeepSeek Flash（实测通）；填 MiniMax 的 key，不用 DeepSeek 余额。',
   },
   {
     id: 'deepseek-flash', label: 'DeepSeek Flash', vendor: 'DeepSeek',
@@ -73,6 +82,15 @@ export const MODEL_PRESETS = [
 export const DEFAULT_PRESET_ID = 'minimax-flash';
 
 import { SaError, ERR } from './errors.js';
+// 线 L：供应商目录+上游模型自动发现（纯逻辑在 providers.js，此处只接线：
+// 私密闸同闸、端点安全校验、列表缓存随 llm_cfg 落安全区）。
+import {
+  PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
+  discoverModels as discoverModelsPure, DiscoveryError,
+  modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel,
+  MODELS_CACHE_TTL_MS,
+} from './providers.js';
+export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
 import {
   secureStore, SECURE_KEYS, redact as redactFn,
   validateEndpoint as validateEndpointFn, classifyHost,
@@ -124,6 +142,19 @@ function normalizeCfg(input, base = {}) {
   if (input.presetId !== undefined) {
     out.presetId = typeof input.presetId === 'string' ? input.presetId.trim() : '';
   }
+  // 线 L：providerId 与旧 presetId 互为镜像（旧预设 id 经 providerById
+  // 别名表认供应商），任一传入都同步另一边，老配置不丢选择。
+  if (input.providerId !== undefined) {
+    out.providerId = typeof input.providerId === 'string' ? input.providerId.trim() : '';
+    if (out.providerId) out.presetId = out.providerId;
+  } else if (out.presetId && !out.providerId) {
+    out.providerId = providerById(out.presetId)?.id || out.presetId;
+  }
+  if (input.modelsCache !== undefined) {
+    out.modelsCache = sanitizeModelsCache(input.modelsCache);
+  } else if (out.modelsCache !== undefined) {
+    out.modelsCache = sanitizeModelsCache(out.modelsCache);
+  }
   // 前端掩码回填（••••）不是真 key，保留已存 key（门面也处理，这里双保险）
   if (typeof out.key === 'string' && /^•+$/.test(out.key)) out.key = base.key || '';
   if (typeof out.localKey === 'string' && /^•+$/.test(out.localKey)) out.localKey = base.localKey || '';
@@ -134,6 +165,10 @@ function normalizeCfg(input, base = {}) {
     base: out.base || '', key: out.key || '', model: out.model || '',
     protocol: normalizeProtocol(out.protocol),
     presetId: out.presetId || '',
+    providerId: out.providerId || '',
+    // 模型列表缓存（无 key，只有模型 id+时间戳）：随 llm_cfg 进安全区，
+    // 清配置/清痕一并清掉，不另开存储键。
+    modelsCache: sanitizeModelsCache(out.modelsCache),
     localBase: out.localBase || '', localModel: out.localModel || '',
     localKey: out.localKey || '',
     privateMode: !!out.privateMode,
@@ -283,12 +318,20 @@ async function hydrate() {
     if (raw) {
       let parsed;
       try { parsed = normalizeCfg(JSON.parse(raw)); } catch {
-        // 损坏显式报错且不覆盖原数据（契约：禁止静默吞错返回空）
+        // 损坏显式报错且不覆盖原数据（契约：禁止静默吞错返回空）。
+        // 终态：gateUnknown+原因+hydrated（R3 P0：所有分支必须落终态，
+        // 漏置 hydrated 会让回头客每次重启记忆写入被静默暂停）。
+        gateUnknown = true;
+        gateUnknownReason = '已保存的模型配置损坏，无法确证私密模式状态';
+        hydrated = true;
         lastError = makeError(ERR.STORAGE_CORRUPT, '已保存的模型配置损坏，未覆盖原数据，请在「我的 → 模型 API」重新填写');
         return;
       }
       cache = parsed;
       eraseLegacy(); // 安全区已有配置，旧明文残留一律抹除
+      // 终态（R3 P0）：安全区命中是回头客主路径，必须置 hydrated 并清
+      // 同步种子阶段可能残留的 gateUnknown，否则写入恒暂停且无明说。
+      gateUnknown = false; gateUnknownReason = null; hydrated = true;
       return;
     }
     const legacy = readLegacy();
@@ -300,7 +343,8 @@ async function hydrate() {
         eraseLegacy(); // 迁移成功后才抹除明文
       });
     }
-    hydrated = true;
+    // 终态：缺失/旧明文迁移成功同样清种子残留 gateUnknown（R3 P0）
+    gateUnknown = false; gateUnknownReason = null; hydrated = true;
   } catch (e) {
     // ready 永不 reject（前端 await 它不该炸），失败进 lastError 明说；
     // 旧明文保留，用户配置不丢，下次启动再迁。私密闸 unknown fail-closed：
@@ -321,8 +365,49 @@ function notifyPrivateMode() {
   }
 }
 
+// 线 L 发现目标解析：入参（UI 当前填写）优先，缺省用已保存配置。
+// 私密模式同闸（与 runChat 一致 fail-closed）：只许本地端点+localKey，
+// 远程 key 永不发往本地、本地发现也不许偷走远程；无本地端点拒绝。
+function resolveDiscoveryTarget({ providerId, base, protocol, key } = {}) {
+  const provider = providerById(providerId || cache.providerId || cache.presetId)
+    || providerByBase(base || cache.base, protocol || cache.protocol);
+  let targetBase = (base !== undefined ? base : (cache.base || provider?.base || '')) || '';
+  let targetProtocol = normalizeProtocol(
+    protocol !== undefined ? protocol : (cache.protocol || provider?.protocol),
+    provider?.protocol || 'openai');
+  let targetKey = key !== undefined ? key : (cache.key || '');
+  if (cache.privateMode) {
+    if (!cache.localBase) {
+      throw new DiscoveryError('private',
+        '私密模式开着且未设置本地模型端点：已拒绝拉模型列表（不走远程）；设置本地端点或关掉私密模式后再试',
+        { hint: '本地模型名可手动填。' });
+    }
+    targetBase = cache.localBase;
+    targetProtocol = 'openai';
+    targetKey = cache.localKey || ''; // 远程 key 永不发往本地端点
+  }
+  return {
+    providerId: provider?.id || providerId || '',
+    provider,
+    base: stripEndpointSuffix(String(targetBase || '').trim()),
+    protocol: targetProtocol,
+    key: typeof targetKey === 'string' ? targetKey.trim() : '',
+  };
+}
+
 export const llm = {
   get presets() { return MODEL_PRESETS.map((p) => ({ ...p })); },
+  // 线 L 供应商目录（Hermes 式：选供应商+填 key，模型列表自动发现）
+  get providers() { return PROVIDERS.map((p) => ({ ...p, fallbackModels: [...p.fallbackModels] })); },
+  get modelsCacheTtlMs() { return MODELS_CACHE_TTL_MS; },
+  // 已缓存的模型列表（不发请求）：UI 进屏先展示+时间戳，过期明说。
+  cachedModels({ providerId, base, protocol } = {}) {
+    const target = resolveDiscoveryTarget({ providerId, base, protocol });
+    const entry = (cache.modelsCache || {})[modelsCacheKey(target)];
+    if (!entry) return null;
+    return { ...entry, models: [...entry.models],
+      fresh: isCacheFresh(entry), stale: !isCacheFresh(entry) };
+  },
   get cfg() { return { ...cache }; }, // 副本：外部改返回值不污染内部状态
   // 生效配置（私密模式切本地端点后的实际去向），前端展示实际模型用
   get effectiveCfg() { return effectiveCfg(); },
@@ -340,6 +425,9 @@ export const llm = {
   },
   // 暂停记忆写入信号：私密模式或闸未知/未水合时不落记忆（fail-closed）
   get memoryWritePaused() { return !!cache.privateMode || gateUnknown || !hydrated; },
+  // 暂停原因+恢复路径（R3 P1 用户面明说）：区分真私密与状态未确证，
+  // 禁止 UI 把未确证误报成「私密模式开着」。未暂停时 reason/recovery 为 null。
+  get memoryWritePauseInfo() { return memoryWritePauseInfo(); },
   onPrivateModeChange(cb) {
     if (typeof cb !== 'function') throw new TypeError('onPrivateModeChange 需要函数');
     privateModeListeners.add(cb);
@@ -451,6 +539,96 @@ export const llm = {
     await pending;
   },
 
+  // 线 L 上游模型自动发现：选供应商+填 key → 拉 /v1/models 自动出列表。
+  // 同闸口径与聊天一致：未水合等确证、闸未知 fail-closed、私密只走本地
+  // 端点（远程 key 不外发）、公网 http 拒绝带 key 出站。
+  // 缓存：24h 内新鲜直接用（force=true 手动刷新强制重拉）；过期先拉新，
+  // 拉失败保留旧列表并以 stale+error 明说，不清空、不假装新鲜；
+  // 无缓存且拉失败 → 抛 DiscoveryError（kind 区分原因），UI 手填兜底。
+  // 返回 {models, providerId, base, protocol, fetchedAt, fromCache, stale,
+  //       defaultModel, defaultReason, error?}；不自动改已保存 model，
+  //       点选走 selectModel（不丢 key/会话）。
+  async discoverModels(opts = {}) {
+    if (!hydrated) await ready;
+    if (gateUnknown) {
+      throw new DiscoveryError('private',
+        `私密模式状态无法确证（${gateUnknownReason}）：已拒绝拉模型列表（fail-closed）；请重新保存模型配置后再试`);
+    }
+    const target = resolveDiscoveryTarget(opts);
+    if (!target.base) {
+      throw new DiscoveryError('no-base', '还没填 API 地址，先选供应商或填地址');
+    }
+    const check = endpointRejection(target.base);
+    if (!check.ok) {
+      throw new DiscoveryError('insecure',
+        `模型 API 地址不安全，已拒绝带 key 拉列表：${check.warnings.join('；') || '请使用 https'}`);
+    }
+    const baseForUrl = check.normalized
+      ? normalizeCfg({ base: check.normalized }, cache).base : target.base;
+    const cacheId = modelsCacheKey({ ...target, base: baseForUrl });
+    const cached = (cache.modelsCache || {})[cacheId] || null;
+    const nowMs = typeof opts.now === 'function' ? opts.now() : Date.now();
+    const finish = (entry, extra) => {
+      const pick = pickDefaultModel(entry.models, {
+        current: opts.currentModel ?? cache.model ?? '',
+        fallbackModels: target.provider?.fallbackModels || [],
+      });
+      return {
+        models: [...entry.models], providerId: target.providerId,
+        base: baseForUrl, protocol: target.protocol,
+        fetchedAt: entry.fetchedAt, defaultModel: pick.model,
+        defaultReason: pick.reason, ...extra,
+      };
+    };
+    if (cached && !opts.force && isCacheFresh(cached, nowMs)) {
+      return finish(cached, { fromCache: true, stale: false });
+    }
+    try {
+      const { models } = await discoverModelsPure({
+        base: baseForUrl, protocol: target.protocol, key: target.key,
+        allowNoKey: !!(cache.privateMode && isLocalEndpoint(baseForUrl)),
+        fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, signal: opts.signal,
+      });
+      const entry = {
+        models, fetchedAt: nowMs, providerId: target.providerId,
+        base: baseForUrl, protocol: target.protocol,
+      };
+      // 缓存随 llm_cfg 落安全区（只存模型 id+时间戳，无 key）；落盘失败
+      // 不吞：列表照常返回但 cachePersisted=false 明说，重启后需重拉。
+      let cachePersisted = true;
+      try {
+        const nextCache = sanitizeModelsCache(
+          { ...(cache.modelsCache || {}), [cacheId]: entry });
+        cache = { ...cache, modelsCache: nextCache };
+        const snapshot = { ...cache };
+        await enqueuePersist(async () => {
+          await secureStore.set(SECURE_KEY, JSON.stringify(snapshot));
+        });
+      } catch { cachePersisted = false; }
+      return finish(entry, { fromCache: false, stale: false, cachePersisted });
+    } catch (e) {
+      const err = e instanceof DiscoveryError ? e
+        : new DiscoveryError('network', redactText(e?.message || e));
+      if (cached) {
+        // 过期缓存兜底：旧列表可用但明说过期+刷新失败原因
+        return finish(cached, {
+          fromCache: true, stale: true,
+          error: { kind: err.kind, message: err.message, status: err.status },
+        });
+      }
+      throw err;
+    }
+  },
+
+  // 点选模型：只换 model，key/base/协议/私密态原样保留（会话不丢归
+  // 前端，本层不碰对话状态）。走 save 同一落盘/校验路径。
+  async selectModel(model) {
+    const name = typeof model === 'string' ? model.trim() : '';
+    if (!name || /\s/.test(name)) throw new TypeError('模型名不能为空或带空格');
+    await llm.save({ model: name });
+    return { model: name };
+  },
+
   // scope=all 清后内存失效（装配层调用，P0-1）：cfg 缓存清、代际 bump 使
   // 排队落盘失效、安全区键排队删除（覆盖 pending 旧写）。不走 save 语义。
   async _invalidateAfterClear() {
@@ -471,6 +649,34 @@ export const llm = {
 // 门面/抽取层便捷查询：私密模式下禁止把对话写入记忆（规则/LLM 抽取都停）
 export function isMemoryWritePaused() {
   return !!cache.privateMode || gateUnknown || !hydrated;
+}
+
+// 写入暂停的真因（R3 P1）：kind='private' 真私密 / 'unknown' 配置状态
+// 未确证（损坏/读失败/未水合）/ null 未暂停。UI 明说必须用它区分，
+// 不许拿 writePaused 布尔直接套「私密模式开着」文案（假状态）。
+export function memoryWritePauseInfo() {
+  if (cache.privateMode) {
+    return {
+      paused: true, kind: 'private',
+      reason: '私密模式开着，记忆写入已暂停',
+      recovery: '关掉私密模式（我的 → 数据与私密）后就能记',
+    };
+  }
+  if (gateUnknown) {
+    return {
+      paused: true, kind: 'unknown',
+      reason: `模型配置状态未确证（${gateUnknownReason || '无法确证私密模式状态'}），记忆写入已暂停`,
+      recovery: '去「我的 → 模型 API」重新保存模型配置后恢复',
+    };
+  }
+  if (!hydrated) {
+    return {
+      paused: true, kind: 'unknown',
+      reason: '模型配置还没读完，私密模式状态未确证，记忆写入先暂停',
+      recovery: '稍等片刻再记；若一直这样，去「我的 → 模型 API」重新保存配置',
+    };
+  }
+  return { paused: false, kind: null, reason: null, recovery: null };
 }
 
 // ---------------------------------------------------------------- 错误分类

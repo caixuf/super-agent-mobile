@@ -25,11 +25,7 @@
 }
 
 /* 入场: 只动 transform/opacity; C13 落地后可换统一类名。 */
-@keyframes home-rise {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-.home > * { animation: home-rise 260ms ease-out both; }
+.home > * { animation: m-rise 260ms ease-out both; }
 .home > *:nth-child(2) { animation-delay: 40ms; }
 .home > *:nth-child(3) { animation-delay: 80ms; }
 .home > *:nth-child(4) { animation-delay: 120ms; }
@@ -333,6 +329,10 @@
   font-variant-numeric: tabular-nums;
 }
 .home-card--warn .home-card__value strong { color: color-mix(in srgb, var(--warn) 80%, var(--text)); }
+/* 模型状态值是文字不是数字：字号降档，层级与数字卡统一（R3 体验 P2） */
+.home-card[data-key="model"] .home-card__value strong {
+  font-size: 1.18rem; letter-spacing: .01em;
+}
 .home-card__value small {
   margin-left: .35rem;
   font-size: var(--fs-xs, .75rem); color: var(--muted);
@@ -409,12 +409,11 @@
   gap: var(--space-3, .75rem); margin-top: var(--space-4, 1rem);
 }
 .home-skel__card { min-height: 6.15rem; border-radius: var(--radius-l, 1.375rem); }
-@keyframes home-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .home-skel__hero::after, .home-skel__bubble::after, .home-skel__chip::after, .home-skel__card::after {
   content: ""; position: absolute; inset: 0;
   background: linear-gradient(100deg, transparent 20%,
     color-mix(in srgb, var(--surface) 65%, transparent) 50%, transparent 80%);
-  animation: home-shimmer 1.4s ease-in-out infinite;
+  animation: m-shimmer-x 1.4s ease-in-out infinite;
 }
 
 /* ---------- 小屏 ---------- */
@@ -446,11 +445,33 @@
   .home-grid { margin-top: var(--space-2, .5rem); }
   .home-card { min-height: 4.9rem; padding: .55rem .7rem; gap: .12rem; }
   .home-card__ic { width: 1.65rem; height: 1.65rem; border-radius: .55rem; }
+  /* 360 角标不压图标（R3）：角标贴图标外右上，图标本体完整露出 */
+  .home-card__badge { top: -.55rem; right: -.7rem; min-width: 1.1rem; height: 1.1rem; line-height: .95rem; }
+  .home-card__head { padding-right: .45rem; }
   .home-card__svg { width: 1.05rem; height: 1.05rem; }
   .home-card__value { margin-top: 0; }
   .home-card__value strong { font-size: 1.22rem; }
   .home-card__sub { font-size: .7rem; line-height: 1.35; }
   .home-skel__hero { min-height: 7.6rem; }
+}
+
+/* 横屏密度（R3 体验 P2）：932×430 hero 不再占满，气泡/卡片进首屏 */
+@media (orientation: landscape) and (max-height: 500px) {
+  .home { padding-top: var(--space-2, .5rem); }
+  .home-hero { min-height: 6.2rem; }
+  .home-hero__text { max-width: 70%; padding: .55rem 0 .55rem 1rem; }
+  .home-hero__title { font-size: 1.3rem; line-height: 1.2; }
+  .home-hero__sub { margin-top: .2rem; font-size: .78rem; line-height: 1.4; }
+  .home-hero__date { margin-top: .35rem; padding: .15rem .5rem; font-size: .7rem; }
+  .home-bubble-row { margin-top: var(--space-2, .5rem); }
+  .home-bubble__avatar { width: 1.9rem; height: 1.9rem; }
+  .home-bubble { padding: .45rem .7rem; font-size: .88rem; line-height: 1.45; }
+  .home-chips { margin-top: var(--space-2, .5rem); }
+  .home-grid { margin-top: var(--space-2, .5rem); }
+  .home-card { min-height: 4.6rem; padding: .5rem .7rem; gap: .1rem; }
+  .home-card__value strong { font-size: 1.22rem; }
+  .home-card[data-key="model"] .home-card__value strong { font-size: 1.05rem; }
+  .home-skel__hero { min-height: 6.2rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

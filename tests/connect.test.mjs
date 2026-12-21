@@ -696,7 +696,7 @@ test('R2 转移表：词表完备、非法转移显式拒绝、关键合法路�
   // 非法：没配置不许宣称已连/鉴权失败；auth-failed 恢复必须经 connecting
   for (const [from, to] of [
     ['unpaired', 'connected'], ['unpaired', 'auth-failed'],
-    ['auth-failed', 'connected'],
+    ['auth-failed', 'connected'], ['pairing', 'connected'],
   ]) {
     assert.equal(isLegalConnectTransition(from, to), false, `${from}→${to} 非法`);
     assert.throws(() => assertConnectTransition(from, to),
@@ -708,7 +708,7 @@ test('R2 转移表：词表完备、非法转移显式拒绝、关键合法路�
   for (const [from, to] of [
     ['unpaired', 'pairing'], ['pairing', 'connecting'], ['connecting', 'connected'],
     ['connected', 'offline'], ['offline', 'connected'], ['connected', 'auth-failed'],
-    ['auth-failed', 'connecting'], ['pairing', 'connected'], // 配对失败回配对前状态
+    ['auth-failed', 'connecting'], ['pairing', 'offline'], // 配对失败回配对前状态（connected 经 connecting 重探）
     ['connected', 'unpaired'], ['unpaired', 'offline'], // 水合采纳未证实
   ]) {
     assert.equal(isLegalConnectTransition(from, to), true, `${from}→${to} 合法`);
@@ -863,4 +863,54 @@ test('R2 LAN http 明说：真机 cleartext 拦截 + HTTPS/Tailscale 解决路�
     '部署引导一档明说 cleartext 拦截与解决路径');
   const diag = diagnoseConnection({ form: 'lan', state: 'offline' });
   assert.ok(diag.steps.some((s) => /cleartext/.test(s) && /tailscale serve/.test(s)));
+});
+
+test('R3 P1: 过期 token 水合 ready 不 reject、probe 零出站转 auth-failed', async () => {
+  let fetches = 0;
+  const expiredCfg = JSON.stringify({
+    base: 'http://192.168.1.10:8765', token: TOKEN, auth: 'bearer',
+    expires_at: Date.now() - 1000, source: 'pair',
+  });
+  const c = createConnect({
+    secureStore: fakeSecureStore({ connect_cfg_v1: expiredCfg }),
+    fetchImpl: async () => { fetches++; return new Response('{}', { status: 200 }); },
+    autoProbe: true, autoReconnect: true, sleep: noSleep, random: () => 0,
+    isPrivateMode: () => false,
+  });
+  await c.ready; // 过期水合走合法转移，不得 reject
+  assert.equal(c.state, 'auth-failed');
+  assert.equal(c.health().token_expired, true);
+  await c.initialProbe; // 自动探活也不带过期 token 出站
+  assert.equal(fetches, 0, '过期 token 零出站');
+  await assert.rejects(c.probe(),
+    (e) => e.code === CONNECT_ERR.PAIRING_EXPIRED && e.detail === 'token-expired');
+  assert.equal(fetches, 0, '手动 probe 同闸零出站');
+  assert.equal(c.state, 'auth-failed');
+});
+
+test('R3 P0: dispatch 在途 unpair（清痕）结果作废丢弃，流事件不外发', async () => {
+  let resolveFetch;
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/api/tasks/pending')) {
+      return new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+    }
+    return new Promise((resolve) => {
+      resolveFetch = () => resolve(new Response(
+        'data: {"delta":"清前派单文本"}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    });
+  };
+  const c = makeConnect({ fetchImpl, isPrivateMode: () => false });
+  await c.ready;
+  await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+  assert.equal(c.state, 'connected');
+  const events = [];
+  const dispatching = c.dispatch({ text: '派活', onEvent: (e) => events.push(e) });
+  await new Promise((r) => setTimeout(r, 10)); // fetch 已发出在途
+  await c.unpair();
+  resolveFetch();
+  await assert.rejects(dispatching,
+    (e) => e.code === CONNECT_ERR.ABORTED && e.detail === 'cleared-during-dispatch');
+  assert.deepEqual(events, [], '清后流事件不外发');
+  assert.equal(c.state, 'unpaired');
 });

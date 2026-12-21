@@ -31,11 +31,7 @@
 .tasks__ic { display: inline-flex; flex: none; width: 1.125rem; height: 1.125rem; }
 .tasks__ic svg { width: 100%; height: 100%; }
 
-@keyframes tasks-rise {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-.tasks > * { animation: tasks-rise var(--dur-3) var(--ease-out) both; }
+.tasks > * { animation: m-rise var(--dur-3) var(--ease-out) both; }
 .tasks > *:nth-child(2) { animation-delay: 40ms; }
 .tasks > *:nth-child(3) { animation-delay: 80ms; }
 .tasks > *:nth-child(4) { animation-delay: 120ms; }
@@ -213,7 +209,7 @@ button.tasks__need-row:active { transform: scale(0.985); }
   border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
   background: linear-gradient(90deg, var(--danger-soft), var(--surface) 55%);
 }
-.tasks__item.is-new { animation: tasks-rise var(--dur-2) var(--ease-spring) both; }
+.tasks__item.is-new { animation: m-rise var(--dur-2) var(--ease-spring) both; }
 .tasks__check {
   display: inline-flex; align-items: center; justify-content: center;
   flex: none; width: var(--tap); height: var(--tap);
@@ -391,8 +387,7 @@ button.tasks__need-row:active { transform: scale(0.985); }
 .tasks__host[hidden] { display: none; }
 .tasks__host .tasks__sec-head { margin-bottom: var(--space-3); }
 .tasks__host .tasks__icon-btn { margin-left: auto; }
-@keyframes tasks-spin { to { transform: rotate(360deg); } }
-.tasks__icon-btn.is-spinning svg { animation: tasks-spin 900ms linear infinite; }
+.tasks__icon-btn.is-spinning svg { animation: m-spin 900ms linear infinite; }
 .tasks__item--host { padding-left: var(--space-4); }
 .tasks__host-ic {
   display: inline-flex; align-items: center; justify-content: center;
@@ -432,16 +427,16 @@ button.tasks__need-row:active { transform: scale(0.985); }
 }
 .tasks__sk {
   display: block; height: 0.875rem; border-radius: var(--radius-pill);
-  background: linear-gradient(100deg, var(--skeleton) 40%, var(--skeleton-shine) 50%, var(--skeleton) 60%);
-  background-size: 220% 100%;
-  animation: tasks-shimmer 1.4s var(--ease-in-out) infinite;
+  position: relative; overflow: hidden;
+  background: var(--skeleton);
+}
+.tasks__sk::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 20%, var(--skeleton-shine) 50%, transparent 80%);
+  animation: m-shimmer-x 1.4s var(--ease-in-out) infinite;
 }
 .tasks__sk--title { width: 62%; }
 .tasks__sk--meta { width: 38%; height: 0.75rem; }
-@keyframes tasks-shimmer {
-  from { background-position: 120% 0; }
-  to { background-position: -120% 0; }
-}
 
 /* ---------- 本地保存说明(无假开关) ---------- */
 .tasks__save-note {
@@ -473,7 +468,7 @@ button.tasks__need-row:active { transform: scale(0.985); }
   background: var(--surface); color: var(--text);
   box-shadow: var(--shadow-l);
   font-size: var(--fs-s);
-  animation: tasks-rise var(--dur-2) var(--ease-spring) both;
+  animation: m-rise var(--dur-2) var(--ease-spring) both;
 }
 .tasks__undo[hidden] { display: none; }
 .tasks__undo-tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }

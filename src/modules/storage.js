@@ -16,7 +16,9 @@
 // 原生写路径：同步缓存 + write-through 防抖 300ms 合并（最长滞留 2s）；flush() 强制落盘。
 // 切后台/进程被杀前未 flush 的写入可能丢失最近 ≤2s 的变更——门面应在 visibilitychange 时 flush。
 import { SaError, ERR } from './errors.js';
-import { redact, isSecretLike } from './security.js'; // M8 脱敏/secret 判据单一真相源
+import {
+  redact, isSecretLike, ABSOLUTE_RULE_RE, INJECTION_RE, STATE_FRAGMENT_RE,
+} from './security.js'; // M8 脱敏/secret/有害文本判据单一真相源（R3 判据收敛）
 
 export const STORAGE_LIMITS = Object.freeze({
   maxItems: 2000, // active + candidate
@@ -32,7 +34,20 @@ const KEY_QUARANTINE = 'sa_mem_v2_quarantine';
 const KEY_V1 = 'sa_mem_v1';
 const KEY_V1_BACKUP = 'sa_mem_v1_backup';
 const KEY_DEVICE = 'sa_device_id';
-const KNOWN_KEYS = [KEY_MAIN, KEY_BAK, KEY_V1, KEY_V1_BACKUP, KEY_DEVICE];
+// 全部已知原生键登记表（R3 P0 写闸全键）：记忆信封/秘书状态/同步配置与
+// 队列/安全区 sec: 凭据键同住一个原生库。水合逐键 get 登记 slotError；
+// info/keys 探测失败时对全表登记 + 全局 writeBlock，任一模块的空状态写
+// 都不许覆盖读不到的原文。新增落盘键须同步登记此处（与 M8
+// NATIVE_ALL_KEYS 同账）。
+export const ALL_NATIVE_KEYS = Object.freeze([
+  KEY_MAIN, KEY_BAK, KEY_QUARANTINE, `${KEY_QUARANTINE}_bak`,
+  KEY_V1, KEY_V1_BACKUP, KEY_DEVICE,
+  'sa_secretary_v1', 'sa_secretary_v1_quarantine',
+  'sa_sync_v1', 'sa_sync_queue_v1',
+  'sec:llm_cfg', 'sec:sync_cfg', 'sec:sa_sync_token_v1',
+  'sec:sa_sync_queue_v1', 'sec:connect_cfg_v1',
+]);
+const KNOWN_KEYS = ALL_NATIVE_KEYS;
 const DEBOUNCE_MS = 300;
 // Lamport 防毒化单一口径（M7 sync / M4 governance 引用此处，不再各写一份）：
 // 远端/导入 version 须 ≤ 本地时钟 + LAMPORT_MAX_SKEW 且 ≤ LAMPORT_ABSOLUTE_MAX。
@@ -348,6 +363,13 @@ export function createStorage(env = {}) {
     _noteError: noteError,
     _writeBlock: () => writeBlock,
     _setWriteBlock: (reason) => { writeBlock = reason ? { reason } : null; },
+    // 清痕后解除写闸残留（R3 P2）：scope=all 已确认删除全部键后调用，
+    // 旧 writeBlock/slotErrors 不得继续拒清后首次真实写入。删除本身走
+    // remove 不受闸拦；本方法只由清痕失效路径调用（memory 门面）。
+    _clearWriteGate() {
+      writeBlock = null;
+      slotErrors.clear();
+    },
     // 内部强制写：仅供 bak 恢复修复主槽 / quarantine 隔离原文等已确认有
     // 完好副本或隔离目的的路径，绕过 slotError 写闸；外部调用方不得用。
     _setForce(key, value) {
@@ -392,8 +414,19 @@ export function createStorage(env = {}) {
      */
     set(key, value) {
       // 写闸：该键水合时解密/读取失败（原文读不到）时拒绝覆盖——空状态
-      // 写回会毁掉原生本体（记忆库/秘书状态同型，评审 E3）。删除（remove）
-      // 是清痕补救路径，不拦；恢复/隔离走内部 _setForce。
+      // 写回会毁掉原生本体（记忆库/秘书状态同型，评审 E3）。全局
+      // writeBlock（info/keys 探测失败、quarantine 未确认）在场时全键
+      // 拒绝（R3 P0：秘书/同步空状态写同闸）。删除（remove）是清痕
+      // 补救路径，不拦；恢复/隔离走内部 _setForce。
+      if (writeBlock) {
+        const err = new SaError(ERR.STORAGE_CORRUPT,
+          `存储写闸关闭，拒绝写入 ${key}（${writeBlock.reason}）：原文可能仍在原生层，`
+          + '请重启重试或经清痕流程处理，绝不以空状态覆盖');
+        noteError(err);
+        const p = Promise.reject(err);
+        p.catch(() => {});
+        return p;
+      }
       if (slotErrors.has(key)) {
         const err = new SaError(ERR.STORAGE_CORRUPT,
           `拒绝覆盖读不到的存储键 ${key}（${slotErrors.get(key).message}）：原文可能仍在原生层，`
@@ -421,6 +454,10 @@ export function createStorage(env = {}) {
 
     // saveDb 内部用：同步后端同步抛错（供 quota 重试逻辑），原生后端入队返回 promise
     _setOrThrow(key, value) {
+      if (writeBlock) {
+        throw new SaError(ERR.STORAGE_CORRUPT,
+          `存储写闸关闭，拒绝写入 ${key}（${writeBlock.reason}）：绝不以空状态覆盖原生本体`);
+      }
       if (slotErrors.has(key)) {
         throw new SaError(ERR.STORAGE_CORRUPT,
           `拒绝覆盖读不到的存储键 ${key}（${slotErrors.get(key).message}）：先 loadDb 恢复/隔离，绝不以空状态覆盖原生本体`);
@@ -486,12 +523,17 @@ export function createStorage(env = {}) {
             + `请重启 App 重试：${err.message}`, { retryable: true });
           noteError(closed);
           hydrated = true; // 保持原生后端，loadDb 走显式 error 状态
-          slotErrors.set(KEY_MAIN, closed);
+          // R3 P0 写闸全键：探测失败时全部已知原生键登记 slotError +
+          // 全局 writeBlock——秘书/同步/凭据键的空状态写同闸拒绝，
+          // 不只主槽（旧实现只登记 KEY_MAIN，秘书原文被空写覆盖实测）。
+          for (const k of ALL_NATIVE_KEYS) slotErrors.set(k, closed);
+          writeBlock = { reason: closed.message };
           return;
         }
         noteError(err);
         hydrated = true; // 保持原生后端，loadDb 走显式 error 状态，不静默切明文
-        slotErrors.set(KEY_MAIN, err);
+        for (const k of ALL_NATIVE_KEYS) slotErrors.set(k, err);
+        writeBlock = { reason: err.message };
         return;
       }
       if (Number.isFinite(info?.db_bytes)) nativeDbBytes = info.db_bytes;
@@ -500,7 +542,16 @@ export function createStorage(env = {}) {
         try {
           const res = await plugin.keys();
           if (Array.isArray(res?.keys)) keys = [...new Set([...res.keys, ...KNOWN_KEYS])];
-        } catch (e) { noteError(mapNativeError(e, '原生存储键枚举失败')); }
+          else throw new Error('keys() 返回形状非法');
+        } catch (e) {
+          // keys 探测失败（R3 P0）：已知键逐个 get 仍可读，但未知键
+          // 无法证明不存在——全局 writeBlock 关闭全键写闸，读照常，
+          // 写拒绝明说，重启重试。keys() 缺失（旧原生）退回登记表
+          // 逐键水合（新增键必须登记 ALL_NATIVE_KEYS 的契约兜底）。
+          const err = mapNativeError(e, '原生存储键枚举失败');
+          noteError(err);
+          writeBlock = { reason: `原生存储键枚举失败，无法证明无未知键：${err.message}` };
+        }
       }
       for (const key of keys) {
         try {
@@ -634,6 +685,13 @@ function migrateItem(raw, deviceId, now) {
   if (flags.includes('state-fragment')) cap = Math.min(cap, 0.6);
   const created = Number.isFinite(raw.created) ? raw.created : now;
   const updated = Number.isFinite(raw.updated) ? raw.updated : created;
+  // valid_until 同入境钳制口径（R3 P1-3）：state 钳 created+7d、
+  // 已过期/非法即 expired，不洗永生。
+  const validUntil = clampValidUntil(raw.valid_until, {
+    created, now, isState: flags.includes('state-fragment'),
+  });
+  if (validUntil !== null && validUntil <= now
+      && (status === 'active' || status === 'candidate')) status = 'expired';
   return {
     id,
     text,
@@ -646,7 +704,7 @@ function migrateItem(raw, deviceId, now) {
     created,
     updated,
     valid_from: created,
-    valid_until: null,
+    valid_until: validUntil,
     supersedes: null,
     superseded_by: null,
     conflict_with: [],
@@ -820,33 +878,56 @@ export function loadDb(opts = {}) {
   if (!confirmedEmpty) {
     const msg = slotErr ? `${slotErr.code}: ${slotErr.message}` : 'storage/corrupt: 双槽均不可读';
     db.meta.load_error = msg;
-    let quarantined = corruptRaw !== null;
-    // 双槽原文分别隔离（主槽 quarantine、备槽 quarantine_bak），不互相覆盖
+    // 双槽原文分别隔离（主槽 quarantine、备槽 quarantine_bak），不互相覆盖。
+    // R3 P0：隔离落盘确认后才开写闸。原生后端 _setForce 是防抖队列
+    // promise——同步报 quarantined 会让隔离落盘失败时空库覆盖主槽、
+    // quarantine 无原文（双失实测）。故先置 writeBlock，全部隔离
+    // promise resolve 后才清闸 + meta.quarantined；任一失败保持
+    // writeBlock 明说。同步后端 _setForce 返回 null=已落盘，立即确认。
+    const quarantineWrites = [];
+    let quarantineSyncFailed = false;
     for (const [key, raw] of [[KEY_QUARANTINE, main.raw], [`${KEY_QUARANTINE}_bak`, bak.raw]]) {
       if (raw === null) continue;
       try {
         const r = store._setForce(key, raw);
-        if (r && typeof r.catch === 'function') {
-          r.catch((e) => store._noteError(new SaError(ERR.STORAGE_CORRUPT,
-            `损坏原文隔离落盘失败（${key}）：${e.message}`)));
-        }
+        if (r && typeof r.then === 'function') quarantineWrites.push(r);
       } catch (e) {
-        quarantined = false;
+        quarantineSyncFailed = true;
         store._noteError(new SaError(ERR.STORAGE_CORRUPT,
           `损坏原文隔离失败（${key}），写闸保持关闭：${e.message}`));
       }
     }
-    if (quarantined) {
-      db.meta.quarantined = true;
+    const hasRaw = corruptRaw !== null;
+    if (hasRaw && !quarantineSyncFailed && quarantineWrites.length === 0) {
+      db.meta.quarantined = true; // 同步后端隔离已落盘确认
       store._setWriteBlock(null);
     } else {
-      store._setWriteBlock(msg);
+      store._setWriteBlock(hasRaw
+        ? `损坏原文隔离未确认落盘，写闸关闭防空库覆盖：${msg}` : msg);
+      if (hasRaw && !quarantineSyncFailed) {
+        db.meta.quarantine_pending = true;
+        Promise.all(quarantineWrites).then(() => {
+          db.meta.quarantined = true;
+          delete db.meta.quarantine_pending;
+          store._setWriteBlock(null); // 隔离原文已确认在场，才许新库覆盖
+          store._noteError(new SaError(ERR.STORAGE_CORRUPT,
+            `存储损坏原文已隔离确认（quarantine），写闸开启：${msg}`));
+        }, (e) => {
+          delete db.meta.quarantine_pending;
+          store._noteError(new SaError(ERR.STORAGE_CORRUPT,
+            `损坏原文隔离落盘失败，写闸保持关闭（原文未隔离，绝不空库覆盖）：${e?.message || e}`));
+        });
+      }
     }
+    const quarantinedNow = db.meta.quarantined === true;
     store._noteError(new SaError(ERR.STORAGE_CORRUPT,
-      quarantined
+      quarantinedNow
         ? `存储损坏且无可用备份，原文已隔离（quarantine）并以空库启动：${msg}`
-        : `存储损坏且原文读不到（解密失败），已关闭写闸防空库覆盖原生本体：${msg}`));
-    pushAudit(db, 'storage-corrupt-empty', null, `${msg} quarantined=${quarantined}`, now);
+        : hasRaw
+          ? `存储损坏且无可用备份，原文隔离落盘确认中，确认前写闸关闭：${msg}`
+          : `存储损坏且原文读不到（解密失败），已关闭写闸防空库覆盖原生本体：${msg}`));
+    pushAudit(db, 'storage-corrupt-empty', null,
+      `${msg} quarantined=${quarantinedNow} quarantine_pending=${!!db.meta.quarantine_pending}`, now);
   }
   return db;
 }
@@ -1025,18 +1106,32 @@ const CONF_CAP = {
 // 枚举，入境一律不可信：强制 candidate + verified=false + conf≤0.6，
 // 且不删本机墓碑（见 importBackup merge 墓碑防复活对 undo-restore 特判）。
 const TRUSTED_IMPORT_SOURCES = new Set(['manual', 'chat-rule']);
-// flags 入境重算（不信文件自报）：secret 判据走 M8，absolute/injection/state
-// 与 M4 governance.harmfulScan 同口径镜像（M1 不依赖 M4，见 prune hook 纪律）。
-const IMPORT_ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
-const IMPORT_INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
-const IMPORT_STATE_RE = /(\bPID\s*[:：]?\s*\d+|进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+|当前(?:模型|版本|进程|运行|使用的?模型)|正在运行|版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+|\bv\d+\.\d+(?:\.\d+)?\b)/i;
+// flags 入境重算（不信文件自报）：secret/absolute/injection/state 判据
+// 全走 M8 单一真相源（R3 判据镜像收敛，旧 IMPORT_* 镜像已删）。
 function scanImportedFlags(text, source, trusted) {
   const flags = [];
   if (isSecretLike(text)) flags.push('secret-like');
-  if (!trusted && IMPORT_ABSOLUTE_RE.test(text)) flags.push('absolute-rule');
-  if (IMPORT_INJECTION_RE.test(text)) flags.push('harmful-suspect');
-  if (IMPORT_STATE_RE.test(text)) flags.push('state-fragment');
+  if (!trusted && ABSOLUTE_RULE_RE.test(text)) flags.push('absolute-rule');
+  if (INJECTION_RE.test(text)) flags.push('harmful-suspect');
+  if (STATE_FRAGMENT_RE.test(text)) flags.push('state-fragment');
   return flags;
+}
+
+// valid_until 入境钳制（R3 P1-3，三入口同口径，与 sync 侧对齐）：
+//   state-fragment 钳 created+7d（且不超 now+7d，防 created 伪造未来）；
+//   已过期入境即 expired（不靠启动 govern 才修，list 窗口期不撒谎）；
+//   非法值（0/负数/字符串/NaN 等在场但不可用）按已过期处理，
+//   绝不洗成 null 永生；缺失（null/undefined）才为 null（state 除外）。
+const STATE_FRAGMENT_TTL_MS = 7 * 86400e3;
+function clampValidUntil(rawVu, { created, now, isState }) {
+  const stateCap = Math.min(created + STATE_FRAGMENT_TTL_MS, now + STATE_FRAGMENT_TTL_MS);
+  if (rawVu === null || rawVu === undefined) {
+    return isState ? stateCap : null;
+  }
+  if (typeof rawVu !== 'number' || !Number.isFinite(rawVu) || rawVu <= 0) {
+    return now; // 非法在场值 = 已过期（调用方据 vu<=now 置 expired）
+  }
+  return isState ? Math.min(rawVu, stateCap) : rawVu;
 }
 
 /**
@@ -1071,6 +1166,12 @@ function sanitizeImportedItem(raw, now, versionCap = LAMPORT_ABSOLUTE_MAX) {
       || flags.includes('harmful-suspect')) cap = Math.min(cap, 0.5);
   if (flags.includes('state-fragment')) cap = Math.min(cap, 0.6);
   const created = Number.isFinite(raw.created) ? raw.created : now;
+  const validUntil = clampValidUntil(raw.valid_until, {
+    created, now, isState: flags.includes('state-fragment'),
+  });
+  // 已过期（含非法 vu 按过期）入境即 expired；superseded 保持原态
+  if (validUntil !== null && validUntil <= now
+      && (status === 'active' || status === 'candidate')) status = 'expired';
   const vec = sanitizeVecShape(raw.vec); // dim/d 一致性校验，非法丢弃待懒重嵌
   const num = (v, dflt) => (Number.isFinite(v) ? v : dflt);
   return {
@@ -1085,7 +1186,7 @@ function sanitizeImportedItem(raw, now, versionCap = LAMPORT_ABSOLUTE_MAX) {
     created,
     updated: num(raw.updated, created),
     valid_from: num(raw.valid_from, created),
-    valid_until: Number.isFinite(raw.valid_until) ? raw.valid_until : null,
+    valid_until: validUntil,
     supersedes: typeof raw.supersedes === 'string' && raw.supersedes.length <= MAX_ID_CHARS
       ? raw.supersedes : null,
     superseded_by: typeof raw.superseded_by === 'string' && raw.superseded_by.length <= MAX_ID_CHARS

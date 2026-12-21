@@ -1,5 +1,5 @@
 // M3 recall —— 混合检索排序（纯函数，零 IO，不碰存储/网络/DOM）
-// 契约：docs/backend-modules-contract.md §4 M3（冻结 v1）
+// 契约：docs/backend-modules-contract.md §4 M3（冻结 v2，与契约同版）
 // 依赖：M8 security.isSecretLike（secret 判据单一真相源，R2 收敛；
 //       本模块无错误路径需抛 SaError，脏数据一律安全跳过/降级打分，
 //       绝不因单条坏 item 让整轮召回崩掉）。
@@ -24,6 +24,18 @@
 import { isSecretLike } from './security.js';
 
 export const SCORE_WEIGHTS = Object.freeze({ cos: 0.50, keyword: 0.30, confidence: 0.10, recency: 0.10 });
+// 阈值评估（R3 收口实测，2026-12-21；36 事实/20 相关查询既有集 +
+// 20 无关构造查询，真模型向量，conf=0.85/recency=1 新鲜口径）：
+//   真模型 相关 target 分 min=0.373 median=0.533；无关查询最高分
+//   median=0.373 max=0.545（bge 余弦各向异性，无关 cos 亦 ~0.3-0.5，
+//   加 conf/recency 地板 0.185 后总分天然 >0.33）。
+//   阈值 0.05→0.30：相关命中恒 20/20、无关误召回查询恒 20/20，无区分力；
+//   0.37 时无关条数 720→23 但相关 min 已贴线，陈旧条目（recency 衰减
+//   -0.05~-0.08）与 keyword-only 条目（cos=0，典型分 ~0.28）会被误杀；
+//   hash 降级口径相关分 min=0.228 median=0.334，0.37 直接杀掉大半
+//   降级召回（模型失败/飞行模式仍须能查）。
+// 结论：单阈值不调（保持 0.08，只防陈旧低置信尾巴）；无关注入治理
+// 须按 backend 分档 cos 闸另案设计，不在本波凭感觉抬阈值。
 export const RECALL_THRESHOLD = 0.08;
 export const CLUSTER_CAP = 2;               // 同 cluster 进 top-k 上限（audit 同簇占满教训）
 export const LAZY_REEMBED_LIMIT = 20;       // 每轮懒重嵌硬上限，调用方传再大也被钳到 20

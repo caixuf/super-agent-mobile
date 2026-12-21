@@ -43,7 +43,9 @@
 // ------------------------------------------------------------------ 图标
 // M4 收敛：全部图标走 C14 primitives 单份注册表（含 hand/mic/camera/pin，
 // R2 集成收口已收编），本组件不私藏路径。
-import { el, iconEl } from './primitives.js';
+import { el, iconEl, greetingForHour, dayLabel } from './primitives.js';
+
+export { dayLabel };
 
 const ICON_ALIAS = {
   spark: 'sparkles', cal: 'calendar', chev: 'chevron-right', chevD: 'chevron-down',
@@ -131,15 +133,6 @@ const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
   && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
-export function dayLabel(d, now) {
-  if (sameDay(d, now)) return '今天';
-  const tmr = new Date(now); tmr.setDate(tmr.getDate() + 1);
-  if (sameDay(d, tmr)) return '明天';
-  const yst = new Date(now); yst.setDate(yst.getDate() - 1);
-  if (sameDay(d, yst)) return '昨天';
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
-}
-
 /** 相对时间人话: 还有 40 分钟 / 已逾期 2 小时 / 明天 09:00。 */
 export function relTime(at, now) {
   const d = at instanceof Date ? at : new Date(at);
@@ -161,14 +154,6 @@ export function agoLabel(at, now) {
   if (diffMin < 60) return `${diffMin} 分钟前`;
   if (sameDay(d, now)) return `${Math.floor(diffMin / 60)} 小时前`;
   return `${dayLabel(d, now)} ${hm(d)}`;
-}
-
-function greetingForHour(h) {
-  if (h >= 5 && h < 11) return '早上好';
-  if (h >= 11 && h < 14) return '中午好';
-  if (h >= 14 && h < 18) return '下午好';
-  if (h >= 18 && h < 23) return '晚上好';
-  return '夜深了';
 }
 
 // ------------------------------------------------------------------ 归一化
@@ -387,12 +372,14 @@ export function deriveBriefing(p) {
 // update 浅比较签名：归一化 props 的数据面（回调按引用另比、now 按分钟），
 // 同签名不全量重建（M3 组件内早退，不只靠路由签名挡）。
 function secretarySig(p) {
-  return JSON.stringify(p, (k, v) => {
-    if (typeof v === 'function') return undefined;
-    if (k === 'now' && v instanceof Date) return Math.floor(v.getTime() / 60000);
-    if (v instanceof Date) return v.getTime();
-    return v;
-  });
+  // R3 P1 假绿根治：JSON.stringify 先调 Date.toJSON，replacer 里
+  // v instanceof Date 永假、now 按毫秒进签名恒脏。签名构造前先把 now
+  // 显式降到分钟；其余 Date 经 toJSON 成 ISO 串，确定性足够。
+  const { now, ...rest } = p;
+  return JSON.stringify(
+    { ...rest, nowMin: Math.floor((now?.getTime?.() ?? 0) / 60000) },
+    (k, v) => (typeof v === 'function' ? undefined : v),
+  );
 }
 const CALLBACK_KEYS = ['onCapture', 'onBack', 'onItemToggle', 'onItemSnooze',
   'onNeedYou', 'onGoto', 'onRequestPermission', 'onOpenSettings', 'onRetry'];

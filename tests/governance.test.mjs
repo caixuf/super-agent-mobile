@@ -4,7 +4,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   admit, approve, forget, correct, govern, prune,
-  harmfulScan, clusterKey, textSimilarity, isConflict, itemHash,
+  harmfulScan, clusterKey, textSimilarity, isConflict, itemHash, memoryTextHash, lamportHealth,
 } from '../src/modules/governance.js';
 
 const DAY = 86400e3;
@@ -747,5 +747,125 @@ describe('R2 修复线A 对抗（approve/prune）', () => {
     assert.equal('text' in db.tombstones[0], false);
     const again = admit(db, { text: '用户偏好清晨锻炼', source: 'dream' }, T0 + DAY);
     assert.equal(again.action, 'rejected'); // thash 墓碑挡换 id 再蒸馏
+  });
+});
+
+describe('R3 线H 对抗（ledger 绑文本/存量自报/valid_until）', () => {
+  test('correct 精确合并中间态收口：candidate 转 active+verified，不留不一致态', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户偏好清晨锻炼', source: 'dream', confidence: 0.6 }, T0).item;
+    const b = admit(db, { text: '我喜欢喝冰美式', source: 'manual' }, T0).item;
+    assert.equal(correct(db, b.id, '用户偏好清晨锻炼', T0 + DAY), true);
+    assert.equal(a.status, 'active');
+    assert.equal(a.verified, true);
+    assert.equal(a.confidence, 0.95);
+    assert.ok(a.evidence_ledger.every((e) => e.thash === memoryTextHash(a.text)));
+  });
+
+  test('correct 改文作废旧文本背书：ledger 只留新文本 correct 记账', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户偏好清晨锻炼', source: 'dream', confidence: 0.6 }, T0).item;
+    approve(db, a.id, T0 + DAY);
+    assert.ok(a.evidence_ledger.length >= 2);
+    correct(db, a.id, '用户偏好夜跑锻炼', T0 + 2 * DAY);
+    assert.deepEqual(a.evidence_ledger.map((e) => `${e.source}/${e.via}`), ['manual/correct']);
+    assert.equal(a.evidence_ledger[0].thash, memoryTextHash('用户偏好夜跑锻炼'));
+    assert.equal(a.verified, true);
+  });
+
+  test('对抗 R3 P1: 存量伪造 ledger（dream candidate+manual admit 跨天）govern 不转正', () => {
+    const db = mkDb();
+    const it = fixture(db, {
+      text: '用户偏好清晨锻炼', source: 'dream', status: 'candidate', confidence: 0.6,
+      evidence_ledger: [
+        { source: 'dream', day: '2026-12-20', via: 'admit' },
+        { source: 'manual', day: '2026-12-21', via: 'admit' },
+      ],
+    });
+    const g = govern(db, T0);
+    assert.equal(g.promoted, 0);
+    assert.equal(it.status, 'candidate');
+    assert.ok(!it.evidence_ledger.some((e) => e.source === 'manual')); // 不自洽记账被丢弃
+  });
+
+  test('对抗 R3 P1: dream active+verified 自报无记账佐证 → 摘 verified 降 candidate 钳 conf', () => {
+    const db = mkDb();
+    const it = fixture(db, {
+      text: '用户偏好清晨锻炼', source: 'dream', status: 'active', verified: true, confidence: 0.9,
+      evidence_ledger: [{ source: 'dream', day: '2026-12-21', via: 'admit' }],
+    });
+    govern(db, T0);
+    assert.equal(it.verified, false);
+    assert.equal(it.status, 'candidate');
+    assert.ok(it.confidence <= 0.6);
+  });
+
+  test('对抗 R3 P1: secret-like manual verified active 无 approve 记账 → 降 candidate；真 approve 保留', () => {
+    const db = mkDb();
+    const forged = fixture(db, {
+      text: '我的 api_key 是 abcdefgh12345678', source: 'manual', status: 'active',
+      verified: true, confidence: 0.95,
+      evidence_ledger: [{ source: 'manual', day: '2026-12-21', via: 'admit' }],
+    });
+    govern(db, T0);
+    assert.equal(forged.verified, false);
+    assert.equal(forged.status, 'candidate');
+    assert.ok(forged.flags.includes('secret-like'));
+    const db2 = mkDb();
+    const c = admit(db2, { text: '我的 api_key 是 abcdefgh12345678', source: 'manual' }, T0).item;
+    assert.equal(c.status, 'candidate'); // secret 强制候选
+    approve(db2, c.id, T0 + DAY); // 用户面板确认：approve 记账佐证
+    govern(db2, T0 + DAY);
+    assert.equal(c.status, 'active');
+    assert.equal(c.verified, true);
+  });
+
+  test('对抗 R3: candidate+verified+conf0.95 存量不一致态 govern 收口（摘 verified 钳 conf）', () => {
+    const db = mkDb();
+    const it = fixture(db, {
+      text: '用户偏好清晨锻炼', source: 'dream', status: 'candidate', verified: true, confidence: 0.95,
+    });
+    govern(db, T0);
+    assert.equal(it.status, 'candidate');
+    assert.equal(it.verified, false);
+    assert.ok(it.confidence <= 0.6);
+  });
+
+  test('对抗 R3: 未来日期记账丢弃，伪造跨天不转正', () => {
+    const db = mkDb();
+    const it = fixture(db, {
+      text: '用户偏好清晨锻炼', source: 'llm-extract', status: 'candidate', confidence: 0.6,
+      evidence_ledger: [
+        { source: 'llm-extract', day: '2026-12-21', via: 'admit' },
+        { source: 'manual', day: '2026-12-25', via: 'merge' },
+      ],
+    });
+    govern(db, T0);
+    assert.equal(it.status, 'candidate');
+    assert.ok(!it.evidence_ledger.some((e) => e.day === '2026-12-25'));
+  });
+
+  test('对抗 R3 P1: state-fragment 存量 valid_until=+365d govern 钳 created+7d 并到期回收', () => {
+    const db = mkDb();
+    const it = fixture(db, {
+      text: '当前模型是 v9.9 正在运行', source: 'dream', status: 'candidate', confidence: 0.6,
+      created: T0, valid_until: T0 + 365 * DAY,
+    });
+    govern(db, T0);
+    assert.equal(it.valid_until, T0 + 7 * DAY);
+    govern(db, T0 + 8 * DAY);
+    assert.equal(it.status, 'expired');
+  });
+
+  test('对抗 R3 P1: valid_until 非法存量（字符串）按已过期 govern 回收，不洗永生', () => {
+    const db = mkDb();
+    const it = fixture(db, { text: '用户偏好清晨锻炼', source: 'manual', status: 'active', valid_until: 'tomorrow' });
+    govern(db, T0);
+    assert.equal(it.status, 'expired');
+  });
+
+  test('R3 P2: lamportHealth 饱和暴露', () => {
+    assert.equal(lamportHealth({ lamport: 100_000_000 }).lamport_saturated, true);
+    assert.equal(lamportHealth({ lamport: 3 }).lamport_saturated, false);
   });
 });

@@ -9,7 +9,7 @@
 // - 显隐眼睛只作用于「刚输入还没保存」的值; 显示后 10 秒自动重新掩码,
 //   失焦/切后台/保存/开始测试/销毁时立即掩码。
 //
-// props: { theme, onThemeChange(key), onGoto(route), onConfigChange(info),
+// props: { theme, onThemeChange(key) /* 必填：主题单写权归宿主，缺失时主题钮禁用明说，不静默不一致 */, onGoto(route), onConfigChange(info),
 //          onGoodnight?(), counts?, storage?, assetsBase?,
 //          llm?, sync?, fetchImpl?, testTimeoutMs? }
 //   counts/storage 来自 C02 store 真数据; 缺失时菜单不编数字。
@@ -23,7 +23,10 @@
 //   聊天拒绝发送, 不走远程。
 // 返回 { update(nextProps), destroy() }。
 
-import { llm as defaultLlm, MODEL_PRESETS } from '../llm.js';
+import { llm as defaultLlm, PROVIDERS } from '../llm.js';
+// 线 L：注入的 fake store 无 discoverModels 时的纯发现兜底（真 store 走
+// llm.discoverModels 同闸+缓存）；目录/发现逻辑单一真相源在 providers.js。
+import { discoverModels as discoverModelsPure, providerById } from '../modules/providers.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
@@ -295,6 +298,15 @@ export function mountSettings(root, props) {
   }, { signal });
 
   function applyTheme(key, fromUser) {
+    // onThemeChange 必填契约（R3 P2-1）：无回调时用户点主题不许只改本屏
+    // UI 假装已切——保持当前主题、禁用主题钮并明说缺回调。
+    const hasThemeCb = typeof p.onThemeChange === 'function';
+    if (fromUser && !hasThemeCb) {
+      for (const btn of Object.values(themeBtns)) btn.disabled = true;
+      themeNow.textContent = `当前：${THEMES[theme].label}（主题切换需要宿主回调 onThemeChange，未接入时不可切换）`;
+      console.error('[settings] onThemeChange 必填：无回调，主题未切换');
+      return;
+    }
     theme = key === 'nova' ? 'nova' : 'xiaotao';
     const t = THEMES[theme];
     // 主题单写权（R2 M7）：settings 只同步本屏 UI，用户切换经 onThemeChange
@@ -310,8 +322,11 @@ export function mountSettings(root, props) {
       btn.tabIndex = on ? 0 : -1;
       btn.dataset.on = String(on);
     }
-    themeNow.textContent = `当前：${t.label}`;
-    if (fromUser && typeof p.onThemeChange === 'function') p.onThemeChange(theme);
+    for (const btn of Object.values(themeBtns)) btn.disabled = !hasThemeCb;
+    themeNow.textContent = hasThemeCb
+      ? `当前：${t.label}`
+      : `当前：${t.label}（主题切换需要宿主回调 onThemeChange，未接入时不可切换）`;
+    if (fromUser) p.onThemeChange(theme);
   }
 
   // ---------- 模型 API 卡 ----------
@@ -322,11 +337,11 @@ export function mountSettings(root, props) {
   const llmBase = makeField({
     id: `${uid}-llm-base`, label: 'API 地址', inputMode: 'url',
     placeholder: 'https://api.example.com/v1',
-    hint: 'OpenAI 兼容地址，通常以 /v1 结尾。',
+    hint: '选供应商会自动填好；自定义时填服务商给的地址。',
   });
   const llmModel = makeField({
-    id: `${uid}-llm-model`, label: '模型名', placeholder: '如 gpt-4o-mini',
-    hint: '要和服务商给的模型名一字不差。',
+    id: `${uid}-llm-model`, label: '模型名', placeholder: '选供应商填 key 后自动出列表',
+    hint: '不用手填：填 key 后下面自动出现上游模型列表，点选即可；拉不到时也可手填，要和服务商给的模型名一字不差。',
   });
   const llmKey = makeField({
     id: `${uid}-llm-key`, label: 'API Key（只存本机）', secret: true, secretLabel: 'API Key',
@@ -334,38 +349,179 @@ export function mountSettings(root, props) {
     hint: '只存这台手机；测试和聊天时只发给上面的地址。',
   });
   const llmBtns = makeButtons({ saveLabel: '保存模型配置', testLabel: '测试连接', clearLabel: '清除' });
-  // 模型预设（CCP 实测口径）：点一下预填地址/模型/协议，用户只需粘 key。
-  // MiniMax/DeepSeek 在 CCP 都是 Anthropic 协议端点，协议随预设走不让用户猜。
+  // 线 L 供应商目录（Hermes 式）：选供应商+填 key，上游模型列表自动
+  // 出现点选，不用先选/手填模型。目录来源：CCP 注册表实登记 +
+  // Hermes 原生 provider profile，未实测的在说明里明说；OAuth 桌面流
+  // 手机端未接，一律走 key（providers.js 目录注释为单一真相源）。
   const presetRow = el('div', 'settings__preset-row');
   presetRow.setAttribute('role', 'group');
-  presetRow.setAttribute('aria-label', '模型预设');
+  presetRow.setAttribute('aria-label', '模型供应商');
   const presetBtns = {};
   let pendingProtocol = 'openai';
-  let pendingPresetId = '';
-  for (const preset of MODEL_PRESETS) {
-    const btn = el('button', 'settings__preset-btn', preset.label);
+  let pendingPresetId = ''; // 语义=providerId（与 cfg.presetId 镜像兼容）
+  for (const provider of PROVIDERS) {
+    const btn = el('button', 'settings__preset-btn', provider.label);
     btn.type = 'button';
-    btn.dataset.presetId = preset.id;
+    btn.dataset.presetId = provider.id;
+    btn.dataset.providerId = provider.id;
     btn.addEventListener('click', () => {
-      pendingProtocol = preset.protocol;
-      pendingPresetId = preset.id;
-      if (preset.base) llmBase.input.value = preset.base;
-      if (preset.model) llmModel.input.value = preset.model;
+      pendingProtocol = provider.protocol;
+      pendingPresetId = provider.id;
+      if (provider.base) llmBase.input.value = provider.base;
       llmBase.setError(''); llmModel.setError('');
       setStatus(llmCard.status, {
-        kind: 'info', title: `已选预设：${preset.label}`,
-        detail: `${preset.note} 粘上 key 后保存，再点测试连接。`,
+        kind: 'info', title: `已选供应商：${provider.label}`,
+        detail: `${provider.note} 粘上 key 后模型列表会自动出现，点选再保存。`,
       });
       llmStateRef?.refresh();
-      llmKey.input.focus();
+      showCachedModels();
+      if (currentKeyForDiscovery()) void runDiscovery(false);
+      else llmKey.input.focus();
     }, { signal });
-    presetBtns[preset.id] = btn;
+    presetBtns[provider.id] = btn;
     presetRow.append(btn);
   }
   const presetHint = el('p', 'settings__hint',
-    '预设来自你 CCP 里的实际配置：MiniMax 秘书档推荐，DeepSeek 注意账户余额。');
-  llmCard.card.append(presetRow, presetHint, llmBase.wrap, llmModel.wrap, llmKey.wrap, llmBtns.row, llmBtns.confirm, llmCard.status);
+    '选供应商、粘 key，模型列表自动出现（秘书便宜档会先帮你选好，可改选）；列表拉不到时下面手填模型名也能保存。');
+  // 上游模型列表面板：点选/刷新/缓存时间戳/过期明说
+  const modelPanel = el('div', 'settings__model-panel');
+  modelPanel.hidden = true;
+  const modelPanelHead = el('div', 'settings__model-head');
+  const modelPanelTitle = el('b', null, '上游模型列表');
+  const modelRefreshBtn = el('button', 'settings__model-refresh', '刷新列表');
+  modelRefreshBtn.type = 'button';
+  modelPanelHead.append(modelPanelTitle, modelRefreshBtn);
+  const modelListEl = el('div', 'settings__model-list');
+  modelListEl.setAttribute('role', 'group');
+  modelListEl.setAttribute('aria-label', '上游模型列表，点选一个');
+  const modelMeta = el('p', 'settings__hint settings__model-meta');
+  modelMeta.setAttribute('aria-live', 'polite');
+  modelPanel.append(modelPanelHead, modelListEl, modelMeta);
+  llmCard.card.append(presetRow, presetHint, llmBase.wrap, llmModel.wrap, llmKey.wrap, modelPanel, llmBtns.row, llmBtns.confirm, llmCard.status);
   let llmStateRef = null;
+  let discoverySeq = 0;
+  let discoveryTimer = null;
+
+  function currentKeyForDiscovery() {
+    const typed = llmKey.input.value.trim();
+    if (typed) return typed;
+    const store = llmStateRef?.store || p.llm || defaultLlm;
+    return store.cfg?.key || '';
+  }
+  const DEFAULT_REASON_TEXT = {
+    current: '已保留你当前选的模型',
+    cheap: '已按秘书便宜档（flash/mini 类）帮你选好，可改选',
+    fallback: '已选目录推荐档，可改选',
+    first: '没有便宜档，已先选列表第一个，可改选',
+  };
+  function renderModelList(models, metaText) {
+    modelPanel.hidden = false;
+    modelListEl.replaceChildren(...models.map((name) => {
+      const btn = el('button', 'settings__preset-btn settings__model-btn', name);
+      btn.type = 'button';
+      btn.dataset.model = name;
+      const on = llmModel.input.value.trim() === name;
+      btn.dataset.on = String(on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.addEventListener('click', () => {
+        llmModel.input.value = name;
+        llmModel.setError('');
+        for (const b of modelListEl.children) {
+          const sel = b.dataset.model === name;
+          b.dataset.on = String(sel);
+          b.setAttribute('aria-pressed', String(sel));
+        }
+        modelMeta.textContent = `已改选 ${name}（保存后生效）；点「刷新列表」可更新上游列表。`;
+        setStatus(llmCard.status, {
+          kind: 'info', title: `已选模型：${name}`,
+          detail: '点「保存模型配置」生效；切换模型不丢 key，也不动已有对话。',
+        });
+        llmStateRef?.refresh();
+      }, { signal });
+      return btn;
+    }));
+    modelMeta.textContent = metaText || '';
+  }
+  function showCachedModels() {
+    const store = llmStateRef?.store || p.llm || defaultLlm;
+    if (typeof store.cachedModels !== 'function') return;
+    const cached = store.cachedModels({
+      providerId: pendingPresetId,
+      base: llmBase.input.value.trim(),
+      protocol: pendingProtocol,
+    });
+    if (!cached?.models?.length) return;
+    const when = new Date(cached.fetchedAt).toLocaleString();
+    renderModelList(cached.models, cached.stale
+      ? `缓存列表（${when} 拉的，已过期）：点「刷新列表」更新，或直接点选。`
+      : `缓存列表（${when} 拉的，24 小时内新鲜）：点选即可，点「刷新列表」强制更新。`);
+  }
+  async function runDiscovery(force) {
+    const base = llmBase.input.value.trim().replace(/\/+$/, '');
+    const key = currentKeyForDiscovery();
+    if (!base || !key) return;
+    const seq = ++discoverySeq;
+    modelPanel.hidden = false;
+    modelRefreshBtn.disabled = true;
+    modelMeta.textContent = '正在拉上游模型列表…';
+    const store = llmStateRef?.store || p.llm || defaultLlm;
+    try {
+      let result;
+      if (typeof store.discoverModels === 'function') {
+        result = await store.discoverModels({
+          providerId: pendingPresetId, base, protocol: pendingProtocol, key,
+          force, fetchImpl, currentModel: llmModel.input.value.trim(),
+        });
+      } else {
+        // 注入 fake store 的兜底：纯发现（无缓存落盘），私密态明说拒绝
+        if (store.privateMode) {
+          throw Object.assign(new Error('私密模式开着：已拒绝向远程拉模型列表'),
+            { kind: 'private', hint: '本地模型名可手动填。' });
+        }
+        const r = await discoverModelsPure({
+          base, protocol: pendingProtocol, key, fetchImpl,
+        });
+        result = { models: r.models, fetchedAt: Date.now(), fromCache: false,
+          stale: false, defaultModel: '', defaultReason: '' };
+      }
+      if (seq !== discoverySeq) return; // 已有更新的一次发现，旧结果不覆盖
+      const current = llmModel.input.value.trim();
+      if (result.defaultModel && (!current || !result.models.includes(current))) {
+        llmModel.input.value = result.defaultModel;
+        llmModel.setError('');
+      }
+      const when = new Date(result.fetchedAt).toLocaleString();
+      const reason = DEFAULT_REASON_TEXT[result.defaultReason] || '';
+      renderModelList(result.models, result.stale
+        ? `刷新失败（${result.error?.message || '未知原因'}），先用 ${when} 的旧列表（已过期）；也可手填模型名。`
+        : `${result.fromCache ? '缓存列表' : '刚拉到的列表'}（${when}，共 ${result.models.length} 个）。${reason}。`);
+      setStatus(llmCard.status, {
+        kind: result.stale ? 'warn' : 'ok',
+        title: `模型列表已出现 · 共 ${result.models.length} 个`,
+        detail: `当前选：${llmModel.input.value.trim() || '未选'}。点选可换，点「保存模型配置」生效。`,
+      });
+    } catch (e) {
+      if (seq !== discoverySeq) return;
+      modelMeta.textContent = '列表没拉到：可以在上面手填模型名保存，不影响使用。';
+      setStatus(llmCard.status, {
+        kind: 'error', title: '模型列表没拉到',
+        detail: `${e?.message || e}${e?.hint ? ` ${e.hint}` : ''}`,
+      });
+    } finally {
+      if (seq === discoverySeq) modelRefreshBtn.disabled = false;
+      llmStateRef?.refresh();
+    }
+  }
+  modelRefreshBtn.addEventListener('click', () => { void runDiscovery(true); }, { signal });
+  // 填 key 后自动发现（防抖）：选了供应商才自动拉，手填地址不偷偷出站
+  llmKey.input.addEventListener('input', () => {
+    if (!pendingPresetId) return;
+    if (discoveryTimer) clearTimeout(discoveryTimer);
+    discoveryTimer = later(() => {
+      discoveryTimer = null;
+      if (llmKey.input.value.trim().length >= 8) void runDiscovery(false);
+    }, 900);
+  }, { signal });
 
   // ---------- 主机卡: 呈现收敛(R1 P1 双入口) ----------
   // 连接/配对的唯一入口是连接中心; 这里只展示状态 + 跳转。旧同步地址表单
@@ -711,14 +867,14 @@ export function mountSettings(root, props) {
       btns.clearBtn.disabled = state.testing;
 
       if (isLlm) {
-        for (const preset of MODEL_PRESETS) {
-          const on = pendingPresetId === preset.id
-            || (!pendingPresetId && preset.base
-              && fields.base.input.value.trim().replace(/\/+$/, '') === preset.base
-              && fields.model.input.value.trim() === preset.model
-              && pendingProtocol === preset.protocol);
-          presetBtns[preset.id].dataset.on = String(!!on);
-          presetBtns[preset.id].setAttribute('aria-pressed', String(!!on));
+        for (const provider of PROVIDERS) {
+          const canonical = providerById(pendingPresetId)?.id || pendingPresetId;
+          const on = canonical === provider.id
+            || (!pendingPresetId && provider.base
+              && fields.base.input.value.trim().replace(/\/+$/, '') === provider.base
+              && pendingProtocol === provider.protocol);
+          presetBtns[provider.id].dataset.on = String(!!on);
+          presetBtns[provider.id].setAttribute('aria-pressed', String(!!on));
         }
         if (state.testing) setPill(pillLlm, 'busy', '模型测试中…');
         else if (state.lastTest?.ok && !state.dirty) setPill(pillLlm, 'ok', `模型已连接 · ${state.snapshot.model}`);
@@ -745,7 +901,7 @@ export function mountSettings(root, props) {
         model: String(cfg.model || ''),
         hasSecret: !!(isLlm ? cfg.key : cfg.token),
         protocol: cfg.protocol === 'anthropic' ? 'anthropic' : 'openai',
-        presetId: String(cfg.presetId || ''),
+        presetId: String(cfg.providerId || cfg.presetId || ''),
       };
       if (isLlm) {
         pendingProtocol = state.snapshot.protocol;
@@ -837,6 +993,7 @@ export function mountSettings(root, props) {
         secretTyped: !!secret.value,
         protocol: isLlm ? pendingProtocol : 'openai',
         presetId: isLlm ? pendingPresetId : '',
+        providerId: isLlm ? pendingPresetId : '',
       };
     }
 
@@ -857,7 +1014,7 @@ export function mountSettings(root, props) {
       if (isLlm) {
         state.store.save({
           ...prev, base: v.base, key: v.secret, model: v.model,
-          protocol: v.protocol, presetId: v.presetId,
+          protocol: v.protocol, presetId: v.presetId, providerId: v.providerId,
         });
       }
       else state.store.save({ ...prev, base: v.base, token: v.secret });
@@ -1045,6 +1202,7 @@ export function mountSettings(root, props) {
 
   const llmState = makeConfigState('llm');
   llmStateRef = llmState;
+  showCachedModels(); // 进屏先展示缓存列表+时间戳，不发请求
   const syncState = makeConfigState('sync');
   syncStateRef = syncState;
   renderPrivacy();

@@ -21,7 +21,12 @@ const REGISTRY = {
 
 export function createAssembly(ctx) {
   const {
-    store, getShell, memory, extractByRules, embedState, llm, chatStreamRaw,
+    store, getShell, memory, embedState, llm, chatStreamRaw,
+    // 规则抽取按档 admit（R3 收口）：detailed 带 source 档位；旧签名
+    // extractByRules 注入仅作测试缝兼容（包装为 chat-rule 档），生产走 detailed。
+    extractByRulesDetailed = ctx.extractByRules
+      ? (t) => (ctx.extractByRules(t) || []).map((text) => ({ text, source: 'chat-rule' }))
+      : null,
     sync, connect, secretary, parseCaptureIntent, applyTheme,
     // 测试注入缝（缺省真实现）：清痕后端 / drain / 时钟
     clearTracesBackend = securityClearTraces,
@@ -74,6 +79,8 @@ export function createAssembly(ctx) {
       online: navigator.onLine,
       llmConfigured: !!llm.configured,
       modelName: llm.configured ? (llm.cfg.model || null) : null,
+      // 写入暂停状态透传（R3 P1）：modeBar 渲染在 app-shell，状态先通到 store
+      writePause: llm.memoryWritePauseInfo || null,
       syncConfigured: !!sync.configured,
       connectState: connect.state,
       ...(embed.ready === cur.ready && embed.error === cur.error ? {} : { embed }),
@@ -309,11 +316,21 @@ export function createAssembly(ctx) {
       });
       return;
     }
-    const ruled = extractByRules(value);
+    const ruled = extractByRulesDetailed ? extractByRulesDetailed(value) : [];
     if (ruled.length) {
-      for (const r of ruled) await memory.add(r, { source: '聊天' });
+      let active = 0; let candidate = 0;
+      for (const r of ruled) {
+        // 按档 admit：用户原话 chat-rule 直达；转发/引用 import 档只进
+        // candidate 待确认，不冒充用户原话（治理层 untrusted 口径）。
+        const item = await memory.add(r.text, { source: r.source === 'import' ? 'import' : '聊天' });
+        if (item?.status === 'candidate') candidate++;
+        else if (item) active++;
+      }
       refreshAll();
-      toast('记下来啦，已存进本地记忆');
+      if (active && candidate) toast(`记下来啦 ${active} 条，另有 ${candidate} 条转发内容待你确认`);
+      else if (candidate) toast(`这是转发内容，已存 ${candidate} 条待你确认，没直接当你的话记住`);
+      else if (active) toast('记下来啦，已存进本地记忆');
+      else toast('这条没存上，记忆写入可能暂停了，去「我的」检查一下', { type: 'error' });
     } else {
       toast('对话组件还没装配完成，这条没有发出去', { type: 'error' });
     }

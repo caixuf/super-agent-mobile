@@ -88,11 +88,15 @@ public class GeofenceReceiver extends BroadcastReceiver {
         }
     }
 
-    public static void disarm(Context ctx, String id) {
+    /** 返回 false=移除未证实（无 LocationManager/权限异常），清痕计 remaining。 */
+    public static boolean disarm(Context ctx, String id) {
         LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
-        if (lm != null) {
-            try { lm.removeProximityAlert(pendingIntent(ctx, id)); }
-            catch (Exception ignored) { /* 未挂载时移除是 no-op 语义 */ }
+        if (lm == null || id == null || id.isEmpty()) return false;
+        try {
+            lm.removeProximityAlert(pendingIntent(ctx, id));
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 

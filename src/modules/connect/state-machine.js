@@ -8,9 +8,10 @@
 //     ——没有配置就没有「已连/鉴权失败」，那是状态撒谎；
 //   - auth-failed 恢复必须经 connecting（probe/改配置/重新配对），不许被
 //     迟到的在途成功直接写回 connected（代际守卫之外的第二道闸）；
-//   - pairing 失败回配对前状态，故 pairing 可回 unpaired/offline/connected/
-//     auth-failed/connecting（旧配置不毁）；配对成功经 connecting 探活定状态，
-//     pairing 不直达 connected 的语义由调用顺序保证（成功路径先 connecting）；
+//   - pairing 不直达 connected（R3 口径对齐：表内禁，非靠调用顺序）；
+//     配对成功经 connecting 探活定状态，配对失败回配对前状态——
+//     prev=connected 时经 connecting 重新探活定状态（旧配置不毁，
+//     但不凭记忆宣称已连）；pairing 可回 unpaired/offline/auth-failed/connecting；
 //   - 其余已配置态（connecting/connected/offline）互转合法：调用成功自愈、
 //     网络失败降级、401 鉴权失败、unpair 回 unpaired、重新配对进 pairing。
 // 非法转移：同步生命周期调用 setState 抛 connect/bad-transition 明说且状态
@@ -31,7 +32,7 @@ export const STATE_LABELS = Object.freeze({
 
 export const CONNECT_TRANSITIONS = Object.freeze({
   unpaired: Object.freeze(['unpaired', 'pairing', 'connecting', 'offline']),
-  pairing: Object.freeze(['pairing', 'connecting', 'unpaired', 'offline', 'connected', 'auth-failed']),
+  pairing: Object.freeze(['pairing', 'connecting', 'unpaired', 'offline', 'auth-failed']),
   connecting: Object.freeze(['connecting', 'connected', 'offline', 'auth-failed', 'pairing', 'unpaired']),
   connected: Object.freeze(['connected', 'connecting', 'offline', 'auth-failed', 'pairing', 'unpaired']),
   offline: Object.freeze(['offline', 'connecting', 'connected', 'auth-failed', 'pairing', 'unpaired']),

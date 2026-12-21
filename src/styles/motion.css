@@ -270,6 +270,37 @@
     stroke var(--dur-3) var(--ease-standard) !important;
 }
 
+
+/* ---- 组件收敛入场/骨架/脉冲（R3：home/sec/tasks/prim/connect/bubble 私有
+   keyframes 全部收此单份，组件 CSS 只引用名字） -------------------------- */
+@keyframes m-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes m-shimmer-x {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+@keyframes m-pulse-opacity {
+  50% { opacity: 0.3; }
+}
+@keyframes m-pop-rise {
+  from { opacity: 0; transform: translateY(0.9rem) scale(0.96); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes m-pulse-ring {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.5); opacity: 0.55; }
+}
+@keyframes m-pop-up {
+  from { opacity: 0; transform: translateY(8px) scale(0.9); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes m-flow-dot {
+  0%, 100% { transform: translateY(0) scale(1); opacity: 0.4; }
+  50%      { transform: translateY(-0.2rem) scale(1.35); opacity: 1; }
+}
+
 /* ---- reduced-motion：全部静止，停在可读终态 -------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   .m-screen-enter,
@@ -286,6 +317,7 @@
   .m-center-breathe,
   .m-glow-pulse,
   .m-spin,
+  .m-pop-up,
   .m-pulse-dot,
   .m-shake {
     animation: none;

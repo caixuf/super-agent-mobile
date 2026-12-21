@@ -333,3 +333,85 @@ test('message-bubble 用户头像 + 复制/时间长按显现 + destroy', async 
   handle.destroy();
   assert.equal(row.children.length, 0);
 });
+
+test('聊天记住失败脚注明说（R3 P1）：已配模型在线也不靠口头回复，候选不静默丢', async () => {
+  dom.localStorage.clear();
+  const root = freshRoot('screen-chat');
+  const pause = {
+    paused: true, kind: 'unknown',
+    reason: '模型配置状态未确证（已保存的模型配置损坏），记忆写入已暂停',
+    recovery: '去「我的 → 模型 API」重新保存模型配置后恢复',
+  };
+  const chat = mountChatStream(root, {
+    theme: 'xiaotao', llmConfigured: true, online: true,
+    deps: {
+      memory: {
+        list: () => [], stats: () => ({ candidate: 0 }),
+        add: async () => null, recall: async () => [], writePaused: true,
+      },
+      extractByRules: () => ['我喜欢喝冰美式'],
+      extractByLLM: async () => ['用户周末喜欢爬山'],
+      chatStream: async (messages, onDelta) => { onDelta('记下了'); return '记下了'; },
+      writePauseInfo: () => pause,
+    },
+  });
+  polyfill(root);
+  await chat.send('记住我喜欢喝冰美式');
+  assert.match(root.textContent, /这条没存上/, '脚注必须纠正口头记下了');
+  assert.match(root.textContent, /未确证/);
+  assert.doesNotMatch(root.textContent, /已记住 1 条/);
+  chat.destroy();
+});
+
+test('离线直答召回收紧（R3 P2）：弱相关条目不进「我记得这些」', async () => {
+  dom.localStorage.clear();
+  const root = freshRoot('screen-chat');
+  const chat = mountChatStream(root, {
+    theme: 'xiaotao', llmConfigured: true, online: false,
+    deps: {
+      memory: {
+        list: () => [], stats: () => ({ candidate: 0 }), add: async () => null,
+        recall: async () => [
+          { text: '我喜欢喝冰美式', score: 0.42, parts: { cos: 0.5, keyword: 0.4 } },
+          { text: '妈妈生日是3月5号', score: 0.11, parts: { cos: 0.08, keyword: 0 } },
+        ],
+      },
+      extractByRules: () => [], extractByLLM: async () => [],
+      chatStream: async () => '不该走到',
+    },
+  });
+  polyfill(root);
+  await chat.send('我喜欢喝什么？');
+  assert.match(root.textContent, /冰美式/);
+  assert.doesNotMatch(root.textContent, /妈妈生日/, '弱相关不得混进直答');
+  chat.destroy();
+});
+
+test('转发降档真生效（R3 收口）：detailed import 档按 import admit 进 candidate，脚注不报已记住', async () => {
+  dom.localStorage.clear();
+  const root = freshRoot('screen-chat');
+  const adds = [];
+  const chat = mountChatStream(root, {
+    theme: 'xiaotao', llmConfigured: false, online: true,
+    deps: {
+      memory: {
+        list: () => [], stats: () => ({ candidate: adds.length }),
+        add: async (text, opts) => {
+          adds.push({ text, source: opts.source });
+          return { id: 'x', text, status: opts.source === 'import' ? 'candidate' : 'active' };
+        },
+        recall: async () => [], writePaused: false,
+      },
+      // 不注入 extractByRulesDetailed：走生产缺省 detailed 真实现
+      extractByLLM: async () => [],
+      chatStream: async () => '不该走到',
+    },
+  });
+  polyfill(root);
+  await chat.send('转发：记住我喜欢喝冰美式');
+  assert.deepEqual(adds, [{ text: '我喜欢喝冰美式', source: 'import' }],
+    '转发内容必须按 import 档 admit，不得按聊天直达');
+  assert.match(root.textContent, /转发内容 1 条待你确认/);
+  assert.doesNotMatch(root.textContent, /已记住 1 条/);
+  chat.destroy();
+});

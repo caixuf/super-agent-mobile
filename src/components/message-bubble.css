@@ -6,16 +6,12 @@
   gap: var(--space-2, 8px);
   align-items: flex-start;
   /* 入场动画本地定义（C13 motion.css 落地后迁入，只动 transform/opacity） */
-  animation: message-bubble-in var(--dur-2, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: m-bubble-in var(--dur-2, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 .message-bubble--user {
   flex-direction: row-reverse;
 }
 
-@keyframes message-bubble-in {
-  from { opacity: 0; transform: translateY(8px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
 
 .message-bubble__avatar {
   flex: none;
@@ -109,10 +105,7 @@
   vertical-align: -0.12em;
   border-radius: 2px;
   background: var(--accent-text, var(--accent));
-  animation: message-bubble-blink 900ms steps(2, start) infinite;
-}
-@keyframes message-bubble-blink {
-  to { visibility: hidden; }
+  animation: m-caret-blink 900ms steps(2, start) infinite;
 }
 
 /* 打字三点 */
@@ -128,14 +121,10 @@
   height: 7px;
   border-radius: 50%;
   background: var(--muted);
-  animation: message-bubble-typing 1.2s ease-in-out infinite;
+  animation: m-typing-bounce 1.2s ease-in-out infinite;
 }
 .message-bubble__typing i:nth-child(2) { animation-delay: 0.15s; }
 .message-bubble__typing i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes message-bubble-typing {
-  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
-  30% { transform: translateY(-4px); opacity: 1; }
-}
 
 .message-bubble__meta {
   display: flex;
@@ -152,7 +141,7 @@
   align-items: center;
   gap: 2px var(--space-1, 4px);
   max-height: 0;
-  opacity: 0;
+  opacity: 0; /* 不用 visibility:hidden：键盘 Tab 到复制钮靠 focus-within 显现 */
   overflow: hidden;
   pointer-events: none;
   transition: max-height var(--dur-2, 220ms) var(--ease-out, ease),

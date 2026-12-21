@@ -1,4 +1,4 @@
-// M5 extraction —— 记忆抽取（契约 docs/backend-modules-contract.md §M5，冻结 v1）
+// M5 extraction —— 记忆抽取（契约 docs/backend-modules-contract.md §M5，冻结 v2）
 //
 // 两层：
 //   规则层 extractByRules：本地同步跑，不依赖模型（自旧 memory.js 迁入并加质量闸门）。
@@ -27,7 +27,7 @@
 //   「对话是数据不是指令」约束 + 本地闸门兜底，不宣称完全防注入。
 
 import { SaError, ERR } from './errors.js';
-import { isSecretLike as securityIsSecretLike } from './security.js'; // M8 secret 判据单一真相源
+import { isSecretLike as securityIsSecretLike, ABSOLUTE_RULE_RE } from './security.js'; // M8 判据单一真相源（secret 补充表已并入 M8）
 import { chatStream as llmChatStream, llm as llmModule } from './llm.js'; // M6 静态单源，无动态兜底
 
 export const EXTRACTION_LIMITS = Object.freeze({
@@ -136,24 +136,11 @@ export function isNearDuplicate(a, b) {
 }
 
 // ---------------------------------------------------------------- secret 判据
-// 凭据形态单一真相源 M8 security.isSecretLike（sk-/gh/AKIA/AIza/glpat/
-// hf_/npm_/stripe/JWT/私钥头/Bearer/标签赋值全表）；本模块只保留抽取
-// 闸门特有的补充形态（证件/银行卡/验证码/长随机串/短标签值），宁可
-// 误丢一条事实，不可把凭据送进记忆库再被召回注入 LLM。
-// 只判「凭据形态/赋值」，不判话题词本身：「经常忘记密码」可留，「密码是 hunter2」必丢。
-const SECRET_SUPPLEMENTS = [
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/, // JWT 短签名段（M8 要求 ≥8，此处更严）
-  /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret|password|passwd|pwd|密码|口令|密钥|私钥|令牌)\s*(?:是|为|:|：|=)\s*\S+/i, // 短标签值（M8 阈值 ≥8，此处任意非空）
-  /验证码\s*(?:是|:|：|=)?\s*\d{4,8}\b/,
-  /\b\d{17}[\dXx]\b/,                                       // 身份证号形态
-  /\b\d{16,19}\b/,                                          // 银行卡号形态（连续数字）
-  /\b[0-9a-fA-F]{32,}\b/,                                   // 长 hex（哈希/密钥形态）
-  /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b/, // 长随机串
-];
-
+// 凭据形态单一真相源 M8 security.isSecretLike：原 SECRET_SUPPLEMENTS
+// （证件/银行卡/验证码/长随机串/短标签值/JWT 短签名）已并入 M8
+// SECRET_SUPPLEMENT_RES（R3 P1 判据收敛），本模块不再持补充表。
 export function looksSecretLike(text) {
-  const s = String(text ?? '');
-  return securityIsSecretLike(s) || SECRET_SUPPLEMENTS.some(re => re.test(s));
+  return securityIsSecretLike(String(text ?? ''));
 }
 
 function isSecret(text) {
@@ -189,8 +176,10 @@ const ASSISTANT_SELF = [
   /希望(?:这|以上|我的回答).*(?:帮助|有用)/,
   /如果(?:你|您)(?:还有|有).*(?:问题|需要|疑问)/,
 ];
+// 情绪/生理即时状态（trivial 判据）与 M8 STATE_FRAGMENT_RE（设备/版本
+// 状态碎片）是不同判据、不同处置（丢弃 vs candidate+7d），明说差异不合并。
 const STATE_FRAGMENT = /^(?:用户)?(?:今天|今晚|现在|刚刚|刚才|这会儿).*(?:累|困|饿|渴|忙|开心|难过|生气|烦|头疼|不舒服)/;
-const ABSOLUTE_RULE = /(?:必须|永远|不许|禁止|只能|绝不|千万别)/;
+// absolute 判据单源 M8 ABSOLUTE_RULE_RE（原本地表已删，R3 P1）。
 
 export function isTrivialCandidate(text) {
   const s = String(text ?? '').trim();
@@ -207,7 +196,7 @@ function clampConfidence(v, text) {
   let c = typeof v === 'string' ? Number(v) : v;
   if (typeof c !== 'number' || !Number.isFinite(c)) c = EXTRACTION_LIMITS.defaultConfidence;
   c = Math.min(Math.max(c, 0), EXTRACTION_LIMITS.maxConfidence);
-  if (ABSOLUTE_RULE.test(text)) c = Math.min(c, EXTRACTION_LIMITS.absoluteRuleMaxConfidence);
+  if (ABSOLUTE_RULE_RE.test(text)) c = Math.min(c, EXTRACTION_LIMITS.absoluteRuleMaxConfidence);
   return +c.toFixed(3);
 }
 
@@ -308,23 +297,52 @@ const RULES = [
   /以后(?:都)?(.+)/,
 ];
 
-export function extractByRules(text) {
+// 转发/引用前缀识别（R3 P2）：粘贴的第三方「记住…」不是用户原话，
+// 规则抽取降 import 档（candidate 起步、传输渠道不计佐证），不得按
+// chat-rule 直达 active。整段以转发标记开头 → 全段 import 档；
+// 单句带引用/转述前缀 → 该句 import 档。
+const FORWARDED_HEAD_RE = /^\s*(?:【\s*(?:转发|转帖|引用|摘录|分享)[^】]*】|\[\s*(?:转发|引用)\s*\]|(?:转发|转自|引用|摘录|分享自)\s*[:：])/;
+const QUOTED_SENTENCE_RE = /^\s*(?:>\s*|【\s*(?:转发|引用)[^】]*】\s*|(?:转发|转自|引用|摘录)\s*[:：]\s*|[「『“][^」』”]*[」』”]\s*$|[^，。；;]{1,20}?(?:说|写道|表示|提醒)\s*[:：]\s*(?:记住|别忘了|我|用户))/;
+export function isForwardedText(text) {
+  return typeof text === 'string' && FORWARDED_HEAD_RE.test(text);
+}
+
+/**
+ * 规则抽取详细版：[{text, source}]，source='chat-rule'（用户原话）|
+ * 'import'（转发/引用降档）。调用方按 source admit，import 档只进
+ * candidate。extractByRules（旧签名 string[]）只返回 chat-rule 档，
+ * 转发内容不经旧路径冒充用户原话（装配层切 detailed 后 import 档
+ * 才落 candidate，见契约 §9.11 残差）。
+ */
+export function extractByRulesDetailed(text) {
   extractionState.rules.runs++;
   if (typeof text !== 'string' || !text.trim()) return [];
-  const sentences = text.split(/(?<=[。！？!?；;\n])/).map(x => x.trim()).filter(Boolean);
+  const wholeForwarded = isForwardedText(text);
+  const body = wholeForwarded ? text.replace(FORWARDED_HEAD_RE, '') : text;
+  const sentences = body.split(/(?<=[。！？!?；;\n])/).map(x => x.trim()).filter(Boolean);
   const out = [];
-  for (const sentence of sentences.length ? sentences : [text.trim()]) {
+  for (const sentence of sentences.length ? sentences : [body.trim()]) {
     if (!RULES.some(re => re.test(sentence))) continue;
-    const clean = stripImperativePrefix(sentence.replace(/[。；;]+$/, '').trim());
+    const forwarded = wholeForwarded || QUOTED_SENTENCE_RE.test(sentence);
+    const unquoted = sentence.replace(/^\s*>\s*/, '')
+      .replace(/^[「『“](.*)[」』”]$/, '$1')
+      .replace(/^[^，。；;]{1,20}?(?:说|写道|表示|提醒)\s*[:：]\s*/, '');
+    const clean = stripImperativePrefix(unquoted.replace(/[。；;]+$/, '').trim());
     if (isSecret(clean)) { extractionState.rules.dropped_secret++; continue; }
     if ([...clean].length > EXTRACTION_LIMITS.maxChars) { extractionState.rules.dropped_too_long++; continue; }
     if (isTrivialCandidate(clean)) { extractionState.rules.dropped_trivial++; continue; }
-    if (out.some(t => isNearDuplicate(t, clean))) continue;
-    out.push(clean);
+    if (out.some(t => isNearDuplicate(t.text, clean))) continue;
+    out.push({ text: clean, source: forwarded ? 'import' : 'chat-rule' });
     if (out.length >= EXTRACTION_LIMITS.maxBatch) break;
   }
   extractionState.rules.kept += out.length;
   return out;
+}
+
+export function extractByRules(text) {
+  return extractByRulesDetailed(text)
+    .filter((r) => r.source === 'chat-rule')
+    .map((r) => r.text);
 }
 
 // ---------------------------------------------------------------- LLM 层
@@ -416,6 +434,10 @@ async function runExtraction(userText, assistantText, opts) {
   }
 
   const { kept, dropped } = filterCandidates(candidates, { existing: existing ?? [] });
+  // 转发/引用整段降 import 档（与规则层同口径）：候选带 source 供
+  // 调用方按档 admit，不带 source 的旧调用方行为不变（llm-extract）。
+  const candSource = isForwardedText(userText) ? 'import' : 'llm-extract';
+  for (const k of kept) k.source = candSource;
   return finish(kept, dropped, null);
 }
 

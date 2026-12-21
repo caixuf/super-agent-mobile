@@ -27,10 +27,18 @@ public class ReminderReceiver extends BroadcastReceiver {
         if (id == null) return;
         try {
             if (ACTION_FIRE.equals(action)) {
+                // 清痕后幽灵闹钟抑制（R3 P0）：保险箱里已无此 id
+                // （已清/已删/保险箱读不出）一律不弹通知、不续排——
+                // extras 里的标题/备注明文不许清后见人。
+                if (!alarmStillArmed(ctx, id)) return;
                 SecretaryNotifications.postReminder(ctx, id,
                         intent.getStringExtra(EXTRA_TITLE), intent.getStringExtra(EXTRA_NOTE));
                 rescheduleNext(ctx, id, intent.getStringExtra(EXTRA_RULE));
             } else if (ACTION_SNOOZE.equals(action)) {
+                if (!alarmStillArmed(ctx, id)) {
+                    SecretaryNotifications.cancel(ctx, id);
+                    return;
+                }
                 SecretaryNotifications.cancel(ctx, id);
                 JSONObject alarm = new JSONObject();
                 alarm.put("id", id);
@@ -57,6 +65,21 @@ public class ReminderReceiver extends BroadcastReceiver {
             }
         } catch (Exception ignored) {
             // 接收器内异常不能崩进程；通知已弹/未弹由 JS tick 对账兜底
+        }
+    }
+
+    /** id（或贪睡基 id）仍在保险箱 alarms 内才算已挂载；读不出=未挂载。 */
+    private boolean alarmStillArmed(Context ctx, String id) {
+        String base = id.endsWith("#snooze")
+                ? id.substring(0, id.length() - "#snooze".length()) : id;
+        try {
+            JSONArray alarms = SecretaryVault.load(ctx).getJSONArray("alarms");
+            for (int i = 0; i < alarms.length(); i++) {
+                if (base.equals(alarms.getJSONObject(i).optString("id"))) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
         }
     }
 

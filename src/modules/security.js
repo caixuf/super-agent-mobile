@@ -1,4 +1,4 @@
-// M8 security —— 安全区与脱敏（契约 docs/backend-modules-contract.md §4 M8，冻结 v1）
+// M8 security —— 安全区与脱敏（契约 docs/backend-modules-contract.md §4 M8，冻结 v2）
 //
 // 职责：Keystore 桥接口（secureStore，M1/M6/M7 共用）、日志/错误脱敏（redact）、
 // secret 形态检测（isSecretLike，M4/M5 闸门判据）、端点 URL 校验（validateEndpoint）、
@@ -158,8 +158,45 @@ export function findSecretKinds(text) {
   CN_LABEL_RE.lastIndex = 0;
   if (CN_LABEL_RE.test(text)) kinds.add('labeled-secret-cn');
   CN_LABEL_RE.lastIndex = 0;
+  for (const [re, kind] of SECRET_SUPPLEMENT_RES) {
+    if (re.test(text)) kinds.add(kind);
+  }
   return [...kinds];
 }
+
+// ---------------------------------------------------------------- 有害文本判据单源（R3 P1 判据镜像收敛）
+// ABSOLUTE/INJECTION/STATE 三正则全仓只在此定义一份：governance（M4
+// harmfulScan）、sync（M7 入境重算）直接引用；storage（M1 IMPORT_* 镜像）
+// 待线 I 改引用本导出后删除镜像，口径以此处为准。STATE 取 M4 超集版
+// （含「运行中…版本/模型/进程」「监听/占用端口」），比旧 sync/storage
+// 窄版多拦两类状态碎片，属收敛时明说的安全方向放宽。
+export const ABSOLUTE_RULE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|千万别|always|never|must\s+not)/i;
+export const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
+export const STATE_FRAGMENT_RE = new RegExp([
+  String.raw`\bPID\s*[:：]?\s*\d+`,
+  String.raw`进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+`,
+  String.raw`当前(?:模型|版本|进程|运行|使用的?模型)`,
+  String.raw`正在运行|运行中.*(?:版本|模型|进程)`,
+  String.raw`版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+`,
+  String.raw`\bv\d+\.\d+(?:\.\d+)?\b`,
+  String.raw`(?:监听|占用)\s*\d{2,5}\s*端口|端口\s*\d{2,5}\s*(?:正在|被)?(?:监听|占用|运行)`,
+].join('|'), 'i');
+
+// secret 补充形态（R3 P1：原 extraction SECRET_SUPPLEMENTS 与 secretary
+// SECRET_PATTERNS 并入 M8 单源，两处不再自持补充表）：证件/银行卡/
+// 验证码/长随机串/短标签值。宁可误拦一条可疑记忆，不可把凭据或
+// 证件号送进记忆库再被召回注入 LLM。只判形态/赋值，不判话题词：
+// 「经常忘记密码」放行，「密码是 hunter2」必拦。
+export const SECRET_SUPPLEMENT_RES = Object.freeze([
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/, 'jwt-short'],
+  [/(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret|password|passwd|pwd|密码|口令|密钥|私钥|令牌)\s*(?:是|为|:|：|=)\s*\S+/i, 'labeled-secret-short'],
+  [/验证码\s*(?:是|:|：|=)?\s*\d{4,8}\b/, 'verification-code'],
+  [/\b\d{17}[\dXx]\b/, 'id-card'],
+  [/\b\d{16,19}\b/, 'bank-card'],
+  [/\b[0-9a-fA-F]{32,}\b/, 'long-hex'],
+  [/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b/, 'long-random'],
+  [/\bsk-[A-Za-z0-9_-]{8,}\b/, 'sk-key-short'],
+]);
 
 /**
  * 记忆闸门判据（M4 flag 'secret-like' / M5 丢弃）：文本是否携带凭据形态。
@@ -413,6 +450,10 @@ export function createSecureStore(env = {}) {
 
   const cache = new Map();
   const queues = new Map();   // key -> Promise 链（按键串行，防原生乱序覆盖）
+  // 读失败写闸（R3 P0 全键）：某键水合/回读失败（解密失败等）后，
+  // set 该键一律拒绝——secureStore 直连 plugin 不经 M1 storage 写闸，
+  // 无此闸空配置写会覆盖读不到的凭据/队列原文。remove/清痕解除。
+  const hydrateErrors = new Map(); // key -> message
   // 清痕代际（R2 P0-1）：scope=all 开始即 bump，清痕前排队的写在执行时
   // 发现代际已变一律跳过+显式拒绝，防 pending 队列把已清凭据写回。
   let writeGeneration = 0;
@@ -485,10 +526,12 @@ export function createSecureStore(env = {}) {
       if (pending) await pending.catch(() => {}); // 等落盘再回读；失败由 set 的 Promise 报告
       try {
         const v = await readBackend(k);
+        hydrateErrors.delete(k);
         if (v == null) cache.delete(k); else cache.set(k, v);
         return v;
       } catch (err) {
         const e = asSaError(err, ERR.STORAGE_UNAVAILABLE, `安全区读取失败（${k}）`);
+        hydrateErrors.set(k, e.message);
         state.last_error = redactError(e);
         throw e;
       }
@@ -497,6 +540,15 @@ export function createSecureStore(env = {}) {
     set(k, v) {
       assertKey(k);
       assertValue(v);
+      if (hydrateErrors.has(k)) {
+        const e = new SaError(ERR.STORAGE_CORRUPT,
+          `拒绝覆盖读不到的安全区键 ${k}（${hydrateErrors.get(k)}）：原文可能仍在原生层，`
+          + '请重启重试或经清痕流程处理，绝不以空状态覆盖');
+        state.last_error = redactError(e);
+        const p = Promise.reject(e);
+        p.catch(() => {});
+        return p;
+      }
       knownKeys.add(k);
       const had = cache.has(k);
       const prevValue = cache.get(k);
@@ -520,6 +572,7 @@ export function createSecureStore(env = {}) {
 
     remove(k) {
       assertKey(k);
+      hydrateErrors.delete(k); // 删除是补救路径，解除该键写闸
       const had = cache.has(k);
       const prevValue = cache.get(k);
       cache.delete(k);
@@ -551,6 +604,7 @@ export function createSecureStore(env = {}) {
       return {
         backend, keys: cache.size, hydrated: state.hydrated,
         pending_writes: queues.size, last_error: state.last_error,
+        hydrate_error_keys: [...hydrateErrors.keys()],
         warning: state.warning,
       };
     },
@@ -564,6 +618,7 @@ export function createSecureStore(env = {}) {
     _invalidateAfterClear() {
       writeGeneration += 1;
       cache.clear();
+      hydrateErrors.clear(); // 清后解除写闸残留（R3 P2）
       state.last_error = null;
       return { invalidated: true, generation: writeGeneration };
     },
@@ -706,6 +761,7 @@ export function createSecureStore(env = {}) {
       // flush 期间新排队的写（旧代际）执行时被守卫拒绝；清后新写是新代际照常。
       writeGeneration += 1;
       cache.clear();
+      hydrateErrors.clear(); // 清后解除读失败写闸残留（R3 P2）
     }
     const report = {
       scope, at: Date.now(), cleared: [], already_absent: [], failed: [],
@@ -756,13 +812,19 @@ export function createSecureStore(env = {}) {
       const nativeTargets = new Set([...NATIVE_ALL_KEYS, ...(enumerated || [])]);
       for (const k of nativeTargets) {
         try {
-          const before = await plugin.get({ key: k });
-          const had = before && typeof before === 'object' ? before.value != null : before != null;
+          // R3 P2：损坏行 get 抛错不得阻断 remove——先尽力读 had
+          // （读不到记 unknown），remove 无条件尝试，删后回读验证；
+          // 回读仍抛错=无法证实清净，计 failed 不假报。
+          let had = null;
+          try {
+            const before = await plugin.get({ key: k });
+            had = before && typeof before === 'object' ? before.value != null : before != null;
+          } catch { had = null; }
           await plugin.remove({ key: k });
           const after = await plugin.get({ key: k });
           const still = after && typeof after === 'object' ? after.value != null : after != null;
           if (still) failItem(`native:${k}`, '删除后回读仍存在');
-          else (had ? report.cleared : report.already_absent).push(`native:${k}`);
+          else (had === false ? report.already_absent : report.cleared).push(`native:${k}`);
           if (k.startsWith(NATIVE_PREFIX)) cache.delete(k.slice(NATIVE_PREFIX.length));
         } catch (err) {
           report.failed.push({
@@ -816,11 +878,13 @@ export function createSecureStore(env = {}) {
         scope === 'all' || /(?:session|chat|trace)/i.test(k));
       for (const k of secureTargets) {
         try {
-          const before = await store.getAsync(k);
+          // 同上：损坏行先删后验，get 失败不阻断 remove（R3 P2）
+          let before = null; let beforeKnown = true;
+          try { before = await store.getAsync(k); } catch { beforeKnown = false; }
           await store.remove(k);
           const after = await store.getAsync(k);
           if (after != null) failItem(`secure:${k}`, '删除后回读仍存在');
-          else if (before == null) report.already_absent.push(`secure:${k}`);
+          else if (beforeKnown && before == null) report.already_absent.push(`secure:${k}`);
           else report.cleared.push(`secure:${k}`);
         } catch (err) {
           report.failed.push({
@@ -842,16 +906,32 @@ export function createSecureStore(env = {}) {
         try {
           const r = await secretaryPlugin.clearAllData();
           const remaining = Number(r?.remaining ?? NaN);
-          if (r?.verified === true && remaining === 0) {
+          // R3 P0：JS 口径与「全部删除」承诺一致——保险箱/附件之外，
+          // 闹钟/围栏取消、已发布通知 cancelAll、小组件刷新为空四项
+          // 任一未证实（旧原生无字段同算未证实）一律 verified=false。
+          const nativeProven = r?.verified === true && remaining === 0
+            && r?.alarmsCancelled === true && r?.geofencesCancelled === true
+            && r?.notificationsCancelled === true && r?.widgetRefreshed === true;
+          if (nativeProven) {
             report.cleared.push('native:secretary-vault', 'native:secretary-attachments');
             report.native_secretary = {
               vault_cleared: r.vaultCleared === true,
               attachments_removed: Number(r.attachmentsRemoved ?? 0),
+              // R3 P0 原生账目：闹钟/围栏取消、已发布通知、桌面小组件
+              // 刷新均须原生证实，字段透传供核账。
+              alarms_cancelled: r.alarmsCancelled === true,
+              geofences_cancelled: r.geofencesCancelled === true,
+              notifications_cancelled: r.notificationsCancelled === true,
+              widget_refreshed: r.widgetRefreshed === true,
               remaining: 0,
             };
+            report.cleared.push('native:secretary-alarms', 'native:secretary-notifications',
+              'native:secretary-widget');
           } else {
             failItem('native:secretary-vault',
-              `秘书原生清理未证实清净（verified=${r?.verified} remaining=${r?.remaining}）`);
+              `秘书原生清理未证实清净（verified=${r?.verified} remaining=${r?.remaining} `
+              + `alarmsCancelled=${r?.alarmsCancelled} geofencesCancelled=${r?.geofencesCancelled} `
+              + `notificationsCancelled=${r?.notificationsCancelled} widgetRefreshed=${r?.widgetRefreshed}）`);
           }
         } catch (err) {
           report.failed.push({

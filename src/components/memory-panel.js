@@ -9,9 +9,10 @@
 // 来源落盘为独立枚举 undo-restore（trusted 同 manual，撞墓碑放行），
 // 面板不再需要本机标注表兜底（R1 P1 已根治）。
 import { memory as defaultMemory, embedState } from '../memory.js';
+import { memoryWritePauseInfo } from '../modules/llm.js';
 import { mountMemoryItem, stripMemoryPrefix, isDocItem as isDoc } from './memory-item.js';
 import { mountMemoryHealth } from './memory-health.js';
-import { el, iconEl, mountSegmented, mountField, chip } from './primitives.js';
+import { el, iconEl, mountSegmented, mountField, chip, UNDO_WINDOW_MS } from './primitives.js';
 import { toast as statesToast, renderEmpty, renderError, renderSkeleton } from './states.js';
 
 const PAGE = 20;
@@ -21,6 +22,12 @@ let panelSeq = 0;
 
 export function mountMemoryPanel(root, props = {}) {
   const memory = props.memory || defaultMemory;
+  // 写入暂停真因（R3 P1）：注入优先（测试/联调），缺省读 llm 终态；
+  // 区分真私密与配置未确证，禁止拿 writePaused 布尔套私密文案。
+  const pauseInfo = () => {
+    try { return props.writePauseInfo?.() || memory.writePauseInfo || memoryWritePauseInfo(); }
+    catch { return { paused: false, kind: null, reason: null, recovery: null }; }
+  };
   const onCountsChange = props.onCountsChange;
   const ac = new AbortController();
   const { signal } = ac;
@@ -166,6 +173,7 @@ export function mountMemoryPanel(root, props = {}) {
     // update() 不再无条件全量销毁重建（编辑态与滚动位置都保住）。
     const sig = JSON.stringify([
       state.stats, embedState?.ready, embedState?.error || '',
+      pauseInfo().kind, pauseInfo().reason,
       state.activeItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits]),
       state.candidateItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits]),
     ]);
@@ -175,7 +183,10 @@ export function mountMemoryPanel(root, props = {}) {
     const docCount = state.activeItems.filter(isDoc).length;
     state.docCount = docCount;
     const lastUpdated = state.activeItems.reduce((m, i) => Math.max(m, i.updated || 0), 0) || null;
-    health.update({ stats: state.stats, embed: embedState, docCount, lastUpdated });
+    health.update({
+      stats: state.stats, embed: embedState, docCount, lastUpdated,
+      writePause: pauseInfo(),
+    });
     const cand = state.stats.candidate;
     syncSeg(cand);
     syncChips();
@@ -373,9 +384,17 @@ export function mountMemoryPanel(root, props = {}) {
     try {
       const existed = state.activeItems.some(i => i.text === text);
       const item = await memory.add(text, { source: '手动' });
-      if (!item) throw new Error(memory.writePaused || memory.stats?.().write_paused
-        ? '私密模式开着，记忆写入已暂停；关掉私密模式再记'
-        : '没记上（可能与已忘掉的内容相同），再试一次');
+      if (!item) {
+        // 报错区分真因（R3 P1）：真私密才说私密；未确证明说未确证+恢复
+        // 路径，禁止假状态文案；两者都不是才走墓碑/重复口径。
+        const pause = pauseInfo();
+        const paused = pause.paused || memory.writePaused || memory.stats?.().write_paused;
+        throw new Error(!paused
+          ? '没记上（可能与已忘掉的内容相同），再试一次'
+          : pause.kind === 'private'
+            ? '私密模式开着，记忆写入已暂停；关掉私密模式（我的 → 数据与私密）再记'
+            : `没记上：${pause.reason || '记忆写入已暂停，原因未确证'}。${pause.recovery || '去「我的 → 模型 API」重新保存配置后再记'}`);
+      }
       addInput.value = '';
       clearSearchState();
       state.tab = 'active';
@@ -430,7 +449,7 @@ export function mountMemoryPanel(root, props = {}) {
 
   function showToast(msg, { actionLabel, onAction } = {}) {
     const fn = typeof props.toast === 'function' ? props.toast : statesToast;
-    fn(msg, { actionLabel, onAction, timeout: 10000 }); // 忘掉撤销窗口 10s（R2）
+    fn(msg, { actionLabel, onAction, timeout: UNDO_WINDOW_MS }); // 撤销窗口与确认文案同源（primitives）
   }
 
   refresh();

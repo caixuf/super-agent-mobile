@@ -263,6 +263,7 @@ export function createConnect(deps = {}) {
   function scheduleReconnect() {
     cancelReconnect();
     if (!autoReconnect || manualDisconnect || !cfg) return;
+    if (tokenExpired()) return; // R3 P1：重连不带过期 token 出站
     if (state === 'auth-failed' || state === 'unpaired' || state === 'pairing') return;
     reconnectAttempt += 1;
     if (reconnectAttempt > maxReconnectAttempts) return; // 停在 offline，人工重试
@@ -348,6 +349,20 @@ export function createConnect(deps = {}) {
   async function probe({ timeoutMs = 8000, signal } = {}) {
     if (!cfg) throw makeError(CONNECT_ERR.NOT_CONFIGURED, '尚未连接主机（独立助理模式）');
     if (pairing) throw makeError(CONNECT_ERR.BUSY, '正在配对中，请稍候');
+    // R3 P1 expires_at 闸：probe 与 gateConfigured 同口径，过期 token
+    // 绝不出站（旧实现 probe 不查过期、带过期 token 转 connected 实测）。
+    // 过期转移走合法路径：unpaired 先 offline 再 auth-failed。
+    if (tokenExpired()) {
+      cancelReconnect();
+      const e = makeError(CONNECT_ERR.PAIRING_EXPIRED,
+        '配对连接密码已过期：请在主机侧重新生成配对二维码扫码，或手动更新连接密码（未向主机发请求）',
+        { detail: 'token-expired' });
+      recordError(e);
+      if (state === 'unpaired') setState('offline');
+      if (state !== 'auth-failed') setState('auth-failed');
+      else emit();
+      throw e;
+    }
     if (probeInFlight) return probeInFlight;
     manualDisconnect = false;
     const gen = generation;
@@ -526,7 +541,13 @@ export function createConnect(deps = {}) {
       secrets.delete(parsed.code);
       if (state === 'pairing') {
         recordError(e);
-        setState(cfg ? prevState : 'unpaired');
+        if (!cfg) setState('unpaired');
+        else if (prevState === 'connected') {
+          // pairing 不直达 connected（转移表口径）：经 connecting
+          // 重新探活定状态，旧配置不毁、不凭记忆宣称已连。
+          setState('connecting');
+          void probe().catch(() => { /* health 明说 */ });
+        } else setState(prevState);
       }
       throw e;
     } finally {
@@ -693,6 +714,9 @@ export function createConnect(deps = {}) {
           }, v.warnings);
           if (tokenExpired()) {
             warnings = [...warnings, '配对连接密码已过期：请重新扫码配对或手动更新连接密码'];
+            // 合法转移（R3 P1）：unpaired 直达 auth-failed 非法曾使
+            // ready reject；经 offline（已配置未证实）再 auth-failed。
+            setState('offline');
             setState('auth-failed'); // 过期明说，不探活撞 401
           } else {
             setState('offline'); // 已配置未证实：探活成功前不宣称已连

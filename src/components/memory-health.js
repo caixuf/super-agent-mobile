@@ -1,19 +1,14 @@
 // C09 记忆健康度：真数据卡（契约 §3 C09）
-// props: { stats, embed, lastUpdated?, docCount?, onGotoCandidates? }
+// props: { stats, embed, lastUpdated?, docCount?, onGotoCandidates?, writePause? }
+//   writePause = llm.memoryWritePauseInfo() {paused,kind,reason,recovery}（R3 P1）
 //   stats = memory.stats() -> {active, candidate, tombstones, bytes}
 //   embed = embedState {ready, error}（memory.js 再导出）
 // 红线：不编造健康分/百分比；无数据的指标不显示；语义未就绪明说关键词兜底，不假装。
 
-import { el, fmtBytes } from './primitives.js';
+import { el, fmtBytes, fmtTime } from './primitives.js';
 
-function fmtWhen(ts) {
-  if (!ts) return null;
-  const d = new Date(ts);
-  const today = new Date();
-  const sameDay = d.toDateString() === today.toDateString();
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  return sameDay ? `今天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
-}
+// 更新时间走 primitives fmtTime 单份（今天 HH:MM / M月D日 HH:MM，R3 收口；
+// 原本地 fmtWhen 与之同义异名，已删）。
 
 export function mountMemoryHealth(root, props) {
   let current = props;
@@ -23,7 +18,7 @@ export function mountMemoryHealth(root, props) {
   root.setAttribute('aria-label', '记忆健康度');
 
   function render() {
-    const { stats, embed, lastUpdated, docCount, onGotoCandidates } = current;
+    const { stats, embed, lastUpdated, docCount, onGotoCandidates, writePause } = current;
     root.replaceChildren();
     if (!stats) return;
 
@@ -60,6 +55,20 @@ export function mountMemoryHealth(root, props) {
       root.append(warn);
     }
 
+    // 写入暂停常驻明说（R3 P1）：原因+恢复路径，区分真私密/状态未确证；
+    // 已有记忆照常可查，别让用户以为记忆丢了。writePause 缺省时退到
+    // stats.write_paused 布尔——但布尔分不清真因，只说暂停不编原因。
+    const pause = writePause?.paused ? writePause
+      : stats.write_paused ? { paused: true, kind: 'unknown', reason: null, recovery: null } : null;
+    if (pause) {
+      const warn = el('p', 'mem-health__note mem-health__note--warn mem-health__note--paused');
+      warn.setAttribute('role', 'alert');
+      warn.textContent = pause.reason
+        ? `记忆写入已暂停：${pause.reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢。`
+        : '记忆写入已暂停，新的记不进去；已有记忆照常可查。去「我的 → 数据与私密 / 模型 API」检查私密模式与模型配置。';
+      root.append(warn);
+    }
+
     const grid = el('div', 'mem-health__grid');
     const metric = (label, value, sub) => {
       const cell = el('div', 'mem-health__metric');
@@ -82,7 +91,7 @@ export function mountMemoryHealth(root, props) {
     if (docCount > 0 && stats.active > 0) {
       foot.push(`其中文档参考 ${docCount} 条（占已记住 ${Math.round(docCount / stats.active * 100)}%），默认不和个人事实混排。`);
     }
-    const when = fmtWhen(lastUpdated);
+    const when = fmtTime(lastUpdated) || null;
     if (when) foot.push(`最近更新 ${when}。`);
     if (foot.length) root.append(el('p', 'mem-health__foot', foot.join('')));
 
@@ -102,9 +111,13 @@ export function mountMemoryHealth(root, props) {
       const a = current; const b = merged;
       const same = a.docCount === b.docCount && a.lastUpdated === b.lastUpdated
         && a.onGotoCandidates === b.onGotoCandidates
+        && !!a.writePause?.paused === !!b.writePause?.paused
+        && (a.writePause?.kind || null) === (b.writePause?.kind || null)
+        && (a.writePause?.reason || null) === (b.writePause?.reason || null)
         && (a.stats === b.stats || (a.stats && b.stats
           && a.stats.active === b.stats.active && a.stats.candidate === b.stats.candidate
           && a.stats.tombstones === b.stats.tombstones && a.stats.bytes === b.stats.bytes
+          && !!a.stats.write_paused === !!b.stats.write_paused
           && (a.stats.load_error || null) === (b.stats.load_error || null)
           && (a.stats.write_blocked || null) === (b.stats.write_blocked || null)))
         && (a.embed === b.embed || (!!a.embed?.ready === !!b.embed?.ready

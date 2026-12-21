@@ -157,7 +157,7 @@
      spinner 用 on-accent 高对比描边, 一眼能看出在生成。 */
   border: 3px solid color-mix(in srgb, var(--on-accent) 38%, transparent);
   border-top-color: var(--on-accent);
-  animation: composer-spin 700ms linear infinite;
+  animation: m-spin 700ms linear infinite; /* keyframes 单份在 styles/motion.css */
 }
 .composer__send.is-busy,
 .composer__send.is-busy:disabled {
@@ -176,10 +176,6 @@
 .composer__send.is-busy .composer__spinner {
   display: block;
 }
-@keyframes composer-spin {
-  to { transform: rotate(360deg); }
-}
-
 .composer__plus:focus-visible,
 .composer__send:focus-visible,
 .composer__pop-item:focus-visible {

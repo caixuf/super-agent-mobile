@@ -214,3 +214,28 @@ test('modeBar 热区静态审计：可点段 min-height 达 --tap(44px)（评审
   assert.ok(!/localStorage\.setItem\(\s*'sa_private_v1'/.test(settings), 'settings 禁直写 sa_private_v1');
   assert.ok(!/localStorage\.getItem\(\s*'sa_private_v1'/.test(settings), 'settings 禁直读 sa_private_v1');
 });
+
+test('modeBar 写入暂停段（R3 P1 收口）：原因+恢复路径常驻明说，未暂停不占位', () => {
+  const phone = freshPhone();
+  const store = makeStore();
+  const shell = mountAppShell(phone, { store });
+  const bar = () => phone.querySelector('.app-shell__modebar');
+  assert.ok(!/记忆写入已暂停/.test(bar().textContent), '未暂停无暂停段');
+  store.set({ writePause: {
+    paused: true, kind: 'unknown',
+    reason: '模型配置状态未确证（配置损坏），记忆写入已暂停',
+    recovery: '去「我的 → 模型 API」重新保存模型配置后恢复',
+  } });
+  assert.match(bar().textContent, /记忆写入已暂停：模型配置状态未确证/);
+  assert.match(bar().textContent, /重新保存模型配置后恢复/);
+  assert.match(bar().textContent, /已有记忆照常可查，没有丢/);
+  assert.ok(!/私密模式开着/.test(bar().textContent), 'unknown 档不套私密文案（假状态）');
+  const seg = bar().querySelectorAll('.app-shell__mode-seg')
+    .find(n => /记忆写入已暂停/.test(n.textContent));
+  assert.ok(seg && seg.tagName === 'BUTTON', '暂停段可点去处理');
+  dom.fire(seg, 'click', {});
+  assert.equal(store.get().route, 'me', '点暂停段去「我的」');
+  store.set({ writePause: { paused: false, kind: null, reason: null, recovery: null } });
+  assert.ok(!/记忆写入已暂停/.test(bar().textContent), '恢复后暂停段消失');
+  shell.destroy();
+});

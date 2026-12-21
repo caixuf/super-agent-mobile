@@ -412,3 +412,41 @@ test('热区审计全扫描通过（M13）', () => {
   assert.ok(checked >= 35, `扫描覆盖 ${checked} 个可点基类`);
   assert.deepEqual(violations, []);
 });
+
+test('写入暂停明说（R3 P1）：健康度常驻原因+恢复，手动添加区分私密/未确证', async () => {
+  const root = freshRoot();
+  const memory = fakeMemory();
+  memory.add = async () => null; // 暂停时门面返回 null
+  memory.writePaused = true;
+  let pause = {
+    paused: true, kind: 'unknown',
+    reason: '模型配置状态未确证（已保存的模型配置损坏），记忆写入已暂停',
+    recovery: '去「我的 → 模型 API」重新保存模型配置后恢复',
+  };
+  const panel = mountMemoryPanel(root, { memory, writePauseInfo: () => pause });
+  assert.match(root.textContent, /记忆写入已暂停/);
+  assert.match(root.textContent, /未确证/);
+  assert.match(root.textContent, /重新保存模型配置后恢复/);
+  assert.doesNotMatch(root.textContent, /私密模式开着/, '未确证不得误报私密');
+
+  const forms = root.querySelectorAll('form');
+  forms[1].querySelector('input').value = '我喜欢喝冰美式';
+  dom.fire(forms[1], 'submit');
+  await tick();
+  assert.match(root.textContent, /没记上：模型配置状态未确证/);
+  assert.doesNotMatch(root.textContent, /私密模式开着，记忆写入已暂停；关掉/);
+
+  // 切真私密：健康度与报错都改口私密（refresh 签名含 pause 真因）
+  pause = {
+    paused: true, kind: 'private',
+    reason: '私密模式开着，记忆写入已暂停',
+    recovery: '关掉私密模式（我的 → 数据与私密）后就能记',
+  };
+  panel.update({});
+  assert.match(root.textContent, /私密模式开着/);
+  forms[1].querySelector('input').value = '我喜欢喝冰美式';
+  dom.fire(forms[1], 'submit');
+  await tick();
+  assert.match(root.textContent, /私密模式开着，记忆写入已暂停；关掉私密模式/);
+  panel.destroy();
+});

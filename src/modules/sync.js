@@ -1,5 +1,5 @@
 // M7 sync —— 可选主机同步（客户端契约 + 合并引擎 + 离线队列）
-// 契约: docs/backend-modules-contract.md §M7（冻结 v1）
+// 契约: docs/backend-modules-contract.md §M7（冻结 v2）
 //
 // 现状明说（不冒充已通）:
 // 主机 super-agent 目前记忆同步端点。已一手核实的真实端点只有
@@ -34,7 +34,12 @@
 //   fetchHostTasks/fetchHostRecall 按旧签名保留，是否迁 M9 派单面待裁定。
 
 import { SaError as BaseSaError, ERR } from './errors.js';
-import { isSecretLike as securityIsSecretLike } from './security.js'; // M8 secret 判据单一真相源
+import {
+  isSecretLike as securityIsSecretLike,
+  ABSOLUTE_RULE_RE, INJECTION_RE, STATE_FRAGMENT_RE,
+} from './security.js'; // M8 判据单一真相源（secret+三正则）
+import { memoryTextHash, lamportHealth } from './governance.js'; // thash/Lamport 健康口径单源（M4）
+export { lamportHealth };
 import {
   cyrb53, itemHash, sanitizeVecShape,
   LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX, lamportEntryCap,
@@ -138,6 +143,10 @@ let authBlocked = false; // 401 停队标记，持久化，save/clear 才解除
 let warnings = [];
 let readyPromise = Promise.resolve();
 let flushingPromise = null; // 并发 flush 合并为同一轮，防重复发送
+// 清痕代际（R3 P0，仅 flush 在途段）：clear(dropQueue) bump，清前发起
+// 的 flush 完成一律丢弃——不 persistQueue 写回队列键、不退避记账、
+// 不把 remote 交回合并（memory 侧另有代际闸双保险）。
+let flushGeneration = 0;
 // 水合竞态（评审 P1）：ready 前 enqueue 的 op 先进 preQueue 缓冲，水合
 // 读回持久化队列后重放合并（coalesce 口径一致），hydrate 永不覆盖期间
 // 入队；flush/save/clear 在 ready 前排队等水合完成再执行。
@@ -241,43 +250,67 @@ function persistQueue() {
   }
 }
 
-async function hydrate() {
-  warnings = [];
-  cfgCache = {};
-  queue = []; attempts = 0; nextRetryAt = 0; authBlocked = false;
-  const rawCfg = parseJsonSafe(await deps.storage.get(CFG_KEY)) || {};
-  if (typeof rawCfg.base === 'string') cfgCache.base = rawCfg.base;
-  if (typeof rawCfg.device_id === 'string') cfgCache.device_id = rawCfg.device_id;
+async function hydrate(gen, d) {
+  // 二次 configure 竞态收口（R3 P2）：水合全程用本地累积 + 代际守卫，
+  // 被新一轮 configure 取代的旧水合在每个 await 后自检、绝不回写
+  // 全局 queue/cfgCache/warnings 覆盖新状态；缓冲 op 由新轮重放。
+  const stale = () => gen !== hydrateGen;
+  const nextWarnings = [];
+  const nextCfg = {};
+  let nextQueue = []; let nextAttempts = 0; let nextRetry = 0; let nextAuthBlocked = false;
+  const rawCfg = parseJsonSafe(await d.storage.get(CFG_KEY)) || {};
+  if (stale()) return false;
+  if (typeof rawCfg.base === 'string') nextCfg.base = rawCfg.base;
+  if (typeof rawCfg.device_id === 'string') nextCfg.device_id = rawCfg.device_id;
 
-  if (deps.secureStore) {
-    let token = await deps.secureStore.get(TOKEN_KEY);
+  if (d.secureStore) {
+    let token = await d.secureStore.get(TOKEN_KEY);
+    if (stale()) return false;
     if (!token && typeof rawCfg.token === 'string' && rawCfg.token) {
       // 旧版 token 明文在 localStorage：迁入安全区后抹除明文副本
       token = rawCfg.token;
-      await deps.secureStore.set(TOKEN_KEY, token);
+      await d.secureStore.set(TOKEN_KEY, token);
+      if (stale()) return false;
       const { token: _drop, ...rest } = rawCfg;
-      await deps.storage.set(CFG_KEY, JSON.stringify(rest));
-      warnings.push('legacy-token-migrated-to-secure-store');
+      await d.storage.set(CFG_KEY, JSON.stringify(rest));
+      if (stale()) return false;
+      nextWarnings.push('legacy-token-migrated-to-secure-store');
     }
-    if (token) cfgCache.token = token;
+    if (token) nextCfg.token = token;
   } else if (typeof rawCfg.token === 'string' && rawCfg.token) {
-    cfgCache.token = rawCfg.token;
-    warnings.push('token-plain-localstorage-no-secure-store');
+    nextCfg.token = rawCfg.token;
+    nextWarnings.push('token-plain-localstorage-no-secure-store');
   }
-  if (cfgCache.base) {
-    const v = (deps.validateEndpoint || validateSyncEndpoint)(cfgCache.base);
-    warnings.push(...v.warnings);
+  if (nextCfg.base) {
+    const v = (d.validateEndpoint || validateSyncEndpoint)(nextCfg.base);
+    nextWarnings.push(...v.warnings);
   }
 
-  const rawQ = parseJsonSafe(await queueStore().get(QUEUE_KEY));
+  const rawQ = parseJsonSafe(await (d.secureStore || d.storage).get(QUEUE_KEY));
+  if (stale()) return false;
+  let queueCorrupt = false;
   if (rawQ && Array.isArray(rawQ.ops)) {
-    queue = rawQ.ops.filter((o) => isObj(o) && typeof o.op_id === 'string');
-    attempts = Math.max(0, Math.floor(num(rawQ.attempts)));
-    nextRetryAt = Math.max(0, num(rawQ.next_retry_at));
-    authBlocked = rawQ.auth_blocked === true;
+    nextQueue = rawQ.ops.filter((o) => isObj(o) && typeof o.op_id === 'string');
+    nextAttempts = Math.max(0, Math.floor(num(rawQ.attempts)));
+    nextRetry = Math.max(0, num(rawQ.next_retry_at));
+    nextAuthBlocked = rawQ.auth_blocked === true;
   } else if (rawQ !== null) {
+    queueCorrupt = true;
+  }
+  if (stale()) return false;
+  warnings = nextWarnings;
+  cfgCache = nextCfg;
+  queue = nextQueue; attempts = nextAttempts; nextRetryAt = nextRetry; authBlocked = nextAuthBlocked;
+  if (queueCorrupt) {
     syncState.last_error = new SyncError(ERR.SYNC_CONFLICT, '同步队列数据损坏，已按空队列启动（原数据未覆盖，待人工检查）', { detail: 'queue-corrupt' });
   }
+  return true;
+}
+
+// 等当前轮水合完成（含二次 configure 后换轮）：save/clear/flush 共用，
+// 防旧 ready resolve 后、旧水合覆盖新状态的窗口里执行写操作。
+async function waitHydrated() {
+  while (!hydrated) await readyPromise;
 }
 
 /**
@@ -301,7 +334,7 @@ export function configureSync(injected = {}) {
   hydrated = false;
   readyPromise = (async () => {
     try {
-      await hydrate();
+      await hydrate(gen, deps);
     } catch (e) {
       syncState.last_error = e instanceof BaseSaError ? e
         : new SyncError(ERR.SYNC_OFFLINE, '同步配置水合失败', { cause: e, detail: 'hydrate-failed' });
@@ -350,7 +383,7 @@ export const sync = {
 
   // 同步更新缓存（前端不 await 也能立刻读到），异步落盘；返回 Promise 供需要确认者 await。
   save(cfg = {}) {
-    if (!hydrated) return readyPromise.then(() => sync.save(cfg)); // 水合后执行，防 hydrate 覆盖
+    if (!hydrated) return waitHydrated().then(() => sync.save(cfg)); // 水合后执行，防 hydrate 覆盖
     if (deps.connection) warnings = ['connection-owned-by-m9-save-is-compat-only'];
     const base = typeof cfg.base === 'string' ? cfg.base.trim().replace(/\/$/, '') : '';
     if (base) {
@@ -390,7 +423,8 @@ export const sync = {
 
   // 清配置不丢队列（已排队 op 是用户数据）；dropQueue 须显式传。
   clear({ dropQueue = false } = {}) {
-    if (!hydrated) return readyPromise.then(() => sync.clear({ dropQueue }));
+    if (!hydrated) return waitHydrated().then(() => sync.clear({ dropQueue }));
+    flushGeneration += 1; // 在途 flush 作废（R3 P0）
     cfgCache = {};
     authBlocked = false; attempts = 0; nextRetryAt = 0;
     if (dropQueue) queue = [];
@@ -534,9 +568,7 @@ const TRUST = {
   sync: { cap: 0.60, forceCandidate: true },
   test: { cap: 0.50, forceCandidate: true },
 };
-const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
-const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
-const STATE_RE = /(\bPID\s*[:：]?\s*\d+|进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+|当前(?:模型|版本|进程|运行|使用的?模型)|正在运行|版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+|\bv\d+\.\d+(?:\.\d+)?\b)/i;
+// ABSOLUTE/INJECTION/STATE 三正则单源在 M8 security（文件头 import），不再持镜像（R3 P1）。
 
 function isSecretLike(text) {
   if (securityIsSecretLike(text)) return true; // M8 单一真相源
@@ -564,21 +596,25 @@ const dayStr = (ts) => {
 const LEDGER_VIAS = new Set(['admit', 'approve', 'correct', 'merge', 'import', 'sync', 'migrate', 'legacy']);
 // 本机出站保真记账：只保留形态合法的 ledger 条目；无 ledger 的存量条目
 // 按自身来源种子 legacy（接收端入境仍会重种子 via=sync，不构成背书）。
-function evidenceLedgerLocal(raw, source, now) {
+function evidenceLedgerLocal(raw, source, now, text) {
   const out = [];
   const seen = new Set();
+  const th = memoryTextHash(text);
   if (Array.isArray(raw.evidence_ledger)) {
     for (const e of raw.evidence_ledger) {
       if (!e || typeof e !== 'object' || !TRUST[e.source] && e.source !== 'unknown') continue;
       if (!LEDGER_VIAS.has(e.via) || !/^\d{4}-\d{2}-\d{2}$/.test(e.day || '')) continue;
+      // 背书绑文本（R3 P0）：thash 与当前文本不符的记账不出站；
+      // 无 thash 的旧记账绑定当前文本出站（接收端入境仍重种子）。
+      if (typeof e.thash === 'string' && e.thash !== th) continue;
       const key = `${e.source}|${e.via}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ source: e.source, day: e.day, via: e.via });
+      out.push({ source: e.source, day: e.day, via: e.via, thash: th });
       if (out.length >= 16) break;
     }
   }
-  if (!out.length) out.push({ source, day: dayStr(now), via: 'legacy' });
+  if (!out.length) out.push({ source, day: dayStr(now), via: 'legacy', thash: th });
   return out;
 }
 
@@ -631,9 +667,9 @@ function sanitizeItem(raw, now, local) {
     // flags 入境重算：secret/harmful/state 强制 candidate，absolute 钳 conf；
     // verified 自报不豁免任何一项（E1 的 absolute 豁免一并删除）。
     if (isSecretLike(text)) flags.add('secret-like');
-    if (ABSOLUTE_RE.test(text) && trust.forceCandidate) flags.add('absolute-rule');
+    if (ABSOLUTE_RULE_RE.test(text) && trust.forceCandidate) flags.add('absolute-rule');
     if (INJECTION_RE.test(text)) flags.add('harmful-suspect');
-    if (STATE_RE.test(text)) flags.add('state-fragment');
+    if (STATE_FRAGMENT_RE.test(text)) flags.add('state-fragment');
     if (flags.has('secret-like') || flags.has('harmful-suspect') || flags.has('state-fragment')) {
       if (status === 'active') status = 'candidate';
       verified = false;
@@ -645,7 +681,22 @@ function sanitizeItem(raw, now, local) {
     if (status === 'candidate') verified = false;
   }
 
-  const validUntil = raw.valid_until == null ? null : Math.max(0, num(raw.valid_until, 0)) || null;
+  // valid_until 入境钳制（R3 P1，与 admit/govern 同口径）：
+  // - 缺失/null = 无过期；state-fragment 钳 created+7d（自报远未来不洗长寿）；
+  // - 非法值（0/负/字符串/NaN）按已过期入境（valid_until=0 标记+expired），
+  //   不洗成 null 永生；已过期入境即 expired，不靠 govern 窗口期修复。
+  const createdTs = local
+    ? Math.max(0, num(raw.created, now))
+    : Math.min(now, Math.max(0, num(raw.created, now))); // 远端 created 不许未来日期 evade TTL
+  let validUntil;
+  if (raw.valid_until == null) validUntil = null;
+  else if (typeof raw.valid_until === 'number' && Number.isFinite(raw.valid_until) && raw.valid_until > 0) {
+    validUntil = raw.valid_until;
+  } else validUntil = 0; // 非法 vu = 已过期标记
+  if (flags.has('state-fragment')) {
+    const capUntil = createdTs + 7 * 86400e3;
+    validUntil = validUntil === null ? capUntil : Math.min(validUntil, capUntil);
+  }
   if (validUntil !== null && validUntil <= now && (status === 'active' || status === 'candidate')) {
     status = 'expired';
   }
@@ -663,7 +714,7 @@ function sanitizeItem(raw, now, local) {
     confidence,
     verified,
     cluster: typeof raw.cluster === 'string' && raw.cluster ? raw.cluster.slice(0, 128) : null,
-    created: Math.max(0, num(raw.created, now)),
+    created: createdTs,
     updated: Math.max(0, num(raw.updated, now)),
     valid_from: Math.max(0, num(raw.valid_from, num(raw.created, now))),
     valid_until: validUntil,
@@ -682,8 +733,8 @@ function sanitizeItem(raw, now, local) {
       : (Array.isArray(raw.evidence_days)
         ? [...new Set(raw.evidence_days.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(-1) : []),
     evidence_ledger: local
-      ? evidenceLedgerLocal(raw, source, now)
-      : [{ source, day: dayStr(now), via: 'sync' }],
+      ? evidenceLedgerLocal(raw, source, now, text)
+      : [{ source, day: dayStr(now), via: 'sync', thash: memoryTextHash(text) }],
     hits: Math.max(0, Math.floor(num(raw.hits))),
     last_recalled: raw.last_recalled == null ? null : Math.max(0, num(raw.last_recalled)) || null,
     vec,
@@ -835,7 +886,16 @@ export function flushSync(opts = {}) {
   return flushingPromise;
 }
 async function flushSyncInner({ force = false, timeoutMs = 10000, signal, allowEmpty = false } = {}) {
-  await readyPromise; // 水合完成（含缓冲重放）前不发请求、不读半成品队列
+  const gen = flushGeneration;
+  const discardedAfterClear = () => ({
+    sent: 0, remaining: queue.length, merge: null, remote: null,
+    discarded: true, skipped: 'cleared-during-flush',
+    error: new SyncError(ERR.GOV_REJECTED,
+      '同步在清痕前发起，结果已作废丢弃（队列未写回、远端未合并）',
+      { detail: 'cleared-during-flush' }),
+  });
+  await waitHydrated(); // 水合完成（含缓冲重放）前不发请求、不读半成品队列
+  if (gen !== flushGeneration) return discardedAfterClear();
   if (queue.length === 0 && !allowEmpty) return { sent: 0, remaining: 0, error: null };
   const gate = connectionGateError();
   if (gate) {
@@ -866,6 +926,7 @@ async function flushSyncInner({ force = false, timeoutMs = 10000, signal, allowE
       body: { schema: 1, device_id: cfgCache.device_id || null, ops: sending },
     });
   } catch (e) {
+    if (gen !== flushGeneration) return discardedAfterClear();
     const error = e instanceof BaseSaError ? e
       : new SyncError(ERR.SYNC_OFFLINE, '同步请求失败', { cause: e, detail: 'network' });
     syncState.last_error = error;
@@ -877,6 +938,7 @@ async function flushSyncInner({ force = false, timeoutMs = 10000, signal, allowE
     const wait = scheduleBackoff(error);
     return { sent: 0, remaining: queue.length, error, retryAfterMs: wait };
   }
+  if (gen !== flushGeneration) return discardedAfterClear();
   if (!isObj(resp) || !Array.isArray(resp.accepted_op_ids)) {
     const error = new SyncError(ERR.SYNC_SERVER,
       '主机响应缺少 accepted_op_ids（提案协议），整队留存不假成功', { retryable: true, detail: 'bad-response' });
@@ -1062,6 +1124,17 @@ export function mergeRemote(db, payload, now = nowMs()) {
       audit(db, now, 'sync-revival-blocked', remote.id, `item v${remote.version} <= tomb v${tomb.version}`);
       continue;
     }
+    if (tomb?.thash && memoryTextHash(remote.text) === tomb.thash) {
+      // manual/chat-rule 撞墓碑收紧（R3 P1，二选一落地口径）：version
+      // 严格大于墓碑且文本 thash 与墓碑不同才算墓碑后新建；同文高
+      // version 一律挡（source 自报冒充不了「用户重新记住被忘内容」，
+      // 本机用户重述走本机 admit，不经 sync 入境）。墓碑无 thash
+      // （expired 自然过期）时只比 version，口径不变。
+      counts.skipped += 1;
+      audit(db, now, 'sync-revival-blocked', remote.id,
+        `item v${remote.version} > tomb v${tomb.version} 但文本 thash 与墓碑相同，疑似复活被忘内容`);
+      continue;
+    }
     const local = itemById.get(remote.id);
     if (!local) {
       if (tomb) { // item version > 墓碑：墓碑之后的新建，清墓碑合法存活
@@ -1088,7 +1161,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
         ...remote, id: sid, status: 'candidate', source: 'sync',
         confidence: Math.min(remote.confidence, 0.6), verified: false,
         evidence: 1, evidence_sources: ['sync'],
-        evidence_ledger: [{ source: 'sync', day: dayStr(now), via: 'sync' }],
+        evidence_ledger: [{ source: 'sync', day: dayStr(now), via: 'sync', thash: memoryTextHash(remote.text) }],
         conflict_with: [local.id], hash: itemHash(remote.text, sid),
       };
       if (existing) {
@@ -1104,20 +1177,30 @@ export function mergeRemote(db, payload, now = nowMs()) {
         downgrade ? `remote candidate v${remote.version} vs local active` : `same tuple divergent text v${remote.version}`);
       continue;
     }
-    // 远端胜出：整条替换（已净化钳制），保留本地 hits 与本机佐证清单——
-    // 远端自报来源不计入本地独立佐证（防主机伪造第三源凑转正）
-    const localSources = Array.isArray(local.evidence_sources) && local.evidence_sources.length
-      ? [...new Set(local.evidence_sources)] : [local.source || remote.source];
+    // 远端胜出：整条替换（已净化钳制），保留本地 hits。
+    // 背书绑文本（R3 P0）：本地 ledger 只背书同文条目——胜出文本与
+    // 本地文本相同才保留本地记账（且只留 thash 相符/旧无 thash 者）；
+    // 换文胜出则记账作废、按 via=sync 重种子，远端新文本不得借旧
+    // 文本的 trusted 背书被 govern 自动转正。evidence_days 同步重种子，
+    // 不继承旧文本的佐证日。
+    const sameText = remote.text === local.text;
+    const remoteThash = memoryTextHash(remote.text);
+    const keptLedger = sameText && Array.isArray(local.evidence_ledger)
+      ? local.evidence_ledger
+        .filter((e) => e && typeof e === 'object' && (typeof e.thash !== 'string' || e.thash === remoteThash))
+        .map((e) => ({ ...e, thash: remoteThash }))
+      : [];
+    const ledger = keptLedger.length
+      ? keptLedger
+      : [{ source: remote.source, day: dayStr(now), via: 'sync', thash: remoteThash }];
+    const ledgerSources = [...new Set(ledger.map((e) => e.source))];
     const merged = {
       ...remote,
       hits: Math.max(num(local.hits), remote.hits),
-      evidence: localSources.length,
-      evidence_sources: localSources,
-      evidence_days: [...(local.evidence_days || [])].slice(0, 366),
-      // 本机记账背书保留：远端自报 ledger 不覆盖本地（防伪造 trusted 佐证）
-      evidence_ledger: Array.isArray(local.evidence_ledger) && local.evidence_ledger.length
-        ? local.evidence_ledger.map((e) => ({ ...e }))
-        : remote.evidence_ledger,
+      evidence: keptLedger.length ? Math.max(1, ledgerSources.length) : 1,
+      evidence_sources: ledgerSources,
+      evidence_days: [...new Set(ledger.map((e) => e.day))].slice(0, 366),
+      evidence_ledger: ledger,
       conflict_with: [...new Set([...(local.conflict_with || []), ...remote.conflict_with])]
         .filter((x) => x !== remote.id),
     };
@@ -1130,7 +1213,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
     }
     merged.conflict_with = merged.conflict_with.filter((x) => itemById.has(x));
     counts.updated += 1;
-    audit(db, now, 'sync-updated', remote.id, `v${local.version}->v${remote.version} ${remote.source}/${remote.status}`);
+    audit(db, now, 'sync-updated', remote.id, `v${local.version}->v${remote.version} ${remote.source}/${remote.status}${sameText ? '' : ' text-changed-ledger-reseeded'}`);
   }
 
   // 3) edges：端点都存在才收，悬空丢弃计数（guanguan 悬空边教训）

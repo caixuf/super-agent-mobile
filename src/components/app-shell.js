@@ -153,6 +153,19 @@ export function mountAppShell(root, props) {
   let modeSig = '';
   function renderModebar(s) {
     const segs = [];
+    // 写入暂停常驻段（R3 P1 收口）：assembly 已把 llm.memoryWritePauseInfo
+    // 透传进 store.writePause，此处真渲染——原因+恢复路径与记忆健康度
+    // （memory-health）同口径，已有记忆可查明说；点段去「我的」处理。
+    // 缺省/未暂停不占位；reason 缺失只说暂停不编原因（不套私密文案）。
+    const pause = s.writePause?.paused ? s.writePause : null;
+    if (pause) {
+      segs.push({
+        ic: 'alert-triangle', cls: 'is-warn', action: 'me',
+        tx: pause.reason
+          ? `记忆写入已暂停：${pause.reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢 · 点这里去处理`
+          : '记忆写入已暂停，新的记不进去；已有记忆照常可查 · 点这里去检查私密模式与模型配置',
+      });
+    }
     if (s.llmConfigured) segs.push({ ic: 'sparkles', tx: `已接模型 ${s.modelName || ''}`.trim(), cls: 'is-ok' });
     else segs.push({ ic: 'sparkles', tx: '未填模型 API · 点这里去配置', action: 'me' });
     if (!s.online) segs.push({ ic: 'wifi-off', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
@@ -253,7 +266,10 @@ export function mountAppShell(root, props) {
     if (st.status === 'error') {
       renderError(screen, {
         title: '这一页没装配成功',
-        msg: `${st.error || '组件加载失败'}。本地记忆和待办都还在手机里，没有丢，可以重试装配，或先用其它页面。（${placeholderStats(route, store.get())}）`,
+        // 英文技术串（如 Failed to fetch dynamically imported module）不上屏面，
+        // 收进「技术详情」可查；屏面只说人话与恢复路径（R3 体验 P2）。
+        msg: `这一页的组件没加载出来。本地记忆和待办都还在手机里，没有丢，可以重试装配，或先用其它页面。（${placeholderStats(route, store.get())}）`,
+        detail: st.error ? String(st.error) : '',
         retryLabel: '重试装配',
         onRetry: typeof st.onRetry === 'function' ? () => st.onRetry() : null,
       });
@@ -376,7 +392,7 @@ export function mountAppShell(root, props) {
         if (screenState[r.key] && screenState[r.key].status !== 'ready') renderPlaceholder(r.key);
       }
     }
-    if (!changed || changed.some(k => ['llmConfigured', 'modelName', 'online', 'embed', 'syncConfigured'].includes(k))) {
+    if (!changed || changed.some(k => ['llmConfigured', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);
     }
   }
@@ -394,7 +410,7 @@ export function mountAppShell(root, props) {
       // 浅比较早退（R2）：store 相关字段签名不变不全量 render
       const s = store.get();
       const sig = JSON.stringify([s.route, s.theme, s.online, s.llmConfigured,
-        s.modelName, s.syncConfigured, s.embed, s.counts]);
+        s.modelName, s.syncConfigured, s.embed, s.counts, s.writePause]);
       if (sig === lastUpdateSig) return;
       lastUpdateSig = sig;
       render(s, null);
@@ -416,6 +432,12 @@ export function mountAppShell(root, props) {
       window.removeEventListener('resize', applyViewport);
       if (vv) { vv.removeEventListener('resize', applyViewport); vv.removeEventListener('scroll', applyViewport); }
       if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
+      hideErrBar();
+      // destroy 拆壳自有 DOM（顶栏/状态条/tabbar），不留孤儿节点；
+      // 各屏组件 DOM 归装配层各自 destroy，壳不越权清屏内容。
+      topbar.remove();
+      modebar.remove();
+      tabbar.remove();
     },
   };
 }

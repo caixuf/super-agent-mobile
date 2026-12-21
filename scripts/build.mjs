@@ -3,6 +3,9 @@ import {
   writeFileSync, readdirSync, statSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+const hash8 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 8);
+const bytes = (s) => Buffer.byteLength(s, 'utf8');
 // 预检（评审 M15）：index.html 静态引用的 CSS/JS 缺一即构建失败，不把缺文件打进包。
 const indexHtml = readFileSync('src/index.html', 'utf8');
 const refs = [...indexHtml.matchAll(/(?:href|src)="([^"#]+\.(?:css|js))"/g)].map(m => m[1]);
@@ -18,8 +21,9 @@ cpSync('assets', 'dist/assets', { recursive: true });
 // src 保持 18 条静态 link 的确定性级联（M2）；dist 按 link 顺序拼成单文件
 // bundle.css 并保守 minify（去注释/压空白/去标点空格，字符串与 calc 内
 // + - 两侧空格保留），index 改引用 bundle，单文件 CSS 从 dist 删除。
-// JS 不 minify：仓内无声明的 minifier 依赖（仅 typescript），手写 JS 压缩
-// 要正确处理正则/模板字面量风险过高；体积数字在 build 输出明说，不假装。
+// JS：用已声明 typescript 去注释（见下方），不做变量改名 minify——
+// 仓内无声明的 minifier 依赖，手写压缩处理正则/模板字面量风险过高；
+// 体积数字在 build 输出按字节全量明说（含 modules），不假装。
 function minifyCss(css) {
   const parts = css.split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g);
   return parts.map((part, i) => {
@@ -37,17 +41,68 @@ function minifyCss(css) {
 const cssLinks = [...indexHtml.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m => m[1]);
 const cssRaw = cssLinks.map(href => readFileSync(join('src', href), 'utf8')).join('\n');
 const cssMin = minifyCss(cssRaw);
-writeFileSync('dist/bundle.css', cssMin);
+// 内容 hash 文件名（R3 P2-4）：bundle/app 入口带指纹，Web/WebView 缓存
+// 下新 HTML 不会配旧 CSS/JS；smoke 校验文件名 hash 与内容一致。
+const bundleName = `bundle.${hash8(cssMin)}.css`;
+writeFileSync(join('dist', bundleName), cssMin);
 let distHtml = indexHtml.replace(/<link rel="stylesheet" href="[^"]+">\n?/g, '');
-distHtml = distHtml.replace('</head>', '<link rel="stylesheet" href="bundle.css">\n</head>');
-writeFileSync('dist/index.html', distHtml);
+distHtml = distHtml.replace('</head>', `<link rel="stylesheet" href="${bundleName}">\n</head>`);
 for (const href of cssLinks) rmSync(join('dist', href), { force: true });
-const jsBytes = ['src/components', 'src/app', 'src']
-  .flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.js')).map(f => join(dir, f)))
-  .reduce((sum, f) => sum + statSync(f).size, 0);
-console.log(`css bundle: ${cssLinks.length} files ${cssRaw.length}B -> bundle.css ${cssMin.length}B `
-  + `(-${Math.round((1 - cssMin.length / cssRaw.length) * 100)}%)`);
-console.log(`js: ${jsBytes}B 未压缩（无声明 minifier 依赖，见上方注释）`);
+
+// ---- JS 体积口径（R3 P2-3）：递归全量含 src/modules，字节非字符 ----
+// 压缩：零新增依赖，用已声明 devDep typescript 的 transpile 去注释
+// （语义保持，约 -12%）；typescript 缺失时明说回退原样拷贝，不假装压缩。
+// 真 minify（变量改名/空白折叠）无声明依赖，手写风险过高，明说不做。
+function walkJs(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+    const p = join(dir, e.name);
+    return e.isDirectory() ? walkJs(p) : e.name.endsWith('.js') ? [p] : [];
+  });
+}
+const srcJs = walkJs('src');
+const jsRawBytes = srcJs.reduce((sum, f) => sum + statSync(f).size, 0);
+const jsByArea = {};
+for (const f of srcJs) {
+  const area = f.startsWith(join('src', 'modules')) ? 'modules'
+    : f.startsWith(join('src', 'components')) ? 'components'
+    : f.startsWith(join('src', 'app')) ? 'app' : 'top';
+  jsByArea[area] = (jsByArea[area] || 0) + statSync(f).size;
+}
+let ts = null;
+try { ts = (await import('typescript')).default; } catch { /* 下方明说 */ }
+let jsDistBytes = 0;
+for (const f of srcJs) {
+  const rel = f.slice('src/'.length);
+  const raw = readFileSync(f, 'utf8');
+  const out = ts
+    ? ts.transpileModule(raw, {
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+          removeComments: true,
+        },
+      }).outputText
+    : raw;
+  writeFileSync(join('dist', rel), out);
+  jsDistBytes += bytes(out);
+}
+// app 入口改 hash 名（其相对 import 不受影响），index 同步引用
+const appOut = readFileSync('dist/app.js');
+const appName = `app.${hash8(appOut)}.js`;
+writeFileSync(join('dist', appName), appOut);
+rmSync('dist/app.js', { force: true });
+distHtml = distHtml.replace('src="app.js"', `src="${appName}"`);
+writeFileSync('dist/index.html', distHtml);
+// 清空目录残留（dist/styles 等 CSS 删空后）
+(function pruneEmpty(dir) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) pruneEmpty(join(dir, e.name));
+  }
+  if (dir !== 'dist' && readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+})('dist');
+console.log(`css bundle: ${cssLinks.length} files ${bytes(cssRaw)}B -> ${bundleName} ${bytes(cssMin)}B `
+  + `(-${Math.round((1 - bytes(cssMin) / bytes(cssRaw)) * 100)}%)`);
+console.log(`js: src 全量 ${jsRawBytes}B（modules ${jsByArea.modules || 0}B / components ${jsByArea.components || 0}B / app ${jsByArea.app || 0}B / top ${jsByArea.top || 0}B）`
+  + ` -> dist ${jsDistBytes}B（${ts ? 'typescript 去注释，未做变量改名 minify' : 'typescript 缺失，未压缩原样拷贝'}）入口 ${appName}`);
 
 // 本地 embedding 运行时 + 模型（预装进 App，离线可用；模型文件不进 git）
 const ortDist = 'node_modules/onnxruntime-web/dist';

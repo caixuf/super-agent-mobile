@@ -5,23 +5,12 @@
 // 用户文本一律走 textContent，禁止拼 innerHTML（契约 §2.3）。
 
 // M4 收敛：图标走 C14 primitives 单份。
-import { icon as primIcon } from './primitives.js';
+import { icon as primIcon, fmtTime } from './primitives.js';
 
 const ICON_COPY = primIcon('copy', { size: 14 });
 const ICON_RETRY = primIcon('refresh', { size: 14 });
 const ICON_BRAIN = primIcon('brain', { size: 14 });
 const ICON_USER = primIcon('user', { size: 18 });
-
-function fmtTime(at) {
-  if (!at) return '';
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return '';
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const today = new Date();
-  const sameDay = d.toDateString() === today.toDateString();
-  return sameDay ? `${hh}:${mm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
-}
 
 export function mountMessageBubble(el, props = {}) {
   const state = {

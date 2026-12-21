@@ -39,7 +39,7 @@
 // Bearer admin token；配对二维码携带形态与指纹（路线图口径）。
 // 安全：已保存 token 永不回填 DOM；新 token 只经回调上交，不进文案/日志/URL。
 
-import { esc, icon, badge, spinner } from './primitives.js';
+import { esc, icon, badge, spinner, fmtWhen } from './primitives.js';
 
 // M4 收敛：连接域图标已收编进 C14 primitives 注册表，本地表删除。
 function xicon(name, size = 20) {
@@ -290,18 +290,6 @@ export function validateConfig({ tier, address, addressKind, token, tokenSaved }
 }
 
 // ------------------------------------------------------------------ 小工具
-function fmtWhen(ts, now = Date.now()) {
-  const t = typeof ts === 'number' ? ts : Date.parse(ts ?? '');
-  if (!Number.isFinite(t)) return null;
-  const diff = now - t;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  const d = new Date(t);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  return d.toDateString() === new Date(now).toDateString()
-    ? `今天 ${hm}`
-    : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
-}
 
 function latencyLabel(ms) {
   if (!Number.isFinite(ms)) return null;
@@ -422,7 +410,11 @@ export function mountConnect(el, props = {}) {
   const commands = () => ({ ...DEFAULT_INSTALL_COMMANDS, ...(p.installCommands || {}) });
 
   // ---------------------------------------------------------- 渲染骨架
-  // 全量重渲染 + 输入草稿在 ui 里 + 焦点/光标恢复：进度推送 update() 不打断打字。
+  // 分区签名渲染（R3 P2-8）：每区 HTML 串即签名，未变区保留原 DOM 节点
+  // （identity/滚动/选区/IME 不动），只有变了的区重建——latencyMs 这类
+  // 高频字段只重建 health 区，不再整屏 innerHTML。输入草稿在 ui 里 +
+  // 焦点/光标恢复兜底保留（变区内输入框被重建时）。
+  const sectionDom = new Map(); // key -> {html, nodes}
   function render() {
     if (destroyed) return;
     const active = el.querySelector(':focus');
@@ -431,16 +423,34 @@ export function mountConnect(el, props = {}) {
     const selEnd = active?.selectionEnd;
 
     const st = status();
-    const parts = [renderHeader(st)];
-    if (st === 'degraded') parts.push(renderDegradedBanner());
-    if (st === 'auth-failed') parts.push(renderAuthBanner());
+    const sections = [['header', renderHeader(st)]];
+    if (st === 'degraded') sections.push(['banner', renderDegradedBanner()]);
+    if (st === 'auth-failed') sections.push(['banner', renderAuthBanner()]);
     // 离线提示只留壳层 modeBar 一处（R2 P1-4），连接屏不再叠横幅。
-    if (st === 'unconfigured') parts.push(renderUnconfigured());
-    else if (st === 'connecting') parts.push(renderConnecting());
-    else parts.push(renderConnectedLike(st));
+    if (st === 'unconfigured') sections.push(['body', renderUnconfigured()]);
+    else if (st === 'connecting') sections.push(['body', renderConnecting()]);
+    else sections.push(...renderConnectedLike(st));
 
     el.classList.add('connect'); // 不覆盖壳层 .screen 类（集成裁决）
-    el.innerHTML = parts.join('');
+    const desired = [];
+    const seen = new Set();
+    for (const [key, html] of sections) {
+      seen.add(key);
+      const prev = sectionDom.get(key);
+      if (prev && prev.html === html) { desired.push(...prev.nodes); continue; }
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      const nodes = [...tmp.childNodes];
+      sectionDom.set(key, { html, nodes });
+      desired.push(...nodes);
+    }
+    for (const [key, entry] of sectionDom) {
+      if (!seen.has(key)) { entry.nodes.forEach(n => n.remove()); sectionDom.delete(key); }
+    }
+    const current = [...el.childNodes];
+    const sameOrder = current.length === desired.length
+      && current.every((n, i) => n === desired[i]);
+    if (!sameOrder) el.replaceChildren(...desired);
 
     if (focusKey) {
       const next = el.querySelector(`[data-focus-key="${focusKey}"]`);
@@ -758,14 +768,14 @@ export function mountConnect(el, props = {}) {
 
   function renderConnectedLike(st) {
     const parts = [];
-    if (st === 'auth-failed') parts.push(renderAuthFix());
-    parts.push(renderHealth(st));
-    if (st === 'degraded') parts.push(renderDiagnostics(st));
-    parts.push(renderNeedYou(st));
-    parts.push(renderDispatch(st));
-    parts.push(renderTasks(st));
-    parts.push(renderManage(st));
-    return parts.join('');
+    if (st === 'auth-failed') parts.push(['auth-fix', renderAuthFix()]);
+    parts.push(['health', renderHealth(st)]);
+    if (st === 'degraded') parts.push(['diagnostics', renderDiagnostics(st)]);
+    parts.push(['need-you', renderNeedYou(st)]);
+    parts.push(['dispatch', renderDispatch(st)]);
+    parts.push(['tasks', renderTasks(st)]);
+    parts.push(['manage', renderManage(st)]);
+    return parts;
   }
 
   function renderAuthFix() {
@@ -1452,6 +1462,7 @@ export function mountConnect(el, props = {}) {
       el.removeEventListener('change', onChange);
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('keydown', onKeydown);
+      sectionDom.clear();
       el.innerHTML = '';
       el.classList.remove('connect');
     },

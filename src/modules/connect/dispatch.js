@@ -100,6 +100,13 @@ export function createDispatch(ctx) {
     if (timeoutMs > 0) totalTimer = setTimer(() => { abortKind = 'total'; ctl.abort(); }, timeoutMs);
     armIdle();
 
+    // 代际校验（R3 P0）：清痕/unpair bump 代际后，在途 dispatch 完成
+    // 一律丢弃——不外发流事件、不返回清前文本/卡片、明说作废。
+    // 请求已发出无法撤回（主机侧残差），但本机不留不报。
+    const staleAfterClear = () => ctx.getGeneration() !== gen;
+    const clearedError = () => makeError(CONNECT_ERR.ABORTED,
+      '派单在清痕/解除配对前发起，结果已作废丢弃（未保留清前内容）',
+      { partial: '', detail: 'cleared-during-dispatch' });
     let accText = '';
     let truncated = false;
     let eventCount = 0;
@@ -107,6 +114,7 @@ export function createDispatch(ctx) {
     const cards = new Map();
     let streamError = null;
     const emitEvent = (ev) => {
+      if (staleAfterClear()) return; // 清后流事件不外发不累积
       eventCount += 1;
       if (ev.kind === 'delta') {
         if (accText.length < TEXT_CAP) {
@@ -158,6 +166,7 @@ export function createDispatch(ctx) {
           { retryable: true, cause: e, partial: accText, detail: networkDetail(e) });
       }
       const ttfb = now() - started;
+      if (staleAfterClear()) throw clearedError();
       if (!res.ok) {
         let hostMsg = '';
         try {
@@ -211,6 +220,10 @@ export function createDispatch(ctx) {
           const decoder = new TextDecoder();
           for (;;) {
             const { done, value } = await reader.read();
+            if (staleAfterClear()) {
+              try { await reader.cancel(); } catch { /* 丢弃路径尽力取消 */ }
+              throw clearedError();
+            }
             if (done) break;
             armIdle();
             feed(decoder.decode(value, { stream: true }));
@@ -234,6 +247,7 @@ export function createDispatch(ctx) {
         throw makeError(CONNECT_ERR.STREAM_BROKEN, '主机流式连接中断，已生成部分保留（未自动重发，防重复派单）',
           { retryable: true, cause: e, partial: accText, detail: networkDetail(e) });
       }
+      if (staleAfterClear()) throw clearedError();
       if (streamError) {
         throw makeError(CONNECT_ERR.BAD_RESPONSE, `主机派单失败：${streamError}`,
           { partial: accText, detail: 'host-stream-error' });

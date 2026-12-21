@@ -1,9 +1,10 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
-（仓根副本 `super-agent-mobile-debug.apk`，同字节），基线 `2658aa0` 产物
-25,889,400 字节（约 24.7 MiB，含 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `b61a4f4d88d92fa07aa9443d6943ee38d50e8e30690efc58abd82ffa28b10f05`，
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），R3 修复波集成产物
+（基线 `dd8109c` + 五线未提交改动）25,835,766 字节（约 24.6 MiB，含
+24,010,842 B embedding 模型 `model_quantized.onnx`），
+sha256 `f3320182b3c3bc5ef4a7bb1508ff4f7dcd4b42d9695888f208385b5eb5624c67`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名。clean 构建耗时 59 秒（86 tasks，首次验证时）。当前基线包真机 UI 全链路
 复验未走完，未验项总账见 `README.md`「未验项与残差」。

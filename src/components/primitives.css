@@ -138,22 +138,10 @@ body {
   border-radius: 50%;
   border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
   border-top-color: currentColor;
-  animation: prim-spin 720ms linear infinite;
+  animation: m-spin 720ms linear infinite;
 }
-/* 共享 keyframes 单份（R2 M4）：组件 CSS 只引用、不再私造同义动画。
-   prim-spin 旋转 / prim-pulse 呼吸 / prim-shimmer 骨架扫光（background-position）
-   / prim-shimmer-x 骨架横移 / prim-pop-in 弹入。 */
-@keyframes prim-spin { to { transform: rotate(360deg); } }
-@keyframes prim-pulse { 50% { opacity: 0.3; } }
-@keyframes prim-shimmer {
-  from { background-position: 120% 0; }
-  to { background-position: -80% 0; }
-}
-@keyframes prim-shimmer-x { to { transform: translateX(100%); } }
-@keyframes prim-pop-in {
-  from { opacity: 0; transform: translateY(0.9rem) scale(0.96); }
-  to { opacity: 1; transform: none; }
-}
+/* 共享 keyframes 单份在 styles/motion.css（R3 收敛）：组件 CSS 只引用
+   m-spin/m-pulse-opacity/m-shimmer-x/m-pop-rise，不再私造同义动画。 */
 
 /* ------------------------------------------------------------ 徽标 */
 .prim-badge {

@@ -1,7 +1,8 @@
 // 集成真渲染 E2E：headless Chromium 加载 dist 真页面，走完整链路
 // 记住→记忆面板→reload 持久→本地召回→mock LLM 流式→双主题→秘书/连接二级屏。
 // 运行：npm run build && node tests/integration-e2e.mjs
-// 产物：report/integration-20261221/*.png；控制台 error 非零即失败。
+// 产物：默认 report/integration-20261221/*.png；SA_E2E_OUT 可改（门禁跑
+// 隔离到 /tmp，不覆写仓内截图）；控制台 error 非零即失败。
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, globSync, rmSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { tmpdir, homedir } from 'node:os';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
-const outDir = join(root, 'report/integration-20261221');
+const outDir = process.env.SA_E2E_OUT || join(root, 'report/integration-20261221');
 mkdirSync(outDir, { recursive: true });
 if (!existsSync(join(dist, 'index.html'))) { console.error('dist 缺失，先 npm run build'); process.exit(1); }
 

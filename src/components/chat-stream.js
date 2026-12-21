@@ -10,11 +10,12 @@
 // 持久化：localStorage sa_chat_v1，上限 100 条含时间戳；杀进程恢复，
 // 中断的 streaming/typing 恢复为 error 可重试（不丢已生成部分）。
 
-import { memory as defaultMemory, extractByRules as defaultExtractByRules } from '../memory.js';
+import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRulesDetailed } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
+import { memoryWritePauseInfo } from '../modules/llm.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
-import { icon as primIcon } from './primitives.js';
+import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
 const MAX_MESSAGES = 100;
@@ -37,16 +38,7 @@ function uid() {
   return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
-function dayLabel(at) {
-  const d = new Date(at);
-  const now = new Date();
-  const startOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diffDays = Math.round((startOf(now) - startOf(d)) / 86400000);
-  if (diffDays === 0) return '今天';
-  if (diffDays === 1) return '昨天';
-  return `${d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '年'}${d.getMonth() + 1}月${d.getDate()}日`;
-}
-
+// 日期分隔线标签走 primitives dayLabel 单份（今天/昨天/跨年带年份，R3 收口）。
 // 后端错误 → 人话。优先 SaError.code（后端 M6 落地后），否则按状态码/文案兜底；
 // 原始详情保留在括号里可查，不吞错、不假成功。
 function friendlyError(e) {
@@ -75,7 +67,12 @@ function friendlyError(e) {
 export function mountChatStream(el, props = {}) {
   const deps = {
     memory: props.deps?.memory || defaultMemory,
-    extractByRules: props.deps?.extractByRules || defaultExtractByRules,
+    // 按档 admit（R3 收口）：detailed 带 source；旧签名 deps.extractByRules
+    // 注入仅作测试缝兼容（包装为 chat-rule 档），生产缺省走 detailed。
+    extractByRulesDetailed: props.deps?.extractByRulesDetailed
+      || (props.deps?.extractByRules
+        ? (t) => (props.deps.extractByRules(t) || []).map((text) => ({ text, source: 'chat-rule' }))
+        : defaultExtractByRulesDetailed),
     chatStream: props.deps?.chatStream || defaultChatStream,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
   };
@@ -193,11 +190,15 @@ export function mountChatStream(el, props = {}) {
     guide.replaceChildren();
     const cards = [];
     if (!state.llmConfigured) {
+      const pause = pauseInfo();
       cards.push({
         kind: 'setup',
         icon: ICON_KEY,
         title: '还没接模型 API',
-        body: '填好你自己的 key 就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
+        // 写入暂停时不宣称记记忆正常（R3 P1 明说一致性）
+        body: pause.paused
+          ? `${pause.reason}。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
+          : '填好你自己的 key 就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
         cta: onNeedSettings ? '去设置' : '',
         onCta: onNeedSettings,
       });
@@ -376,10 +377,33 @@ export function mountChatStream(el, props = {}) {
     return m;
   }
 
+  // 写入暂停真因（R3 P1）：注入优先，缺省读 llm 终态；区分真私密/未确证。
+  function pauseInfo() {
+    try {
+      return props.deps?.writePauseInfo?.() || deps.memory.writePauseInfo
+        || memoryWritePauseInfo();
+    } catch { return { paused: false, kind: null, reason: null, recovery: null }; }
+  }
+  // 没存上脚注：不靠模型口头回复蒙混（R3 P0 假成功观感根治）。
+  function notSavedFootnote(pause) {
+    return pause.kind === 'private'
+      ? '这条没存上 · 私密模式开着，记忆写入已暂停'
+      : `这条没存上 · ${pause.reason || '记忆写入已暂停'}；${pause.recovery || ''}`;
+  }
+
   // 本地记忆直答（未填 key / 离线时）：诚实标注来源，不冒充模型回答。
   async function localRecallAnswer(text) {
     try {
-      const hits = await deps.memory.recall(text, 5);
+      const raw = await deps.memory.recall(text, 5);
+      // 直答展示门槛收紧（R3 P2）：recall 阈值 0.08 偏松（modules/recall.js
+      // RECALL_THRESHOLD），问「我喜欢喝什么」会把「妈妈生日…」带进来。
+      // 展示层只留真相关：关键词命中 / 语义 cos 高 / 总分高；无 parts
+      // 的注入实现保持兼容不误杀。注入 prompt 的召回不受此过滤影响。
+      const hits = raw.filter((i) => {
+        const p = i.parts;
+        if (!p) return true;
+        return p.keyword > 0 || p.cos >= 0.35 || (i.score ?? 0) >= 0.3;
+      });
       if (!hits.length) return null;
       return {
         text: `我记得这些：\n${hits.map((i) => `· ${stripMemoryPrefix(i.text)}`).join('\n')}`,
@@ -410,37 +434,59 @@ export function mountChatStream(el, props = {}) {
     // 2) 规则抽取先落盘（不依赖模型）。疑问句不抽，避免「我喜欢喝什么？」被存成记忆。
     let ruled = [];
     let ruledSaved = 0;
+    let ruledActive = 0;
+    let ruledCandidate = 0;
+    // 脚注按档明说：转发档只报待确认，不报「已记住」冒充用户原话。
+    const savedFootnote = (suffix = ' · 存在手机本地') => [
+      ruledActive ? `已记住 ${ruledActive} 条` : '',
+      ruledCandidate ? `转发内容 ${ruledCandidate} 条待你确认` : '',
+    ].filter(Boolean).join(' · ') + (ruledSaved ? suffix : '');
     if (!skipRules && !QUESTION_RE.test(userText)) {
       try {
         // 祈使前缀(记住/别忘了…)不进记忆本体(R1 P1): 落盘前剥掉,
         // 否则面板展示和 prompt 注入都带着「记住我喜欢…」。
-        ruled = (deps.extractByRules(userText) || []).map(stripMemoryPrefix).filter(Boolean);
-        for (const r of ruled) {
-          const item = await deps.memory.add(r, { source: '聊天' });
-          if (item) ruledSaved++;
+        const detailed = (deps.extractByRulesDetailed(userText) || [])
+          .map((r) => ({ text: stripMemoryPrefix(r.text), source: r.source }))
+          .filter((r) => r.text);
+        ruled = detailed.map((r) => r.text);
+        for (const r of detailed) {
+          const item = await deps.memory.add(r.text,
+            { source: r.source === 'import' ? 'import' : '聊天' });
+          if (item) {
+            ruledSaved++;
+            if (item.status === 'candidate') ruledCandidate++;
+            else ruledActive++;
+          }
         }
         if (ruledSaved && onCountsChange) onCountsChange();
       } catch (e) {
         console.warn('[chat-stream] 规则抽取落盘失败', e);
         ruled = [];
-        ruledSaved = 0;
+        ruledSaved = 0; ruledActive = 0; ruledCandidate = 0;
       }
     }
+    const pause = pauseInfo();
     const writePaused = ruled.length > 0 && ruledSaved === 0
-      && (deps.memory.writePaused === true || deps.memory.stats?.().write_paused === true);
+      && (pause.paused || deps.memory.writePaused === true
+        || deps.memory.stats?.().write_paused === true);
     if (!alive()) return;
 
     // 3) 未填 key：回执 / 本地记忆直答 / 引导，状态明说
     if (!state.llmConfigured) {
       if (writePaused) {
-        assistantReply('私密模式开着，这条我没有往记忆里存。关掉私密模式（我的 → 数据与私密）再跟我说一次，我就记下来。', {
-          footnote: '私密模式 · 记忆写入已暂停',
+        assistantReply(pause.kind === 'private'
+          ? '私密模式开着，这条我没有往记忆里存。关掉私密模式（我的 → 数据与私密）再跟我说一次，我就记下来。'
+          : `这条没存上：${pause.reason || '记忆写入已暂停'}。${pause.recovery || ''}，再跟我说一次我就记下来。`, {
+          footnote: notSavedFootnote(pause),
         });
         return;
       }
       if (ruledSaved) {
-        assistantReply('记下来啦，已存进手机本地记忆。\n填好「我的 → 模型 API」我就能真聊了；现在记 / 查记忆都正常。', {
-          footnote: `已记住 ${ruledSaved} 条 · 存在手机本地`,
+        assistantReply((ruledActive
+          ? '记下来啦，已存进手机本地记忆。'
+          : '这是转发内容，我先存成待确认，没直接当你的话记住；去记忆面板确认后才算数。')
+          + '\n填好「我的 → 模型 API」我就能真聊了；现在记 / 查记忆都正常。', {
+          footnote: savedFootnote(),
         });
         return;
       }
@@ -463,10 +509,18 @@ export function mountChatStream(el, props = {}) {
         return;
       }
       assistantReply(
-        ruled.length
-          ? '记下来啦，已存进本地记忆。现在离线，聊天需要联网，联网后点重试我接着聊。'
-          : '现在离线，聊天需要联网；记忆我都本地存着，查记忆随时可以。联网后点重试。',
-        { status: 'error', retryText: userText, footnote: ruled.length ? `已记住 ${ruled.length} 条 · 存在手机本地` : '' },
+        writePaused
+          ? `这条没存上：${pause.reason || '记忆写入已暂停'}。${pause.recovery || ''}。现在还离线，联网后点重试我接着聊。`
+          : ruledSaved
+            ? (ruledActive ? '记下来啦，已存进本地记忆。'
+              : '转发内容已存成待确认，没直接当你的话记住。')
+              + '现在离线，聊天需要联网，联网后点重试我接着聊。'
+            : '现在离线，聊天需要联网；记忆我都本地存着，查记忆随时可以。联网后点重试。',
+        {
+          status: 'error', retryText: userText,
+          footnote: writePaused ? notSavedFootnote(pause)
+            : ruledSaved ? savedFootnote() : '',
+        },
       );
       return;
     }
@@ -518,7 +572,10 @@ export function mountChatStream(el, props = {}) {
       out.text = finalText;
       out.status = 'done';
       out.retryText = '';
-      if (ruledSaved) out.footnote = `已记住 ${ruledSaved} 条 · 存在手机本地`;
+      // 记住失败必须脚注明说（R3 P1）：模型口头说「记下了」不算数，
+      // 脚注纠正假成功观感；成功才报已记住。
+      if (writePaused) out.footnote = notSavedFootnote(pause);
+      else if (ruledSaved) out.footnote = savedFootnote();
       syncView(out);
       save(true);
       maybeScroll();
@@ -539,16 +596,22 @@ export function mountChatStream(el, props = {}) {
         if (candBefore !== null) {
           added = Math.max(0, (deps.memory.stats?.().candidate ?? candBefore) - candBefore);
         }
-        if (added) {
+        // 候选被暂停挡下不静默丢（R3 P0/P1）：抽到了却一条没存上，
+        // 脚注明说没存上+原因，用户恢复后可重说。
+        const candDropped = !added && facts.length > 0
+          && (pauseInfo().paused || deps.memory.writePaused === true);
+        if (added || candDropped) {
           // 候选产生必须在聊天内明说(R1 P1: 不能只让角标悄悄变);
           // 脚注可点跳记忆面板确认, 且贴底滚动保证它在视口内不被折叠线吞掉。
-          out.footnote = ruledSaved
-            ? `已记住 ${ruledSaved} 条 · 另学到 ${added} 条待确认`
-            : `学到 ${added} 条新记忆 · 待你确认`;
+          const base = writePaused ? notSavedFootnote(pause)
+            : ruledSaved ? savedFootnote('') : '';
+          out.footnote = added
+            ? (base ? `${base} · 另学到 ${added} 条待确认` : `学到 ${added} 条新记忆 · 待你确认`)
+            : (base || `学到的 ${facts.length} 条没存上 · ${pauseInfo().reason || '记忆写入已暂停'}`);
           syncView(out);
           save(true);
           maybeScroll();
-          if (onCountsChange) onCountsChange();
+          if (added && onCountsChange) onCountsChange();
         }
       } catch (e) {
         // 抽取失败不影响已完成的回复，但不静默：console 明说。
@@ -561,9 +624,11 @@ export function mountChatStream(el, props = {}) {
       if (aborted) {
         out.text = partial || '已停止生成。';
         out.status = 'done';
-        out.footnote = partial ? '已停止生成 · 以上为已生成部分' : '';
+        out.footnote = [partial ? '已停止生成 · 以上为已生成部分' : '',
+          writePaused ? notSavedFootnote(pause) : ''].filter(Boolean).join(' · ');
         out.retryText = '';
       } else {
+        if (writePaused) out.footnote = notSavedFootnote(pause);
         out.text = partial
           ? `${partial}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
           : friendlyError(e);

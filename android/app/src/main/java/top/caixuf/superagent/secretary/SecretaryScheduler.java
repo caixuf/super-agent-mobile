@@ -57,8 +57,29 @@ public final class SecretaryScheduler {
     }
 
     public static void cancel(Context ctx, JSONObject alarm) {
+        cancelById(ctx, alarm.optString("id"));
+    }
+
+    /**
+     * 按 id 盲取消（R3 P0）：requestCode=id.hashCode()，PendingIntent
+     * 匹配只看 action/component/requestCode 不看 extras，故保险箱
+     * 读不出时凭 id 索引即可取消。贪睡变体 id#snooze 一并取消。
+     * 返回 false=AlarmManager 不可用（未证实，调用方计 remaining）。
+     */
+    public static boolean cancelById(Context ctx, String id) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-        if (am != null) am.cancel(fireIntent(ctx, alarm));
+        if (am == null || id == null || id.isEmpty()) return false;
+        for (String variant : new String[]{id, id + "#snooze"}) {
+            Intent i = new Intent(ctx, ReminderReceiver.class)
+                    .setAction(ReminderReceiver.ACTION_FIRE);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getBroadcast(
+                    ctx, variant.hashCode(), i, flags);
+            am.cancel(pi);
+            pi.cancel();
+        }
+        return true;
     }
 
     /** 全部重排（JS syncNativeAlarms / 开机恢复共用）；返回 {scheduled, exact}。 */

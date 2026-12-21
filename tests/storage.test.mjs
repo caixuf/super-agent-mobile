@@ -823,3 +823,128 @@ test('对抗 R2 E6: migrateV1 套导入清洗（dream/secret/undo-restore/test �
   assert.equal(byId.m1.verified, true);
   for (const i of db.items) assert.ok(Array.isArray(i.evidence_ledger));
 });
+
+// ---------- R3 线 I 对抗：写闸全键 / quarantine 确认 / valid_until ----------
+test('R3 P0: info 探测失败全键写闸——秘书/同步/凭据空写全拒绝，原文不覆盖', async () => {
+  const plugin = fakeNativePlugin({ unavailable: true });
+  plugin.map.set('sa_mem_v2', 'cipher-main');
+  plugin.map.set('sa_secretary_v1', 'cipher-sec');
+  plugin.map.set('sa_sync_v1', 'cipher-sync');
+  plugin.map.set('sec:llm_cfg', 'cipher-llm');
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  for (const k of ['sa_secretary_v1', 'sa_sync_v1', 'sa_sync_queue_v1',
+    'sec:llm_cfg', 'sec:connect_cfg_v1', 'sa_device_id']) {
+    assert.ok(store._slotError(k), `${k} 已登记 slotError`);
+    await assert.rejects(store.set(k, '{"empty":true}'),
+      (e) => e.code === ERR.STORAGE_CORRUPT, `${k} 空写拒绝`);
+  }
+  assert.ok(store._writeBlock(), '全局 writeBlock 在场');
+  await store.flush().catch(() => {});
+  assert.equal(plugin.map.get('sa_secretary_v1'), 'cipher-sec', '秘书原文未覆盖');
+  assert.equal(plugin.map.get('sa_sync_v1'), 'cipher-sync');
+  // 清痕后解除写闸残留：清后首次真实写入放行
+  store._clearWriteGate();
+  assert.equal(store._writeBlock(), null);
+  await store.set('sa_secretary_v1', '{"fresh":true}');
+  await store.flush();
+  assert.equal(plugin.map.get('sa_secretary_v1'), '{"fresh":true}');
+});
+
+test('R3 P0: keys() 探测失败全局 writeBlock，读照常写拒绝', async () => {
+  const plugin = fakeNativePlugin();
+  plugin.map.set('sa_secretary_v1', 'sec-state');
+  plugin.keys = async () => { throw Object.assign(new Error('io'), { code: 'storage/unavailable' }); };
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  assert.equal(store.get('sa_secretary_v1'), 'sec-state', '已知键逐键水合读照常');
+  assert.ok(store._writeBlock(), 'keys 失败 writeBlock');
+  await assert.rejects(store.set('sa_secretary_v1', '{"empty":true}'),
+    (e) => e.code === ERR.STORAGE_CORRUPT);
+  await store.flush().catch(() => {});
+  assert.equal(plugin.map.get('sa_secretary_v1'), 'sec-state', '原文未覆盖');
+});
+
+test('R3 P0: quarantine 隔离落盘失败保持 writeBlock，空库不覆盖主槽', async () => {
+  const plugin = fakeNativePlugin();
+  plugin.map.set('sa_mem_v2', '{"checksum":"00000000000000","schema":2}');
+  plugin.map.set('sa_mem_v2_bak', 'not json at all');
+  const origSet = plugin.set.bind(plugin);
+  plugin.set = async ({ key, value }) => {
+    if (key.includes('quarantine')) {
+      throw Object.assign(new Error('io error'), { code: 'storage/unavailable' });
+    }
+    return origSet({ key, value });
+  };
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 1 });
+  await store.ready;
+  const db = loadDb({ store, now: NOW });
+  assert.ok(db.meta.load_error);
+  assert.equal(db.meta.quarantined, undefined, '隔离未确认不报 quarantined');
+  assert.ok(store._writeBlock(), '确认前 writeBlock 关闭写闸');
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_CORRUPT, '隔离确认前 saveDb 拒绝');
+  await store.flush().catch(() => {}); // 隔离落盘失败
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(store._writeBlock(), '隔离失败后 writeBlock 保持');
+  assert.equal(db.meta.quarantined, undefined);
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_CORRUPT);
+  assert.equal(plugin.map.get('sa_mem_v2'), '{"checksum":"00000000000000","schema":2}',
+    '主槽原文未被空库覆盖');
+  assert.equal(plugin.map.has('sa_mem_v2_quarantine'), false);
+});
+
+test('R3 P0: quarantine 隔离落盘确认后才开写闸', async () => {
+  const plugin = fakeNativePlugin();
+  plugin.map.set('sa_mem_v2', '{"checksum":"00000000000000","schema":2}');
+  plugin.map.set('sa_mem_v2_bak', 'not json at all');
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 1 });
+  await store.ready;
+  const db = loadDb({ store, now: NOW });
+  assert.ok(store._writeBlock(), '落盘确认前写闸关闭');
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_CORRUPT);
+  await store.flush(); // 隔离落盘
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(db.meta.quarantined, true, '确认后 quarantined');
+  assert.equal(store._writeBlock(), null, '确认后写闸开启');
+  seedItem(db, '隔离确认后新记忆');
+  saveDb(db, { store, now: NOW });
+  await store.flush();
+  assert.equal(plugin.map.get('sa_mem_v2_quarantine'),
+    '{"checksum":"00000000000000","schema":2}', '隔离原文保留对账');
+});
+
+test('R3 P1-3: import valid_until 钳制——state 钳 created+7d/已过期即 expired/非法不洗永生', () => {
+  const evil = emptyDb('dev-evil', NOW);
+  const DAY = 86400e3;
+  // state-fragment 文本带 +365d：钳到 created+7d
+  seedItem(evil, '当前模型是 v9.9 正在运行', {
+    id: 'mstate', source: 'manual', created: NOW, valid_until: NOW + 365 * DAY,
+  });
+  // 已过期 manual：入境即 expired，不靠 govern
+  seedItem(evil, '过期事实', {
+    id: 'mexp', source: 'manual', created: NOW - 30 * DAY, valid_until: NOW - DAY,
+  });
+  // 非法 vu（0/字符串）：不洗永生，按已过期
+  seedItem(evil, '零时效事实', { id: 'mzero', source: 'manual', created: NOW, valid_until: 0 });
+  seedItem(evil, '字符串时效事实', {
+    id: 'mstr', source: 'manual', created: NOW, valid_until: 'forever',
+  });
+  // state 无 vu：补 created+7d；created 旧到已过期：expired
+  seedItem(evil, '当前版本是 v1.2', {
+    id: 'mstate2', source: 'manual', created: NOW - 30 * DAY, valid_until: null,
+  });
+  const store = memStore();
+  importBackup(forgedBackup(evil), { mode: 'replace', store, now: NOW });
+  const db = loadDb({ store, now: NOW });
+  const byId = Object.fromEntries(db.items.map((i) => [i.id, i]));
+  assert.equal(byId.mstate.valid_until, NOW + 7 * DAY, 'state 钳 created+7d');
+  assert.equal(byId.mexp.status, 'expired', '已过期入境即 expired');
+  assert.equal(byId.mzero.status, 'expired');
+  assert.notEqual(byId.mzero.valid_until, null, '非法 vu 不洗永生');
+  assert.equal(byId.mstr.status, 'expired');
+  assert.equal(byId.mstate2.valid_until, NOW - 23 * DAY);
+  assert.equal(byId.mstate2.status, 'expired');
+});

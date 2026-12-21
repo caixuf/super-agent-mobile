@@ -4,7 +4,9 @@
 //   memory.add(text,{kind,source,status}) -> Promise<item|null>
 //   memory.list(status='active') / recall(q,limit) / forget(id) /
 //   correct(id,text) / approve(id) / stats()->{active,candidate,tombstones,bytes,...}
-//   extractByRules(text) / embedState
+//   extractByRules(text) / embedState（旧签名 string[] 为前端冻结签名保留，
+//   只返回 chat-rule 档；装配层已切 extractByRulesDetailed 按档 admit，
+//   转发/引用降 import 档进 candidate 真生效，见 extraction.js）
 // 旧中文 source（手动/聊天/自动抽取/撤销恢复）在此映射到治理枚举。
 //
 // 组装纪律（集成清单）：
@@ -25,6 +27,7 @@
 //     连接成功/回前台/联网恢复时触发；私密模式暂停出站（不 flush）。
 import {
   storage, loadDb, saveDb, setPruneHook, exportBackup, importBackup, emptyDb,
+  ALL_NATIVE_KEYS,
 } from './modules/storage.js';
 import {
   embedLocal, embedState, hashEmbed, quantizeVec, warmupEmbed,
@@ -34,16 +37,16 @@ import {
 } from './modules/recall.js';
 import {
   admit, approve as govApprove, forget as govForget, correct as govCorrect,
-  govern, prune, normalizeSource,
+  govern, prune, normalizeSource, lamportHealth,
 } from './modules/governance.js';
-import { extractByRules, configureExtraction } from './modules/extraction.js';
+import { extractByRules, extractByRulesDetailed, configureExtraction } from './modules/extraction.js';
 import { chatStream, isMemoryWritePaused } from './modules/llm.js';
 import { isSecretLike } from './modules/security.js';
 import {
   enqueueOp, enqueueOps, syncNow as syncNowEngine, sync as syncEngine,
 } from './modules/sync.js';
 
-export { extractByRules, embedState, hashEmbed, warmupEmbed };
+export { extractByRules, extractByRulesDetailed, embedState, hashEmbed, warmupEmbed };
 
 const SOURCE_ALIASES = {
   '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
@@ -69,6 +72,14 @@ let ephemeralDb = null;
 // govern 预热失败只读降级（P1）：预热抛错后写操作拒绝、读照常，stats 明说，
 // 不 fail-open 拿未修复库继续写。governNow 成功可解除。
 let governFailed = null;
+// 清痕在途丢弃记账（R3 P0）：清前发起、清后完成的 add/correct/recall/
+// syncNow 一律丢弃并在此明说（stats.clear_discard_last），不静默吞、
+// 更不把清前文本写回新库或返回给聊天注入。
+let lastClearDiscard = null;
+function noteClearDiscard(op) {
+  lastClearDiscard = { op, at: Date.now(), generation };
+  console.error(`[memory] ${op} 在清痕/导入前发起、完成后代际已变，已丢弃不写回`);
+}
 // recall 写放大治理（R2 P1-7）：hits 内存即时计数、落盘节流合并；
 // 懒重嵌后台跑不阻塞召回返回。flush 路径强制落盘未节流 hits。
 const recallWriteback = createRecallWriteback();
@@ -134,9 +145,11 @@ function ensureDb() {
   return db;
 }
 
-/** 写闸：load_error（storage fail-closed 空库）或 govern 预热失败时拒绝写。 */
+/** 写闸：load_error 未隔离、storage 全局 writeBlock 或 govern 预热失败时拒绝写。 */
 function writeBlockedReason(store) {
-  if (store?.meta?.load_error) {
+  const block = typeof storage._writeBlock === 'function' ? storage._writeBlock() : null;
+  if (block) return `存储写闸关闭（${block.reason}），禁止写覆盖原文；请重启 App 重试或经清痕处理`;
+  if (store?.meta?.load_error && !store?.meta?.quarantined) {
     return `记忆库读取失败（${store.meta.load_error}），原文可能还在，禁止写覆盖；请重启 App 重试`;
   }
   if (governFailed) return `记忆治理预热失败（${governFailed}），记忆库只读降级；请重启 App 或稍后重试 govern`;
@@ -201,11 +214,15 @@ export const memory = {
     const clean = String(text ?? '').trim();
     if (!clean) return null;
     if (isMemoryWritePaused()) return null; // 私密模式/闸未知：不落记忆（stats 明说）
+    // 代际校验（R3 P0 一票否决项）：清前发起的 add 嵌入 await 期间清痕
+    // bump 代际，完成后一律丢弃——绝不解除 cleared 把清前文本写回新库。
+    // cleared 自动解除只许清后新发起的写入（发起时代际=当前代际）。
+    const gen = generation;
     const vec = await embedQuantized(clean);
-    // TOCTOU 复检（P1）：嵌入 await 期间私密模式开启/闸转未知 -> 不写；
-    // import/clear 期间发生 -> 对当前 db 操作，绝不拿旧 store 互覆。
+    if (gen !== generation) { noteClearDiscard('add'); return null; }
+    // TOCTOU 复检（P1）：嵌入 await 期间私密模式开启/闸转未知 -> 不写。
     if (isMemoryWritePaused()) return null;
-    if (cleared) { cleared = false; ephemeralDb = null; db = null; } // 首次真实写入解除清后态
+    if (cleared) { cleared = false; ephemeralDb = null; db = null; } // 清后首次真实写入解除清后态
     const store = ensureDb();
     if (writeBlockedReason(store)) return null; // 只读降级明说在 stats，不假报记下
     const before = snapshotVersions(store);
@@ -238,6 +255,11 @@ export const memory = {
       if (v) qv = { model: embedState.model, vec: v };
     } catch { /* 降级哈希查询向量 */ }
     if (!qv) qv = { model: 'hash-256', vec: hashEmbed(q) };
+    // 代际校验（R3 P1-2）：recall 在途清痕后不返回已清文本（进聊天
+    // 注入即假清），返回空并记账明说。清后新发起的 recall 读空库
+    // 自然返回空，不算丢弃。
+    if (gen !== generation) { noteClearDiscard('recall'); return []; }
+    if (cleared) return [];
     const now = Date.now();
     const ranked = rankItems(store.items, q, qv, { limit, now });
     // await 期间 import/clear 已换库：旧 store 的 hits/重嵌不回写互覆（P1）
@@ -277,10 +299,11 @@ export const memory = {
   async correct(id, text) {
     if (isMemoryWritePaused()) return false;
     if (cleared) return false;
+    const gen = generation; // R3 P0：清前发起的 correct 清后完成一律丢弃
     const clean = String(text ?? '');
     const vec = await embedQuantized(clean);
-    // TOCTOU 复检（P1）：await 期间私密开启不写；import/clear 后对当前库
-    // 操作（条目不在新库则 false），旧 store 永不落盘互覆。
+    if (gen !== generation) { noteClearDiscard('correct'); return false; }
+    // TOCTOU 复检（P1）：await 期间私密开启不写。
     if (isMemoryWritePaused() || cleared) return false;
     const store = ensureDb();
     if (writeBlockedReason(store)) return false;
@@ -330,6 +353,9 @@ export const memory = {
       write_blocked: writeBlockedReason(store),
       reembed_last: lastReembedReport,
       recall_pending_hits: recallWriteback.pendingHits,
+      // Lamport 健康透传（R3 P2）：棘轮贴绝对顶饱和须显式明说，不静默降级
+      ...lamportHealth(store),
+      clear_discard_last: lastClearDiscard,
       cleared,
     };
   },
@@ -371,9 +397,19 @@ export const memory = {
       };
     }
     if (syncInFlight) return syncInFlight;
+    const gen = generation; // R3 P0：清前发起的 syncNow 清后完成一律丢弃
     syncInFlight = (async () => {
       const store = ensureDb();
       const r = await syncNowEngine(store, opts);
+      if (gen !== generation || cleared) {
+        // 网络返回后整库 saveDb(旧 store) 是清后写回通道：不落盘、
+        // 不报 merge，明说丢弃（远端副本不在本机清痕范围，见报告残差）。
+        noteClearDiscard('syncNow');
+        return {
+          sent: 0, remaining: 0, error: null, merge: null,
+          skipped: 'cleared-during-sync', discarded: true,
+        };
+      }
       lastSyncResult = {
         at: Date.now(), sent: r.sent, remaining: r.remaining,
         error: r.error ? `${r.error.code || 'sync'}: ${r.error.message || r.error}` : null,
@@ -406,10 +442,15 @@ export const memory = {
     lastSyncEnqueueError = null;
     lastSyncResult = null;
     syncInFlight = null;
-    const keys = ['sa_mem_v2', 'sa_mem_v2_bak', 'sa_mem_v2_quarantine',
-      'sa_mem_v1', 'sa_mem_v1_backup', 'sa_device_id'];
-    await Promise.all(keys.map((k) =>
+    // 全部已知原生键经 storage.remove 排队删除：覆盖 pending 旧值、
+    // 清 storage 缓存与逐键 slotError（后端 clearTraces 直连 plugin
+    // 删除不经 storage 缓存，残留缓存会让秘书/同步读回旧值）。
+    await Promise.all(ALL_NATIVE_KEYS.map((k) =>
       Promise.resolve(storage.remove(k)).catch(() => {})));
+    // 清后解除 writeBlock/slotErrors 残留（R3 P2）：用户已确认删全部，
+    // 旧写闸不得拒清后首次真实写入；后端删除失败由 clearTraces
+    // verified=false 明说，不靠写闸假装未清。
+    if (typeof storage._clearWriteGate === 'function') storage._clearWriteGate();
     return { invalidated: true, generation };
   },
   flush: () => {

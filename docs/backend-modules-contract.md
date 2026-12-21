@@ -391,7 +391,7 @@ import { sync } from './api.js';                            // sync.cfg/configur
 
 任一维度出现「静默吞错/假成功/明文凭据/dream 直达 active」直接判不达标，不看平均分。
 
-## 9. R2 修订口径（v2 新增，目标口径；「实现中」= 尚未落地，不得宣称已通）
+## 9. R2/R3 修订口径（v2 新增、R3 销账；「实现中」= 尚未落地，不得宣称已通）
 
 ### 9.1 佐证渠道与自动转正（M4 governance）
 
@@ -407,11 +407,10 @@ import { sync } from './api.js';                            // sync.cfg/configur
   只算一类。零 trusted 的不可信拼凑永不自动转正，只能进面板人工 approve。
 - 同源重复零增益：同一来源同文重复 admit 不增加 evidence、不刷佐证日；
   未知来源一律折叠为 unknown，不靠换名刷独立性。
-- 状态：evidence 派生化/同源零增益已落地（R2 复评切断）；**传输渠道不计数
-  + trusted 参与为「实现中（线 A）」**——R2 探针实测 dream+llm-extract+
-  import/sync/test 三不可信渠道仍可拼满自动转正，修复与对抗用例入仓前
-  不得宣称本条已通。存量 db 内 evidence_sources 自报在 govern normalize
-  的采信面同属本条（本机文件篡改面），一并收口。
+- 状态：**已落地销账**（R3 复评探针切断：dream+llm/import/sync/test
+  任意拼凑跨天永不转正，正路 dream+manual 跨天吸收转正正常；对抗用例
+  入仓 governance/sync tests）。R3 追加背书绑文本与存量自洽校验，
+  见 §9.11。
 
 ### 9.2 undo-restore 来源与入境降级
 
@@ -420,9 +419,8 @@ import { sync } from './api.js';                            // sync.cfg/configur
 - **入境一律降级**：sync/import 远端 payload 自报 `source:'undo-restore'`
   按不可信处理——强制 candidate、verified=false、conf 钳不可信上限，
   且**不删墓碑、不复活已忘条目**（墓碑碰撞只认本机 origin）。
-- 状态：本机 undo-restore 枚举已落地；**入境降级为「实现中」**（R2 探针：
-  远端 undo-restore 高 version 可复活墓碑条目）。修复线落地+对抗用例
-  入仓前，本条按未通记账。
+- 状态：**已落地销账**（R3 复评：sync/import-merge/import-replace 三路
+  undo-restore 入境复活墓碑全切断，对抗用例入仓）。
 
 ### 9.3 sync/import 入境钳制（M7 sync + M1 storage 同口径）
 
@@ -437,12 +435,12 @@ import { sync } from './api.js';                            // sync.cfg/configur
 | verified | **不随远端自报**：远端条目 verified 一律 false，本机面板确认后才 verified（manual 跨设备保真也不例外） |
 | flags | 入境重算（secret-like/absolute-rule/harmful-suspect），manual 冒充+secret 文本同样降级 |
 | id/vec | id 长度上限、vec.d 长度与 dim 一致性校验，超限拒绝计数（防存储 DoS） |
+| valid_until | state-fragment 钳 created+7d（admit/sync/import/govern 四处同口径）；已过期入境即 expired；非法值（0/负/字符串/NaN）在场按已过期处理（sync 记 0、import 记入境时刻，均为过期标记），不洗成 null 永生；缺失/null 才无过期（state 除外） |
 
-状态：sync 侧钳制（evidence 钳 1、Lamport 相对窗、flags 重算）已落地；
-**import 侧 version 上限、verified 不随远端、棘轮绝对顶为「实现中」**
-（R2 探针：导入 version=999,999,999 毒化本地时钟；远端 manual 仍带
-verified=true 直达）。`sanitizeRemoteItem` 的 local 免钳制模式不得出现在
-导出签名上（拆不导出的内部函数），同属本条收口项。
+状态：**已落地销账**（R3 复评：import version 毒化拒绝计数、verified
+不随远端、Lamport 绝对顶 1e8、`sanitizeRemoteItem` 无免钳制开关均切断；
+R3 线 H/I 补 valid_until 三入口同钳，对抗用例入仓 sync/governance/
+storage tests）。棘轮仍可贴窗推进至绝对顶，饱和降级口径见 §9.11。
 
 ### 9.4 远程 trusted 冒充的信任边界（明说，不假装防住）
 
@@ -466,8 +464,10 @@ verified=true 直达）。`sanitizeRemoteItem` 的 local 免钳制模式不得�
   enqueueConfirmation/setNotificationPrefs/ingestNotifications 全覆盖），
   不许以空状态覆盖持久化；load 损坏后写抛 store-corrupt 且原文保留；
   tick 未 load 返回 warning 不执行。`syncNativeAlarms`/`tickTasks` 同守卫
-  （未 load 不得下发空闹钟表清掉原生闹钟）——后两项 R2 时为守卫缺口，
-  **「实现中」**，补齐前按未通记账。
+  （未 load 不得下发空闹钟表清掉原生闹钟）——R3 复评守卫全枚举切断，
+  **已落地销账**；未 load 抛错码 `secretary/not-loaded`（R3 P2 语义
+  修正，errors.js 枚举并入待协调者，值已冻结）。flush 未 load 静默
+  OK 且不覆盖旧数据（R3 实测），口径明说于此。
 - **落盘诚实**：flush 失败 reject 明说未保存，不假成功；drainNative 两阶段
   ack（落盘成功才 ack 原生捕获，失败保留待重试）。
 - **分享上限**：captures ≤500、单批 ≤10 张、单图 ≤20MB、单批 ≤50MB、
@@ -475,8 +475,8 @@ verified=true 直达）。`sanitizeRemoteItem` 的 local 免钳制模式不得�
   图片 note 长度截断与文本分享同口径（4000）。保险箱 RMW 走事务锁。
 - **原生入口限频**：SecretaryActionActivity 只认自家四动作
   （capture/voice/photo/today 白名单），未知动作不拉起 MainActivity；
-  1.5s 限频防任意 App 反复前台劫持/灌 captures（R2 线 E 已落地代码，
-  **真机未验**，见 §9.8 触发口径同批验收）。
+  1.5s 限频防任意 App 反复前台劫持/灌 captures（代码已落地、
+  **真机未验**，不冒充已通，见 §9.8 同批验收）。
 - schema 版本化：不认识的 schema 隔离不毁原文，并预留 migrate 路径
   （当前无迁移路径为已知残差，升级锁死风险明说）。
 
@@ -491,10 +491,11 @@ verified=true 直达）。`sanitizeRemoteItem` 的 local 免钳制模式不得�
   队列）必须失效，或强制重启 App 后才可报 verified；否则切后台 flush
   会把已清数据写回——那是假成功。设置页对 scope=all 不得走「只清聊天」
   的 removed 分支报 ok。
-- 状态：M8 模块层账目已落地；**装配层真接线+状态失效为「实现中（装配线）」**
-  （R2 否决项：props 丢弃 scope、只清对话却报「痕迹已清」）。落地+真机
-  全清验收前，本条按未通记账。clearAll 删 Keystore 密钥+WAL checkpoint
-  为纵深项，残差明说。
+- 状态：装配层真接线+状态失效**已落地销账**（R3 复评探针+读码属实：
+  props 透传 scope、assembly 先失效内存态再后端全清、flush 复扫）。
+  R3 残差（清痕在途写代际、原生 clearAll 通知/小组件/闹钟账目）归
+  R3 修复线另行收口，真机全清验收未做，不冒充已通。clearAll 删
+  Keystore 密钥+WAL checkpoint 为纵深项，残差明说。
 
 ### 9.7 私密闸 fail-closed（全仓同口径）
 
@@ -506,13 +507,12 @@ verified=true 直达）。`sanitizeRemoteItem` 的 local 免钳制模式不得�
   只有确认关闭（已水合+可解析+privateMode≠true）才放行。
 - M9 `connection.privateMode` 对 unknown 返回 true，M7 sync 同闸暂停
   （队列留存）；health 明说 private_mode_paused/unknown/reason。
-- 状态：**M9 connect 侧已落地**（R2 线 E，三态对抗测试入仓）；M6/M7/M8
-  侧（isPrivateModeEnabled 解析失败返回 false、sync catch→false）为
-  **「实现中」**，全仓收口前私密闸按「connect 已通、其余未通」记账。
+- 状态：**全仓已落地销账**（R3 复评：M6/M7/M9/M8 私密闸 fail-closed
+  全线探针切断，解析失败/未水合/读抛错一律 unknown 拒绝出站）。
 - LAN http 本地端点同口径明说：Android cleartext 仅放行 localhost，
   局域网 http 真机大概率被原生层直接拦截；M6 本地端点与 M9 连接 warning
   文案一致，解决路径 HTTPS（tailscale serve）/Tailscale 地址。
-  M9 侧文案已落地，M6 侧「实现中（线 B）」。
+  M9/M6 两侧文案均已落地销账（R3 复评确认）。
 
 ### 9.8 drainNative / governNow 触发口径（装配层）
 
@@ -522,8 +522,9 @@ verified=true 直达）。`sanitizeRemoteItem` 的 local 免钳制模式不得�
 - `governNow()` 周期触发：启动预热 govern 之外，须有周期/回前台触发，
   或在契约明说「只靠启动预热」并接受候选过期/转正延迟——二选一，
   不许无触发又不声明。
-- 状态：**「实现中（装配线）」**（R2 实测 src/ 内 drainNative/governNow
-  除模块本身零调用）。接线+真链路用例入仓前按未通记账。
+- 状态：**已落地销账**（R3 复评：secretaryReady 后 drain、回前台
+  drain+tick、app 启动 drain、governNow 6h 周期双触发均真接线，
+  drain 失败明说保留重试）。
 
 ### 9.9 M9 connect 拆分与状态机（指针）
 
@@ -551,3 +552,57 @@ M9 细节以 `docs/connect-contract.md` 为准（v2 同步）：1524 行单文�
 - 未实现一律标「提案」：App 侧 404 明说留队/引导手动兜底，不假成功。
   路线图口径（双层产品不变、四项缺口与部署三档关系）见
   `docs/capability-roadmap-muse-benchmark.md`「连接层口径」节。
+
+### 9.11 R3 修订口径（信任最后一公里，线 H 落地）
+
+- **背书绑文本不绑 id**：`evidence_ledger` 每条记账带
+  `thash=memoryTextHash(被背书文本)`（M4 导出单源）。文本变更后
+  thash 不符的记账作废：correct 改文当场清除旧记账、只留新文本
+  correct 记账；sync merge 胜出换文不继承本地 ledger/evidence_days，
+  按 `via=sync` 重种子（同文才保留且只留 thash 相符者）；govern
+  合并副本只并入 thash 与胜者文本一致的记账。correct 精确合并到
+  candidate 时该条转 active+verified，不留
+  candidate+verified+conf0.95 不一致态；存量不一致态 govern 收口
+  （摘 verified、conf 钳回来源 cap）。
+- **存量自报自洽校验**：govern/normalize 对 ledger 与 verified 做
+  状态机自洽校验——candidate 挂 foreign trusted admit 或
+  approve/correct 记账、非 manual 的 approve/correct、foreign 来源
+  的 import/sync/migrate/legacy 种子、未来/非法日期记账一律丢弃；
+  verified 豁免须 active 且有绑当前文本的 manual
+  approve/correct 记账（或 foreign manual admit 吸收确认、或 manual
+  本人条目 migrate/legacy 种子且无强制候选 flag），无佐证摘
+  verified 后按未 verified 钳 conf/降非法 active。secret-like
+  manual 自报 verified 无 approve/correct 记账降 candidate。
+- **本机文件信任边界（明说，不假装防住）**：自洽伪造（active +
+  manual/approve 全套形状齐全的 ledger）与真记账在本机 db 文件内
+  不可区分；本机加密库文件被攻陷 = 该面失守，与 §9.4 远程 trusted
+  冒充同级。防的是不一致自报与跨渠道/换文借背书，不是文件级攻陷。
+- **manual/chat-rule 撞墓碑收紧（二选一落地口径）**：sync 入境
+  version 严格大于墓碑且文本 thash 与墓碑不同才算墓碑后新建；
+  同文高 version 一律挡且不删墓碑（source 自报冒充不了用户重述，
+  本机重述走本机 admit）。墓碑无 thash（expired 自然过期）只比
+  version。undo-restore 入境仍一律不复活（§9.2）。
+- **判据单源**：ABSOLUTE/INJECTION/STATE 三正则与 secret 补充表
+  （证件/银行卡/验证码/长随机串/短标签值）单源在 M8 security
+  （`ABSOLUTE_RULE_RE`/`INJECTION_RE`/`STATE_FRAGMENT_RE`/
+  `SECRET_SUPPLEMENT_RES`），governance/sync/storage/extraction/
+  secretary 引用之，不再持镜像。STATE 取原 M4 超集版（多拦
+  「运行中…版本/模型/进程」「监听/占用端口」）。extraction 情绪
+  状态 trivial 判据与 secretary redactSensitive 打码表是不同判据/
+  用途，明说保留本地。
+- **Lamport 饱和降级明说**：时钟到绝对顶 1e8 饱和不回绕，新写
+  version 不再递增，裁决退化 updated→origin tie-break；墓碑与
+  item 同 version 共存时墓碑胜（防复活优先），同 version 异文走
+  影子 candidate 面板裁决。`lamportHealth(db)`（M4 导出、M7
+  re-export）暴露 `{lamport, lamport_max, lamport_saturated}`，
+  门面 stats/health 应透传明说（装配侧接线为残差）。
+- **sync 二次 configure 水合竞态**：水合本地累积+代际守卫，旧水合
+  不覆盖新状态，水合期缓冲 op 由新轮重放不丢；save/clear/flush
+  等当前轮水合完成再执行。
+- **M5 转发/引用降档**：转发/引用/转述前缀的规则抽取降 import 档
+  （`extractByRulesDetailed` 返回 `[{text, source}]`，旧签名
+  `extractByRules` 只返回 chat-rule 档不冒充用户原话）；LLM 抽取
+  转发整段候选带 `source='import'`。装配层切 detailed 并按档 admit
+  为残差（切前转发内容不落记忆，安全方向）。
+- 模块头注释冻结 v1→v2：M4/M5/M7/M8 已改；M2/M3/M6 头注释仍标
+  v1，归各自模块线/协调者收口（残差明说，不假装全仓已改）。
