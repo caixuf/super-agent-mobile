@@ -278,6 +278,12 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   （尊重 Retry-After）；**首 delta 后中断不自动重发**（防重复生成），抛 LLM_STREAM_BROKEN 带 partial 供 UI 恢复；
   idle 超时与总超时分离；AbortSignal 透传。
 - 日志脱敏：任何 console/error 不得含 key/token（M8 redact 兜底）；错误信息面向用户中文可读 + code 可查。
+- 双协议 + 模型预设（2026-12-21 核 CCP 注册表）：cfg 带 `protocol:'openai'|'anthropic'` 与
+  `presetId`；`MODEL_PRESETS` 预填厂商/base/model（MiniMax-M3.1-Flash 默认秘书档、
+  MiniMax-M4、deepseek-flash，均为 Anthropic 端点 api.minimax.cn/anthropic、
+  api.deepseek.com/anthropic；自定义走 OpenAI 兼容），用户只填 key，预设不内置 key。
+  Anthropic 请求走 `{base}/v1/messages` + `x-api-key`/`anthropic-version` 头，system 抽顶层、
+  thinking 不混正文；402 余额不足人话分类。私密本地端点仍 OpenAI 口径。
 - mock 边界明说：真 key 不索要不硬编码；验收用本地 mock 服务覆盖 401/429/500/断网/超时/半截流。
 - 验收：六类错误分类准确、重试次数与退避可测（注入时钟）、partial 恢复、key 不出现在任何日志/导出中。
 
