@@ -7,8 +7,11 @@
 // 落盘归门面 memory.js + M1 storage。
 //
 // 防放大器铁律（引擎强制，调用方传什么都不许越级）：
-// 1. llm-extract / dream / sync / import / 未知来源永不直达 active，
-// draft.status / draft.verified / draft.confidence 一律钳制或忽略；
+// 1. dream / sync / import / 未知来源永不直达 active，draft.status /
+// draft.verified / draft.confidence 一律钳制或忽略；唯一例外是用户
+// 拍板的自动记住（2026-12-21）：llm-extract 经 draft.autoRemember
+// 显式授权且无冲突/近重嫌疑/强制候选 flag 时直达 active，记
+// auto-remember 账（conf 仍钳 ≤0.6、不 verified）；冲突仍候选裁决。
 // dream/llm conf 钳 ≤0.6（家里 dream 0.9 通胀的病灶在此堵死）。
 // 2. 同簇再蒸馏吸收：新 untrusted 条撞已有 active/candidate（精确 /
 // 近重复 cos≥0.92 或 bigram Jaccard≥0.85 / 同 cluster 且语义相近）
@@ -162,7 +165,7 @@ const TRUSTED_SOURCES = new Set(['manual', 'chat-rule', 'undo-restore']);
 const EPISTEMIC_UNTRUSTED = new Set(['dream', 'llm-extract']);
 // 本机记账 via：只有这些路径写入的 trusted 佐证构成背书；import/sync/
 // migrate/legacy 是入境/存量种子，trusted 自报不随渠道旅行。
-const LOCAL_LEDGER_VIAS = new Set(['admit', 'approve', 'correct', 'merge']);
+const LOCAL_LEDGER_VIAS = new Set(['admit', 'approve', 'correct', 'merge', 'auto-remember']);
 const LEDGER_VIAS = new Set([...LOCAL_LEDGER_VIAS, 'import', 'sync', 'migrate', 'legacy']);
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -216,6 +219,9 @@ function sanitizeLedger(raw, ownSource, createdTs, { text = null, status = null,
         && (source !== 'manual' || status === 'candidate' || e.day < createdDay)) continue;
       if (via === 'admit' && status === 'candidate'
         && TRUSTED_SOURCES.has(source) && source !== ownSource) continue;
+      // auto-remember 账只认 llm-extract 本源 active（dream/import 伪造不放行）
+      if (via === 'auto-remember'
+        && (source !== 'llm-extract' || ownSource !== 'llm-extract' || status === 'candidate')) continue;
       if (['import', 'sync', 'migrate', 'legacy'].includes(via) && source !== ownSource) continue;
       const thash = typeof e.thash === 'string' && THASH_RE.test(e.thash) ? e.thash : null;
       if (thash && curThash && thash !== curThash) continue; // 换文后旧背书作废
@@ -249,6 +255,12 @@ function verifiedBacked(item) {
   return item.source === 'manual'
     && ledger.some((e) => e.source === 'manual' && ['migrate', 'legacy'].includes(e.via))
     && !forcesCandidate(item.flags || []);
+}
+/** 自动记住合法态：llm-extract active + auto-remember 本机记账背书。 */
+export function autoRememberedBacked(item) {
+  if (item.status !== 'active' || item.source !== 'llm-extract') return false;
+  const ledger = Array.isArray(item.evidence_ledger) ? item.evidence_ledger : [];
+  return ledger.some((e) => e.source === 'llm-extract' && e.via === 'auto-remember');
 }
 /** 由 ledger 派生 evidence_sources/evidence_days/evidence（单一派生口径）。 */
 function syncEvidenceFields(item) {
@@ -1196,6 +1208,18 @@ export function admit(db, draft, now = Date.now()) {
       audit(db, now, 'admit-deduped', item.id, `source=${source}`);
       return { item, action: 'deduped', reason: 'trusted-duplicate', superseded: [] };
     }
+    // 自动记住吸收旧候选：同事实先前待确认、用户已授权自动记住且无
+    // 冲突标记 -> 当场转正（胶囊/面板同步已记住），不攒待确认残留。
+    if (draft.autoRemember === true && source === 'llm-extract'
+      && item.status === 'candidate' && !(item.conflict_with || []).length
+      && !forcesCandidate(item.flags || [])) {
+      addLedgerEntry(item, 'llm-extract', now, 'auto-remember');
+      item.status = 'active';
+      item.updated = now;
+      item.version = nextVersion(db);
+      audit(db, now, 'admit-auto-remembered', item.id, 'absorbed-candidate');
+      return { item, action: 'deduped', reason: 'auto-remembered', superseded: [] };
+    }
     // untrusted 吸收：只记佐证（每天至多一次），不刷新 updated、不抬 active conf
     const counted = recordEvidence(db, item, now, { source });
     audit(db, now, 'admit-deduped', item.id, `source=${source} evidence=${counted ? '+1-independent' : 'same-source'}`);
@@ -1223,7 +1247,12 @@ export function admit(db, draft, now = Date.now()) {
   // candidate，同样标记关系。secret/过期等既有不变量不受影响
   // （candidate 零召回、conflict_with 阻自动转正）。
   const semanticDemote = semanticTargets.length > 0;
-  const status = trust.trusted && !wantCandidate && !forcesCandidate(flags) && !semanticDemote
+  // 自动记住（用户授权）：llm-extract 无冲突/近重嫌疑/强制 flag 直达
+  // active；有冲突或嫌疑仍 candidate 交裁决，绝不静默覆盖旧说法。
+  const autoRemember = draft.autoRemember === true && source === 'llm-extract'
+    && !conflicts.length && !semanticDemote && !forcesCandidate(flags);
+  const status = (trust.trusted && !wantCandidate && !forcesCandidate(flags) && !semanticDemote)
+    || autoRemember
     ? 'active' : 'candidate';
   const isImport = source === 'import';
   const created = isImport && Number.isFinite(draft.created) && draft.created > 0
@@ -1249,7 +1278,7 @@ export function admit(db, draft, now = Date.now()) {
     evidence: 1,
     evidence_sources: [evidenceSourceOf(source)],
     evidence_days: [dayStr(isImport ? now : created)],
-    evidence_ledger: [{ source: evidenceSourceOf(source), day: dayStr(isImport ? now : created), via: 'admit', thash: textHash(text) }],
+    evidence_ledger: [{ source: evidenceSourceOf(source), day: dayStr(isImport ? now : created), via: autoRemember ? 'auto-remember' : 'admit', thash: textHash(text) }],
     hits: 0,
     last_recalled: null,
     vec: sanitizeVec(draftVec),
@@ -1265,7 +1294,7 @@ export function admit(db, draft, now = Date.now()) {
 
   // ---- 冲突处置
   let action = status === 'active' ? 'added' : 'candidate';
-  let reason = status === 'active' ? 'trusted-admitted' : (trust.trusted ? 'forced-candidate' : 'untrusted-candidate');
+  let reason = autoRemember ? 'auto-remembered' : status === 'active' ? 'trusted-admitted' : (trust.trusted ? 'forced-candidate' : 'untrusted-candidate');
   const superseded = [];
   const supersedeTracked = (oldItem) => {
     superseded.push({ id: oldItem.id, status: oldItem.status });
@@ -1311,6 +1340,27 @@ export function admit(db, draft, now = Date.now()) {
     ...(conflicts.length && status === 'candidate'
       ? { conflictWith: conflicts.map((c) => c.item.id) } : {}),
   };
+}
+
+/** 自动记住开启时存量候选转正：仅 llm-extract、无冲突标记、无强制
+ * flag 者；dream/import/冲突候选不动。返回转正条数。 */
+export function promoteAutoRememberCandidates(db, now = Date.now()) {
+  ensureDb(db);
+  now = nowMs(now);
+  let promoted = 0;
+  for (const raw of db.items) {
+    const it = normalizeItem(raw, now);
+    if (!it || it.status !== 'candidate' || it.source !== 'llm-extract') continue;
+    if ((it.conflict_with || []).length || forcesCandidate(it.flags || [])) continue;
+    if (it.valid_until !== null && it.valid_until <= now) continue;
+    addLedgerEntry(it, 'llm-extract', now, 'auto-remember');
+    it.status = 'active';
+    it.updated = now;
+    it.version = nextVersion(db);
+    promoted++;
+    audit(db, now, 'auto-remember-promote', it.id, 'existing-candidate');
+  }
+  return promoted;
 }
 
 // ---------------------------------------------------------------- approve / forget / correct
@@ -1674,10 +1724,11 @@ export function govern(db, now = Date.now()) {
     if (it.verified && (it.status === 'candidate' || it.status === 'active') && !verifiedBacked(it)) { it.verified = false; changed = true; }
     // 合法自动转正条：active + 佐证达标，其 conf=0.7 是契约转正值，不按来源 cap 钳回
     const legitPromoted = it.status === 'active' && !trustOf(it.source).trusted
-      && promotionLedgerOk(it)
-      && it.evidence >= GOV_LIMITS.autoPromoteEvidence
-      && new Set(it.evidence_days).size >= GOV_LIMITS.autoPromoteDays
-      && !blocksAutoPromote(it.flags) && it.conflict_with.length === 0;
+      && !blocksAutoPromote(it.flags) && it.conflict_with.length === 0
+      && (autoRememberedBacked(it)
+        || (promotionLedgerOk(it)
+          && it.evidence >= GOV_LIMITS.autoPromoteEvidence
+          && new Set(it.evidence_days).size >= GOV_LIMITS.autoPromoteDays));
     // conf 越级钳制（存量 dream 0.9 在此钳回 0.6；verified/合法转正条除外）
     let cap = it.verified ? 0.95 : confCapFor(it.source, it.flags, false);
     if (legitPromoted) cap = Math.max(cap, GOV_LIMITS.autoPromoteConf);

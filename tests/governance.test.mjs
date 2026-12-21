@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   admit, approve, forget, correct, govern, governChanged, prune,
   harmfulScan, clusterKey, textSimilarity, isConflict, itemHash, memoryTextHash, lamportHealth,
+  promoteAutoRememberCandidates,
 } from '../src/modules/governance.js';
 
 const DAY = 86400e3;
@@ -1421,5 +1422,49 @@ describe('R9 govern 记账（纯计数不落盘/收敛口径/cos 残差计数）
     assert.equal(g3.merged, 0, '收敛到不动点后处置计数全 0');
     assert.equal(g3.near_dup_marked, 0);
     assert.equal(byStatus(db, 'active').length, active2);
+  });
+});
+
+
+describe('自动记住（用户 2026-12-21 拍板）', () => {
+  test('llm-extract + autoRemember 无冲突直达 active，conf 钳 0.6 不 verified，govern 不降回', () => {
+    const db = mkDb();
+    const r = admit(db, { text: '用户周末喜欢爬山', source: 'llm-extract', autoRemember: true }, T0);
+    assert.equal(r.item.status, 'active');
+    assert.equal(r.reason, 'auto-remembered');
+    assert.equal(r.item.confidence, 0.55);
+    assert.equal(r.item.verified, false);
+    govern(db, T0 + DAY);
+    assert.equal(r.item.status, 'active', 'govern 巡检不降回候选');
+  });
+  test('冲突仍候选：自动记住不静默覆盖旧说法', () => {
+    const db = mkDb();
+    admit(db, { text: '我喜欢喝冰美式', source: 'manual' }, T0);
+    const r = admit(db, { text: '我不喜欢喝冰美式', source: 'llm-extract', autoRemember: true }, T0);
+    assert.equal(r.item.status, 'candidate');
+    assert.ok(r.item.conflict_with.length > 0);
+  });
+  test('dream/import 即使带 autoRemember 也不放行', () => {
+    const db = mkDb();
+    for (const source of ['dream', 'import', 'sync']) {
+      const r = admit(db, { text: `存量事实来自${source}渠道`, source, autoRemember: true }, T0);
+      assert.equal(r.item.status, 'candidate', source);
+    }
+  });
+  test('关自动记住（无 autoRemember）llm-extract 仍候选确认模式', () => {
+    const db = mkDb();
+    const r = admit(db, { text: '用户养了一只猫', source: 'llm-extract', status: 'candidate' }, T0);
+    assert.equal(r.item.status, 'candidate');
+  });
+  test('存量候选转正只动无冲突 llm-extract，dream/冲突不动', () => {
+    const db = mkDb();
+    admit(db, { text: '我喜欢喝冰美式', source: 'manual' }, T0);
+    const a = admit(db, { text: '用户周末喜欢爬山', source: 'llm-extract' }, T0).item;
+    const b = admit(db, { text: '我不喜欢喝冰美式', source: 'llm-extract' }, T0).item;
+    const c = admit(db, { text: '用户梦见自己会飞', source: 'dream' }, T0).item;
+    assert.equal(promoteAutoRememberCandidates(db, T0), 1);
+    assert.equal(a.status, 'active');
+    assert.equal(b.status, 'candidate');
+    assert.equal(c.status, 'candidate');
   });
 });

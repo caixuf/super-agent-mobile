@@ -398,6 +398,19 @@ export function mountSettings(root, props) {
   privateSwitch.append(el('i', 'settings__switch-knob'));
   privateRow.append(privateTx, privateSwitch);
 
+  const autoMemRow = el('div', 'settings__switch-row');
+  const autoMemTx = el('div', 'settings__switch-tx');
+  autoMemTx.append(
+    el('b', null, '自动记住'),
+    el('small', null, '开着时，聊天里学到的事直接记住，不用逐条确认；和已记住的冲突时仍会让你裁决。关掉则每条都要你确认。'),
+  );
+  const autoMemSwitch = el('button', 'settings__switch');
+  autoMemSwitch.type = 'button';
+  autoMemSwitch.setAttribute('role', 'switch');
+  autoMemSwitch.setAttribute('aria-label', '自动记住');
+  autoMemSwitch.append(el('i', 'settings__switch-knob'));
+  autoMemRow.append(autoMemTx, autoMemSwitch);
+
   const backupSection = mountBackupSection({
     signal, later, uid, setStatus, fmtCacheTime,
     getProps: () => p,
@@ -413,11 +426,14 @@ export function mountSettings(root, props) {
   tracesAllBtn.type = 'button';
   tracesAllBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除全部本机数据'));
   tracesBtns.row.append(tracesAllBtn);
-  privacyCard.card.append(flowList, privateRow, backupBox, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
+  privacyCard.card.append(flowList, privateRow, autoMemRow, backupBox, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
 
   const hasLocalEndpoint = () => !!(llmStoreRef.cfg && llmStoreRef.cfg.localBase);
 
   function renderPrivacy() {
+    const autoMem = llmStoreRef.cfg?.memoryAutoRemember !== false;
+    autoMemSwitch.setAttribute('aria-checked', String(autoMem));
+    autoMemSwitch.dataset.on = String(autoMem);
     privateSwitch.setAttribute('aria-checked', String(privateMode));
     privateSwitch.dataset.on = String(privateMode);
     setBadge(privacyCard.badge, privateMode || isPrivateModeUnknown() ? 'warn' : 'muted',
@@ -444,6 +460,26 @@ export function mountSettings(root, props) {
             : '记忆写入与同步/派单已暂停；本地模型端点未设置，聊天将被拒绝发送（不走远程）。' }
       : { kind: 'info', title: '私密模式已关闭', detail: '恢复正常聊天与记忆写入。' });
   }
+
+  autoMemSwitch.addEventListener('click', async () => {
+    const next = !(llmStoreRef.cfg?.memoryAutoRemember !== false);
+    try {
+      if (typeof llmStoreRef.setMemoryAutoRemember !== 'function') throw new Error('no-backend');
+      await llmStoreRef.setMemoryAutoRemember(next);
+    } catch {
+      setStatus(privacyCard.status, {
+        kind: 'error', title: '自动记住没切成',
+        detail: '本机存储暂时不可用，状态保持不变，稍后再试。',
+      });
+      return;
+    }
+    if (next) { try { p.memory?.promoteAutoCandidates?.(); } catch { /* 转正失败不阻断开关 */ } }
+    renderPrivacy();
+    setStatus(privacyCard.status, next
+      ? { kind: 'info', title: '自动记住已开启', detail: '聊天里学到的事直接记住；冲突的仍会让你裁决。' }
+      : { kind: 'info', title: '自动记住已关闭', detail: '新学到的事会先待确认，你确认后才生效。' });
+    if (typeof p.onConfigChange === 'function') p.onConfigChange();
+  }, { signal });
 
   privateSwitch.addEventListener('click', async () => {
     const next = !privateMode;

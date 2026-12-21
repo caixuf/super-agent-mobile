@@ -52,6 +52,8 @@ shell = mountAppShell(document.querySelector('#phone'), {
   onAsk: text => assembly.sendText(text), // 抽屉快捷提问（首页 B 版）
 });
 applyTheme(store.get().theme);
+// 自动记住默认开：存量无冲突抽取候选启动即转正，不留待确认残留。
+try { memory.promoteAutoCandidates(); } catch (e) { console.error('[app] 自动记住存量转正失败', e); }
 assembly.refreshAll();
 for (const r of ROUTES) shell.setScreenState(r.key, 'missing');
 window.__saBooted = true; // index.html 启动看门狗信号（非数据探针，M11 已删 __sa）

@@ -139,6 +139,9 @@ function normalizeCfg(input, base = {}) {
     out[field] = typeof input[field] === 'string' ? input[field].trim() : '';
   }
   if (input.privateMode !== undefined) out.privateMode = !!input.privateMode;
+  // 自动记住默认开（用户 2026-12-21 拍板）：未设置过 = true，
+  // 显式关才切回逐条确认模式。
+  if (input.memoryAutoRemember !== undefined) out.memoryAutoRemember = !!input.memoryAutoRemember;
   if (input.protocol !== undefined) out.protocol = normalizeProtocol(input.protocol, out.protocol);
   if (input.presetId !== undefined) {
     out.presetId = typeof input.presetId === 'string' ? input.presetId.trim() : '';
@@ -175,6 +178,7 @@ function normalizeCfg(input, base = {}) {
     localBase: out.localBase || '', localModel: out.localModel || '',
     localKey: out.localKey || '',
     privateMode: !!out.privateMode,
+    memoryAutoRemember: out.memoryAutoRemember !== false,
   };
 }
 
@@ -491,6 +495,8 @@ export const llm = {
     return !!(eff.base && eff.model && (eff.key || isLocalEndpoint(eff.base)));
   },
   get privateMode() { return !!cache.privateMode; },
+  // 自动记住开关（默认开）：聊天抽取无冲突直接生效，关则逐条确认。
+  get memoryAutoRemember() { return cache.memoryAutoRemember !== false; },
   // 私密闸未知（配置损坏/读失败/未水合且无种子）：fail-closed 明说（P1）
   get privateModeUnknown() { return gateUnknown || !hydrated; },
   get privateModeUnknownReason() {
@@ -643,6 +649,11 @@ export const llm = {
     // 记忆暂停不被落盘延迟拖住
     if (was !== !!cache.privateMode) notifyPrivateMode();
     await pending;
+  },
+
+  // 自动记住开关：同步生效再落盘（与私密开关同口径）。
+  async setMemoryAutoRemember(on) {
+    await llm.save({ memoryAutoRemember: !!on });
   },
 
   // 线 L 模型自动发现：选供应商+填 key → 拉 /v1/models 自动出列表。
@@ -904,6 +915,11 @@ export const llm = {
 // 门面/抽取层便捷查询：私密模式下禁止把对话写入记忆（规则/LLM 抽取都停）
 export function isMemoryWritePaused() {
   return !!cache.privateMode || gateUnknown || !hydrated;
+}
+
+// 自动记住是否开启（默认开；私密/闸未知时写入本就暂停，此值不放行写入）
+export function isMemoryAutoRemember() {
+  return cache.memoryAutoRemember !== false;
 }
 
 // 写入暂停的真因（R3 P1）：kind='private' 真私密 / 'unknown' 配置状态
