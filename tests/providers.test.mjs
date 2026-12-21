@@ -21,6 +21,7 @@ const {
   keyFingerprint,
 } = await import('../src/modules/providers.js');
 const { llm } = await import('../src/modules/llm.js');
+const { secureStore } = await import('../src/modules/security.js');
 await llm.ready;
 
 const KEY = 'test-discovery-key-67890';
@@ -386,11 +387,11 @@ test('R4 P0 key 绑定双向探针：已存 key 只发已存 origin，换家未�
     base: 'https://api.deepseek.com/anthropic', key: DS_KEY,
     model: 'deepseek-flash', protocol: 'anthropic', providerId: 'deepseek',
   });
-  // 有旧缓存时返回 stale+no-key 明说（零出站），无缓存时抛 no-key
-  const rev = await llm.discoverModels(
-    { providerId: 'minimax-cn', fetchImpl, force: true });
-  assert.equal(rev.stale, true);
-  assert.equal(rev.error.kind, 'no-key');
+  // R5 P2-9：已存 key 被扣住时旧账号缓存列表不展示（指纹无从
+  // 验证），抛 no-key 明说且零出站——不再 stale 展示旧列表。
+  await assert.rejects(
+    llm.discoverModels({ providerId: 'minimax-cn', fetchImpl, force: true }),
+    (e) => e.kind === 'no-key');
   assert.equal(calls.length, 2, '反向同样零出站');
   // 保存路径：换 origin 留空 key 不重新绑定旧 key
   await assert.rejects(
@@ -537,4 +538,271 @@ test('R4 P1 discovery 可取消：AbortSignal 中止 kind=aborted', async () => 
   const assertAborted = assert.rejects(pending, (e) => e.kind === 'aborted');
   ctrl.abort();
   await assertAborted;
+});
+
+// ---------- R5 线 S 对抗：落盘窗口 / body 阶段 / key 变体 / 编码回显 ----------
+
+const tick = () => new Promise((r) => setTimeout(r, 10));
+
+// 挂起 secureStore.set 模拟原生 IPC 窗口：armed 后第一次 set 等
+// release 才真写，后续 set 直通。restore 必须调用。
+function hangNextSecureSet() {
+  const orig = secureStore.set;
+  let release;
+  let armed = true;
+  const gate = new Promise((r) => { release = r; });
+  secureStore.set = async (k, v) => {
+    if (armed) { armed = false; await gate; }
+    return orig.call(secureStore, k, v);
+  };
+  return { release: () => release(), restore: () => { secureStore.set = orig; } };
+}
+
+test('R5 P0 落盘窗口开私密：远程列表不继承落盘，「没有保存」是真话', async () => {
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  const { fetchImpl } = captureFetch(['remote-model-r5']);
+  const hang = hangNextSecureSet();
+  try {
+    const pending = llm.discoverModels({ fetchImpl, force: true });
+    const privAssert = assert.rejects(pending, (e) => e.kind === 'private'
+      && /没有保存/.test(e.message));
+    await tick(); await tick(); // discover 完成、落盘 set 挂起中
+    const privSave = llm.setPrivateMode(true); // 窗口内开私密
+    hang.release();
+    await privAssert;
+    await privSave;
+    assert.equal(llm.privateMode, true);
+    assert.ok(!JSON.stringify(llm.cfg.modelsCache || {}).includes('remote-model-r5'),
+      '内存 cache 不继承远程列表');
+    const raw = await secureStore.getAsync('llm_cfg');
+    assert.ok(raw && !raw.includes('remote-model-r5'),
+      '落盘 llm_cfg 不含远程列表（私密 snapshot 未继承污染）');
+    assert.equal(JSON.parse(raw).privateMode, true);
+  } finally {
+    hang.restore();
+    await llm.setPrivateMode(false);
+  }
+});
+
+test('R5 P0 落盘窗口 clear/_invalidateAfterClear：最终为空不复活', async () => {
+  for (const mode of ['clear', 'invalidate']) {
+    await llm.clear();
+    await llm.save({
+      base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+      model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+    });
+    const { fetchImpl } = captureFetch(['remote-model-r5']);
+    const hang = hangNextSecureSet();
+    try {
+      const pending = llm.discoverModels({ fetchImpl, force: true });
+      const abortAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+      await tick(); await tick();
+      const clearing = mode === 'clear' ? llm.clear() : llm._invalidateAfterClear();
+      hang.release();
+      await abortAssert;
+      await clearing;
+      assert.deepEqual(llm.cfg, {}, `${mode} 后配置为空`);
+      const raw = await secureStore.getAsync('llm_cfg');
+      assert.ok(raw == null || !raw.includes('remote-model-r5'),
+        `${mode} 后安全区无远程列表残留`);
+    } finally { hang.restore(); }
+  }
+});
+
+test('R5 P0 落盘排队窗口开私密：落盘前复检真丢弃不 set', async () => {
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  const { fetchImpl } = captureFetch(['remote-model-r5']);
+  const hang = hangNextSecureSet();
+  try {
+    // 先占住落盘队列（save 的 set 挂起），discover 落盘排队在后
+    const savePending = llm.save({ model: 'MiniMax-M4' });
+    const pending = llm.discoverModels({ fetchImpl, force: true });
+    const privAssert = assert.rejects(pending, (e) => e.kind === 'private');
+    await tick(); await tick();
+    const privSave = llm.setPrivateMode(true);
+    hang.release();
+    await privAssert;
+    await savePending;
+    await privSave;
+    const raw = await secureStore.getAsync('llm_cfg');
+    assert.ok(raw && !raw.includes('remote-model-r5'), '排队落盘被复检丢弃');
+    assert.equal(JSON.parse(raw).privateMode, true);
+  } finally {
+    hang.restore();
+    await llm.setPrivateMode(false);
+  }
+});
+
+test('R5 P1 discover body 阶段：挂死超时/取消/超限都 settle 明说', async () => {
+  const hangBody = (status = 200) => async () => ({
+    ok: status < 400, status,
+    json: () => new Promise(() => {}), // body 永挂
+    text: () => new Promise(() => {}),
+  });
+  // 成功体挂死 + 超时
+  await assert.rejects(
+    discoverModels({ base: 'https://x.example/v1', key: KEY,
+      fetchImpl: hangBody(200), timeoutMs: 40 }),
+    (e) => e.kind === 'timeout');
+  // 错误体挂死 + 超时（不被状态分类掩盖成永挂）
+  await assert.rejects(
+    discoverModels({ base: 'https://x.example/v1', key: KEY,
+      fetchImpl: hangBody(401), timeoutMs: 40 }),
+    (e) => e.kind === 'timeout');
+  // body 阶段外部取消
+  const ctrl = new AbortController();
+  const pending = discoverModels({ base: 'https://x.example/v1', key: KEY,
+    fetchImpl: hangBody(200), signal: ctrl.signal, timeoutMs: 5000 });
+  const abortAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+  await tick();
+  ctrl.abort();
+  await abortAssert;
+  // reader 分片慢滴 + 超限截断
+  const bigReader = async () => ({
+    ok: true, status: 200,
+    body: { getReader: () => {
+      let n = 0;
+      return { read: async () => (n++ < 10
+        ? { done: false, value: new TextEncoder().encode('x'.repeat(64)) }
+        : { done: true }), cancel: async () => {} };
+    } },
+  });
+  await assert.rejects(
+    discoverModels({ base: 'https://x.example/v1', key: KEY,
+      fetchImpl: bigReader, maxBodyBytes: 128 }),
+    (e) => e.kind === 'too-large');
+  // content-length 预检超限
+  await assert.rejects(
+    discoverModels({ base: 'https://x.example/v1', key: KEY,
+      maxBodyBytes: 128,
+      fetchImpl: async () => ({ ok: true, status: 200,
+        headers: { get: (h) => (h === 'content-length' ? '99999' : null) },
+        json: async () => ({ data: [{ id: 'm' }] }) }) }),
+    (e) => e.kind === 'too-large');
+  // reader 正常分片拼 JSON
+  const payload = JSON.stringify({ data: [{ id: 'chunked-model' }] });
+  const chunked = async () => ({
+    ok: true, status: 200,
+    body: { getReader: () => {
+      const parts = [payload.slice(0, 10), payload.slice(10)];
+      let i = 0;
+      return { read: async () => (i < parts.length
+        ? { done: false, value: new TextEncoder().encode(parts[i++]) }
+        : { done: true }), cancel: async () => {} };
+    } },
+  });
+  const r = await discoverModels({ base: 'https://x.example/v1', key: KEY,
+    fetchImpl: chunked });
+  assert.deepEqual(r.models, ['chunked-model']);
+});
+
+test('R5 P2 key 变体：boundOrigin 防抖改址不外发/cancelDiscovery/孤儿 key', async () => {
+  await llm.clear();
+  const { calls, fetchImpl } = captureFetch(['m-flash-1']);
+  // typed key 为 MiniMax 填的，防抖内 base 改 evil：自动发现零出站
+  await assert.rejects(
+    llm.discoverModels({
+      providerId: 'minimax-cn', base: 'https://evil.example/v1',
+      protocol: 'openai', key: 'typed-key-77777', fetchImpl, force: true,
+      boundOrigin: 'https://api.minimax.cn/anthropic',
+    }),
+    (e) => e.kind === 'key-mismatch');
+  assert.equal(calls.length, 0, 'boundOrigin 不一致零出站');
+  // boundOrigin 一致正常拉；纯函数同口径
+  const ok = await llm.discoverModels({
+    providerId: 'minimax-cn', base: 'https://api.minimax.cn/anthropic',
+    protocol: 'anthropic', key: 'typed-key-77777', fetchImpl, force: true,
+    boundOrigin: 'https://api.minimax.cn/anthropic',
+  });
+  assert.deepEqual(ok.models, ['m-flash-1']);
+  await assert.rejects(
+    discoverModels({ base: 'https://evil.example/v1', key: 'typed-key-77777',
+      fetchImpl, boundOrigin: 'https://api.minimax.cn' }),
+    (e) => e.kind === 'key-mismatch');
+  assert.equal(calls.length, 1);
+
+  // 在途取消：cancelDiscovery 真 abort，旧结果不落缓存
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  const hangingFetch = (url, init) => new Promise((_, reject) => {
+    init.signal.addEventListener('abort', () => {
+      const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+    });
+  });
+  const pending = llm.discoverModels({ fetchImpl: hangingFetch, force: true });
+  const abortAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+  await tick();
+  assert.equal(llm.cancelDiscovery(), 1, '取消一个在途发现');
+  await abortAssert;
+  assert.ok(!JSON.stringify(llm.cfg.modelsCache || {}).includes('m-flash-1')
+    || llm.cachedModels() === null, '取消后旧结果不落缓存');
+
+  // 孤儿 key（有 key 无 base）留空/透传保存不换绑新 origin
+  await llm.clear();
+  await llm.save({ key: 'orphan-key-55555', model: 'x' });
+  assert.equal(llm.cfg.base, '');
+  await assert.rejects(
+    llm.save({ base: 'https://api.deepseek.com/anthropic', model: 'deepseek-flash' }),
+    (e) => e.code === 'gov/rejected');
+  await assert.rejects(
+    llm.save({ base: 'https://api.deepseek.com/anthropic',
+      key: 'orphan-key-55555', model: 'deepseek-flash' }),
+    (e) => e.code === 'gov/rejected', '透传已存同值 key 同样拒绝');
+  assert.equal(llm.cfg.base, '', '拒绝后孤儿状态不变');
+  // 填异值新 key 正常配对
+  await llm.save({ base: 'https://api.deepseek.com/anthropic',
+    key: DS_KEY, model: 'deepseek-flash' });
+  assert.equal(llm.cfg.key, DS_KEY);
+});
+
+test('R5 P2 缓存展示验 keyFp + sanitize 编码/嵌入回显过滤', async () => {
+  await llm.clear();
+  const { fetchImpl } = captureFetch(['acct-a-model']);
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  await llm.discoverModels({ fetchImpl, force: true });
+  assert.deepEqual(llm.cachedModels().models, ['acct-a-model'], '同 key 展示');
+  assert.equal(llm.cachedModels().keyFpVerified, true);
+  // 换账号 key（同 origin 异 key 保存）：旧列表不展示
+  await llm.save({ key: 'minimax-other-acct-99999' });
+  assert.equal(llm.cachedModels(), null, '换 key 后旧账号列表不展示');
+  // 显式传旧 key 才验得过（指纹对得上）
+  assert.deepEqual(
+    llm.cachedModels({ key: MM_KEY }).models, ['acct-a-model']);
+
+  // 编码回显：base64/倒序/嵌入 id 全过滤，只剩正常 id
+  const echoKey = 'echo-secret-key-99999';
+  const b64 = Buffer.from(echoKey).toString('base64');
+  const reversed = [...echoKey].reverse().join('');
+  const r = await discoverModels({
+    base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+    fetchImpl: async () => ({
+      ok: true, status: 200,
+      json: async () => ({ data: [
+        { id: b64 }, { id: `x${b64}` }, { id: reversed },
+        { id: `x${echoKey}` }, { id: 'good-model-1' },
+      ] }),
+    }),
+  });
+  assert.deepEqual(r.models, ['good-model-1']);
+  // sanitize 带 key 过滤存量嵌入/编码回显
+  const clean = sanitizeModelsCache({
+    k: { models: [`x${echoKey}`, b64, reversed, 'good-model-1'],
+      fetchedAt: Date.now(), providerId: 'x',
+      base: 'https://x.example', protocol: 'openai' },
+  }, Date.now(), [echoKey]);
+  assert.deepEqual(clean.k.models, ['good-model-1']);
 });

@@ -591,3 +591,36 @@ test('R3 P0: drain 在途清痕——清前捕获不入账不 ack 不落盘', as
   await s.flush();
   assert.equal(kv.map.has(STORE_KEY), false, '清后 flush 不写回秘书键');
 });
+
+test('R5 P1 语音/TTS 私密闸：私密开/未知拒绝明说，确认才放行，离线偏好下传', async () => {
+  let nativeCalls = [];
+  const native = {
+    recognizeSpeech: async (opts) => { nativeCalls.push(['rec', opts]);
+      return { text: '记一下' }; },
+    speak: async (opts) => { nativeCalls.push(['speak', opts]);
+      return { engine: 'android-tts' }; },
+  };
+  const priv = mk({ native, privateGate: () => ({ state: 'on', reason: '私密模式已开启' }) });
+  await priv.load();
+  await assert.rejects(() => priv.recognizeOnce(),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE && /私密模式开着/.test(e.message));
+  await assert.rejects(() => priv.speak('你好'),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE && /私密模式开着/.test(e.message));
+  assert.equal(nativeCalls.length, 0, '私密态根本不调系统语音服务');
+  // 当场确认放行 + preferOffline 下传原生
+  const r = await priv.recognizeOnce({ confirmOnlineSpeech: true });
+  assert.equal(r.text, '记一下');
+  assert.equal(nativeCalls[0][1].preferOffline, true);
+  assert.match(r.note, /优先离线/);
+
+  const unknown = mk({ native,
+    privateGate: () => ({ state: 'unknown', reason: '配置未水合' }) });
+  await unknown.load();
+  await assert.rejects(() => unknown.recognizeOnce(),
+    (e) => /无法确证/.test(e.message) && /fail-closed/.test(e.message));
+  await assert.rejects(() => unknown.speak('你好'), /无法确证/);
+
+  const off = mk({ native, privateGate: () => ({ state: 'off' }) });
+  await off.load();
+  assert.equal((await off.speak('好的')).engine, 'android-tts');
+});

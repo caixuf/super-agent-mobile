@@ -244,14 +244,19 @@ export function mountSettings(root, props) {
     testBtn.append(iconEl('refresh', { className: 'settings__icon' }), document.createTextNode(testLabel));
     const clearBtn = el('button', 'settings__btn settings__btn--danger-ghost', clearLabel);
     clearBtn.type = 'button';
-    row.append(saveBtn, testBtn, clearBtn);
+    // 放弃未保存修改（R5 体验 P2）：坏改动切走再回来原样保留时，
+    // 给一条恢复已保存配置的路；无改动时隐藏不占位。
+    const discardBtn = el('button', 'settings__btn settings__btn--ghost', '放弃修改');
+    discardBtn.type = 'button';
+    discardBtn.hidden = true;
+    row.append(saveBtn, testBtn, discardBtn, clearBtn);
     // 卡内确认条：C12 mountInlineConfirm 单份（原私造 confirm 结构已删）
     const confirm = el('div');
     const confirmHandle = mountInlineConfirm(confirm, {
       className: 'settings__confirm', okLabel: '确认清除', cancelLabel: '取消', danger: true,
     });
     return {
-      row, saveBtn, testBtn, clearBtn, confirm,
+      row, saveBtn, testBtn, clearBtn, discardBtn, confirm,
       confirmTx: confirmHandle.tx,
       confirmYes: confirmHandle.okBtn,
       confirmNo: confirmHandle.cancelBtn,
@@ -410,7 +415,17 @@ export function mountSettings(root, props) {
       }
       pendingProtocol = provider.protocol;
       pendingPresetId = provider.id;
+      let baseCleared = false;
       if (provider.base) llmBase.input.value = provider.base;
+      else if (provider.source === 'custom') {
+        // 切自定义不清地址会把上一家地址挂在自定义名下误存（R5 P2）：
+        // 当前地址若是某家预设的继承值就清空明说；用户自己手填的
+        // 独有地址保留，不误伤。
+        const cur = llmBase.input.value.trim().replace(/\/+$/, '');
+        const inherited = cur && PROVIDERS.some((q) => q.base
+          && q.base.replace(/\/+$/, '') === cur);
+        if (inherited) { llmBase.input.value = ''; baseCleared = true; }
+      }
       // key 占位与绑定口径一致（R4 P 自查）：切到与已存 key 不同
       // origin 的供应商时，「已保存，留空不改」会误导以为旧 key
       // 能用——明说要填这家的；切回原地址恢复原占位。
@@ -434,11 +449,13 @@ export function mountSettings(root, props) {
       const switched = prevProviderId && prevProviderId !== provider.id;
       setStatus(llmCard.status, {
         kind: 'info', title: `已选供应商：${provider.label}`,
-        detail: `${provider.note} ${keyCleared
-          ? '刚才为上一家填的 key 已清空，不会发给这家；粘上这家的 key 后模型列表会自动出现。'
-          : switched && !llmKey.input.value.trim()
-            ? '已保存的旧 key 不会发给这家；粘上这家的 key 后模型列表会自动出现，点选再保存。'
-            : '粘上 key 后模型列表会自动出现，点选再保存。'}`,
+        detail: `${provider.note} ${baseCleared
+          ? '上一家的地址已清空，填你自己的 API 地址；粘上 key 后模型列表会自动出现。'
+          : keyCleared
+            ? '刚才为上一家填的 key 已清空，不会发给这家；粘上这家的 key 后模型列表会自动出现。'
+            : switched && !llmKey.input.value.trim()
+              ? '已保存的旧 key 不会发给这家；粘上这家的 key 后模型列表会自动出现，点选再保存。'
+              : '粘上 key 后模型列表会自动出现，点选再保存。'}`,
       });
       llmStateRef?.refresh();
       showCachedModels();
@@ -473,12 +490,24 @@ export function mountSettings(root, props) {
   function originOf(url) {
     try { return new URL(String(url || '').trim()).origin; } catch { return ''; }
   }
-  function cancelDiscovery() {
+  // 取消在途发现（R5 S 接线）：本地代际+abort 与 llm 层
+  // cancelDiscovery() 双取消——只 abort 本地 signal 时 llm 层在途
+  // 请求仍可能落缓存，base/key 编辑后旧结果不许复活。防抖 timer
+  // 不在此清：key 编辑后要重新排防抖，base 编辑后防抖照常触发、
+  // 由 boundOrigin 闸明说拒绝（零出站），不静默吞掉。
+  function cancelInflightDiscovery() {
     discoverySeq += 1;
-    if (discoveryTimer) { clearTimeout(discoveryTimer); discoveryTimer = null; }
     discoveryAbort?.abort();
     discoveryAbort = null;
     modelRefreshBtn.disabled = false;
+    try {
+      const store = llmStateRef?.store || p.llm || defaultLlm;
+      store.cancelDiscovery?.();
+    } catch { /* 取消失败不炸编辑 handler，代际丢弃仍兜底 */ }
+  }
+  function cancelDiscovery() {
+    if (discoveryTimer) { clearTimeout(discoveryTimer); discoveryTimer = null; }
+    cancelInflightDiscovery();
   }
   // key 绑定来源（R4 P0）：新填的 key 用新填的；已保存的 key 只在
   // 当前地址与已保存地址同 origin、且没切到另一家时才复用——点
@@ -538,19 +567,33 @@ export function mountSettings(root, props) {
     try {
       const store = llmStateRef?.store || p.llm || defaultLlm;
       if (typeof store.cachedModels !== 'function') return;
+      // 传 typed key 验指纹（R5 S 接线）：框里是新账号的 key 时，
+      // 旧账号缓存列表不展示（llm 层指纹不一致返回 null），防点选
+      // +保存配错账号；无 typed key 时 llm 层按已存 key 上下文验。
       const cached = store.cachedModels({
         providerId: pendingPresetId,
         base: llmBase.input.value.trim(),
         protocol: pendingProtocol,
+        key: llmKey.input.value.trim() || undefined,
       });
-      if (!cached?.models?.length) return;
+      if (!cached?.models?.length) {
+        // 无可展示缓存就收起旧面板：上一家/旧账号列表不许残留上屏
+        // 被误点选（切供应商/换 key 后尤其）。
+        modelPanel.hidden = true;
+        modelListEl.replaceChildren();
+        modelMeta.textContent = '';
+        return;
+      }
     const when = fmtCacheTime(cached.fetchedAt);
       renderModelList(cached.models, cached.stale
         ? `缓存列表（${when} 拉的，已过期）：点「刷新列表」更新，或直接点选。`
         : `缓存列表（${when} 拉的，24 小时内新鲜）：点选即可，点「刷新列表」强制更新。`);
     } catch { /* 缓存读不到就不展示，不炸屏、不编列表 */ }
   }
-  async function runDiscovery(force) {
+  // boundOrigin 仅防抖自动发现传（typed key 填写时的地址 origin，
+  // R5 S 接线）：防抖窗口内改 base 到新 origin，llm/纯发现层零
+  // 出站拒绝并明说。手动刷新/点供应商是当场意志，不传。
+  async function runDiscovery(force, boundOrigin = '') {
     const base = llmBase.input.value.trim().replace(/\/+$/, '');
     const key = currentKeyForDiscovery();
     if (!base || !key) {
@@ -579,6 +622,7 @@ export function mountSettings(root, props) {
         result = await store.discoverModels({
           providerId: pendingPresetId, base, protocol: pendingProtocol, key,
           force, fetchImpl, signal: discSignal,
+          boundOrigin: boundOrigin || undefined,
           currentModel: llmModel.input.value.trim(),
         });
       } else {
@@ -589,6 +633,7 @@ export function mountSettings(root, props) {
         }
         const r = await discoverModelsPure({
           base, protocol: pendingProtocol, key, fetchImpl, signal: discSignal,
+          boundOrigin: boundOrigin || undefined,
         });
         result = { models: r.models, fetchedAt: Date.now(), fromCache: false,
           stale: false, defaultModel: '', defaultReason: '' };
@@ -601,16 +646,38 @@ export function mountSettings(root, props) {
       }
       const when = fmtCacheTime(result.fetchedAt);
       const reason = DEFAULT_REASON_TEXT[result.defaultReason] || '';
-      renderModelList(result.models, result.stale
-        ? `刷新没成功，先用 ${when} 的旧列表（已过期）；也可手填模型名。`
-        : `${result.fromCache ? '缓存列表' : '刚拉到的列表'}（${when}，共 ${result.models.length} 个）。${reason}。`);
-      setStatus(llmCard.status, {
-        kind: result.stale ? 'warn' : 'ok',
-        title: `模型列表已出现 · 共 ${result.models.length} 个`,
-        detail: `当前选：${llmModel.input.value.trim() || '未选'}。点选可换，点「保存模型配置」生效。`,
-      });
+      if (result.stale) {
+        // 刷新失败说真因、不误标过期（R5 体验 P2）：llm 层 stale 结果
+        // 自带 error{kind,message}，此前 UI 丢弃只报「刷新没成功」，
+        // 且刚拉的列表也被标「已过期」。真因就近写进面板 meta，
+        // 年龄按 fetchedAt 真算（24 小时内明说还没过期）。
+        const cause = String(result.error?.message || '')
+          .replace(/（[^）]*[A-Za-z]{3,}[^）]*）/g, '').replace(/\s+/g, ' ').trim()
+          || '没拉到新列表（原因未知）';
+        const fresh = Number.isFinite(result.fetchedAt)
+          && Date.now() - result.fetchedAt < 24 * 3600 * 1000;
+        const ageTx = fresh
+          ? `先用 ${when} 的列表（还没过期，可以直接点选）`
+          : `先用 ${when} 的旧列表（已过期）`;
+        renderModelList(result.models,
+          `刷新没成功：${cause}。${ageTx}；也可手填模型名。`);
+        setStatus(llmCard.status, {
+          kind: 'warn', title: '刷新没成功，列表还是旧的',
+          detail: `${cause}。${ageTx}；当前选：${llmModel.input.value.trim() || '未选'}，也可手填模型名保存。`,
+        });
+      } else {
+        renderModelList(result.models,
+          `${result.fromCache ? '缓存列表' : '刚拉到的列表'}（${when}，共 ${result.models.length} 个）。${reason}。`);
+        setStatus(llmCard.status, {
+          kind: 'ok',
+          title: `模型列表已出现 · 共 ${result.models.length} 个`,
+          detail: `当前选：${llmModel.input.value.trim() || '未选'}。点选可换，点「保存模型配置」生效。`,
+        });
+      }
     } catch (e) {
       if (seq !== discoverySeq || e?.kind === 'aborted') return;
+      // 真因就近面板（R5 体验 P2）：401/连不上原因直接写在模型列表
+      // 面板里，不用下滑到表单底部状态卡才看得到（下方人话同源）。
       modelMeta.textContent = '列表没拉到：可以手填模型名保存，不影响使用。';
       const rawDetail = `${e?.message || e}${e?.hint ? ` ${e.hint}` : ''}`;
       // 剥掉括号里的英文原文（Failed to fetch / 上游 error 原文），
@@ -619,6 +686,7 @@ export function mountSettings(root, props) {
         .replace(/（[^）]*[A-Za-z]{3,}[^）]*）/g, '')
         .replace(/\s+/g, ' ').trim()
         || '连不上对方拉模型列表：可能是地址不对、服务没开，或被跨域拦截。';
+      modelMeta.textContent = `列表没拉到：${humanDetail} 可以在下面手填模型名保存，不影响使用。`;
       setStatus(llmCard.status, {
         kind: 'error', title: '模型列表没拉到',
         detail: /手动填模型名|手填模型名/.test(humanDetail)
@@ -631,15 +699,33 @@ export function mountSettings(root, props) {
     }
   }
   modelRefreshBtn.addEventListener('click', () => { void runDiscovery(true); }, { signal });
+  // base 编辑取消在途发现（R5 S 接线）：旧地址的在途请求真 abort、
+  // 旧结果不落缓存不上屏。防抖 timer 不清——key 防抖待发时改址，
+  // 触发时 boundOrigin 闸零出站明说，不静默。
+  llmBase.input.addEventListener('input', () => {
+    cancelInflightDiscovery();
+  }, { signal });
   // 填 key 后自动发现（防抖 900ms，hint/presetHint 已明说会出站）：
   // 选了供应商才自动拉；记录这把 key 是为哪家填的，切家作废。
+  // key 编辑先取消在途（旧 key 的请求作废），boundOrigin 捕获
+  // 填写当刻的地址 origin，防抖触发时传 llm 层验绑定。
   llmKey.input.addEventListener('input', () => {
+    cancelInflightDiscovery();
     if (pendingPresetId) keyTypedForProvider = pendingPresetId;
+    const len = llmKey.input.value.trim().length;
+    if (len >= 8 || len === 0) llmKey.setError('');
     if (!pendingPresetId) return;
+    const boundOrigin = originOf(llmBase.input.value);
     if (discoveryTimer) clearTimeout(discoveryTimer);
     discoveryTimer = later(() => {
       discoveryTimer = null;
-      if (llmKey.input.value.trim().length >= 8) void runDiscovery(false);
+      const n = llmKey.input.value.trim().length;
+      if (n >= 8) void runDiscovery(false, boundOrigin);
+      else if (n > 0) {
+        // 短 key 不静默（R5 体验 P2）：粘入不到 8 位不触发自动发现，
+        // 当场明说原因，别让用户对着「约 1 秒自动拉列表」干等。
+        llmKey.setError('这个 key 太短了（不到 8 位），多半没粘全；粘全后会自动拉模型列表。');
+      }
     }, 900);
   }, { signal });
 
@@ -723,16 +809,471 @@ export function mountSettings(root, props) {
   privateSwitch.append(el('i', 'settings__switch-knob'));
   privateRow.append(privateTx, privateSwitch);
 
+  // ---------- 记忆备份导出/导入（R5 收工关键路径） ----------
+  // 引擎 memory.exportBackup/importBackup 已就绪；此处只做 UI 接线。
+  // 换签名/卸载重装/换机前必须先导出：原生 Filesystem/Share 插件若
+  // 在场走原生保存+分享，Web 形态走系统分享/下载，全部失败时备份
+  // 文本常驻可复制——任何一路都不许假报「已导出」。
+  const backupBox = el('div', 'settings__backup');
+  const backupHead = el('div', 'settings__backup-head');
+  backupHead.append(
+    el('b', null, '记忆备份（导出 / 导入）'),
+    el('small', null, '卸载重装或换手机前，先导出一份存好'),
+  );
+  const backupDesc = el('p', 'settings__hint',
+    '备份只含记忆库（已记住、待确认、已忘掉记录），不含 API Key / 连接密码、聊天记录、秘书与日程数据。导入也不会改这些。');
+  const backupBtnRow = el('div', 'settings__btn-row');
+  const exportBtn = el('button', 'settings__btn settings__btn--primary');
+  exportBtn.type = 'button';
+  exportBtn.append(iconEl('arrow-down', { className: 'settings__icon' }),
+    document.createTextNode('导出备份'));
+  const importBtn = el('button', 'settings__btn settings__btn--ghost');
+  importBtn.type = 'button';
+  importBtn.append(iconEl('file-text', { className: 'settings__icon' }),
+    document.createTextNode('导入备份文件'));
+  const pasteToggleBtn = el('button', 'settings__btn settings__btn--ghost', '粘贴文本导入');
+  pasteToggleBtn.type = 'button';
+  pasteToggleBtn.setAttribute('aria-expanded', 'false');
+  backupBtnRow.append(exportBtn, importBtn, pasteToggleBtn);
+  const importFile = el('input', 'settings__backup-file');
+  importFile.type = 'file';
+  importFile.accept = '.json,application/json,text/plain';
+  importFile.hidden = true;
+  importFile.setAttribute('aria-label', '选择记忆备份文件');
+  // 导出文本兜底区：生成后常驻显示，文件保存失败也能复制走。
+  const exportOut = el('div', 'settings__backup-out');
+  exportOut.hidden = true;
+  const exportOutHint = el('p', 'settings__hint');
+  const exportText = el('textarea', 'settings__backup-text');
+  exportText.readOnly = true;
+  exportText.rows = 4;
+  exportText.setAttribute('aria-label', '备份文本（可全选复制）');
+  const copyBackupBtn = el('button', 'settings__btn settings__btn--ghost', '复制备份文本');
+  copyBackupBtn.type = 'button';
+  exportOut.append(exportOutHint, exportText, copyBackupBtn);
+  // 粘贴导入区：文件选择器不可用时的同等路径。
+  const pasteBox = el('div', 'settings__backup-out');
+  pasteBox.hidden = true;
+  const pasteText = el('textarea', 'settings__backup-text');
+  pasteText.rows = 4;
+  pasteText.placeholder = '把备份文件里的全部文本粘贴到这里';
+  pasteText.setAttribute('aria-label', '粘贴备份文本');
+  const pasteParseBtn = el('button', 'settings__btn settings__btn--ghost', '解析并预览');
+  pasteParseBtn.type = 'button';
+  pasteBox.append(pasteText, pasteParseBtn);
+  // 导入预览+确认区：条数/来源先看清，合并/替换语义明说再确认。
+  const previewBox = el('div', 'settings__backup-preview');
+  previewBox.hidden = true;
+  const previewTitle = el('b', null, '导入预览');
+  const previewSummary = el('p', 'settings__hint settings__backup-summary');
+  previewSummary.setAttribute('aria-live', 'polite');
+  const modeGroup = el('div', 'settings__backup-modes');
+  modeGroup.setAttribute('role', 'radiogroup');
+  modeGroup.setAttribute('aria-label', '导入方式');
+  const modeRadios = {};
+  for (const [value, label] of [['merge', '合并导入（推荐）'], ['replace', '替换导入（危险）']]) {
+    const lab = el('label', 'settings__backup-mode');
+    const radio = el('input');
+    radio.type = 'radio';
+    radio.name = `${uid}-import-mode`;
+    radio.value = value;
+    radio.checked = value === 'merge';
+    lab.append(radio, el('span', null, label));
+    modeGroup.append(lab);
+    modeRadios[value] = radio;
+  }
+  const previewSemantics = el('p', 'settings__hint settings__backup-semantics');
+  const previewBtnRow = el('div', 'settings__btn-row');
+  const importConfirmBtn = el('button', 'settings__btn settings__btn--primary', '确认合并导入');
+  importConfirmBtn.type = 'button';
+  const importCancelBtn = el('button', 'settings__btn settings__btn--ghost', '取消');
+  importCancelBtn.type = 'button';
+  previewBtnRow.append(importConfirmBtn, importCancelBtn);
+  previewBox.append(previewTitle, previewSummary, modeGroup, previewSemantics, previewBtnRow);
+  const backupStatus = el('div', 'settings__status');
+  backupStatus.setAttribute('aria-live', 'polite');
+  backupStatus.hidden = true;
+  backupBox.append(backupHead, backupDesc, backupBtnRow, importFile,
+    exportOut, pasteBox, previewBox, backupStatus);
+
+  const backupEnv = () => p.backupEnv || {};
+  async function backupMemory() {
+    if (p.memory && typeof p.memory.exportBackup === 'function') return p.memory;
+    const mod = await import('../memory.js');
+    return mod.memory;
+  }
+  const SOURCE_LABEL = {
+    manual: '手动记的', 'chat-rule': '聊天里记的', 'llm-extract': '模型整理记的',
+    import: '导入的', sync: '同步的', dream: '整理生成的',
+    'undo-restore': '撤销恢复的', test: '测试的',
+  };
+  // 备份文本解析预览（只读不导入）：结构/完整性与引擎 parseBackup
+  // 同口径校验，坏文件在预览阶段就人话拒绝，不进确认区。
+  async function parseBackupPreview(text) {
+    let outer;
+    try { outer = JSON.parse(text); } catch {
+      return { error: '这不是合法的备份文本（解析不出内容），可能没复制全或选错了文件。' };
+    }
+    if (!outer || outer.kind !== 'sa-memory-backup' || outer.schema !== 2
+      || typeof outer.payload !== 'string' || typeof outer.checksum !== 'string') {
+      return { error: '这不是本 App 导出的记忆备份文件（格式对不上），请确认选的是导出时存的那个文件。' };
+    }
+    try {
+      const { cyrb53 } = await import('../modules/storage.js');
+      if (cyrb53(outer.payload) !== outer.checksum) {
+        return { error: '备份文件完整性校验不过（已损坏或被改过），不能导入；请重新导出一份再试。' };
+      }
+    } catch { /* 校验函数加载失败时交引擎导入时校验，预览不明说已验 */ }
+    let db;
+    try { db = JSON.parse(outer.payload); } catch {
+      return { error: '备份内容解析失败，文件可能损坏；请重新导出一份再试。' };
+    }
+    if (!db || !Array.isArray(db.items) || !Array.isArray(db.tombstones)) {
+      return { error: '备份内容结构不对（缺记忆条目），不能导入。' };
+    }
+    const byStatus = {};
+    const bySource = {};
+    for (const item of db.items) {
+      const st = item?.status === 'candidate' ? 'candidate' : 'active';
+      byStatus[st] = (byStatus[st] || 0) + 1;
+      const src = SOURCE_LABEL[item?.source] || '其它来源';
+      bySource[src] = (bySource[src] || 0) + 1;
+    }
+    return {
+      total: db.items.length,
+      active: byStatus.active || 0,
+      candidate: byStatus.candidate || 0,
+      tombstones: db.tombstones.length,
+      sources: Object.entries(bySource).sort((a, b) => b[1] - a[1]),
+      exportedAt: Number.isFinite(outer.exported_at) ? outer.exported_at : null,
+      deviceTail: typeof db.device_id === 'string' && db.device_id
+        ? db.device_id.slice(-6) : '',
+    };
+  }
+  function backupFilename(now = new Date()) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `super-agent-memory-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`
+      + `-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+  }
+
+  let exportBusy = false;
+  exportBtn.addEventListener('click', async () => {
+    if (exportBusy) return;
+    exportBusy = true;
+    exportBtn.disabled = true;
+    try {
+      const memory = await backupMemory();
+      const text = memory.exportBackup();
+      if (typeof text !== 'string' || !text) throw new Error('empty-backup');
+      const preview = await parseBackupPreview(text);
+      if (preview.error) throw new Error(preview.error);
+      const filename = backupFilename(backupEnv().now ? new Date(backupEnv().now()) : new Date());
+      // 文本兜底先亮出来：下面任何一路失败，用户都有完整备份可复制。
+      exportText.value = text;
+      exportOutHint.textContent = `备份文件 ${filename}，共 ${preview.total} 条记忆`
+        + `（已记住 ${preview.active} · 待确认 ${preview.candidate} · 已忘掉记录 ${preview.tombstones}）。`
+        + '下面是完整备份文本，文件没存好时可复制保存。';
+      exportOut.hidden = false;
+      const env = backupEnv();
+      const cap = env.capacitor ?? globalThis.Capacitor;
+      const fs = cap?.Plugins?.Filesystem;
+      const share = cap?.Plugins?.Share;
+      const nav = env.navigator ?? globalThis.navigator;
+      let savedHow = '';
+      let shareCancelled = false;
+      if (fs && typeof fs.writeFile === 'function') {
+        try {
+          const written = await fs.writeFile({
+            path: filename, data: text, directory: 'DOCUMENTS', encoding: 'utf8',
+          });
+          savedHow = 'native';
+          if (share && typeof share.share === 'function' && written?.uri) {
+            try {
+              await share.share({ title: '记忆备份', url: written.uri });
+              savedHow = 'native-share';
+            } catch { /* 已落盘，分享取消不算导出失败 */ }
+          }
+        } catch { savedHow = ''; }
+        // DOCUMENTS 写失败兜底（R5 T 插件评估）：Android 11+ 分区
+        // 存储下公共 Documents 目录 File 直写大概率被系统拒
+        // （targetSdk 34），插件又不申请权限——只靠 DOCUMENTS
+        // 等于真机导出假通。兜底写 App 缓存子目录（FileProvider
+        // 已放行 memory-backup/）再走原生 Share，用户存到 App 外
+        // 才算导出；缓存随卸载清，分享没成绝不报「已保存」。
+        if (!savedHow && share && typeof share.share === 'function') {
+          try {
+            const written = await fs.writeFile({
+              path: `memory-backup/${filename}`, data: text,
+              directory: 'CACHE', encoding: 'utf8', recursive: true,
+            });
+            if (!written?.uri) throw new Error('no-uri');
+            await share.share({ title: '记忆备份', url: written.uri });
+            savedHow = 'native-cache-share';
+          } catch (e) {
+            if (/cancel/i.test(String(e?.message || e))) shareCancelled = true;
+          }
+        }
+      }
+      if (!savedHow && nav && typeof nav.share === 'function' && typeof File === 'function') {
+        try {
+          const file = new File([text], filename, { type: 'application/json' });
+          if (typeof nav.canShare !== 'function' || nav.canShare({ files: [file] })) {
+            await nav.share({ title: '记忆备份', files: [file] });
+            savedHow = 'share';
+          }
+        } catch (e) {
+          if (e?.name === 'AbortError') shareCancelled = true;
+        }
+      }
+      if (!savedHow && !shareCancelled) {
+        try {
+          if (typeof env.download === 'function') env.download(filename, text);
+          else {
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const a = el('a');
+            a.href = url;
+            a.download = filename;
+            document.body.append(a);
+            a.click();
+            a.remove();
+            later(() => URL.revokeObjectURL(url), 4000);
+          }
+          savedHow = 'download';
+        } catch { savedHow = ''; }
+      }
+      if (savedHow === 'native' || savedHow === 'native-share') {
+        setStatus(backupStatus, {
+          kind: 'ok', title: `备份已保存：${filename}`,
+          detail: `共 ${preview.total} 条记忆，已存到手机文档目录${savedHow === 'native-share' ? '并打开了分享' : ''}。确认文件真的在，再卸载旧版或换机。`,
+        });
+      } else if (savedHow === 'share' || savedHow === 'native-cache-share') {
+        setStatus(backupStatus, {
+          kind: 'ok', title: '已打开系统分享',
+          detail: `请把 ${filename} 存到文件/网盘/发给自己，确认存好再卸载旧版。`
+            + (savedHow === 'native-cache-share'
+              ? '备份文件暂存在 App 缓存里，卸载会一起清掉，必须先分享存到 App 外。'
+              : '没存成的话下方文本可复制。'),
+        });
+      } else if (savedHow === 'download') {
+        setStatus(backupStatus, {
+          kind: 'warn', title: `已触发下载：${filename}`,
+          detail: '请确认文件真的下载存好了再卸载旧版；如果 App 内没弹出保存，用下方「复制备份文本」把完整备份复制保存。',
+        });
+      } else if (shareCancelled) {
+        setStatus(backupStatus, {
+          kind: 'warn', title: '你取消了分享，备份还没导出',
+          detail: '完整备份文本在下方，复制保存好再卸载旧版；也可以再点一次导出。',
+        });
+      } else {
+        setStatus(backupStatus, {
+          kind: 'warn', title: '文件没能自动保存，备份文本在下方',
+          detail: '请点「复制备份文本」把完整备份粘贴保存到文件/备忘录，确认存好再卸载旧版。',
+        });
+      }
+    } catch (e) {
+      setStatus(backupStatus, {
+        kind: 'error', title: '导出没成功',
+        detail: '现有记忆没动。可以重启 App 再试；一直失败先别卸载旧版。',
+        techDetail: e?.message && e.message !== 'empty-backup' ? String(e.message) : '',
+      });
+    } finally {
+      exportBusy = false;
+      exportBtn.disabled = false;
+    }
+  }, { signal });
+
+  copyBackupBtn.addEventListener('click', async () => {
+    const text = exportText.value;
+    if (!text) return;
+    const env = backupEnv();
+    try {
+      if (typeof env.copyText === 'function') await env.copyText(text);
+      else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      else {
+        exportText.focus();
+        exportText.select();
+        if (!document.execCommand?.('copy')) throw new Error('copy-failed');
+      }
+      setStatus(backupStatus, {
+        kind: 'ok', title: '备份文本已复制',
+        detail: '粘贴保存到文件或备忘录里，确认存好再卸载旧版。导入时选「粘贴文本导入」粘回来即可。',
+      });
+    } catch {
+      exportText.focus();
+      exportText.select();
+      setStatus(backupStatus, {
+        kind: 'warn', title: '自动复制没成，已帮你全选',
+        detail: '长按文本框选「复制」，把完整备份保存好再卸载旧版。',
+      });
+    }
+  }, { signal });
+
+  let pendingImport = null; // {text, preview, replaceArmed}
+  function renderImportPreview() {
+    if (!pendingImport) { previewBox.hidden = true; return; }
+    const { preview } = pendingImport;
+    const mode = modeRadios.replace.checked ? 'replace' : 'merge';
+    const sourceTx = preview.sources.length
+      ? preview.sources.map(([k, n]) => `${k} ${n} 条`).join('、') : '无条目';
+    previewSummary.textContent = `这份备份共 ${preview.total} 条记忆`
+      + `（已记住 ${preview.active} · 待确认 ${preview.candidate}），已忘掉记录 ${preview.tombstones} 条。`
+      + `来源：${sourceTx}。`
+      + (preview.exportedAt ? `导出于 ${fmtCacheTime(preview.exportedAt)}。` : '')
+      + (preview.deviceTail ? `来源设备尾号 ${preview.deviceTail}。` : '');
+    previewSemantics.textContent = (mode === 'merge'
+      ? '合并导入：备份里的记忆并进现有记忆库，同条以较新的为准；你已经忘掉的不会被带回来，现有记忆不删。'
+      : '替换导入：现有记忆库会被这份备份整库替换，备份里没有的现有记忆会被删掉且不可恢复。建议先导出一份当前备份再替换。')
+      + '备份不含 API Key / 连接密码、聊天记录、秘书与日程数据，导入不会改这些。';
+    importConfirmBtn.textContent = mode === 'merge'
+      ? '确认合并导入'
+      : pendingImport.replaceArmed ? '再点一次确认替换（现有记忆将被删）' : '确认替换导入';
+    importConfirmBtn.classList.toggle('settings__btn--danger', mode === 'replace');
+    importConfirmBtn.classList.toggle('settings__btn--primary', mode !== 'replace');
+    previewBox.hidden = false;
+  }
+  for (const radio of Object.values(modeRadios)) {
+    radio.addEventListener('change', () => {
+      if (pendingImport) pendingImport.replaceArmed = false;
+      renderImportPreview();
+    }, { signal });
+  }
+  async function stageImport(text, fromLabel) {
+    const clean = String(text || '').trim();
+    if (!clean) {
+      setStatus(backupStatus, {
+        kind: 'error', title: '没有可导入的内容',
+        detail: `${fromLabel}是空的，没有导入，现有记忆没动。`,
+      });
+      return;
+    }
+    const preview = await parseBackupPreview(clean);
+    if (preview.error) {
+      pendingImport = null;
+      renderImportPreview();
+      setStatus(backupStatus, {
+        kind: 'error', title: '这份备份导入不了',
+        detail: `${preview.error}没有导入，现有记忆没动。`,
+      });
+      return;
+    }
+    pendingImport = { text: clean, preview, replaceArmed: false };
+    modeRadios.merge.checked = true;
+    modeRadios.replace.checked = false;
+    renderImportPreview();
+    setStatus(backupStatus, {
+      kind: 'info', title: '备份已解析，先看预览再确认',
+      detail: '确认条数和导入方式没问题，再点下方确认按钮；现在还没导入。',
+    });
+    importConfirmBtn.focus();
+  }
+  importBtn.addEventListener('click', () => { importFile.click(); }, { signal });
+  importFile.addEventListener('change', async () => {
+    const file = importFile.files?.[0];
+    importFile.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 20 * 1024 * 1024) {
+        setStatus(backupStatus, {
+          kind: 'error', title: '文件太大了，不像记忆备份',
+          detail: '没有导入，现有记忆没动。请确认选的是导出时存的备份文件。',
+        });
+        return;
+      }
+      const text = typeof file.text === 'function'
+        ? await file.text()
+        : await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(file);
+        });
+      await stageImport(text, '选的文件');
+    } catch {
+      setStatus(backupStatus, {
+        kind: 'error', title: '文件没读出来',
+        detail: '没有导入，现有记忆没动。可以改用「粘贴文本导入」把备份文本粘进来。',
+      });
+    }
+  }, { signal });
+  pasteToggleBtn.addEventListener('click', () => {
+    const open = pasteBox.hidden;
+    pasteBox.hidden = !open;
+    pasteToggleBtn.setAttribute('aria-expanded', String(open));
+    if (open) pasteText.focus();
+  }, { signal });
+  pasteParseBtn.addEventListener('click', () => {
+    void stageImport(pasteText.value, '粘贴的文本');
+  }, { signal });
+  importCancelBtn.addEventListener('click', () => {
+    pendingImport = null;
+    renderImportPreview();
+    setStatus(backupStatus, {
+      kind: 'info', title: '已取消导入',
+      detail: '没有导入，现有记忆没动。',
+    });
+  }, { signal });
+  let importBusy = false;
+  importConfirmBtn.addEventListener('click', async () => {
+    if (!pendingImport || importBusy) return;
+    const mode = modeRadios.replace.checked ? 'replace' : 'merge';
+    if (mode === 'replace' && !pendingImport.replaceArmed) {
+      pendingImport.replaceArmed = true;
+      renderImportPreview();
+      setStatus(backupStatus, {
+        kind: 'warn', title: '替换会删掉现有记忆',
+        detail: '备份里没有的现有记忆将被整库替换删掉且不可恢复。确定就再点一次确认按钮；不确定先取消，导出一份当前备份再来。',
+      });
+      return;
+    }
+    importBusy = true;
+    importConfirmBtn.disabled = true;
+    try {
+      const memory = await backupMemory();
+      const r = memory.importBackup(pendingImport.text, { mode });
+      const added = r?.added ?? 0;
+      const skipped = r?.skipped ?? 0;
+      const tombstoned = r?.tombstoned ?? 0;
+      const rejected = r?.rejected ?? 0;
+      pendingImport = null;
+      renderImportPreview();
+      pasteText.value = '';
+      setStatus(backupStatus, {
+        kind: 'ok',
+        title: mode === 'merge' ? '合并导入完成' : '替换导入完成',
+        detail: mode === 'merge'
+          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。去记忆页能看到导入的记忆。`
+          : `记忆库已替换为备份内容：共 ${added} 条，已忘掉记录 ${tombstoned} 条，跳过 ${skipped} 条无效，拒绝 ${rejected} 条异常条目。原有记忆已被替换。`,
+      });
+      if (typeof p.onBackupImported === 'function') p.onBackupImported();
+      renderStorageSub();
+    } catch (e) {
+      const msg = String(e?.message || e || '');
+      const detail = /checksum|完整性/.test(msg)
+        ? '备份文件完整性校验不过（已损坏或被改过），没有导入，现有记忆没动。请重新导出一份再试。'
+        : /JSON|格式|结构|kind|schema|payload/.test(msg)
+          ? '这不是本 App 导出的记忆备份文件，没有导入，现有记忆没动。'
+          : '导入没完成，请重试；不确定现有记忆状态时，先导出一份当前备份再试。';
+      setStatus(backupStatus, {
+        kind: 'error', title: '导入没成功', detail,
+        techDetail: msg && !detail.includes(msg) ? msg : '',
+      });
+    } finally {
+      importBusy = false;
+      importConfirmBtn.disabled = false;
+    }
+  }, { signal });
+
   const tracesBtns = makeButtons({ saveLabel: '清除对话痕迹', testLabel: 'x', clearLabel: 'x' });
   tracesBtns.testBtn.remove();
   tracesBtns.clearBtn.remove();
+  tracesBtns.discardBtn.remove();
   tracesBtns.saveBtn.className = 'settings__btn settings__btn--ghost settings__btn--traces';
   tracesBtns.saveBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除对话痕迹'));
   const tracesAllBtn = el('button', 'settings__btn settings__btn--danger-ghost settings__btn--traces');
   tracesAllBtn.type = 'button';
   tracesAllBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除全部本机数据'));
   tracesBtns.row.append(tracesAllBtn);
-  privacyCard.card.append(flowList, privateRow, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
+  privacyCard.card.append(flowList, privateRow, backupBox, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
 
   const llmStoreRef = p.llm || defaultLlm;
   let privateMode = typeof p.privateMode === 'boolean'
@@ -986,6 +1527,7 @@ export function mountSettings(root, props) {
       btns.testBtn.lastChild.textContent = state.testing ? '测试中…' : '测试连接';
       btns.clearBtn.hidden = !(state.snapshot.base || state.snapshot.hasSecret);
       btns.clearBtn.disabled = state.testing;
+      btns.discardBtn.hidden = !state.dirty || state.testing;
 
       if (isLlm) {
         for (const provider of PROVIDERS) {
@@ -1163,6 +1705,24 @@ export function mountSettings(root, props) {
       });
       refresh();
       notifyConfig();
+    }, { signal });
+
+    btns.discardBtn.addEventListener('click', () => {
+      // 放弃坏改动恢复已保存（R5 P2）：在途发现一并取消，字段/key 框
+      // 回填已保存快照；已保存配置本身不动，明说恢复的是哪份。
+      if (isLlm) cancelDiscovery();
+      fillFromStore({ keepStatus: true });
+      state.lastTest = null;
+      setStatus(ui.status, {
+        kind: 'info', title: '已放弃未保存的修改',
+        detail: state.configured
+          ? (isLlm
+            ? `已恢复已保存的配置：${state.snapshot.model} @ ${hostOf(state.snapshot.base)}。`
+            : `已恢复已保存的主机地址：${hostOf(state.snapshot.base)}。`)
+          : '已恢复到未配置状态，刚才填的已清空。',
+      });
+      if (isLlm) showCachedModels();
+      refresh();
     }, { signal });
 
     btns.clearBtn.addEventListener('click', () => {

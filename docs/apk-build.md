@@ -1,13 +1,14 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
-（仓根副本 `super-agent-mobile-debug.apk`，同字节），签名固定线产物
-（基线 `e456481` + 签名固定未提交改动）25,815,844 字节（约 24.6 MiB，含
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），R5 T 集成线产物
+（基线 `92a5356` + R/S/T 未提交改动，含 @capacitor/filesystem+share
+6.0.4 补装）25,921,331 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `2f74ed973d09217be75fdb96db581495c9111fde00a03b66e6e7f9a9b62cba66`，
+sha256 `94ff85d934340c2d4ccee7ceae450bde41f56e19a1451adc3d312944b564021e`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
-（见下「签名固定」；两次重建含一次 clean 逐字节一致、证书一致）。
+（见下「签名固定」；R5 T 线 build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
 当前基线包真机 UI 全链路复验未走完，未验项总账见 `README.md`「未验项与残差」。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
@@ -35,7 +36,7 @@ curl / python / node 经批准代理可达外网，所以工具链全部预取�
 | 下载缓存 | 上述全部原始包 | `~/workspace/toolchain/downloads`（644 MB） |
 | debug keystore（固定签名） | 证书 `1089c560…`，权限 600 | `~/workspace/toolchain/debug.keystore`（不进 git，丢失后果见「签名固定」） |
 
-Capacitor 6.2.4（`@capacitor/core/android/cli`），compileSdk 34 与之匹配。
+Capacitor 6.2.4（`@capacitor/core/android/cli`）+ `@capacitor/filesystem`/`@capacitor/share` 6.0.4（R5 T 补装，cap sync 注册两插件，Android 侧只依赖 `:capacitor-android`，离线 Maven 无新增坐标），compileSdk 34 与之匹配。
 注意：`capacitor.config.ts` 需要 typescript，且最新版 TS 7.1.2 与 Cap 6 CLI 不兼容，
 已钉 `typescript ~5.6.0`（实装 5.6.3）到 devDependencies。
 
@@ -89,11 +90,14 @@ git 仓、不要发到公开渠道）。
 不一致失败。唯一路径是先导出、再卸载、装新包、导入恢复——**顺序不可换，
 卸载即清数据**（`allowBackup=false`）：
 
-0. **前置确认（先看这条）**：导出/导入的引擎 API 已就绪且有测试
-   （`memory.exportBackup()` / `memory.importBackup()`，备份格式
-   `sa-memory-backup` schema 2 + checksum），但截至基线 `e456481`，
-   App 内**还没有接上导出/导入的 UI 入口**（`src/` 内无调用方）。
-   UI 入口上线前**不要卸载旧包**——卸了就没有恢复路径。入口上线后按下面走。
+0. **前置确认（先看这条）**：导出/导入 UI 已上线（设置→数据与私密→
+   记忆备份，备份格式 `sa-memory-backup` schema 2 + checksum；
+   导出走原生 Filesystem DOCUMENTS，Android 11+ 分区存储写失败
+   兜底 CACHE+原生 Share，再兜底系统分享/下载/复制文本）。
+   四步可执行的前提是**旧包本身含导出 UI**：卸载前先在旧包里
+   打开导出入口、导出成功并确认备份文件在 App 外。若手机上是
+   无导出 UI 的更早旧包，**不要卸载**（卸了无 UI 恢复路径），
+   先确认现包版本/证书再定迁移方式。
 1. 在旧包 App 内导出记忆备份，备份文件存到 App 外（下载目录/云盘/电脑），
    确认文件存在且非空再继续。备份只含记忆库（事实/偏好/墓碑/图谱），
    **不含凭据**（API key、主机 token 刻意剔除，secret 原文 redact 不可逆），
@@ -178,6 +182,8 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 - release 包 / 正式签名未做；debug 签名已固定（见「签名固定」），证书 SHA-256
   `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
   （`apksigner verify --print-certs` 实测，两次重建一致）。手机上若还是旧证书
-  `8a38516a…` 的包，须走「旧证书包数据迁移」一次性切换；该迁移依赖 App 内
-  导出/导入 UI 入口，截至基线 `e456481` 入口未上线，入口就绪前不要卸载旧包。
+  `8a38516a…` 的包，须走「旧证书包数据迁移」一次性切换；导出/导入 UI
+  已上线，四步在旧包含导出 UI 时可执行，无导出 UI 的更早旧包不要
+  直接卸载（见迁移节前置确认）。原生 Filesystem/Share 真机导出
+  未验（无头/mock + APK 内插件注册/dex 类证据，见 README 残差）。
 - 交付前按上面命令重打并重新验签/量字节，勿引用旧包数字（约 1 分钟）。

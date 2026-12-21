@@ -463,6 +463,11 @@ public class SecretaryPlugin extends Plugin {
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, call.getString("lang", "zh-CN"));
         i.putExtra(RecognizerIntent.EXTRA_PROMPT, "说吧，我记着");
+        // 离线优先（R5 P1 E3）：无条件设置，不靠 JS 传参自觉。
+        // 这是偏好非保证——无离线语音包时系统服务仍可能联网，
+        // 私密模式的硬闸在 JS 层 secretary.assertSpeechAllowed
+        // （私密开/未知直接拒绝，根本不调到这里）。
+        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         if (i.resolveActivity(getContext().getPackageManager()) == null) {
             call.reject("系统无语音识别服务", "secretary/speech-unavailable");
             return;

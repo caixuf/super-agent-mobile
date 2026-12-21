@@ -24,6 +24,12 @@ export function createHttpClient(ctx) {
   function fetchInit(extra = {}) {
     const init = { ...extra, headers: { ...(extra.headers || {}) } };
     if (cfgOf()?.auth === 'feishu-session') init.credentials = 'include';
+    // redirect:'error' 全出站收口（R5 P1 E2）：probe/pair/tasks/
+    // dispatch 全部经此 init。307/308 会把 body（派单内容/一次性
+    // 配对码）原样转发第三方，X-CSRF-Token/Idempotency-Key 自定义
+    // 头跨源不剥——主机是用户自选的、重定向目标不是，一律拒绝
+    // 不跟随（与 llm/providers 同口径，extra 不许覆盖）。
+    init.redirect = 'error';
     return init;
   }
 

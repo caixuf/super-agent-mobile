@@ -167,8 +167,10 @@ function normalizeCfg(input, base = {}) {
     presetId: out.presetId || '',
     providerId: out.providerId || '',
     // 模型列表缓存（无 key，只有模型 id+时间戳）：随 llm_cfg 进安全区，
-    // 清配置/清痕一并清掉，不另开存储键。
-    modelsCache: sanitizeModelsCache(out.modelsCache),
+    // 清配置/清痕一并清掉，不另开存储键。sanitize 带当前 key 列表
+    // （R5 P2 E4）：存量缓存里嵌入/base64/倒序回显的 id 读时自愈过滤。
+    modelsCache: sanitizeModelsCache(out.modelsCache, Date.now(),
+      [out.key, out.localKey].filter(Boolean)),
     localBase: out.localBase || '', localModel: out.localModel || '',
     localKey: out.localKey || '',
     privateMode: !!out.privateMode,
@@ -446,6 +448,11 @@ function resolveDiscoveryTarget({ providerId, base, protocol, key, confirmKeyReu
   };
 }
 
+// 在途发现取消注册表（R5 P2-2）：settings 在 base/key 编辑、切家、
+// 销毁时调 llm.cancelDiscovery()，在途请求真 abort、旧结果不返回
+// 不落缓存（代际丢弃是第二道）。只登记真正出站的发现。
+const inflightDiscoveries = new Set();
+
 export const llm = {
   get presets() { return MODEL_PRESETS.map((p) => ({ ...p })); },
   // 线 L 供应商目录（Hermes 式：选供应商+填 key，模型列表自动发现）
@@ -455,12 +462,19 @@ export const llm = {
   // 读路径永不抛（R4 P1：私密无本地时旧实现抛 private，settings
   // 进屏即炸、关私密的恢复路径被堵死）——无缓存/私密拒绝一律 null，
   // 出站拒绝仍由 discoverModels 明说。
-  cachedModels({ providerId, base, protocol } = {}) {
+  cachedModels({ providerId, base, protocol, key } = {}) {
     try {
-      const target = resolveDiscoveryTarget({ providerId, base, protocol });
+      const target = resolveDiscoveryTarget({ providerId, base, protocol, key });
       const entry = (cache.modelsCache || {})[modelsCacheKey(target)];
       if (!entry) return null;
-      return { ...entry, models: [...entry.models],
+      // 展示绑 key 指纹（R5 P2-9）：有 key 上下文时（显式传 key/
+      // 同 origin 复用已存 key/已存 key 被绑定扣住）指纹不一致的
+      // 旧账号列表不展示，防点选+保存配错账号。无任何 key 上下文
+      // （刚用 typed key 拉过、尚未保存）照常展示但标未验。
+      const hasKeyContext = !!(target.key || target.keyWithheld);
+      const keyFpVerified = (entry.keyFp || '') === keyFingerprint(target.key);
+      if (hasKeyContext && !keyFpVerified) return null;
+      return { ...entry, models: [...entry.models], keyFpVerified,
         fresh: isCacheFresh(entry), stale: !isCacheFresh(entry) };
     } catch { return null; }
   },
@@ -530,17 +544,22 @@ export const llm = {
     for (const [baseField, keyField, label] of [
       ['base', 'key', 'API 地址'], ['localBase', 'localKey', '本地端点地址'],
     ]) {
-      // save 入参显式带 key = 调用方当场配对意志（settings 层负责
-      // 不透传已存 secret，见 settings validate 绑定校验）；留空/
-      // 掩码/未传才算「复用已存 key」，在此拒绝重新绑定。
+      // 留空/掩码/未传 = 复用已存 key，换 origin 拒绝重新绑定。
+      // 显式带 key（含与已存同值重填）= 当场配对意志，放行——
+      // 唯一例外孤儿 key（有 key 无 base，R5 P2-3）：key 从未绑过
+      // origin，留空/透传已存同值两路都拒绝换绑（透传与重填在此
+      // 层无从区分，孤儿态本身异常，明说先清除再填）；显式带异值
+      // 新 key 正常配对。
       const typed = typeof input[keyField] === 'string'
         && input[keyField].trim() && !/^•+$/.test(input[keyField].trim());
-      if (!typed && cache[keyField] && next[keyField] === cache[keyField]
+      const reusesSavedKey = cache[keyField] && next[keyField] === cache[keyField]
+        && (!typed || !cache[baseField]);
+      if (reusesSavedKey
         && next[baseField]
         && originOf(next[baseField]) !== originOf(cache[baseField])
         && input.confirmKeyReuse !== true) {
         const err = makeError(ERR.GOV_REJECTED,
-          `换了${label}但没填新 key：已保存的 key 只绑定原来的地址，不会自动带到新地址，未保存；请填这家的 key 再保存`);
+          `换了${label}但没填新 key：已保存的 key 只绑定原来的地址，不会自动带到新地址，未保存；请填这家的 key 再保存（同一把 key 确实通用时，先清除已保存配置再填）`);
         lastError = err;
         throw err;
       }
@@ -632,6 +651,14 @@ export const llm = {
   // 返回 {models, providerId, base, protocol, fetchedAt, fromCache, stale,
   //       defaultModel, defaultReason, error?}；不自动改已保存 model，
   //       点选走 selectModel（不丢 key/会话）。opts.signal 可取消。
+  // 取消全部在途发现（base/key 编辑、切供应商、销毁时调用）：
+  // 返回取消个数。被取消的发现以 kind=aborted 结束，不落缓存。
+  cancelDiscovery() {
+    let n = 0;
+    for (const ctrl of [...inflightDiscoveries]) { ctrl.abort(); n += 1; }
+    return n;
+  },
+
   async discoverModels(opts = {}) {
     if (!hydrated) await ready;
     if (gateUnknown) {
@@ -643,6 +670,15 @@ export const llm = {
     const target = resolveDiscoveryTarget(opts);
     if (!target.base) {
       throw new DiscoveryError('no-base', '还没填 API 地址，先选供应商或填地址');
+    }
+    // 自动发现绑定（R5 P2-1）：opts.boundOrigin = typed key 填写时
+    // 的地址 origin；防抖窗口内改 base 到新 origin 不自动外发，
+    // 也不拿旧缓存冒充新地址结果。手动刷新不传 boundOrigin。
+    if (opts.boundOrigin && !opts.confirmKeyReuse
+      && originOf(target.base) !== originOf(opts.boundOrigin)) {
+      throw new DiscoveryError('key-mismatch',
+        '地址已改动：为原地址填的 key 不会自动发给新地址；确认新地址无误后点「刷新列表」手动拉',
+        { hint: '手动刷新或保存才算确认新地址。' });
     }
     const check = endpointRejection(target.base);
     if (!check.ok) {
@@ -682,15 +718,13 @@ export const llm = {
       }
     };
     const keyFp = keyFingerprint(target.key);
-    // 新鲜命中须指纹一致：无指纹的旧条目不算新鲜（重拉一次补指纹），
-    // 换 key/换账号不吃旧列表。本地免 key 时指纹为空串、同样比对。
-    if (cached && !opts.force && isCacheFresh(cached, nowMs)
-      && (cached.keyFp || '') === keyFp && target.key) {
-      return finish(cached, { fromCache: true, stale: false });
-    }
-    if (cached && !opts.force && isCacheFresh(cached, nowMs)
-      && !target.key && !target.keyWithheld && (cached.keyFp || '') === '') {
-      return finish(cached, { fromCache: true, stale: false });
+    // 缓存可用须指纹一致（新鲜与过期兜底同口径，R5 P2-9）：无指纹
+    // 旧条目/换账号旧列表不冒充本次 key 的结果。keyWithheld（已存
+    // key 被扣住、无本次 key）时旧列表同样不展示。
+    const cachedUsable = cached && !target.keyWithheld
+      && (cached.keyFp || '') === keyFp ? cached : null;
+    if (cachedUsable && !opts.force && isCacheFresh(cachedUsable, nowMs)) {
+      return finish(cachedUsable, { fromCache: true, stale: false });
     }
     // 本地端点可免 key 发现（与 configured 口径一致，非私密亦然）；
     // 远程无 key：已存 key 被绑定不变量扣住时明说，不拿旧 key 试。
@@ -699,19 +733,27 @@ export const llm = {
       const err = new DiscoveryError('no-key', target.keyWithheld
         ? '换了供应商还没填这家的 key：不会拿已保存的旧 key 去试，填上这家的 key 后列表会自动出现'
         : '还没填 key：填上 key 就能自动拉模型列表');
-      if (cached) {
-        return finish(cached, {
+      if (cachedUsable) {
+        return finish(cachedUsable, {
           fromCache: true, stale: true,
           error: { kind: err.kind, message: err.message },
         });
       }
       throw err;
     }
+    // 在途取消注册（R5 P2-2）：外部 signal 与 cancelDiscovery()
+    // 都汇到内部 ctrl，纯发现层 body 阶段同样可取消。
+    const ctrl = new AbortController();
+    const onExternalAbort = () => ctrl.abort();
+    opts.signal?.addEventListener?.('abort', onExternalAbort, { once: true });
+    if (opts.signal?.aborted) ctrl.abort();
+    inflightDiscoveries.add(ctrl);
     try {
       const { models } = await discoverModelsPure({
         base: baseForUrl, protocol: target.protocol, key: target.key,
-        allowNoKey,
-        fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, signal: opts.signal,
+        allowNoKey, boundOrigin: opts.boundOrigin,
+        fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, signal: ctrl.signal,
+        maxBodyBytes: opts.maxBodyBytes,
       });
       assertStillValid();
       const entry = {
@@ -719,19 +761,40 @@ export const llm = {
         base: baseForUrl, protocol: target.protocol,
         ...(keyFp ? { keyFp } : {}),
       };
-      // 缓存随 llm_cfg 落安全区（模型 id+时间戳+key 指纹，无 key 本体）；
-      // 落盘失败不吞：列表照常返回但 cachePersisted=false 明说。
+      // 落盘窗口（R5 P0 E1）：校验通过前绝不 mutate 共享 cache——
+      // 旧实现先 mutate 再落盘，落盘 IPC 窗口内开私密/换配置时，
+      // 后续 save 的 snapshot 继承已污染的 modelsCache 落盘，
+      // 「已丢弃、没有保存」成假报。现口径：persist 用局部
+      // snapshot，落盘前在队列内复检代际/私密（排队期间变化则
+      // 真丢弃、根本不 set），落盘后复检通过才 commit 内存；
+      // set 已在途时开私密，私密 save 排队在后、snapshot 不含
+      // 远程列表，最终落盘状态与「没有保存」文案一致。clear 同
+      // 窗口：remove 排队在后覆盖，最终为空。
       let cachePersisted = true;
       try {
-        const nextCache = sanitizeModelsCache(
-          { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs);
-        cache = { ...cache, modelsCache: nextCache };
-        const snapshot = { ...cache };
         await enqueuePersist(async () => {
+          assertStillValid(); // 落盘前复检：排队期间开私密/换配置/清痕 → 丢弃不 set
+          if (ctrl.signal.aborted) {
+            throw new DiscoveryError('aborted', '已取消拉取模型列表');
+          }
+          const nextCache = sanitizeModelsCache(
+            { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs,
+            [target.key, cache.key, cache.localKey].filter(Boolean));
+          const snapshot = { ...cache, modelsCache: nextCache };
           await secureStore.set(SECURE_KEY, JSON.stringify(snapshot));
         });
-      } catch { cachePersisted = false; }
-      assertStillValid(); // 落盘等待期间 clear/开私密：结果同样丢弃明说
+      } catch (e) {
+        if (e instanceof DiscoveryError) throw e; // 复检丢弃不是落盘失败
+        cachePersisted = false; // 落盘失败不吞：列表照常返回但明说
+      }
+      assertStillValid(); // 落盘等待期间 clear/开私密：结果丢弃明说
+      if (ctrl.signal.aborted) {
+        throw new DiscoveryError('aborted', '已取消拉取模型列表');
+      }
+      // 复检通过才 commit 内存（与当前 cache 合并，防并发发现互覆）
+      cache = { ...cache, modelsCache: sanitizeModelsCache(
+        { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs,
+        [target.key, cache.key, cache.localKey].filter(Boolean)) };
       return finish(entry, { fromCache: false, stale: false, cachePersisted });
     } catch (e) {
       const err = e instanceof DiscoveryError ? e
@@ -740,14 +803,17 @@ export const llm = {
       // 代际/私密丢弃与用户取消不走过期缓存兜底（旧列表也不许复活上屏）
       if (err.kind === 'aborted' || err.kind === 'private') throw err;
       assertStillValid();
-      if (cached) {
+      if (cachedUsable) {
         // 过期缓存兜底：旧列表可用但明说过期+刷新失败原因
-        return finish(cached, {
+        return finish(cachedUsable, {
           fromCache: true, stale: true,
           error: { kind: err.kind, message: err.message, status: err.status },
         });
       }
       throw err;
+    } finally {
+      inflightDiscoveries.delete(ctrl);
+      opts.signal?.removeEventListener?.('abort', onExternalAbort);
     }
   },
 

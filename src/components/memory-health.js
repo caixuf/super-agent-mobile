@@ -63,8 +63,12 @@ export function mountMemoryHealth(root, props) {
     if (pause) {
       const warn = el('p', 'mem-health__note mem-health__note--warn mem-health__note--paused');
       warn.setAttribute('role', 'alert');
-      warn.textContent = pause.reason
-        ? `记忆写入已暂停：${pause.reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢。`
+      // reason 可能自带尾巴「，记忆写入已暂停」（llm 原文）：剥掉再加
+      // 前缀，与 modeBar 同口径，不出现同义重复（R5 恢复横幅时一并修）。
+      const reason = pause.reason
+        ? String(pause.reason).replace(/[，；]记忆写入已暂停$/, '') : '';
+      warn.textContent = reason
+        ? `记忆写入已暂停：${reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢。`
         : '记忆写入已暂停，新的记不进去；已有记忆照常可查。去「我的 → 数据与私密 / 模型 API」检查私密模式与模型配置。';
       root.append(warn);
     }
@@ -114,6 +118,7 @@ export function mountMemoryHealth(root, props) {
         && !!a.writePause?.paused === !!b.writePause?.paused
         && (a.writePause?.kind || null) === (b.writePause?.kind || null)
         && (a.writePause?.reason || null) === (b.writePause?.reason || null)
+        && (a.writePause?.recovery || null) === (b.writePause?.recovery || null)
         && (a.stats === b.stats || (a.stats && b.stats
           && a.stats.active === b.stats.active && a.stats.candidate === b.stats.candidate
           && a.stats.tombstones === b.stats.tombstones && a.stats.bytes === b.stats.bytes

@@ -20,7 +20,9 @@
 // 避免与 M1/M4/M8 并行线耦合；secretary/* 错误码已于集成收口并入
 // errors.js 冻结枚举，SECRETARY_ERR 为其别名（SecretaryError extends SaError）。
 import { SaError, ERR } from './errors.js';
-import { isSecretLike } from './security.js'; // M8 secret 判据单一真相源（补充表已并入 M8）
+// M8 单一真相源：secret 判据 + 私密闸（llm_cfg.privateMode，语音/TTS
+// 系统服务出站面同闸，R5 P1 E3；不自持第二份私密开关状态）。
+import { isSecretLike, privateModeGateState } from './security.js';
 
 export const SECRETARY_ERR = Object.freeze({
   INVALID: ERR.SECRETARY_INVALID,
@@ -379,6 +381,8 @@ function localStorageKv() {
  * @param {(entry:{text:string,attachment?:object,source:string})=>Promise<any>} [env.memorySink]
  *        拍照/捕获入记忆的落点（门面注入 memory.add）；未注入时只存秘书收件箱并在 stats 明说未入记忆
  * @param {object} [env.speech] Web Speech 注入（测试用）；默认探测 globalThis
+ * @param {() => ({state:'on'|'off'|'unknown',reason?:string}|boolean)} [env.privateGate]
+ *        私密闸注入（测试/组装断言）；缺省查 M8 privateModeGateState 单源
  */
 export function createSecretary(env = {}) {
   const kv = env.kv || localStorageKv() || memoryKv();
@@ -406,6 +410,30 @@ export function createSecretary(env = {}) {
 
   const resolveNative = () => env.native
     || globalThis.Capacitor?.Plugins?.Secretary || null;
+
+  // 语音/TTS 私密闸（R5 P1 E3）：系统语音识别/TTS 引擎可能联网
+  // （音频/播报文本经系统服务出设备），属出站面。私密开或状态
+  // 未知（fail-closed，与 chat/sync/dispatch 同口径）一律拒绝明说，
+  // 不沉默放行；opts.confirmOnlineSpeech===true 是用户当场确认
+  // 「知道可能联网仍要用」才放行，UI 不许自动传。
+  function assertSpeechAllowed(opts, what) {
+    if (opts?.confirmOnlineSpeech === true) return;
+    let gate;
+    try {
+      const injected = typeof env.privateGate === 'function'
+        ? env.privateGate() : null;
+      gate = injected == null ? privateModeGateState()
+        : typeof injected === 'boolean'
+          ? { state: injected ? 'on' : 'off' }
+          : injected;
+    } catch {
+      gate = { state: 'unknown', reason: '私密状态读取失败' };
+    }
+    if (gate?.state === 'off') return;
+    fail(SECRETARY_ERR.SPEECH_UNAVAILABLE, gate?.state === 'on'
+      ? `私密模式开着：${what}走系统语音服务、可能联网，已拒绝（不经本 App 上传也算出设备）；关掉私密模式再用，或打字记事`
+      : `私密模式状态无法确证（${gate?.reason || '未知'}）：${what}可能经系统语音服务联网，已拒绝（fail-closed）；等配置读完或重新保存模型配置后再试`);
+  }
 
   function audit(op, id, detail, now) {
     state.audit.push({ at: now, op, id: id || null, detail: clean(detail, 200) });
@@ -947,13 +975,17 @@ export function createSecretary(env = {}) {
 
   // ---------------------------------------------------------- 语音
   async function recognizeOnce(opts = {}) {
+    assertSpeechAllowed(opts, '语音识别');
     const native = resolveNative();
     if (native?.recognizeSpeech) {
-      const res = await native.recognizeSpeech({ lang: opts.lang || 'zh-CN' });
+      // preferOffline：原生侧 EXTRA_PREFER_OFFLINE（偏好非保证，
+      // 无离线包时系统仍可能联网——所以私密闸在上面先行拒绝）。
+      const res = await native.recognizeSpeech(
+        { lang: opts.lang || 'zh-CN', preferOffline: true });
       const text = clean(res?.text, SECRETARY_LIMITS.textChars);
       if (!text) fail(SECRETARY_ERR.SPEECH_UNAVAILABLE, '系统语音识别没听清（空结果）');
       return { text, engine: res.engine || 'android-recognizer-intent',
-        note: '系统识别可能联网（取决于系统语音服务），音频不经本 App 上传' };
+        note: '已要求系统优先离线识别（偏好非保证，无离线包时仍可能联网），音频不经本 App 上传' };
     }
     const SR = env.speech?.SpeechRecognition || globalThis.SpeechRecognition
       || globalThis.webkitSpeechRecognition;
@@ -972,6 +1004,7 @@ export function createSecretary(env = {}) {
 
   async function speak(text, opts = {}) {
     const t = requireText(text, 1000, '播报文本');
+    assertSpeechAllowed(opts, '语音播报');
     const native = resolveNative();
     if (native?.speak) {
       const res = await native.speak({ text: t, lang: opts.lang || 'zh-CN', rate: opts.rate || 1 });

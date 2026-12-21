@@ -92,7 +92,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
 .app-shell__menu svg { width: 19px; height: 19px; color: var(--accent-text); flex: none; }
 /* ---------- 状态条 modeBar：真状态分段，可点段去设置 ---------- */
 .app-shell__modebar {
-  flex: none; display: flex; gap: var(--space-2); align-items: stretch;
+  flex: none; display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: stretch;
   padding: 2px calc(var(--safe-r) + var(--space-4)) var(--space-2) calc(var(--safe-l) + var(--space-4));
   overflow-x: auto; scrollbar-width: none;
 }
@@ -103,6 +103,15 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
   background: var(--surface-2); color: var(--muted);
   font-size: var(--fs-xs); line-height: 1.3; white-space: nowrap;
 }
+/* 长状态段（私密/写入暂停，R5 体验 P1）：整行占满、允许换行，
+   恢复路径必须屏内全可见，不许横向截断靠横滑；其余短段照常 pill 排。 */
+.app-shell__mode-seg.is-long {
+  flex: 1 1 100%; white-space: normal; align-items: flex-start;
+  border-radius: var(--radius-m, 14px); text-align: left;
+  padding: 8px 12px; line-height: 1.45;
+}
+.app-shell__mode-seg.is-long svg { margin-top: 2px; }
+.app-shell__mode-seg.is-long > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .app-shell__mode-seg svg { width: 14px; height: 14px; flex: none; }
 .app-shell__mode-seg.is-ok { color: var(--ok); }
 .app-shell__mode-seg.is-warn { color: var(--warn); }

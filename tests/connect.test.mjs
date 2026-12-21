@@ -914,3 +914,37 @@ test('R3 P0: dispatch 在途 unpair（清痕）结果作废丢弃，流事件不
   assert.deepEqual(events, [], '清后流事件不外发');
   assert.equal(c.state, 'unpaired');
 });
+
+test('R5 P1 redirect 收口：probe/pair/dispatch/tasks 出站 init 全 error', async () => {
+  const inits = [];
+  const fetchImpl = async (url, init) => {
+    inits.push({ url, init });
+    if (url.endsWith('/api/pair')) {
+      return new Response(JSON.stringify({
+        token: TOKEN, token_type: 'bearer',
+        host: { name: '家里主机', version: '2.0.0', fingerprint: `sha256:${FP}` },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.endsWith('/api/chat/stream')) {
+      return new Response('data: {"type":"delta","text":"好"}\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    return new Response(JSON.stringify({ tasks: [] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const c = makeConnect({ fetchImpl });
+  await c.ready;
+  await c.pair(pairPayload('http://192.168.1.10:8765'));
+  await c.probe();
+  await c.listTasks();
+  await c.dispatch({ text: '干活' });
+  assert.ok(inits.length >= 4, `出站次数 ${inits.length}`);
+  for (const { url, init } of inits) {
+    assert.equal(init.redirect, 'error', `${url} 必须拒绝重定向`);
+  }
+  const pairInit = inits.find((x) => x.url.endsWith('/api/pair')).init;
+  assert.equal(pairInit.method, 'POST');
+  assert.ok(pairInit.body.includes('pair-code-123'), '配对码只去选定主机');
+  const dispatchInit = inits.find((x) => x.url.endsWith('/api/chat/stream')).init;
+  assert.ok(dispatchInit.headers['Idempotency-Key'], '派单带幂等键且不跨源转发');
+});

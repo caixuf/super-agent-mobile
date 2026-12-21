@@ -350,22 +350,34 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
   origin。换供应商未填新 key 不自动发现、不复用旧 key（kind=no-key
   明说）；显式传入与已存相同的 key 而目标 origin 不同拒绝
   （kind=key-mismatch），除非显式 `confirmKeyReuse`（用户确认同一把
-  通用，UI 不自动传）。保存路径同收口：换 origin 留空 key 保存拒绝
-  重新绑定。settings 点供应商按钮不触发带旧 key 出站，为上一家填的
-  key 切家作废。双向探针（MiniMax key 不发 DeepSeek 地址、反之）
-  入仓 tests/providers.test.mjs。
-- **代际+私密复检（R4 P0）**：discover 发起捕获 generation，完成
-  落缓存/返回前校验——clear/清痕/换配置（代际已变，kind=aborted）
-  或在途开私密且目标远程（kind=private）一律丢弃不落盘明说，
+  通用，UI 不自动传）。保存路径同收口：换 origin 留空/掩码保存
+  拒绝重新绑定，显式带 key（含同值重填）算当场配对意志；孤儿
+  key（有 key 无 base）留空/透传同值两路都拒绝换绑。settings
+  点供应商按钮不触发带旧 key 出站，为
+  上一家填的 key 切家作废。双向探针（MiniMax key 不发 DeepSeek
+  地址、反之）入仓 tests/providers.test.mjs。
+- **代际+私密复检（R4 P0，R5 P0 落盘窗口）**：discover 发起捕获
+  generation，完成/落盘前（队列内）/落盘后三复检——clear/清痕/
+  换配置（代际已变，kind=aborted）或在途开私密且目标远程
+  （kind=private）一律丢弃明说；校验通过前不 mutate 共享 cache、
+  persist 用局部 snapshot，落盘 IPC 窗口内开私密/换配置的后续
+  save 不继承远程 modelsCache，最终落盘与「没有保存」文案一致；
   清痕后 llm_cfg 不许以只剩 modelsCache 形态复活；过期缓存兜底
-  同样不许在代际失效后上屏。`opts.signal` 可取消，settings 切
-  供应商/销毁/开私密取消在途发现。
+  同样不许在代际失效后上屏。`opts.signal` 与 `llm.cancelDiscovery()`
+  可取消在途发现（base/key 编辑、切供应商、销毁时调用方须调）；
+  自动发现传 `opts.boundOrigin`（typed key 填写时 origin），防抖
+  窗口内改 base 到新 origin 不自动外发（kind=key-mismatch 零
+  fetch），手动刷新不传。响应 body 与 fetch 头同罩总超时/取消，
+  上限 1MiB（kind=too-large 明说）。
 - **缓存策略**：24h 新鲜免请求须 **key 指纹一致**（条目只记指纹
-  不记 key，换账号/换错 key 不吃新鲜缓存掩盖鉴权失败）；过期先
-  展示+刷新失败保留旧列表 stale 明说；手动刷新强制重拉；
-  `fetchedAt` 未来毒化条目丢弃、负 age 不算新鲜；sanitize 只留
-  模型 id/时间戳/身份/指纹，条目/模型数双上限。模型 id 过
-  secret 形态+含本次 key 过滤（服务端回显 key 不落缓存不上屏）。
+  不记 key，换账号/换错 key 不吃新鲜缓存掩盖鉴权失败）；过期
+  兜底与 `cachedModels` 展示同验指纹（有 key 上下文时不一致的
+  旧账号列表不展示，防点选配错账号）；过期先展示+刷新失败保留
+  旧列表 stale 明说；手动刷新强制重拉；`fetchedAt` 未来毒化条目
+  丢弃、负 age 不算新鲜；sanitize 只留模型 id/时间戳/身份/指纹，
+  条目/模型数双上限，sanitize 带当前 key 列表过滤存量嵌入/
+  base64/hex/倒序回显 id。模型 id 过 secret 形态+含本次 key
+  （含编码形态）过滤（服务端回显 key 不落缓存不上屏）。
   `cachedModels` 读路径永不抛（私密无本地返回 null），settings
   进屏/点供应商不炸、关私密恢复路径可达。
 - **错误分类**：kind 九类+key-mismatch 明说，message 人话不拼上游
@@ -373,21 +385,29 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
 - **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
   UI hint 必须明说（只带 key 不带对话）。
 
-#### 出站面清单（新增出站面必须登记三闸，R4 P0 机制留痕）
+#### 出站面清单（新增出站面必须登记四闸，R4 P0 机制留痕，R5 补重定向列）
 
-凡新增/改动出站面，先在本表登记代际/私密/清痕三闸再上线；未登记
-的出站面评审直接按漏闸处理。
+凡新增/改动出站面，先在本表登记代际/私密/清痕/重定向四闸再上线；
+未登记的出站面评审直接按漏闸处理。重定向口径（R5 P1 E2）：JS fetch
+面一律 `redirect:'error'`——主机/供应商是用户自选的、重定向目标
+不是，307/308 会把 body（记忆明文/派单内容/配对码）原样转发
+第三方，自定义鉴权头（x-api-key/X-CSRF-Token/Idempotency-Key）
+跨源不剥；凭据只许去用户选定的地址。
 
-| 出站面 | 代际（在途失效） | 私密闸 | 清痕 |
-|---|---|---|---|
-| llm chatStream/chatComplete（M6） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 |
-| llm discoverModels（M6+M11） | ✅ 捕获 generation，完成复检丢弃 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 |
-| providers discoverModels 纯函数 | 调用方（llm/settings）负责 signal 取消 | 自带 insecure 闸；私密靠调用方 | 不落盘 |
-| settings 测试连接 | inflight abort（销毁） | 用户当场操作；私密态不自动触发 | 不落盘 |
-| sync flush/fetchHostTasks/fetchHostRecall（M7） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 |
-| connect probe/dispatch（M9） | ✅ dispatch 代际丢弃、probe 过期闸 | private-gate | token 随 connect_cfg 清 |
-| extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 |
-| embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 |
+| 出站面 | 代际（在途失效） | 私密闸 | 清痕 | 重定向/凭据去向 |
+|---|---|---|---|---|
+| llm chatStream/chatComplete（M6） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ `redirect:'error'`+`credentials:'omit'` |
+| llm discoverModels（M6+M11） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0） | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ `redirect:'error'`；body 总超时/取消/1MiB 上限（R5 P1） |
+| providers discoverModels 纯函数 | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ `redirect:'error'`+`credentials:'omit'` |
+| settings 测试连接 | inflight abort（销毁） | 用户当场操作；私密态不自动触发 | 不落盘 | ✅ `redirect:'error'` |
+| sync flush/fetchHostTasks/fetchHostRecall（M7） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 | ✅ hostRequest `redirect:'error'`+`credentials:'omit'`（R5 P1） |
+| connect probe/tasks（M9） | ✅ probe 过期闸 | private-gate | token 随 connect_cfg 清 | ✅ fetchInit 强制 `redirect:'error'`（R5 P1） |
+| connect dispatch（M9） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 |
+| connect pair（M9，POST 一次性配对码） | 配对码一次性+过期闸 | private-gate | 失败 token 不落盘 | ✅ 同 fetchInit；配对码不跨源转发 |
+| extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 | 经 llm ✅ |
+| embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 | 本地资产，无凭据 |
+| 原生语音识别 recognizeSpeech（M10+SecretaryPlugin） | 系统弹窗委托，无在途状态 | ✅ secretary 私密闸：私密开/未知拒绝明说（confirmOnlineSpeech 当场确认才放行） | 识别文本只入捕获流程 | 系统服务委托：`EXTRA_PREFER_OFFLINE=true`（偏好非保证，无离线包仍可能联网，故私密硬闸在 JS 层） |
+| 原生 TTS speak（M10+SecretaryPlugin） | 无在途状态 | ✅ 同语音识别私密闸 | 不落盘 | 系统 TTS 引擎委托，可能联网取声，私密拒绝明说 |
 
 
 ## 5. 模块间依赖图（无环，箭头=依赖）

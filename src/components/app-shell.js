@@ -164,7 +164,7 @@ export function mountAppShell(root, props) {
       && (pause?.kind === 'private' || s.privateMode);
     if (privateSaved) {
       segs.push({
-        ic: 'alert-triangle', cls: 'is-warn', action: 'me',
+        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me',
         tx: `模型已配置 · 私密模式暂停远程与记忆写入${s.modelName ? `（${s.modelName}）` : ''}。`
           + `${pause?.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}。已有记忆照常可查，没有丢 · 点这里去处理`,
       });
@@ -174,7 +174,7 @@ export function mountAppShell(root, props) {
       const reason = pause.reason
         ? String(pause.reason).replace(/[，；]记忆写入已暂停$/, '') : '';
       segs.push({
-        ic: 'alert-triangle', cls: 'is-warn', action: 'me',
+        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me',
         tx: reason
           ? `记忆写入已暂停：${reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢 · 点这里去处理`
           : '记忆写入已暂停，新的记不进去；已有记忆照常可查 · 点这里去检查私密模式与模型配置',

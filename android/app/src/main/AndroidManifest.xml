@@ -121,6 +121,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 记忆备份导出（Filesystem DOCUMENTS）：仅 Android 9 及以下
+         公共 Documents 直写需要，插件 publicStorage 别名读写成对
+         申请；Android 10+ 分区存储不声明、走 CACHE+Share 兜底，
+         不申请 MANAGE_EXTERNAL_STORAGE。 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
     <!-- M10 秘书权限：逐项申请、用途见 JS PERMISSION_CATALOG，拒绝均有降级。
          POST_NOTIFICATIONS=提醒通知；SCHEDULE_EXACT_ALARM=准时提醒（特殊权限，设置页开）；
          RECEIVE_BOOT_COMPLETED=重启恢复提醒；拍照/语音走系统委托，

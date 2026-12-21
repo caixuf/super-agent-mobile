@@ -474,3 +474,47 @@
 }
 .settings__switch:active .settings__switch-knob { width: 1.75rem; }
 .settings__btn--traces { color: var(--st-danger); }
+
+/* ---------- 记忆备份导出/导入（R5） ---------- */
+.settings__backup {
+  display: grid; gap: var(--space-3, .75rem);
+  padding: var(--space-3, .75rem);
+  border-radius: var(--radius-m, 1rem);
+  border: 1px dashed var(--st-border-strong);
+  background: var(--st-surface-2);
+}
+.settings__backup-head { display: grid; gap: .1rem; }
+.settings__backup-head small { color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
+.settings__backup-out, .settings__backup-preview {
+  display: grid; gap: var(--space-2, .5rem);
+}
+.settings__backup-out[hidden], .settings__backup-preview[hidden] { display: none; }
+.settings__backup-text {
+  width: 100%; box-sizing: border-box;
+  min-height: 5.5rem; resize: vertical;
+  padding: .6rem .75rem;
+  border: 1.5px solid var(--st-border-strong);
+  border-radius: var(--radius-s, .75rem);
+  background: var(--st-input-bg); color: var(--st-text);
+  font-size: var(--fs-xs, .75rem); line-height: 1.45;
+  overflow-wrap: anywhere; word-break: break-all;
+}
+.settings__backup-preview {
+  padding: var(--space-3, .75rem);
+  border-radius: var(--radius-m, .875rem);
+  background: var(--st-surface);
+  border: 1px solid var(--st-border);
+}
+.settings__backup-summary, .settings__backup-semantics { overflow-wrap: anywhere; }
+.settings__backup-modes { display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem); }
+.settings__backup-mode {
+  display: inline-flex; align-items: center; gap: .45rem;
+  min-height: var(--tap, 44px); padding: .4rem .8rem;
+  border: 1.5px solid var(--st-border-strong); border-radius: 99px;
+  font-size: var(--fs-s, .875rem); font-weight: 600; cursor: pointer;
+}
+.settings__backup-mode:has(input:checked) {
+  border-color: var(--st-focus); background: var(--st-accent-soft);
+}
+.settings__backup-mode input { width: 1.1rem; height: 1.1rem; accent-color: var(--st-accent-2); }
+.settings__btn[hidden] { display: none; }

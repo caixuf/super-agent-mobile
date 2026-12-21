@@ -185,13 +185,40 @@ export function keyFingerprint(key) {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
-// 模型 id 可用性（R4 P1 E2）：服务端把本次 key/secret 形态串回显成
-// 模型 id 时一律丢弃，不许落缓存、不许上屏（截图/分享面泄漏）。
+// key 的编码回显形态（R5 P2 E4 纵深）：服务端已持有 key，把它
+// base64/base64url/hex/倒序后塞进模型 id，截图观众可解码还原——
+// 与原样/嵌入回显同口径过滤。只生成足够长的形态（短串误伤正常 id）。
+function keyEchoForms(key) {
+  const forms = [];
+  if (!key || key.length < 8) return forms;
+  forms.push([...key].reverse().join(''));
+  try {
+    const bytes = new TextEncoder().encode(key);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    const b64 = btoa(bin);
+    forms.push(b64, b64.replace(/=+$/, ''),
+      b64.replace(/\+/g, '-').replace(/\//g, '_'),
+      b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+    forms.push([...bytes].map((b) => b.toString(16).padStart(2, '0')).join(''));
+  } catch { /* 编码不可用时只剩原样/倒序过滤，不假装全防 */ }
+  return forms.filter((f) => f.length >= 12);
+}
+
+// 模型 id 可用性（R4 P1 E2 + R5 P2 E4）：服务端把本次 key（原样/
+// 嵌入/base64/hex/倒序）或 secret 形态串回显成模型 id 时一律丢弃，
+// 不许落缓存、不许上屏（截图/分享面泄漏）。key 可传单个或数组
+// （sanitize 存量清洗带当前全部 key，见下）。
 export function isUsableModelId(id, key = '') {
   if (typeof id !== 'string') return false;
   const s = id.trim();
   if (!s || s.length > 200 || /\s/.test(s)) return false;
-  if (key && key.length >= 4 && s.includes(key)) return false;
+  const keys = (Array.isArray(key) ? key : [key])
+    .filter((k) => typeof k === 'string' && k.length >= 4);
+  for (const k of keys) {
+    if (s.includes(k)) return false;
+    for (const form of keyEchoForms(k)) if (s.includes(form)) return false;
+  }
   if (isSecretLike(s)) return false;
   return true;
 }
@@ -200,8 +227,10 @@ export function isUsableModelId(id, key = '') {
 // key 指纹，绝不带 key 本体；形态不对的条目丢弃不报错（缓存坏了
 // 重拉即可，不毁配置）。fetchedAt 超过 now+5min（时钟偏差容忍）的
 // 条目按毒化丢弃，不钳成「刚拉的」冒充新鲜；secret 形态模型 id
-// 同样丢弃（存量毒化缓存读时自愈）。
-export function sanitizeModelsCache(input, nowMs = Date.now()) {
+// 同样丢弃（存量毒化缓存读时自愈）。keys=当前已存 key 列表（R5 P2
+// E4）：存量缓存里嵌入/编码回显的 id 靠它过滤——不传 key 时嵌入
+// 形态无从识别，调用方（llm normalizeCfg/discover）必须传。
+export function sanitizeModelsCache(input, nowMs = Date.now(), keys = []) {
   const out = {};
   if (!input || typeof input !== 'object') return out;
   const entries = Object.entries(input)
@@ -212,7 +241,7 @@ export function sanitizeModelsCache(input, nowMs = Date.now()) {
     .slice(0, MODELS_CACHE_MAX_ENTRIES);
   for (const [k, v] of entries) {
     const models = [...new Set(v.models
-      .filter((m) => isUsableModelId(m))
+      .filter((m) => isUsableModelId(m, keys))
       .map((m) => m.trim()))].slice(0, MODELS_CACHE_MAX_MODELS);
     if (!models.length) continue;
     out[String(k).slice(0, 300)] = {
@@ -278,8 +307,8 @@ export class DiscoveryError extends Error {
     super(message);
     this.name = 'DiscoveryError';
     this.kind = kind; // auth|balance|rate-limit|not-supported|server|http|
-    // network|timeout|empty|bad-shape|no-base|no-key|insecure|private|
-    // aborted|key-mismatch（已存 key 与目标地址不绑定，拒绝复用）
+    // network|timeout|empty|bad-shape|too-large|no-base|no-key|insecure|
+    // private|aborted|key-mismatch（已存 key 与目标地址不绑定，拒绝复用）
     if (status !== undefined) this.status = status;
     this.hint = hint || '也可以手动填模型名，不影响保存。';
     // 上游原文只进 detail（已 scrub），不拼进 message 上屏（R4 体验：
@@ -290,7 +319,10 @@ export class DiscoveryError extends Error {
 
 function scrub(text, key) {
   let s = String(text ?? '');
-  if (key && key.length >= 4) s = s.split(key).join('•••');
+  if (key && key.length >= 4) {
+    s = s.split(key).join('•••');
+    for (const form of keyEchoForms(key)) s = s.split(form).join('•••');
+  }
   return s;
 }
 
@@ -351,15 +383,36 @@ function classifyStatus(status, detail, key) {
     opts({ status }));
 }
 
+// 发现响应体上限（R5 P1）：模型列表最多留 500 个 id×200 字符，
+// 1MiB 足够任何正常上游；超限明说拒绝，不全量吞进内存。
+export const MODELS_RESPONSE_MAX_BYTES = 1024 * 1024;
+
 // 纯发现：只发一个 GET，只带鉴权必需头。私密闸/缓存落盘由 llm.js
 // 接线层做（同闸口径）；端点安全闸本函数自带（R4 P1：不靠调用方
 // 自觉，settings fake-store 兜底直调也不许公网 http 带 key 出站）。
+// 超时/取消罩 fetch 头 + body 全程（R5 P1，与聊天总超时同口径：
+// 上游慢滴/挂死 body 不许让发现永不 settle），body 有大小上限。
 export async function discoverModels({
   base, protocol = 'openai', key = '', allowNoKey = false,
-  fetchImpl, timeoutMs = 10000, signal,
+  fetchImpl, timeoutMs = 10000, signal, boundOrigin = '',
+  maxBodyBytes = MODELS_RESPONSE_MAX_BYTES,
 } = {}) {
   const url = modelsUrl(base);
   if (!url) throw new DiscoveryError('no-base', '还没填 API 地址，先选供应商或填地址');
+  // 自动发现绑定（R5 P2）：typed key 是为 boundOrigin 填的，防抖
+  // 窗口内地址被改到新 origin 时不自动外发（手动刷新/保存才是
+  // 当场意志，调用方不传 boundOrigin）。零 fetch 拒绝明说。
+  if (boundOrigin) {
+    let bound = '';
+    try { bound = new URL(boundOrigin).origin; } catch { bound = ''; }
+    let target = '';
+    try { target = new URL(url).origin; } catch { target = ''; }
+    if (!bound || bound !== target) {
+      throw new DiscoveryError('key-mismatch',
+        '地址已改动：为原地址填的 key 不会自动发给新地址；确认新地址无误后点「刷新列表」手动拉',
+        { hint: '手动刷新或保存才算确认新地址。' });
+    }
+  }
   const check = validateEndpoint(url);
   if (!check.ok || !['http', 'https'].includes(check.scheme)) {
     throw new DiscoveryError('insecure',
@@ -386,45 +439,118 @@ export async function discoverModels({
   const onAbort = () => ctrl.abort();
   signal?.addEventListener?.('abort', onAbort, { once: true });
   if (signal?.aborted) ctrl.abort();
-  let res;
-  try {
-    res = await doFetch(url, {
-      method: 'GET', headers, signal: ctrl.signal,
-      // redirect:'error'（R4 P1 E3）：跨源重定向时浏览器只剥
-      // Authorization、不剥 x-api-key 自定义头——key 的去向只许是
-      // 用户选定的这个地址，重定向一律拒绝不跟随。
-      redirect: 'error',
-      cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
-    });
-  } catch (e) {
+  const cap = Number.isFinite(maxBodyBytes) && maxBodyBytes > 0
+    ? Math.floor(maxBodyBytes) : MODELS_RESPONSE_MAX_BYTES;
+  const tooLarge = () => new DiscoveryError('too-large',
+    `对方返回的模型列表过大（超过 ${Math.round(cap / 1024)}KB 上限），已拒绝解析：核对地址是不是填错了服务`);
+  // body 读取同样在 timer/abort 保护圈内（R5 P1）：真 fetch 靠
+  // ctrl.signal 断流；无 reader 的 fake/兜底 res 用 race 保证
+  // 超时/取消一定 settle，不裸 await res.json()/res.text()。
+  const raceAbort = (p) => Promise.race([p, new Promise((_, reject) => {
+    if (ctrl.signal.aborted) {
+      const e = new Error('aborted'); e.name = 'AbortError'; reject(e); return;
+    }
+    ctrl.signal.addEventListener('abort', () => {
+      const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+    }, { once: true });
+  })]);
+  async function readBody(res) {
+    const declared = Number(res.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > cap) {
+      ctrl.abort();
+      throw tooLarge();
+    }
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let text = '';
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await raceAbort(reader.read());
+        if (done) break;
+        if (typeof value === 'string') {
+          bytes += value.length;
+          if (bytes > cap) { ctrl.abort(); throw tooLarge(); }
+          text += value;
+        } else if (value) {
+          bytes += value.byteLength ?? value.length ?? 0;
+          if (bytes > cap) {
+            try { await reader.cancel(); } catch { /* 尽力断流 */ }
+            ctrl.abort();
+            throw tooLarge();
+          }
+          text += decoder.decode(value, { stream: true });
+        }
+      }
+      return { text: text + decoder.decode() };
+    }
+    if (typeof res.text === 'function') {
+      const text = await raceAbort(res.text());
+      if (String(text).length > cap) throw tooLarge();
+      return { text: String(text) };
+    }
+    if (typeof res.json === 'function') {
+      const payload = await raceAbort(res.json());
+      if (JSON.stringify(payload)?.length > cap) throw tooLarge();
+      return { payload };
+    }
+    return { text: '' };
+  }
+  const classifyAbort = (e) => {
     if (timedOut) {
-      throw new DiscoveryError('timeout',
+      return new DiscoveryError('timeout',
         `${Math.round(timeoutMs / 1000)} 秒没拉到模型列表（超时）：检查网络/代理，境外服务直连常会这样`);
     }
     if (signal?.aborted || e?.name === 'AbortError') {
-      throw new DiscoveryError('aborted', '已取消拉取模型列表');
+      return new DiscoveryError('aborted', '已取消拉取模型列表');
     }
-    throw new DiscoveryError('network',
-      '连不上对方拉模型列表：可能是地址不对、服务没开，或被跨域拦截',
-      { detail: scrub(e?.message || e, key) });
+    return null;
+  };
+  try {
+    let res;
+    try {
+      res = await doFetch(url, {
+        method: 'GET', headers, signal: ctrl.signal,
+        // redirect:'error'（R4 P1 E3）：跨源重定向时浏览器只剥
+        // Authorization、不剥 x-api-key 自定义头——key 的去向只许是
+        // 用户选定的这个地址，重定向一律拒绝不跟随。
+        redirect: 'error',
+        cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
+      });
+    } catch (e) {
+      throw classifyAbort(e) || new DiscoveryError('network',
+        '连不上对方拉模型列表：可能是地址不对、服务没开，或被跨域拦截',
+        { detail: scrub(e?.message || e, key) });
+    }
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const { text, payload } = await readBody(res);
+        if (payload !== undefined) detail = payload?.error?.message || '';
+        else {
+          try { detail = JSON.parse(text)?.error?.message || ''; }
+          catch { detail = String(text).replace(/\s+/g, ' ').trim(); }
+        }
+      } catch (e) {
+        // 错误体阶段超时/取消照样明说；其它读失败不掩盖状态分类
+        const abortErr = classifyAbort(e);
+        if (abortErr) throw abortErr;
+      }
+      throw classifyStatus(res.status, detail, key);
+    }
+    let payload;
+    try {
+      const body = await readBody(res);
+      payload = body.payload !== undefined ? body.payload : JSON.parse(body.text);
+    } catch (e) {
+      if (e instanceof DiscoveryError) throw e; // too-large 明说
+      const abortErr = classifyAbort(e);
+      if (abortErr) throw abortErr;
+      throw new DiscoveryError('bad-shape', '对方返回 200，但内容不是 JSON，认不出模型列表');
+    }
+    return { models: parseModelsPayload(payload, { key }), url, status: res.status };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener?.('abort', onAbort);
   }
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const text = typeof res.text === 'function' ? await res.text() : '';
-      try { detail = JSON.parse(text)?.error?.message || ''; }
-      catch { detail = String(text).replace(/\s+/g, ' ').trim(); }
-    } catch { /* 错误体读不到不掩盖状态分类 */ }
-    throw classifyStatus(res.status, detail, key);
-  }
-  let payload;
-  try {
-    payload = typeof res.json === 'function' ? await res.json() : null;
-  } catch {
-    throw new DiscoveryError('bad-shape', '对方返回 200，但内容不是 JSON，认不出模型列表');
-  }
-  return { models: parseModelsPayload(payload, { key }), url, status: res.status };
 }

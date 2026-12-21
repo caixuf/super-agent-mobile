@@ -258,7 +258,14 @@ export function createProps(ctx) {
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
         deps: { chatStream },
       };
-      case 'memory': return { ...base, onCountsChange: cb.refreshAll, toast: cb.toast };
+      // writePause/privateMode 必须进 props 签名（R5 体验 P1 回归根因）：
+      // 面板内部直读 llm 判暂停，但 router 靠 props 签名决定是否 update；
+      // 签名不含暂停态时，切私密后进记忆屏判定「无变化」跳过刷新，
+      // 健康度暂停横幅永远不出现。数据随 props 透传，签名自然变化。
+      case 'memory': return {
+        ...base, onCountsChange: cb.refreshAll, toast: cb.toast,
+        writePause: s.writePause || null, privateMode: !!s.privateMode,
+      };
       case 'tasks': return { ...base, syncConfigured: s.syncConfigured, onGoto: cb.goto, onCountsChange: cb.refreshAll };
       case 'me': return {
         ...base, onThemeChange: cb.onThemeChange, onGoto: cb.goto, onConfigChange: cb.refreshAll,
@@ -267,6 +274,10 @@ export function createProps(ctx) {
         // 清痕经装配层回调——settings 不再直写 sa_private_v1 / sa_chat_v1。
         llm, sync, privateMode: !!llm.privateMode,
         onPrivateModeChange: cb.onPrivateModeChange, onClearTraces: cb.onClearTraces,
+        // 记忆备份导出/导入（R5 收工关键路径）：引擎 exportBackup/
+        // importBackup 经 props 注入 settings，导入成功后 refreshAll
+        // 让计数/modeBar/记忆屏同源刷新，不留旧账。
+        memory, onBackupImported: cb.refreshAll,
       };
       case 'secretary': return secretaryProps(base);
       case 'connect': return connectProps(base);
@@ -279,7 +290,7 @@ export function createProps(ctx) {
 export const ROUTE_DEPS = {
   home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName'],
   chat: ['theme', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode'],
-  memory: ['theme', 'counts', 'online'],
+  memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
   me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured'],
   secretary: ['theme', 'counts', 'online'],

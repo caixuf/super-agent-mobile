@@ -5,16 +5,16 @@
 super-agent 主机后解锁重活（多子代理、真浏览器、代码开发等主机侧能力）。
 瘦客户端方案已作废——手机不是主机的遥控器，主机是手机的肌肉。
 
-> **现状口径（2026-12-21，基线提交 `027983f` + R4 N/O/P 未提交改动）**：Android 先行（Capacitor 6），
+> **现状口径（2026-12-21，基线提交 `92a5356` + R5 R/S/T 未提交改动）**：Android 先行（Capacitor 6），
 > debug 包可构建、已验签；双评审复评进行中，分数未定，本文不宣称达标。
 > 远程仓库未建（本地仓，无 remote）；release 签名未做。未落地/未真机验的事项
 > 在「[未验项与残差](#未验项与残差明说)」逐项明说，不吹。
 
-| 量化锚点（R4 修复集成，基线 `027983f` + N/O/P 未提交改动） | 值 |
+| 量化锚点（R5 集成，基线 `92a5356` + R/S/T 未提交改动） | 值 |
 |---|---|
 | 包名 / 版本 | `top.caixuf.superagent`，versionName 1.0 / versionCode 1，minSdk 22，target/compileSdk 34 |
-| debug APK | 25,815,844 B（约 24.6 MiB），其中本地 embedding 模型 24,010,842 B 占大头；sha256 `2f74ed973d09217be75fdb96db581495c9111fde00a03b66e6e7f9a9b62cba66`；签名证书固定 `1089c560…`（两次重建逐字节一致，见 [`docs/apk-build.md`](docs/apk-build.md)「签名固定」） |
-| 单元/集成测试 | `npm test` 503/503 通过 + smoke PASS + E2E gate 14 步 PASS（R4 P 集成线实跑） |
+| debug APK | 25,921,331 B（约 24.7 MiB），其中本地 embedding 模型 24,010,842 B 占大头；sha256 `94ff85d934340c2d4ccee7ceae450bde41f56e19a1451adc3d312944b564021e`；签名证书固定 `1089c560…`（R5 T 线 build→cap sync→assembleDebug 实打验签，含 @capacitor/filesystem+share 6.0.4，见 [`docs/apk-build.md`](docs/apk-build.md)「签名固定」） |
+| 单元/集成测试 | `npm test` 524/524 通过 + smoke PASS + E2E gate 14 步 PASS（R5 T 集成线实跑；基线 R/S 520 + T 新增 4） |
 | 真渲染 E2E | 14 步（已进 `npm test` 链 e2e-gate；需 Chromium + mock 模型，非真机、非真 key） |
 | 本地语义召回（构造集） | 36 事实 / 20 查询：recall@5 = 1.00，recall@1 = 0.95（小样本，见选型文档） |
 
@@ -65,7 +65,7 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
 | 混合召回 | 已实现 | 打分 `0.50·余弦 + 0.30·关键词 + 0.10·confidence + 0.10·时效衰减`，阈值 0.08；同主题簇上限 2 条进 top-k（防同簇占满）；只召回 active、未过期、非 secret-like 条目；向量模型不匹配的条目走关键词分并懒重嵌（每轮上限 20 条） |
 | 治理 | 已实现 | candidate/active/superseded/expired + 墓碑状态机；confidence 按来源标定且不可越级（手动 ≤0.95、用户原话 ≤0.85、LLM 抽取/dream ≤0.60）；冲突进面板裁决不自动覆盖；时效条目自动设过期；有害自检（secret-like 永不进召回注入、absolute-rule 禁自动转正）；图谱边悬空清理；审计轨迹 |
 | 防 dream 放大 | 已实现 | dream/LLM 抽取/导入/同步等不可信来源**永不直达 active**，只能进 candidate；自动转正须含至少一次本机 trusted 佐证（传输渠道 import/sync 与 test 不计独立佐证，同一幻觉换三条管道回来仍是一份证据）；入境条目 evidence 钳 1、verified 不随远端自报、version 防毒化。**App 内没有 dream 生成器**，dream 只是入境来源枚举 |
-| 纠正/忘掉/备份 | 已实现 | 面板确认/拒绝候选、内联纠正（留 history）、忘掉写墓碑（只留 id+hash，不存明文）防同步复活、撤销恢复；导出备份不含凭据，导入走同一套入境钳制 |
+| 纠正/忘掉/备份 | 已实现 | 面板确认/拒绝候选、内联纠正（留 history）、忘掉写墓碑（只留 id+hash，不存明文）防同步复活、撤销恢复；导出备份不含凭据，导入走同一套入境钳制；**导出/导入 UI 已上线**（设置→数据与私密→记忆备份：导出走原生 Filesystem DOCUMENTS，Android 11+ 分区存储写失败兜底 CACHE+原生 Share，再兜底系统分享/下载/复制文本，任何一路失败不假报已保存；导入支持选文件/粘贴文本、预览条数与来源、合并/替换二段确认） |
 | 容量 | 已实现 | 记忆上限 2000 条（active+candidate）、信封软上限 4 MB，超限按策略回收（用户确认的记忆永不自动删，超限报错明说） |
 
 ### BYOK 聊天
@@ -125,7 +125,7 @@ App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机
 
 | 组件 | 要求 | 备注 |
 |---|---|---|
-| Node.js | `package.json` 未钉 engines；本机实测 Node v24.22.1 / npm 10.9.4 | 依赖：Capacitor 6（core/android/cli）、onnxruntime-web 1.31.1；typescript 钉 `~5.6.0`（与 Capacitor 6 CLI 兼容，勿升 7.x） |
+| Node.js | `package.json` 未钉 engines；本机实测 Node v24.22.1 / npm 10.9.4 | 依赖：Capacitor 6（core/android/cli 6.2.4 + filesystem/share 6.0.4 记忆备份导出）、onnxruntime-web 1.31.1；typescript 钉 `~5.6.0`（与 Capacitor 6 CLI 兼容，勿升 7.x） |
 | JDK | 17（本机 Temurin 17.0.21） | Gradle 8.2.1 wrapper、AGP 8.2.1 |
 | Android SDK | platform 34 + build-tools 34.0.0 + platform-tools | 路径写在 `android/local.properties` 的 `sdk.dir`（该文件不进 git，换机器重写） |
 | debug keystore（固定签名） | `~/workspace/toolchain/debug.keystore`（权限 600，不进 git；或环境变量 `SUPER_AGENT_DEBUG_KEYSTORE` 指向它） | 缺失时构建显式失败（不自动生成新证书）；丢失且无副本 = 证书不可再生、已装包无法 `install -r` 升级，见 [`docs/apk-build.md`](docs/apk-build.md)「签名固定」 |
@@ -142,7 +142,7 @@ App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机
 npm install                 # 首次或依赖变更时
 npm run build               # src/ + assets/ + 模型 -> dist/（CSS 合并为 bundle.css）
 npm run dev                 # 本地预览 dist/，http://127.0.0.1:5173（先 build）
-npm test                    # node --test tests/*.test.mjs（503 条）+ smoke 守门 + e2e-gate
+npm test                    # node --test tests/*.test.mjs（524 条）+ smoke 守门 + e2e-gate
 npm run test:e2e            # 真渲染 E2E 14 步单跑：需先 build、需本机 Chromium、mock 模型，
                             # 会覆写 report/integration-20261221/ 截图（npm test 内另有 e2e-gate）
 node scripts/test-memory.mjs  # 辅助：记忆引擎落盘/召回/治理真测
@@ -161,8 +161,8 @@ cd android && ./gradlew assembleDebug                  # 普通开发机联网�
 ```bash
 # 验签（需 JDK 在 PATH；apksigner 在 SDK build-tools/34.0.0/）
 apksigner verify --print-certs super-agent-mobile-debug.apk
-# 签名固定包（基线 e456481 + 签名固定改动）：25,815,844 B，
-# sha256 2f74ed973d09217be75fdb96db581495c9111fde00a03b66e6e7f9a9b62cba66
+# 当前包（基线 92a5356 + R5 R/S/T 未提交改动）：25,921,331 B，
+# sha256 94ff85d934340c2d4ccee7ceae450bde41f56e19a1451adc3d312944b564021e
 # 签名证书 SHA-256：1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75
 # （Android Debug，已固定不再漂移；keystore 在 ~/workspace/toolchain/debug.keystore，
 #   不进 git，工程 signingConfig 显式指向它，缺失时构建显式失败——见 docs/apk-build.md「签名固定」）
@@ -185,9 +185,11 @@ adb install -r super-agent-mobile-debug.apk   # 升级安装，保留 App 数据
   ③ `adb install super-agent-mobile-debug.apk` 装新包；
   ④ 在新包 App 内导入备份恢复记忆，核对无误后重新填 API key / 主机配置
   （备份只含记忆库，不含凭据、聊天记录与秘书/提醒数据）。
-  **前置条件明说**：导出/导入引擎 API（`memory.exportBackup/importBackup`）
-  已就绪且有测试，但截至基线 `e456481` App 内导出/导入 UI 入口尚未上线，
-  入口就绪前不要卸载旧包（卸了无恢复路径）。完整步骤见
+  **前置条件明说**：导出/导入 UI 已上线（设置→数据与私密→记忆备份，
+  本包起含原生 Filesystem/Share），四步在「旧包本身含导出 UI」时
+  可执行。卸载前先在旧包里确认能打开导出入口并导出成功；若手机上
+  是无导出 UI 的更早旧包，先别卸载（卸了无 UI 恢复路径），确认现包
+  版本/证书后再定迁移方式。完整步骤见
   [`docs/apk-build.md`](docs/apk-build.md)「旧证书包数据迁移」。
   迁移完成后后续升级同包名 + 同签名，直接 `adb install -r` 保留数据。
 
@@ -232,7 +234,7 @@ localhost，其余 http 端点在 JS 层警告明说（局域网 http 真机拦�
 
 ## 未验项与残差（明说）
 
-以下事项在基线 `027983f` + R4 未提交改动 **未完成验证或未实现**，不得读作已交付：
+以下事项在基线 `92a5356` + R5 R/S/T 未提交改动 **未完成验证或未实现**，不得读作已交付：
 
 | 项 | 状态 |
 |---|---|
@@ -244,6 +246,7 @@ localhost，其余 http 端点在 JS 层警告明说（局域网 http 真机拦�
 | 语音/拍照/分享/小组件/通知监听/地理围栏/精确闹钟/开机恢复 | 原生代码已写并注册，**真机全链路未验**（含权限弹窗、后台触达、锁屏通知） |
 | Keystore 加密真落盘、清痕 scope=all 真机全清、私密模式真机出站 | 未真机验（模块 + 对抗测试已覆盖，缺真机证据） |
 | embedding 真机延迟/耗电/发热 | 未测。本机数据（单条约 2.2 ms 原生 CPU、WASM 约 87 ms 中位）非真机；原生 ORT 插件是否值得换，触发条件（真机 WASM p50 >150 ms 或加载 >3 s）未判定 |
+| 原生 Filesystem/Share 导出（DOCUMENTS / CACHE+Share） | 插件已补装并 cap sync 注册、APK 内插件清单与 dex 类已验，UI 路径 mock 测试覆盖；**真机导出未验**（Android 11+ DOCUMENTS 直写预计被分区存储拒、走 CACHE+Share 兜底，须真机确认分享落盘） |
 | 当前基线 APK 真机 UI 全链路 | 未完成。旧版曾上真机验过冷启动/记→召回/杀进程/飞行模式（`device-verify-20261221/`），不代表当前基线；当前包的真机复验未走完 |
 | 远程仓库 / release 签名 / iOS | 远程仓未建；只有 debug 包；iOS 未做（需 Mac + 开发者账号，后置） |
 | 轻量代码工作台、轻量连接器（GitHub/日历只读） | 路线图 P4/P2，未实现；重活正解是连自部署主机，见 `docs/code-workbench-feasibility.md` |

@@ -1033,3 +1033,29 @@ test('R3 P0: flush 在途 clear(dropQueue)——结果丢弃，队列键不写�
     'flush 完成未 persistQueue 写回');
   await setup();
 });
+
+test('R5 P1 redirect 收口：flush/tasks/recall 出站 init 全 error+omit', async () => {
+  const inits = [];
+  const fetchImpl = async (url, opts) => {
+    inits.push({ url, opts });
+    if (url.includes('/api/memories/sync')) {
+      const body = JSON.parse(opts.body);
+      return resp(200, { accepted_op_ids: body.ops.map((o) => o.op_id),
+        remote: null, server_lamport: 9 });
+    }
+    return resp(200, { tasks: [], results: [] });
+  };
+  await setup({ fetchImpl });
+  await sync.save({ base: 'http://100.64.1.2:8765', token: 'tok' });
+  enqueueOp({ type: 'upsert', item: item({ version: 5 }) });
+  const r = await flushSync();
+  assert.equal(r.error, null);
+  await fetchHostTasks();
+  await fetchHostRecall('茶');
+  assert.equal(inits.length, 3);
+  for (const { url, opts } of inits) {
+    assert.equal(opts.redirect, 'error', `${url} 必须拒绝重定向`);
+    assert.equal(opts.credentials, 'omit', `${url} 不带 cookie 凭据`);
+  }
+  assert.equal(inits[0].opts.method, 'POST', 'flush 带记忆 body 的 POST 同收口');
+});

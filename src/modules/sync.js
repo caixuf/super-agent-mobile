@@ -491,6 +491,11 @@ async function hostRequest(path, { method = 'GET', body, timeoutMs = 10000, sign
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: ctl.signal,
+      // redirect:'error' 全出站收口（R5 P1 E2）：flush 是带记忆
+      // 明文 body 的 POST，307/308 会原样转发第三方；recall/tasks
+      // GET 同口径。主机自选、重定向目标不是，拒绝不跟随。
+      redirect: 'error',
+      credentials: 'omit', referrerPolicy: 'no-referrer',
     });
   } catch (e) {
     if (signal?.aborted) throw new SyncError(ERR.SYNC_OFFLINE, '请求已取消', { cause: e, detail: 'aborted' });
