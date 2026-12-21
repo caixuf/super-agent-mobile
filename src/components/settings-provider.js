@@ -17,6 +17,7 @@ import { PROVIDERS } from '../llm.js';
 // 注入的 fake store 无 discoverModels 时的纯发现兜底（真 store 走
 // llm.discoverModels 同闸+缓存）；目录/发现逻辑单一真相源在 providers.js。
 import { discoverModels as discoverModelsPure, providerById } from '../modules/providers.js';
+import { transportLabel } from '../modules/native-http.js';
 import { el, bindScrollFade, refreshScrollFade } from './primitives.js';
 
 const originOf = (url) => { try { return new URL(String(url || '').trim()).origin; } catch { return ''; } };
@@ -35,7 +36,7 @@ const punctuate = (t) => String(t || '')
 
 export function mountProviderSection(deps) {
   const {
-    signal, later, setStatus, fmtCacheTime, fetchImpl, statusBox,
+    signal, later, setStatus, fmtCacheTime, fetchImpl, transport, statusBox,
     getStore, isPrivateMode, isPrivateModeUnknown, onStateChange,
   } = deps;
   // 私密 unknown 态 fail-closed（R10-3，与 settings-config 同闸）
@@ -335,7 +336,11 @@ export function mountProviderSection(deps) {
       if (typeof store.discoverModels === 'function') {
         result = await store.discoverModels({
           providerId: pendingPresetId, base, protocol: pendingProtocol, key,
-          force, fetchImpl, signal: discSignal,
+          // 通道明说（R16 P3）：仅真注入才透传 fetchImpl；缺省
+          // 传 undefined 让发现层自解析桥/Web 并回 transport，
+          // 不拿 settings 已解析的函数冒充 injected。
+          force, fetchImpl: transport === 'injected' ? fetchImpl : undefined,
+          signal: discSignal,
           boundOrigin: boundOrigin || undefined,
           currentModel: llmModel.input.value.trim(),
         });
@@ -346,11 +351,13 @@ export function mountProviderSection(deps) {
             { kind: 'private', hint: '本地模型名可手动填。' });
         }
         const r = await discoverModelsPure({
-          base, protocol: pendingProtocol, key, fetchImpl, signal: discSignal,
-          boundOrigin: boundOrigin || undefined,
+          base, protocol: pendingProtocol, key,
+          fetchImpl: transport === 'injected' ? fetchImpl : undefined,
+          signal: discSignal, boundOrigin: boundOrigin || undefined,
         });
         result = { models: r.models, fetchedAt: Date.now(), fromCache: false,
-          stale: false, defaultModel: '', defaultReason: '' };
+          stale: false, defaultModel: '', defaultReason: '',
+          transport: r.transport ?? null };
       }
       if (seq !== discoverySeq) return; // 已有更新的一次发现，旧结果不覆盖
       const current = llmModel.input.value.trim();
@@ -380,7 +387,9 @@ export function mountProviderSection(deps) {
         });
       } else {
         renderModelList(result.models,
-          `${result.fromCache ? '缓存列表' : '刚拉到的列表'}（${when}，共 ${result.models.length} 个）。${reason}。`);
+          `${result.fromCache ? '缓存列表' : '刚拉到的列表'}（${when}，共 ${result.models.length} 个）。${reason}。`
+          + (result.transport
+            ? `通道：${transportLabel(result.transport)}。` : ''));
         setStatus(statusBox, {
           kind: 'ok',
           title: `模型列表已出现 · 共 ${result.models.length} 个`,

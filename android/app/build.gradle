@@ -1,8 +1,10 @@
 apply plugin: 'com.android.application'
 
 // versionCode mechanism (E4): derived from git commit count of HEAD, so it
-// only grows along history and rebuilds of the same commit are reproducible
-// (same code, byte-identical APK). No longer pinned to 1: the system can
+// only grows along unrewritten linear history; rebuilds at the same HEAD
+// get the same code (not a byte-identical APK guarantee, and a package
+// built before its commit carries the pre-commit count -- see
+// docs/apk-build.md reproducibility note). No longer pinned to 1: the system can
 // now reject installing an older package over a newer one. Override with
 // SA_VERSION_CODE / SA_VERSION_NAME for manual release numbering. If git
 // is unavailable and no override is set, fail explicitly instead of

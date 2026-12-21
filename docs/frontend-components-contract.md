@@ -147,14 +147,14 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 ### C02 AppShell / 导航 / 路由 / store — `components/app-shell.js/.css` + `index.html` + `app.js`
 - 职责：顶栏（抽屉钮+主题钮；首页只留这两钮，其它屏带头像/名字/在线态）、左侧抽屉 308px（次要信息唯一入口：头部身份、状态组=模型状态/本地语义记忆/连接主机/我的记忆条数+待确认角标、功能组=贴身秘书/模型与同步设置/切换主题/关于本地记忆/清空对话记录、快捷提问、隐私脚注；Esc/遮罩关闭、Tab 陷阱、焦点归还）、底部 tabbar（中央记忆钮+角标）、五屏路由（hash 同步、返回行为）、异常细提示条 modeBar（只报离线/模型未配置或未生效/私密暂停/语义降级，正常态整条 hidden 零占屏；正常状态进抽屉状态组）、错误边界（window.onerror → C12 errBar + 可恢复）、键盘顶起（visualViewport → `--app-h`）、安全区、store 实现与装配各组件。原「···」菜单删除，其动作并入抽屉功能组。
 - props：`{ store, routes }`；事件：`onRouteChange(route)`、`onThemeToggle()`、菜单动作回调 `onMenuAction(action)`、抽屉快捷提问 `onAsk(text)`（发送完整文案）。
-- 守约：修复旧 hash 代码误粘 bug；死按钮清零（抽屉每行须有真实动作：跳转/设置/关于/清空对话/切主题/快捷提问）；tab 用 `role=tablist/tab + aria-selected`；触控 ≥44px；抽屉滚动容器与屏容器同口径滚动条三件套+边缘渐隐。
+- 守约：修复旧 hash 代码误粘 bug；死按钮清零（抽屉每行须有真实动作：跳转/设置/关于/清空对话/切主题/快捷提问）；tab 用 `role=tablist/tab + aria-selected`；触控 ≥44px（抽屉 row/chip/close 三件进静态热区审计面，BEM 连字符元素末词入判口径见审计脚本头注，R16 P2）；抽屉滚动容器与屏容器同口径滚动条三件套+边缘渐隐。抽屉关闭焦点救援（R16 P3）：goto 行/快捷问/外部路由变更关闭时焦点若滞留抽屉内（aria-hidden 区）无条件给抽屉钮，`focus:false` 只表示焦点在抽屉外时不抢；切主题不关抽屉、焦点原地不动。
 - 后端接口：读 `llm.configured/cfg.model`、`sync.configured`、`embedState`、`memory.stats()` 填充 store/抽屉状态组/异常细提示（只读）。
 - 验收：五屏切换截图（双主题）；小屏 360×640 tabbar 不挤压；键盘弹起 composer 不被遮（真机项标注未验）；角标数字与真数据一致；正常态 modeBar 零占屏、异常态细提示可见。
 
 ### C03 首页 — `components/home.js/.css`
 - 职责（B 版压缩，2026-12-21 拍板）：hero（助理形象+按真实时段问候：早/午/晚/夜、真实日期、无天气暗示、一句助理口吻今日总结）、人物图裁切、「今天」一张面两行（需要你：总数+分项、今日待办：剩余件数+逾期）。首屏其余只有壳的抽屉钮+主题钮与输入栏+tabbar；模型状态/记忆条数/连接/功能入口/快捷提问在 C02 抽屉，猜你想问删除。
-- props：`{ theme, greeting, dateLabel, counts, onGoto(route), onRetry() }`（状态类 props 不再进首页，异常由 C02 细提示明说）。
-- 红线：天气/穿搭/音乐等无数据源卡不出现；数字必须来自 store 真计数，需要你总数与分项必须对得上（差额明说其它待确认）；总结句只报事不报状态，不与细提示/抽屉重复。
+- props：`{ theme, greeting, dateLabel, counts, onGoto(route), onRetry() }`（状态类 props 不再进首页，异常由 C02 细提示明说；`onAsk` 只归 C02 抽屉快捷提问，装配层不给 home 传死 prop，R16 P3）。
+- 红线：天气/穿搭/音乐等无数据源卡不出现；数字必须来自 store 真计数，需要你总数与分项必须对得上（正差额明说其它待确认；传入总数小于分项和时候选+逾期取下限，不报负差额账，R16 P3）；总结句只报事不报状态，不与细提示/抽屉重复。
 - 验收：与 B 版原型并排（`report/home-density-ab/`，落地截图 `landed-shots/`）；双主题；空数据（0 记忆 0 待办）与有数据两态；overflowX=0。
 
 ### C04 聊天流 — `components/chat-stream.js/.css`
@@ -221,7 +221,7 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 
 ### C14 基础件与图标 — `components/primitives.js/.css`
 - 职责：button（primary/ghost/pill/icon）、field（输入框+图标+清除钮）、badge、segmented、card、chip、SVG 图标引用助手 `icon(name)`（sprite 在 index.html，C02 维护符号表）、`esc()`、行内富文本单源 `renderInlineMd`（§2.3 例外口径，含 R14 斜体边界+R15 粗体边界/围栏隔离/三重星）；只读视图共享件 `read-only-view.js`（R14 自 C15 容器抽出，无 DOM/CSS，smoke SUBMODULES 登记父件 connect；只读视图语义明说：视图内集合元素是包装件，`view.list.includes(本体元素)` 为 false、恒等比较须用视图内取出的元素，深冻结对象原样返回时恒等成立）。
-- 约束：触控目标 ≥44px（视觉可小、热区须够）；focus-visible 统一；所有组件复用，禁止各组件私造按钮样式。
+- 约束：触控目标 ≥44px（视觉可小、热区须够）；focus-visible 统一；所有组件复用，禁止各组件私造按钮样式。`bindScrollFade(node, axis)` 边缘渐隐单份（R16）：重复 bind 同轴只刷新、换轴改 `data-scroll-fade` 并按新轴重算、节点摘除后观察器断开且同节点重挂再 bind 时重观察（R16 P3，不许观察器死亡/换轴静默忽略）。
 - 验收：基础件陈列截图（双主题 × 默认/按压/禁用/聚焦）。
 
 ## 4. 与后端模块的接口面（冻结，前端只读引用）
@@ -352,18 +352,65 @@ connect 只 import+再导出保旧口径，容器降至 656 行，sections
 收工与真机内测为先，拆分须带 AB 截图 + 真渲染回归，不与
 冻结波次混跑。
 
-### 9.1 现状（R15 收口集成终态实测行数）
+### 9.1 现状（R16 修复波集成收口终态实测行数）
 
-| 件 | 行数 | 结构 | 同账 |
+R15 守线条件 2 违反的账在此补齐：R16 攻坚波 app-shell
+462→682（+220 抽屉）、home 415→304（B 版压缩）、primitives
+684→743（+59 bindScrollFade）、base.css 186→236（滚动条
+三件套+渐隐）、motion.css 352→373、app-shell.css 323→448、
+home.css 555→422、memory-panel 513→515、settings-provider
+484→486、connect.css 1281→1282 此前均未入账。R16 修复波
+工程守卫线再增：app-shell 682→690（+8 抽屉焦点救援）、
+primitives 743→767（+24 bindScrollFade 重挂/换轴）、home
+304→310（+6 needYou 下限）、app-shell.css 448→449（抽屉
+关闭钮热区自证注释）、props.js 299→300（删 home 死 prop
+onAsk 注明）。热区审计 checked 259→306（+47，BEM 连字符
+元素末词入判、盲区 50 类名逐一处置：真按钮入判、容器/徽标/
+文案进 ALLOWLIST 明说，抽屉 row/chip/close 在审；并行体验
+线新增 mode-seg 叠加态规则后 checked 309，mode-summary/
+mode-more 按钮内文案 span 已 allowlist 明说）。
+
+逐件实测（`wc -l`，JS/CSS 分列；下表为 R16 修复波集成
+收口逐件复测终态，含抽屉件抽出后数字）：
+
+| 件 | JS | CSS | 同账 |
 |---|---|---|---|
-| `src/components/secretary.js`（C16） | 1062 | 纯数据层约 338 行（50–388：PERMISSION_CATALOG / norm* / normalizeSecretaryProps / deriveBriefing / relTime，零 DOM）+ mountSecretary 本体约 674 行（389 起：hero/capture/needYou/items/notifications/permissions/timeline 分区渲染 + runAction/onClick 事件委托） | 现为最大单组件，R11 波次未动 |
-| `src/components/tasks.js`（C10） | 911 | 纯数据层约 122 行（31–152：parseAddInput / normalizeStored / normalizeHost / relLabel）+ mountTasks 本体约 751 行（153 起：renderHead/Progress/Need/List/Host、taskRow/editRow、refreshHost、undo） | R10 基线 904 → R11 基线 911（+7，体验 P3 缺陷修复，属 9.3 触发前只许缺陷真修复口径） |
-| `src/components/connect.css` | 1281 | connect 拆了 JS 没拆 CSS，单件已超原 connect.js | 同账登记，随 connect 下次改动评估按分区拆 CSS 或明说不拆理由 |
-| settings 家族（C11） | 2515 | `settings.js` 699 + `settings-config.js` 666 + `settings-provider.js` 484 + `settings-backup.js` 666，四件均 <700 | R11 终态 2502 → R12 修复集成终态 2515（+13：provider 471→484 短 key 自动/刷新/点供应商三路同一收口 meta/stale 同步，体验 P3 已落地、R13 复评实证真闭；其余三件未动，R13/R14/R15 收口波未触 settings 家族）；settings.js 699 已贴 700 线、家族连涨五波，下一波再涨逐件说明增量 |
-| `src/components/connect.js` + `connect-sections.js` + `read-only-view.js`（C15） | 656 + 640 + 162 | 容器（状态/事件/ctx 装配）+ 纯渲染分区 + 只读视图共享件 | R11 终态 687+640 → R12 终态 773+640 → R13 收口终态 792+640（R13-1/3 只读视图收口，R14 复评实证真闭）→ R14 收口终态 656+640+162（深冻结记忆增量破 800 门禁，`readOnlyUiView` 抽独立共享件、容器只 import+再导出，sections 未动）；connect.css 1281 同账未拆；primitives.js 684（R14 斜体边界 +9 → 625，R15 富文本三处 +59 → 684，R15 收口波未触 connect 三件） |
+| C01 token/base/motion | — | tokens 279 + base 236 + motion 384 | base/motion R16 增量见上 |
+| C02 app-shell | 572 + drawer 201 | 497 | 修复波三线叠加曾达 742 破 700 上限，集成收口已按 9.2 抽 `app-shell-drawer.js`（201 行：装配/renderDrawer/QUICK_ASKS/Tab 焦点陷阱；容器保留 drawerOpen/setDrawer 焦点救援+回调注入），容器降至 572，家族合计 773（overhead=契约注释+ctx 构造+import/export 面）；css 480→497 为修复波并行线增量（modeBar 叠加态/抽屉热区） |
+| C03 home | 316 | 429 | B 版压缩后 304，工程守卫线 +6 needYou 下限，其余并行线增量集成时说明 |
+| C04 chat-stream | 838 | 238 | R16 未动 |
+| C05 message-bubble | 244 | 264 | R16 未动 |
+| C06 composer | 288 | 252 | R16 未动（css 微调已含在 252） |
+| C07 memory-panel | 515 | 87 | +2 chips 绑渐隐 |
+| C08 memory-item | 364 | 133 | R16 未动 |
+| C09 memory-health | 139 | 72 | R16 未动 |
+| C10 tasks | 911 | 498 | R16 未动；接缝/触发见 9.2/9.3 |
+| C11 settings 家族 | settings 706 + config 671 + provider 495 + backup 666 = 2538 | 539 | R15 账 2515（699+666+484+666）；provider +2 绑 model-list 渐隐，settings.js 已破 700（并行线在改，集成时逐件复测说明） |
+| C12 states | 404 | 462 | R16 未动 |
+| C14 primitives | 771 | 429 | 684→743 bindScrollFade→767 重挂/换轴（并行线再 +4）；已破 700，再涨先评估抽 scroll-fade/时间格式共享件或明说豁免 |
+| C15 connect 家族 | connect 656 + sections 642 + read-only-view 162 | 1282 | connect.css +1；拆 JS 未拆 CSS 同账登记，随 connect 下次改动评估按分区拆 CSS 或明说不拆理由 |
+| C16 secretary | 1068 | 485 | 最大单组件，R16 攻坚波未动、修复波并行线 +6；接缝/触发见 9.2/9.3 |
+| 装配层 | app.js 103 + assembly 427 + props 303 + counts 108 + stream-coalesce 36 + update-router 117 | — | props 删 home 死 prop onAsk |
+
+secretary 结构：纯数据层约 338 行（50–388：PERMISSION_CATALOG /
+norm* / normalizeSecretaryProps / deriveBriefing / relTime，零
+DOM）+ mountSecretary 本体约 674 行（389 起分区渲染 + 事件
+委托）。tasks 结构：纯数据层约 122 行（31–152）+ mountTasks
+本体约 751 行（153 起）。connect 演进账：687+640（R11）→
+773+640（R12 只读 Proxy 视图）→ 792+640（R13 收口）→
+656+640+162（R14 抽 read-only-view，容器只 import+再导出）。
 
 ### 9.2 预定接缝（按什么边界拆，照 connect-sections 先例）
 
+- **app-shell（R16 集成收口已抽）**：上限 700 行。修复波叠加
+  达 742 破线后已按本接缝抽 `app-shell-drawer.js`（201 行：
+  抽屉 DOM 装配 / renderDrawer 分区渲染 / QUICK_ASKS / Tab
+  焦点陷阱），容器 572 行；容器保留 drawerOpen 状态、
+  setDrawer 焦点救援口径与 navigate/onAsk/onMenuAction/
+  onThemeToggle 回调注入，抽屉件只读 store 快照渲染、动作
+  经回调上抛，不直改路由/store；已进 smoke SUBMODULES 豁免
+  表（共享 app-shell.css、父件真 import 对账），833 测试+
+  smoke+E2E 全绿。容器再涨先评估抽 modeBar 件或明说豁免。
 - **secretary**：两步。① 先抽纯数据层为
   `secretary-model.js`（目录/归一化/简报推导/时间标签，零
   DOM、零事件），secretary.js 再导出
@@ -398,6 +445,10 @@ connect 只 import+再导出保旧口径，容器降至 656 行，sections
 3. **行数红线**：secretary >1100 行或 tasks >950 行（任一
    净增触发），当波必须拆或由评审席明说豁免理由，不许只
    报「仅 +N 行」。
+4. **app-shell 红线（R16）**：app-shell.js >700 行即触发
+   （现 742，R16 修复波并行线已破线）；集成收口当波先按
+   9.2 抽抽屉件或明说豁免，不许带破线数字报终态。触发后
+   只许缺陷真修复级小改并在交付报告报行数变化。
 
 触发前两件只许缺陷真修复级小改（且在交付报告里报行数
 变化）；新功能/新分区一律等拆分或触发条件 1 先拆后加。

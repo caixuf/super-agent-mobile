@@ -10,6 +10,7 @@
 // 边界：不碰后端；数据只来自 props.store，动作经回调上抛装配层。
 import { iconEl as icon, el, bindScrollFade, refreshScrollFade } from './primitives.js';
 import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
+import { createAppShellDrawer } from './app-shell-drawer.js';
 
 export const ROUTES = [
   { key: 'home', label: '首页', icon: 'home' },
@@ -111,10 +112,10 @@ export function mountAppShell(root, props) {
   const subTx = el('span');
   subRow.append(dot, subTx);
   who.append(nameRow, subRow);
-  const themeBtn = el('button', 'app-shell__iconbtn'); themeBtn.type = 'button';
+  const themeBtn = el('button', 'app-shell__iconbtn m-press-icon'); themeBtn.type = 'button';
   // 抽屉钮（首页 B 版）：次要信息的唯一入口，常驻可见；原「···」菜单删除，
   // 其动作（设置/关于/清空对话）并入抽屉「功能」组。
-  const drawerBtn = el('button', 'app-shell__iconbtn app-shell__drawerbtn');
+  const drawerBtn = el('button', 'app-shell__iconbtn app-shell__drawerbtn m-press-icon');
   drawerBtn.type = 'button';
   drawerBtn.setAttribute('aria-label', '打开侧边栏');
   drawerBtn.setAttribute('aria-haspopup', 'dialog');
@@ -126,41 +127,17 @@ export function mountAppShell(root, props) {
   themeBtn.addEventListener('click', () => onThemeToggle());
   drawerBtn.addEventListener('click', () => setDrawer(!drawerOpen));
 
-  // ---------- 左侧抽屉（308px）：状态 / 功能 / 快捷提问 / 隐私脚注 ----------
-  const scrim = el('div', 'app-shell__scrim');
-  scrim.setAttribute('aria-hidden', 'true');
-  const drawer = el('aside', 'app-shell__drawer');
-  drawer.id = 'appDrawer';
-  drawer.setAttribute('role', 'dialog');
-  drawer.setAttribute('aria-modal', 'true');
-  drawer.setAttribute('aria-label', '侧边栏');
-  drawer.setAttribute('aria-hidden', 'true');
-  const drawerHead = el('div', 'app-shell__drawer-head');
-  const drawerAvatar = el('img', 'app-shell__drawer-avatar');
-  drawerAvatar.alt = ''; drawerAvatar.width = 52; drawerAvatar.height = 52;
-  const drawerWho = el('div', 'app-shell__who');
-  const drawerNameRow = el('div', 'app-shell__name');
-  const drawerNameTx = el('span');
-  const drawerVbadge = el('span', 'app-shell__vbadge');
-  drawerVbadge.setAttribute('role', 'img');
-  drawerVbadge.setAttribute('aria-label', '本地独立运行');
-  drawerVbadge.append(icon('check'));
-  drawerNameRow.append(drawerNameTx, drawerVbadge);
-  const drawerSubRow = el('div', 'app-shell__sub');
-  const drawerDot = el('i', 'app-shell__dot'); drawerDot.setAttribute('aria-hidden', 'true');
-  const drawerSubTx = el('span');
-  drawerSubRow.append(drawerDot, drawerSubTx);
-  drawerWho.append(drawerNameRow, drawerSubRow);
-  const drawerClose = el('button', 'app-shell__iconbtn app-shell__drawer-close');
-  drawerClose.type = 'button';
-  drawerClose.setAttribute('aria-label', '关闭侧边栏');
-  drawerClose.append(icon('x'));
-  drawerHead.append(drawerAvatar, drawerWho, drawerClose);
-  const drawerBody = el('div', 'app-shell__drawer-body');
-  drawer.append(drawerHead, drawerBody);
-  root.append(scrim, drawer);
-  // 抽屉滚动容器与首页屏同口径：滚动条三件套（app-shell.css）+ 边缘渐隐。
-  bindScrollFade(drawerBody, 'y');
+  // ---------- 左侧抽屉（308px）：DOM/渲染/焦点陷阱在抽屉件
+  // app-shell-drawer.js（契约 §9.2）；容器保留 drawerOpen 状态与
+  // setDrawer 焦点救援口径，动作经回调注入（navigate 函数声明提升，
+  // 抽屉行点击时才调用）。 ----------
+  const drawerCtl = createAppShellDrawer({
+    root, themeMeta, capBadge,
+    isOpen: () => drawerOpen,
+    requestClose: (opts) => setDrawer(false, opts),
+    onThemeToggle, onMenuAction, onAsk, navigate,
+  });
+  const { scrim, drawer } = drawerCtl;
 
   function setDrawer(open, { focus = true } = {}) {
     drawerOpen = open;
@@ -169,157 +146,22 @@ export function mountAppShell(root, props) {
     drawer.setAttribute('aria-hidden', String(!open));
     drawerBtn.setAttribute('aria-expanded', String(open));
     drawerBtn.setAttribute('aria-label', open ? '关闭侧边栏' : '打开侧边栏');
-    if (!focus) return;
-    if (open) drawerClose.focus({ preventScroll: true });
-    else drawerBtn.focus({ preventScroll: true });
-  }
-  drawerClose.addEventListener('click', () => setDrawer(false));
-  scrim.addEventListener('click', () => setDrawer(false));
-  // 焦点管理：Esc 关闭回抽屉钮；Tab 在抽屉内循环不漏到被遮住的屏。
-  drawer.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { e.preventDefault(); setDrawer(false); return; }
-    if (e.key !== 'Tab') return;
-    const focusables = [...drawer.querySelectorAll('button')];
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault(); last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault(); first.focus();
+    if (open) {
+      if (focus) drawerCtl.closeBtn.focus({ preventScroll: true });
+      return;
     }
-  });
+    // 焦点救援（R16 P3）：goto 行/快捷问/外部路由变更走
+    // focus:false 关闭时，焦点若还留在抽屉内（aria-hidden +
+    // visibility:hidden），键盘/读屏 Tab 起点落在不可见区——
+    // 无条件把滞留焦点给抽屉钮；focus:false 只表示「焦点在
+    // 抽屉外时不抢」。切主题不关抽屉，焦点原地不动。
+    const stranded = drawer.contains(document.activeElement);
+    if (focus || stranded) drawerBtn.focus({ preventScroll: true });
+  }
   const onDocKey = e => {
     if (e.key === 'Escape' && drawerOpen) setDrawer(false);
   };
   document.addEventListener('keydown', onDocKey);
-
-  // 快捷提问：只放真能做的事(陪聊/安排/回忆/晚安)，点击发送完整文案。
-  const QUICK_ASKS = [
-    { icon: 'chat', label: '陪我聊聊', ask: '陪我聊聊今天吧' },
-    { icon: 'calendar', label: '安排今天', ask: '帮我安排一下今天的事情' },
-    { icon: 'brain', label: '你记住了什么', ask: '你都记住了我的什么？' },
-    { icon: 'moon', label: '晚安', ask: '晚安' },
-  ];
-
-  let drawerSig = '';
-  function renderDrawer(s) {
-    const meta = themeMeta(s.theme);
-    const c = s.counts || {};
-    const privateSaved = !!s.llmSavedConfigured && !!s.privateMode;
-    const modelRow = privateSaved
-      ? { sub: `${s.modelName || '已配置'} · 私密模式暂停远程`, pill: ['私密暂停', 'warn'], goto: 'me' }
-      : s.llmConfigured
-        ? { sub: `${s.modelName || '已配置'} · 已配置`, pill: ['正常', 'ok'], goto: 'chat' }
-        : s.llmSavedConfigured
-          ? { sub: '已配置 · 当前未生效，点开检查', pill: ['未生效', 'warn'], goto: 'me' }
-          : { sub: '未配置 · 点这里填自己的 API', pill: ['未配置', 'warn'], goto: 'me' };
-    const embedRow = s.embed?.ready
-      ? { sub: '只存本机，不出手机', pill: ['就绪', 'ok'] }
-      : s.embed?.error
-        ? { sub: '语义模型未加载 · 关键词兜底', pill: ['降级', 'warn'] }
-        : { sub: '语义模型加载中…', pill: null };
-    const hostRow = s.connectState === 'connected'
-      ? { sub: '已连接 · 可选增强', pill: ['已连接', 'ok'] }
-      : s.syncConfigured
-        ? { sub: '已配置 · 未连接', pill: null }
-        : { sub: '未连接 · 可选增强', pill: null };
-    const groups = [
-      ['状态', [
-        { key: 'model', icon: 'sparkles', title: '模型状态', ...modelRow },
-        { key: 'embed', icon: 'brain', title: '本地语义记忆', goto: 'memory', ...embedRow },
-        { key: 'host', icon: 'server', title: '连接主机', goto: 'connect', ...hostRow },
-        {
-          key: 'memory', icon: 'heart', title: '我的记忆', goto: 'memory',
-          sub: `${c.memoryActive || 0} 条已记住${c.memoryCandidate > 0 ? ` · ${c.memoryCandidate} 条待确认` : ''}`,
-          badge: c.memoryCandidate || 0,
-        },
-      ]],
-      ['功能', [
-        { key: 'secretary', icon: 'bell', title: '贴身秘书', sub: '提醒与捕获', goto: 'secretary' },
-        { key: 'settings', icon: 'sliders', title: '模型与同步设置', sub: 'API · 私密模式 · 备份', action: 'settings' },
-        {
-          key: 'theme', icon: meta.toggleIcon,
-          title: s.theme === 'nova' ? '切换小桃粉白' : '切换深空 Nova',
-          sub: `当前 · ${s.theme === 'nova' ? '深空 Nova' : '小桃粉白'}`,
-          action: 'theme',
-        },
-        { key: 'about', icon: 'info', title: '关于本地记忆', sub: '数据存在哪里、怎么删', action: 'about' },
-        // 原「···」菜单的清空对话并入功能组，不因删菜单丢入口。
-        { key: 'clear-chat', icon: 'trash', title: '清空对话记录', sub: '只清对话，不动记忆与待办', action: 'clear-chat' },
-      ]],
-    ];
-    const sig = JSON.stringify([s.theme, s.online, groups]);
-    if (sig === drawerSig) return; // 签名不变不重建，保住焦点与滚动位置
-    drawerSig = sig;
-    if (drawerAvatar.getAttribute('src') !== meta.avatarSrc) drawerAvatar.src = meta.avatarSrc;
-    drawerAvatar.alt = `${meta.name}头像`;
-    drawerNameTx.textContent = meta.name;
-    drawerSubTx.textContent = s.online ? meta.sub : meta.subOff;
-    drawerDot.classList.toggle('is-off', !s.online);
-
-    // 重建时保住抽屉内焦点（按 data-key 找回），切主题不把焦点丢出抽屉。
-    const active = document.activeElement;
-    const focusKey = drawerOpen && active && drawerBody.contains(active)
-      ? (active.dataset.key || '') : '';
-
-    drawerBody.replaceChildren();
-    for (const [groupLabel, rows] of groups) {
-      drawerBody.append(el('h2', 'app-shell__drawer-h', groupLabel));
-      const face = el('div', 'app-shell__drawer-group');
-      for (const r of rows) {
-        const b = el('button', 'app-shell__drawer-row');
-        b.type = 'button';
-        b.dataset.key = r.key;
-        b.setAttribute('aria-label', `${r.title}：${r.sub}${r.pill ? `，${r.pill[0]}` : ''}`);
-        const ic = el('span', 'app-shell__drawer-ic');
-        ic.append(icon(r.icon));
-        b.append(ic);
-        const body = el('span', 'app-shell__drawer-rowbody');
-        body.append(el('span', 'app-shell__drawer-rowtitle', r.title));
-        body.append(el('span', 'app-shell__drawer-rowsub', r.sub));
-        b.append(body);
-        if (r.pill) {
-          const pill = el('span', `app-shell__drawer-pill is-${r.pill[1]}`);
-          pill.append(el('i', 'app-shell__drawer-pilldot'), el('span', '', r.pill[0]));
-          b.append(pill);
-        }
-        if (r.badge > 0) {
-          const badge = el('i', 'app-shell__drawer-badge', capBadge(r.badge));
-          badge.setAttribute('aria-hidden', 'true');
-          b.append(badge);
-        }
-        b.append(icon('chevron-right', 'app-shell__drawer-chev'));
-        b.addEventListener('click', () => {
-          if (r.action === 'theme') { onThemeToggle(); return; } // 切主题抽屉不关，即时看效果
-          setDrawer(false, { focus: false });
-          if (r.action) onMenuAction(r.action);
-          else if (r.goto) navigate(r.goto);
-        });
-        face.append(b);
-      }
-      drawerBody.append(face);
-    }
-    drawerBody.append(el('h2', 'app-shell__drawer-h', '快捷提问'));
-    const chips = el('div', 'app-shell__drawer-chips');
-    for (const q of QUICK_ASKS) {
-      const b = el('button', 'app-shell__drawer-chip');
-      b.type = 'button';
-      b.dataset.key = `ask:${q.ask}`;
-      b.append(icon(q.icon), el('span', '', q.label));
-      b.addEventListener('click', () => { setDrawer(false, { focus: false }); onAsk(q.ask); });
-      chips.append(b);
-    }
-    drawerBody.append(chips);
-    drawerBody.append(el('p', 'app-shell__drawer-foot',
-      '记忆与待办都存在这台手机里，不出手机。'));
-    refreshScrollFade(drawerBody);
-    if (focusKey) {
-      const next = [...drawerBody.querySelectorAll('button')]
-        .find((b) => b.dataset.key === focusKey);
-      if (next) next.focus({ preventScroll: true });
-    }
-  }
 
   // ---------- 异常细提示条 modeBar（首页 B 版） ----------
   // 正常状态（已接模型/语义就绪/同步已配置）不再常驻占屏，进抽屉
@@ -331,6 +173,60 @@ export function mountAppShell(root, props) {
   $('#modeBarMount').replaceChildren(modebar);
   bindScrollFade(modebar, 'x'); // 窄屏/横屏横滚时右缘渐隐提示
   let modeSig = '';
+  // 叠加态高度预算（R16 体验 P3-1）：长段（私密/写入暂停全文）
+  // 与短段叠加时旧口径整行长段+短段逐行排，390 宽 130px、
+  // 320×568 三叠 182px（占屏 32%）把首页顶滚、hero 裁切。
+  // 叠加时默认合并成一条摘要（每项异常短名全报、不藏）+「展开
+  // 详情」，高度与单条细提示同档（54px）；点开才渲染全文段
+  // （恢复路径一字不少，aria-label 折叠态亦带全文供读屏），
+  // 用户主动展开才占高。单长段/纯短段并排口径不变。
+  let modeExpanded = false;
+  let lastSegs = [];
+  function paintModebar() {
+    const segs = lastSegs;
+    modebar.hidden = segs.length === 0; // 正常态零占屏
+    const stacked = segs.length >= 2 && segs.some((g) => g.cls.includes('is-long'));
+    const segNode = (seg) => {
+      const node = el(seg.action ? 'button' : 'span',
+        `app-shell__mode-seg ${seg.cls || ''}${seg.action ? ' m-press-soft' : ''}`.trim());
+      if (seg.action) { node.type = 'button'; node.addEventListener('click', () => navigate(seg.action)); }
+      node.append(icon(seg.ic), el('span', '', seg.tx));
+      return node;
+    };
+    if (stacked && !modeExpanded) {
+      const toggle = el('button', 'app-shell__mode-seg is-warn is-stacked app-shell__mode-toggle m-press-soft');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-label',
+        `${segs.map((g) => g.tx).join('；')}。点按展开详情`);
+      const summary = el('span', 'app-shell__mode-brief',
+        segs.map((g) => g.short).join(' · '));
+      const more = el('span', 'app-shell__mode-hint');
+      more.append(el('span', '', '展开详情'), icon('chevron-down'));
+      toggle.append(icon('alert-triangle'), summary, more);
+      toggle.addEventListener('click', () => {
+        modeExpanded = true;
+        paintModebar();
+        modebar.querySelector('.is-toggle')?.focus({ preventScroll: true });
+      });
+      modebar.replaceChildren(toggle);
+    } else if (stacked) {
+      const toggle = el('button', 'app-shell__mode-seg is-warn is-toggle app-shell__mode-toggle m-press');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', 'true');
+      toggle.setAttribute('aria-label', '收起异常详情');
+      toggle.append(el('span', '', '收起详情'), icon('chevron-down', 'app-shell__mode-chev-up'));
+      toggle.addEventListener('click', () => {
+        modeExpanded = false;
+        paintModebar();
+        modebar.querySelector('.is-stacked')?.focus({ preventScroll: true });
+      });
+      modebar.replaceChildren(...segs.map(segNode), toggle);
+    } else {
+      modebar.replaceChildren(...segs.map(segNode));
+    }
+    refreshScrollFade(modebar); // 段内容变了但容器尺寸未变，手动刷新渐隐
+  }
   function renderModebar(s) {
     const segs = [];
     // 写入暂停常驻段（R3 P1 收口）：assembly 已把 llm.memoryWritePauseInfo
@@ -344,7 +240,7 @@ export function mountAppShell(root, props) {
       && (pause?.kind === 'private' || s.privateMode);
     if (privateSaved) {
       segs.push({
-        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me',
+        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me', short: '私密暂停远程与写入',
         tx: `模型已配置 · 私密模式暂停远程与记忆写入${s.modelName ? `（${s.modelName}）` : ''}。`
           + `${pause?.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}。已有记忆照常可查，没有丢 · 点这里去处理`,
       });
@@ -354,7 +250,7 @@ export function mountAppShell(root, props) {
       const reason = pause.reason
         ? String(pause.reason).replace(/[，；]记忆写入已暂停$/, '') : '';
       segs.push({
-        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me',
+        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me', short: '记忆写入已暂停',
         tx: reason
           ? `记忆写入已暂停：${reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢 · 点这里去处理`
           : '记忆写入已暂停，新的记不进去；已有记忆照常可查 · 点这里去检查私密模式与模型配置',
@@ -362,23 +258,18 @@ export function mountAppShell(root, props) {
     }
     if (!privateSaved && !s.llmConfigured) {
       if (s.llmSavedConfigured) {
-        segs.push({ ic: 'sparkles', cls: 'is-warn', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
-      } else segs.push({ ic: 'sparkles', cls: 'is-warn', tx: '未填模型 API · 点这里去配置', action: 'me' });
+        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型未生效', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
+      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '未填模型 API', tx: '未填模型 API · 点这里去配置', action: 'me' });
     }
-    if (!s.online) segs.push({ ic: 'wifi-off', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
+    if (!s.online) segs.push({ ic: 'wifi-off', short: '离线', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
     // 语义加载中是瞬态不算异常（抽屉状态组明说），只有降级才上细提示。
-    if (s.embed?.error) segs.push({ ic: 'brain', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
+    if (s.embed?.error) segs.push({ ic: 'brain', short: '语义降级', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
     const sig = JSON.stringify(segs);
     if (sig === modeSig) return; // 签名不变不重建，保住焦点与滚动位置
     modeSig = sig;
-    modebar.hidden = segs.length === 0; // 正常态零占屏
-    modebar.replaceChildren(...segs.map(seg => {
-      const node = el(seg.action ? 'button' : 'span', `app-shell__mode-seg ${seg.cls || ''}`.trim());
-      if (seg.action) { node.type = 'button'; node.addEventListener('click', () => navigate(seg.action)); }
-      node.append(icon(seg.ic), el('span', '', seg.tx));
-      return node;
-    }));
-    refreshScrollFade(modebar); // 段内容变了但容器尺寸未变，手动刷新渐隐
+    lastSegs = segs;
+    modeExpanded = false; // 异常集合变了重新折叠，高度预算不被旧展开态吃掉
+    paintModebar();
   }
 
   // ---------- 错误边界：C12 errBar 单份出口 ----------
@@ -415,7 +306,7 @@ export function mountAppShell(root, props) {
   tabbar.setAttribute('role', 'tablist');
   const tabBtns = {};
   for (const r of TAB_ROUTES) {
-    const b = el('button', `app-shell__tab${r.bow ? ' app-shell__tab--bow' : ''}`);
+    const b = el('button', `app-shell__tab m-press${r.bow ? ' app-shell__tab--bow' : ''}`);
     b.type = 'button'; b.setAttribute('role', 'tab');
     b.id = `tab-${r.key}`; b.setAttribute('aria-controls', `screen-${r.key}`);
     if (r.bow) {
@@ -630,7 +521,7 @@ export function mountAppShell(root, props) {
       renderModebar(s);
     }
     if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState'].includes(k))) {
-      renderDrawer(s);
+      drawerCtl.render(s);
     }
   }
   const unsubscribe = store.subscribe(render);
@@ -673,8 +564,7 @@ export function mountAppShell(root, props) {
       // destroy 拆壳自有 DOM（顶栏/抽屉/状态条/tabbar），不留孤儿节点；
       // 各屏组件 DOM 归装配层各自 destroy，壳不越权清屏内容。
       topbar.remove();
-      scrim.remove();
-      drawer.remove();
+      drawerCtl.destroy();
       modebar.remove();
       tabbar.remove();
     },

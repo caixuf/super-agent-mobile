@@ -99,7 +99,8 @@ test('私密态已配置：首页 B 版不推配置引导，模型状态在抽�
   });
   const shell = mountAppShell(phone, { store });
   const row = phone.querySelector('.app-shell__drawer-row[data-key="model"]');
-  assert.match(row.textContent, /mock-flash-1 · 私密模式暂停远程/);
+  // R16 P3-3 副文案与 pill 去重：pill 说「私密暂停」，副文案说暂停范围
+  assert.match(row.textContent, /mock-flash-1 · 远程与写入暂停/);
   assert.match(row.textContent, /私密暂停/);
   shell.destroy();
 });

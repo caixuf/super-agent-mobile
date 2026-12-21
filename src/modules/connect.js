@@ -70,7 +70,7 @@ import {
 import { deploymentGuide, diagnoseConnection } from './connect/guide.js';
 import { normalizeTask, normalizeRecallItem, extractList } from './connect/normalize.js';
 import { readPrivateGate, privateGateReasonLabel } from './connect/private-gate.js';
-import { createHttpClient } from './connect/http.js';
+import { createHttpClient, buildFetchInit } from './connect/http.js';
 import { createDispatch } from './connect/dispatch.js';
 import { resolveOutboundFetch } from './native-http.js';
 
@@ -143,23 +143,38 @@ export function createConnect(deps = {}) {
   const listeners = new Set();
   const secrets = new Set(); // 当前 token/配对码，错误信息精确抹除
 
-  // 出站通道按请求解析（迁桥波）：注入 fetchImpl 优先不变；
-  // 缺省原生 HttpStream 桥优先（与 llm/providers 同通道，绕
-  // CORS），桥不可用（Web 环境）回落全局 fetch。飞书 session
-  // 靠 WebView cookie jar（fetchInit 置 credentials:'include'），
-  // 桥无 cookie 存储且忽略 credentials——该次选模式保留全局
-  // fetch 不盲迁，health.transport 明说 web-fetch。逐请求解析
-  // 而非工厂期冻结：桥晚注入/环境切换不被单例创建时间锁死。
-  function transport() {
-    if (deps.fetchImpl) return 'injected';
-    if (cfg?.auth === 'feishu-session') return 'web-fetch';
-    return resolveOutboundFetch().transport;
+  // 出站通道按请求解析（迁桥波，R16 P3 收单源）：outbound(init)
+  // 是唯一判定源——注入 fetchImpl 优先；init.credentials===
+  // 'include'（飞书 session 靠 WebView cookie jar，桥无 cookie
+  // 存储且忽略 credentials，该次选模式保留全局 fetch 不盲迁）；
+  // 其余缺省原生 HttpStream 桥优先（与 llm/providers 同通道，
+  // 绕 CORS），桥不可用回落全局 fetch、皆无报 none。实际请求
+  // 与 health.transport 同喂此函数：health 用 buildFetchInit(cfg)
+  // 构造与真实请求同源的等价 init，不再按 cfg.auth 另判一源
+  // （旧双判定源只因 fetchInit 是唯一置位源才等价，可静默分叉）。
+  // 逐请求解析而非工厂期冻结：桥晚注入不被单例创建时间锁死。
+  function outbound(init) {
+    if (deps.fetchImpl) return { fetchImpl: deps.fetchImpl, transport: 'injected' };
+    if (init?.credentials === 'include') {
+      if (typeof globalThis.fetch !== 'function') {
+        return {
+          fetchImpl: async () => {
+            throw new TypeError('无可用出站通道：飞书 session 需 WebView fetch 且环境无 fetch 实现');
+          },
+          transport: 'none',
+        };
+      }
+      return { fetchImpl: (u, i) => globalThis.fetch(u, i), transport: 'web-fetch' };
+    }
+    return resolveOutboundFetch();
   }
-  const fetchImpl = (url, init) => {
-    if (deps.fetchImpl) return deps.fetchImpl(url, init);
-    if (init?.credentials === 'include') return globalThis.fetch(url, init);
-    return resolveOutboundFetch().fetchImpl(url, init);
-  };
+  function transport() {
+    // 未配置无当前出站通道：报 'none' 明说，不拿「若出站将走的
+    // 通道」冒充当前通道（R16 架构席 P3-1 附带）。
+    if (!cfg) return 'none';
+    return outbound(buildFetchInit(cfg)).transport;
+  }
+  const fetchImpl = (url, init) => outbound(init).fetchImpl(url, init);
 
   function safePlatform() {
     try { return globalThis.Capacitor?.getPlatform?.() || 'web'; } catch { return 'web'; }
@@ -247,9 +262,10 @@ export function createConnect(deps = {}) {
       rejected_transitions: rejectedTransitions,
       expires_at: cfg?.expires_at ?? null,
       token_expired: tokenExpired(),
-      // 当前出站通道明说（迁桥波）：native-bridge 不受 CORS
-      // 约束；web-fetch 为桥不可用回落或飞书 session cookie
-      // 例外，受主机 CORS 约束；injected 为测试/组装注入。
+      // 当前出站通道明说（迁桥波，单源 outbound(init)）：native-
+      // bridge 不受 CORS 约束；web-fetch 为桥不可用回落或飞书
+      // session cookie 例外，受主机 CORS 约束；injected 为测试/
+      // 组装注入；none 为未配置或桥与 fetch 皆无。
       transport: transport(),
       storage_backend: secureStore.backend || 'unknown',
       warnings: [...warnings],

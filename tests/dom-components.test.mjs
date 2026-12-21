@@ -227,6 +227,16 @@ test('modeBar 写入暂停段（R3 P1 收口）：原因+恢复路径常驻明�
     reason: '模型配置状态未确证（配置损坏），记忆写入已暂停',
     recovery: '去「我的 → 模型 API」重新保存模型配置后恢复',
   } });
+  // R16 P3-1 叠加态（暂停长段+未配置短段）默认合并摘要条：
+  // 异常短名全报、全文在 aria-label，点「展开详情」才渲染全文段。
+  const stacked = bar().querySelector('.is-stacked');
+  assert.ok(stacked, '叠加态合并摘要条');
+  assert.match(stacked.textContent, /记忆写入已暂停 · 未填模型 API/);
+  assert.match(stacked.textContent, /展开详情/);
+  assert.equal(stacked.getAttribute('aria-expanded'), 'false');
+  assert.match(stacked.getAttribute('aria-label'), /重新保存模型配置后恢复/,
+    '折叠态 aria 带恢复路径全文');
+  dom.fire(stacked, 'click', {});
   assert.match(bar().textContent, /记忆写入已暂停：模型配置状态未确证/);
   assert.match(bar().textContent, /重新保存模型配置后恢复/);
   assert.match(bar().textContent, /已有记忆照常可查，没有丢/);

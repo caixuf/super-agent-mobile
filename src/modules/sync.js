@@ -187,7 +187,9 @@ const nowMs = () => (deps?.now ? deps.now() : Date.now());
 function outbound() {
   if (deps?.fetchImpl) return { fetchImpl: deps.fetchImpl, transport: 'injected' };
   const resolved = resolveOutboundFetch();
-  if (resolved.transport === 'web-fetch' && typeof fetch === 'undefined') {
+  // 'none'（桥与 fetch 皆无，native-http 单源判定）：fetchImpl
+  // 置 null 保既有 no-fetch 明说分类，不拿 rejected 冒充通道。
+  if (resolved.transport === 'none') {
     return { fetchImpl: null, transport: 'none' };
   }
   return resolved;

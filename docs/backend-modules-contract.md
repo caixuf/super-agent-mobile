@@ -763,7 +763,15 @@ M7 sync（flush/fetchHostTasks/fetchHostRecall）与 M9 connect
 通≠实际通」裂缝在 bearer 主路径已消。通道按请求解析
 （注入 fetchImpl 优先不变；桥晚注入不被单例创建时间锁死），
 `health.transport`/`syncState.transport` 明说当前通道
-（`native-bridge`/`web-fetch`/`injected`，sync 另有 `none`）。
+（`native-bridge`/`web-fetch`/`injected`/`none`；connect 未
+配置报 `none`，判定单源 `outbound(init)`+`buildFetchInit`
+同链，R16 P3）。旧三调用方同口径明说（R16 P3 五处一口径）：
+llm `llm.transport` getter + 错误 `err.transport`、providers
+发现结果/错误 `transport`（缓存命中未出站为 `null`）、settings
+测试连接结果与发现 meta 带 `transportLabel` 人话标签；连接
+中心健康卡呈现 connect 通道。桥与 fetch 皆无时
+`resolveOutboundFetch` 报 `none` 且 fetchImpl rejected 明说，
+不报 web-fetch 假绿。
 两条例外明说不藏：① 桥不可用（Web 环境/插件未注册/非原生
 平台）诚实回落全局 fetch，该面受主机 CORS 约束、transport
 报 `web-fetch`，不得拿 Web 环境测试通过宣称真机桥面已通；

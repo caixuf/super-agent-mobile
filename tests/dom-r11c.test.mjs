@@ -55,8 +55,8 @@ test('R11C modeBar 等分常开：无视口断点、长段/正常态不触发、
   // 矮横屏：壳 760 + nowrap 已单行，等分恢复自然宽防 pill 拉伸
   const land = css.slice(css.lastIndexOf('@media (orientation: landscape)'));
   assert.match(land,
-    /modebar:has\(\.app-shell__mode-seg\.is-warn\):not\(:has\(\.app-shell__mode-seg\.is-long\)\)\s*\n\s*\.app-shell__mode-seg:not\(\.is-long\) \{\s*\n\s*flex: none; white-space: nowrap;/,
-    '矮横屏降级段自然宽单行（不拉伸成横幅）');
+    /modebar:has\(\.app-shell__mode-seg\.is-warn\):not\(:has\(\.app-shell__mode-seg\.is-long\)\):not\(:has\(\.app-shell__mode-seg\.is-stacked\)\)\s*\n\s*\.app-shell__mode-seg:not\(\.is-long\) \{\s*\n\s*flex: none; white-space: nowrap;/,
+    '矮横屏降级段自然宽单行（不拉伸成横幅；R16 P3-1 叠加摘要条同排除）');
   assert.match(land, /\.app-shell__mode-seg\.is-long \{\s*\n\s*flex: 1 1 auto;/,
     '横屏长段收缩占剩余宽口径保留');
 });

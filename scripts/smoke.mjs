@@ -35,6 +35,9 @@ const SUBMODULES = new Map([
   // R14 架构 P3 抽件：只读视图共享件无 DOM/CSS，父件 connect
   // 真 import+再导出，口径同上（有独立 CSS 须移出豁免）。
   ['read-only-view', 'connect'],
+  // R16 集成收口抽件（契约 §9.2）：抽屉件共享父 CSS app-shell.css，
+  // 父件 app-shell 真 import，口径同上。
+  ['app-shell-drawer', 'app-shell'],
 ]);
 const allComponentJs = readdirSync('src/components')
   .filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));

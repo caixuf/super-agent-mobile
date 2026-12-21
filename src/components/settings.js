@@ -24,7 +24,7 @@ import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
 import { el, iconEl, fmtBytes, mountField } from './primitives.js';
-import { defaultFetch } from '../modules/native-http.js';
+import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
 
 const THEMES = {
@@ -51,7 +51,14 @@ export function mountSettings(root, props) {
   const assetsBase = typeof p.assetsBase === 'string' ? p.assetsBase : 'assets/';
   const testTimeoutMs = Number(p.testTimeoutMs) > 0 ? Number(p.testTimeoutMs) : 8000;
   // 默认出站走原生流式桥绕 CORS（测试连接/发现），注入优先不变。
-  const fetchImpl = typeof p.fetchImpl === 'function' ? p.fetchImpl : defaultFetch();
+  // 通道明说（R16 P3 五处一口径）：transport 随 deps 下传，
+  // 测试连接结果/发现 meta 明说实际通道，回落 web-fetch 受
+  // CORS 约束不静默（旧 defaultFetch 静默回落口径已收）。
+  const outbound = typeof p.fetchImpl === 'function'
+    ? { fetchImpl: p.fetchImpl, transport: 'injected' }
+    : resolveOutboundFetch();
+  const fetchImpl = outbound.fetchImpl;
+  const transport = outbound.transport;
   const uid = `st${++uidSeq}`;
 
   root.classList.add('settings');
@@ -302,7 +309,7 @@ export function mountSettings(root, props) {
   // 靠 props 永远看不见 unknown 态。
   const isPrivateModeUnknown = () => llmStoreRef.privateModeUnknown === true;
   const providerSection = mountProviderSection({
-    signal, later, setStatus, fmtCacheTime, fetchImpl,
+    signal, later, setStatus, fmtCacheTime, fetchImpl, transport,
     fields: { base: llmBase, key: llmKey, model: llmModel },
     statusBox: llmCard.status,
     getStore: () => llmStateRef?.store || p.llm || defaultLlm,
@@ -613,7 +620,7 @@ export function mountSettings(root, props) {
   }
 
   const configDeps = {
-    signal, later, testTimeoutMs, fetchImpl, setStatus, setBadge, setPill,
+    signal, later, testTimeoutMs, fetchImpl, transport, setStatus, setBadge, setPill,
     pillLlm, pillSync, syncSummary, providerSection,
     getProps: () => p, defaultLlm, defaultSync,
     isPrivateMode: () => privateMode, isPrivateModeUnknown,

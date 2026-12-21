@@ -19,6 +19,7 @@
 import {
   authHeaders, readBodyCapped, cancelResponseBody, MODELS_RESPONSE_MAX_BYTES,
 } from '../modules/providers.js';
+import { transportLabel } from '../modules/native-http.js';
 
 function hostOf(base) {
   try { return new URL(base).host; } catch { return ''; }
@@ -92,7 +93,7 @@ function originOf(url) {
 // badge 优先级: 测试中 > 有未保存修改 > 上次测试结果 > 已配置未测试 > 未配置。
 export function createConfigState(kind, deps) {
   const {
-    signal, later, clearLater, testTimeoutMs, fetchImpl, setStatus,
+    signal, later, clearLater, testTimeoutMs, fetchImpl, transport, setStatus,
     setBadge, setPill, pillLlm, pillSync, syncSummary,
     providerSection, getProps, defaultLlm, defaultSync,
     isPrivateMode, isPrivateModeUnknown, onNotifyConfig,
@@ -503,7 +504,11 @@ export function createConfigState(kind, deps) {
       setStatus(ui.status, {
         kind: result.statusKind,
         title: result.title,
-        detail: [result.detail, wasDirty && result.ok ? '测的是当前填写，记得点保存。' : '']
+        // 通道明说（R16 P3）：测试实际走的通道随结果呈现，
+        // web-fetch 回落受 CORS 约束明说，不静默冒充桥面。
+        detail: [result.detail,
+          transport ? `通道：${transportLabel(transport)}。` : '',
+          wasDirty && result.ok ? '测的是当前填写，记得点保存。' : '']
           .filter(Boolean).join(' '),
       });
       refresh();

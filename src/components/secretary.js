@@ -6,10 +6,16 @@
 // 用途明说、拒绝可降级。本组件只做呈现与事件上抛, 不私藏真相源:
 // 全部数据经 props 注入, 全部动作经 props 回调交给宿主(M10 secretary)。
 //
-// ---- 与 M10 secretary 模块的接口对齐(契约假设声明) ----
-// M10 尚未落地(src/modules/ 无 secretary.js), 以下为本组件按路线图与
-// 前端契约 §2.3/§2.4 冻结的假设接口, M10 落地时以此为对齐基线,
-// 若 M10 字段不同, 由装配层(C02)做一层映射, 不改本组件:
+// ---- 与 M10 secretary 模块的接口对齐 ----
+// M10 已落地(src/modules/secretary.js 本体 + src/secretary.js
+// 门面组装注入 kv/memorySink, 装配层 src/app/props.js 把门面
+// 数据映射成本组件 props)。以下为现行对齐接口(前端契约
+// §2.3/§2.4), 字段变更先改装配层映射, 不改本组件:
+// 记账明说(R16 架构席 P3-4): 任务数据双真源仍在——tasks 组件
+// sa_tasks_v1 localStorage 明文自有键 vs secretary kv(M1 加密
+// 后端)自有 tasks, 靠 app/counts.js 单源计数 + localTaskItems
+// 适配 + 勾选回写缝合; 计数口径已收敛, 明文/加密两档存储与
+// 双写面合并仍是架构债, 未排期前不宣称已统一。
 //   props.snapshot  = M10 getSnapshot() 的返回(也可平铺传同名字段):
 //     {
 //       items: [{ id, title, at /*ms|ISO*/, kind:'reminder'|'schedule'|'task',

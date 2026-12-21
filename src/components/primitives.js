@@ -246,28 +246,37 @@ export function el(tag, cls, text) {
  * base.css）：end=尾部还有内容、start=已离开头部、both=两头
  * 都有、''=滚不动/已到头不渐隐。scroll 被动监听 + rAF 合并，
  * ResizeObserver 跟尺寸变化；内容增减但尺寸不变的容器由调用方
- * 在重渲染后调 refreshScrollFade。重复 bind 同一元素只刷新。
+ * 在重渲染后调 refreshScrollFade。重复 bind 同一元素同轴只刷新；
+ * 换轴（x↔y）改 data-scroll-fade 并按新轴重算（R16 P3，此前
+ * 重绑换轴被静默忽略）；元素摘除后观察器断开，同一节点重挂
+ * 再 bind 时重观察（此前 WeakMap 条目残留、观察器死亡不自愈）。
  */
 const scrollFadeUpdaters = new WeakMap();
 export function bindScrollFade(node, axis = 'x') {
   if (!node || !node.dataset) return node;
+  const wantAxis = axis === 'y' ? 'y' : 'x';
   const existing = scrollFadeUpdaters.get(node);
-  if (existing) { existing(); return node; }
-  node.dataset.scrollFade = axis;
+  if (existing) { existing.rebind(wantAxis); return node; }
+  node.dataset.scrollFade = wantAxis;
   let frame = null;
   let wasConnected = false;
+  let observing = false;
   let mo = null;
   let ro = null;
+  const entry = { axis: wantAxis, queue: null, rebind: null };
   const update = () => {
     frame = null;
     // 元素被重渲染摘掉后断开观察，不让闭包钉住旧节点（chips
-    // 每轮 render 新建，RO 在摘除时尺寸归零会触发到这里）。
+    // 每轮 render 新建，RO 在摘除时尺寸归零会触发到这里）；
+    // observing 置 false 供重挂 rebind 识别并重观察。
     if (node.isConnected) wasConnected = true;
-    else if (wasConnected) { mo?.disconnect(); ro?.disconnect(); return; }
-    const max = axis === 'x'
+    else if (wasConnected) {
+      mo?.disconnect(); ro?.disconnect(); observing = false; return;
+    }
+    const max = entry.axis === 'x'
       ? node.scrollWidth - node.clientWidth
       : node.scrollHeight - node.clientHeight;
-    const pos = axis === 'x' ? node.scrollLeft : node.scrollTop;
+    const pos = entry.axis === 'x' ? node.scrollLeft : node.scrollTop;
     const fade = max <= 4 ? '' : pos <= 4 ? 'end' : pos >= max - 4 ? 'start' : 'both';
     if (node.dataset.fade !== fade) node.dataset.fade = fade;
   };
@@ -277,24 +286,39 @@ export function bindScrollFade(node, axis = 'x') {
       ? requestAnimationFrame(update)
       : setTimeout(update, 0);
   };
-  scrollFadeUpdaters.set(node, queue);
+  const observe = () => {
+    if (observing) return;
+    observing = true;
+    if (ro) ro.observe(node);
+    // 内容异步装配（懒加载屏进屏后才挂内容、列表增删）时容器
+    // 尺寸不变、RO 不触发，靠 childList 变化对账渐隐态；只看
+    // childList 不看 attributes，自己写 data-fade 不会自触发。
+    if (mo) mo.observe(node, { childList: true, subtree: true });
+  };
+  entry.queue = queue;
+  entry.rebind = (nextAxis) => {
+    if (entry.axis !== nextAxis) {
+      entry.axis = nextAxis;
+      node.dataset.scrollFade = nextAxis;
+    }
+    if (!observing) {
+      // 摘除后重挂：重置连接基线（重挂前 bind 也不立刻自断），
+      // 重观察 MO/RO，渐隐态随内容/尺寸变化继续对账。
+      wasConnected = !!node.isConnected;
+      observe();
+    }
+    queue();
+  };
+  scrollFadeUpdaters.set(node, entry);
   node.addEventListener?.('scroll', queue, { passive: true });
-  if (typeof ResizeObserver === 'function') {
-    ro = new ResizeObserver(queue);
-    ro.observe(node);
-  }
-  // 内容异步装配（懒加载屏进屏后才挂内容、列表增删）时容器
-  // 尺寸不变、RO 不触发，靠 childList 变化对账渐隐态；只看
-  // childList 不看 attributes，自己写 data-fade 不会自触发。
-  if (typeof MutationObserver === 'function') {
-    mo = new MutationObserver(queue);
-    mo.observe(node, { childList: true, subtree: true });
-  }
+  if (typeof ResizeObserver === 'function') ro = new ResizeObserver(queue);
+  if (typeof MutationObserver === 'function') mo = new MutationObserver(queue);
+  observe();
   queue();
   return node;
 }
 export function refreshScrollFade(node) {
-  scrollFadeUpdaters.get(node)?.();
+  scrollFadeUpdaters.get(node)?.queue();
 }
 
 /** 字节数人话格式（health/settings 共用一份）；无效/负数返回 null 由调用方决定文案。 */
@@ -365,6 +389,9 @@ export function button({
   const isIcon = variant === 'icon' || variant === 'icon-plain';
   const classes = [
     'prim-btn', `prim-btn--${variant}`,
+    // 按压弹簧接线（R16 体验 P3-2）：C13 .m-press* 松手回弹，
+    // 图标钮幅度大一档；缩放幅度仍由 prim-btn :active 定。
+    isIcon ? 'm-press-icon' : 'm-press',
     block ? 'prim-btn--block' : '', busy ? 'is-busy' : '', safeClass(className),
   ].filter(Boolean).join(' ');
   const inner = [
@@ -390,7 +417,8 @@ export function button({
 export function btnClass(variant = 'primary', extra = '') {
   const v = pickEnum(variant, BTN_VARIANTS, 'primary');
   const e = safeClass(extra);
-  return `prim-btn prim-btn--${v}${e ? ` ${e}` : ''}`;
+  const press = (v === 'icon' || v === 'icon-plain') ? 'm-press-icon' : 'm-press';
+  return `prim-btn prim-btn--${v} ${press}${e ? ` ${e}` : ''}`;
 }
 
 // ---------------------------------------------------------------- 徽标 / 芯片
@@ -418,7 +446,7 @@ export function chip({
   const safeValue = safeAttrToken(dataValue);
   const attrs = [
     'type="button"',
-    `class="prim-chip${selected ? ' is-selected' : ''}${extra ? ` ${extra}` : ''}"`,
+    `class="prim-chip m-press${selected ? ' is-selected' : ''}${extra ? ` ${extra}` : ''}"`,
     `aria-pressed="${selected ? 'true' : 'false'}"`,
     ariaLabel ? `aria-label="${esc(ariaLabel)}"` : '',
     safeAction ? `data-action="${safeAction}"` : '',

@@ -2,47 +2,46 @@
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
 （仓根副本 `super-agent-mobile-debug.apk`，同字节），当前包为
-R16 攻坚波集成重打（基线 `ecd361c`；集成线 `npm run build`+
-`npx cap sync android`+assembleDebug，含体验滚动条/组件细账、
-sync/connect 迁桥、E4、首页 B 版压缩+抽屉四线增量；E4 线
-恢复演练实证包为上一包 `63543f15…`，见备份登记表），含
+R16 修复波集成重打（基线 `42eae2d`；集成线 `npm run build`+
+`npx cap sync android`+assembleDebug，含体验 P3/工程守卫/
+安全 P3 三修复线+app-shell 抽抽屉件），含
 @capacitor/filesystem+share 6.0.4 补装；下述字节/sha256
 为当前包数字（实测，`npm run verify:apk` PASS）
-25,910,486 字节（约 24.7 MiB，含
+25,897,133 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `bfc79ca924c77d006f8366632e5aaf94a3a3d4e7b615ca9d228f58c46283e0d2`，
-包名 `top.caixuf.superagent`，versionCode 22 / versionName 1.0.22
+sha256 `2fb90501012c55255ff291335aaca25388db652c0ec61e417adf31a66d78932b`，
+包名 `top.caixuf.superagent`，versionCode 23 / versionName 1.0.23
 （git 提交数派生，aapt2 badging 实测；`debuggable=true` xmltree
 实测），minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
 （见下「签名固定」；assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
-与 E4 线包 `63543f15…`（25,890,694 B，未 cap sync）字节差
-+19,792 B（cap sync 同步四线 App 内增量），不冒充同包。
-当前包真机未装、UI 全链路复验未走完；模拟器原包全链证据对应评审基线包 `913064b2…`（25,917,402 B，`report/emu-verify-r15-20261221.md`，含气泡粗体+斜体边界真渲染），当前包无模拟器/真机运行证据，待复测或真机验，不冒充。未验项总账见 `README.md`「未验项与残差」。
+与 R16 评审包 `bfc79ca9…`（25,910,486 B，versionCode 22）字节差
+−13,353 B（修复波+抽件 App 内增量），不冒充同包。
+当前包真机未装、UI 全链路复验未走完；模拟器原包全链证据对应 R16 评审包 `bfc79ca9…`（25,910,486 B，`report/emu-verify-r16-20261221.md`，含 B 版首屏/抽屉/双主题全链），当前包无模拟器/真机运行证据，待复测或真机验，不冒充。未验项总账见 `README.md`「未验项与残差」。
 
-> **R15 分数账口径（2026-12-21，基线 `e88987a`）**：R15 四席
-> 体验 9.4 / 工程 9.5 守线 / 架构 9.5 守线 / 安全 9.49，
-> 供应商单列 9.4，整体未达 9.5（分数表加 R15 列与冲 9.5
-> 条件见 `README.md` 顶部，报告 `report/review-r15/`）。
-> 本文字节/sha256 为 R16 攻坚波集成重打当前包数字（实测，
-> `npm run verify:apk` PASS）；分数为 R15 分。R15 新抓 P3 批
-> 已集成落地、评审基线包 `913064b2…` 模拟器原包全链已落地
-> （`report/emu-verify-r15-20261221.md`），均待 R16 复评、
+> **R16 分数账口径（2026-12-21，基线 `42eae2d`）**：R16 四席
+> 体验 9.45 / 工程 9.4 / 架构 9.5 守线 / 安全 9.49，
+> 供应商单列 9.4，整体未达 9.5（分数表加 R16 列与冲 9.5
+> 条件见 `README.md` 顶部，报告 `report/review-r16/`）。
+> 本文字节/sha256 为 R16 修复波集成重打当前包数字（实测，
+> `npm run verify:apk` PASS）；分数为 R16 分。R16 新抓 P3 批
+> 已修复波集成落地、评审包 `bfc79ca9…` 模拟器原包全链已落地
+> （`report/emu-verify-r16-20261221.md`），均待 R17 复评、
 > 未复评不改分；当前包与模拟器已验包 sha 不同，待模拟器
 > 复测或真机验。
 > 重打新包后须按
 > 「构建后指纹对账」更新本文数字，不得沿用本包数字冒充新包。
 > 与本文相关的冲 9.5 两账：①真机运行证据为零
-> （基线包 `913064b2…` 模拟器原包全链已落地、只是安全席
+> （评审包 `bfc79ca9…` 模拟器原包全链已落地、只是安全席
 > 底线，体验完整账仍要真机，模拟器不冒充真机；当前包
 > 无模拟器/真机证据待复测）；②E4 签名存量能清项已清
 > （verify 进默认链、仓外加密备份登记+恢复演练、versionCode
 > 递增、release 自用 signingConfig、旧包处置红线落字，见
 > 「签名存量口径」），剩手机旧包本身处置（等用户装机确认/
 > 执行迁移或明说放弃保数据）与用户侧离机托管，两项未闭前
-> 不宣称 E4 全闭、安全席分数待 R16 复评。其余冲 9.5 条件
-> （sync/connect 已迁桥、R15 新抓 P3 批与 R16 四线已集成
-> 落地待 R16 复评，未复评不改分）见 README。
+> 不宣称 E4 全闭、安全席分数待 R17 复评。其余冲 9.5 条件
+> （sync/connect 已迁桥 R16 销账、R16 新抓 P3 批已修复波
+> 集成落地待 R17 复评，未复评不改分）见 README。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
 
@@ -131,7 +130,7 @@ versionCode 递增、release 自用 signingConfig 落地、旧包处置红线
 |---|---|---|
 | 构建类型 | debug 包（`assembleDebug`）为当前交付；release 自用包已落地并实打（`assembleRelease`，同固定 keystore 签名、`debuggable=false` xmltree 无 debuggable 属性、minify 关；产物 `android/app/build/outputs/apk/release/app-release.apk` 23,859,015 B，sha256 `5694d0e5c8bb36b0f7d50040468320fe4395d8e6e2878437eef3c251757b45e9`，versionCode 22，verify PASS；未拷仓根、不作当前交付包） | release 是**自用包边界**不是分发签名：证书仍是 Android Debug 证书、无混淆；上架/对外分发前必须另做专用 release keystore 与混淆评估。同证书使 release 可 `install -r` 覆盖 debug 包保数据。release 构建需本地 Maven 补 `org.json:json:20231013`、`org.mockito:mockito-core:5.14.1`、`androidx.core:core-ktx:1.9.0` 等 lint 模型坐标（prefetch 已补进本地仓） |
 | debuggable | debug 包 `debuggable=true`（`build.gradle` 显式写死，APK xmltree 实测）；release 自用包 `debuggable=false`（显式） | debug 包物理接触 + adb 授权下 `adb run-as` 可读 App 私有数据（含加密库文件与明文附件）；只适合自用/内测，不要把 debug 包发给他人长期使用。长期自用可切 release 自用包堵 run-as |
-| versionCode | 按 git 提交数生成（`git rev-list --count HEAD`，`build.gradle` 派生；versionName `1.0.<提交数>`；`SA_VERSION_CODE`/`SA_VERSION_NAME` 可显式覆盖；git 不可用且无覆盖时构建显式失败，不回退 1） | 沿历史单调递增、同提交重打可复现；系统可拦截旧包覆盖新包（降级须 `install -r -d` 显式）。未提交改动重打 versionCode 不变，仍靠 sha256 对账区分；商店渠道仍不可用 |
+| versionCode | 按 git 提交数生成（`git rev-list --count HEAD`，`build.gradle` 派生；versionName `1.0.<提交数>`；`SA_VERSION_CODE`/`SA_VERSION_NAME` 可显式覆盖；git 不可用且无覆盖时构建显式失败，不回退 1） | 沿**未改写的线性历史**单调递增；系统可拦截旧包覆盖新包（降级须 `install -r -d` 显式）。复现口径点破（R16 架构席 P3-3）：「同提交重打可复现」只指同一 HEAD 计数不变，**出货包本身不可由其基线提交复现**——出货包在提交前构建（versionCode 22），基线提交 `42eae2d` 重打得 23，包内号与提交计数差一截是构建时序、不是漂移，核对时以登记 sha256 为准。脆弱面明说：rebase/squash 改写历史或浅克隆构建后计数可倒退或同号异包，系统将拒装新包或同号覆盖——改写历史后首次出包必须人工抬号（`SA_VERSION_CODE` 显式设为大于已装包的值并登记）；该覆盖口当前**无正整数校验**（非数字抛原始异常、0/负数直达 AGP），设值前人工核对。未提交改动重打 versionCode 不变，仍靠 sha256 对账区分；商店渠道仍不可用 |
 | 签名证书 | 固定 Android Debug 证书 `1089c560…`（见「签名固定」） | 证书与 keystore 绑定；仓外加密备份已登记+演练（见备份登记表），整机丢失仍需用户侧离机托管兜底 |
 | 验签门禁 | `npm test` 默认链末环 `verify-apk --require`（非 opt-in）：缺 APK/无 apksigner/指纹漂移一律链红明说，不 SKIP 假绿 | 验的是仓根现存 APK 证书，不证明资产新鲜度；新鲜度靠重打+sha256 登记对账 |
 
@@ -302,7 +301,7 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 
 ## 未验 / 残差
 
-- 当前包（R16 攻坚波集成重打，`bfc79ca9…`，versionCode 22）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（模拟器原包全链证据对应评审基线包 `913064b2…`，见 `report/emu-verify-r15-20261221.md`；模拟器不冒充真机；旧版真机证据见 `device-verify-20261221/`，
+- 当前包（R16 修复波集成重打，`2fb90501…`，versionCode 23）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（模拟器原包全链证据对应 R16 评审包 `bfc79ca9…`，见 `report/emu-verify-r16-20261221.md`；模拟器不冒充真机；旧版真机证据见 `device-verify-20261221/`，
   不代表当前包）。装机命令：`adb install -r super-agent-mobile-debug.apk`
   （同包名同签名升级保留数据；前提是手机上已是固定证书 `1089c560…` 的包）。
 - E4 能清项已清（verify 进 `npm test` 默认链、仓外加密备份+

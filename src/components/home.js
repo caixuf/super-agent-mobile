@@ -56,9 +56,15 @@ function normalize(props) {
     tasksOpen: num(c.tasksOpen),
     tasksOverdue: num(c.tasksOverdue),
   };
-  counts.needYou = c.needYou == null
-    ? counts.memoryCandidate + counts.tasksOverdue
-    : num(c.needYou);
+  // 总数与分项必须对得上（R16 P3）：传入 needYou 小于分项和
+  // （候选+逾期）时取分项和为下限，不报「需要你 1 件事 /
+  // 3 条等确认 · 2 条逾期」的负差额账；大于分项和的差额在
+  // todayRows 明说「其它待确认」。
+  counts.needYou = Math.max(
+    c.needYou == null
+      ? counts.memoryCandidate + counts.tasksOverdue
+      : num(c.needYou),
+    counts.memoryCandidate + counts.tasksOverdue);
   const now = p.now instanceof Date ? p.now : new Date();
   return {
     theme,
@@ -89,7 +95,12 @@ function summaryParts(p) {
     return ['需要你的事都处理完了，', { br: true }, '今天还剩 ', { num: String(counts.tasksOpen) }, ' 件待办，慢慢来。'];
   }
   if (counts.memoryActive === 0) {
-    return ['跟我说一句「记住我喜欢…」，', { br: true }, '我会存进手机本地记忆哦～'];
+    // 折行防劈词/孤行（R16 体验 P3-3）：旧句大字号下把「喜欢」
+    // 劈开、「～」单独成行（双主题+模拟器 412 宽同现）。改短句
+    // + 引语/尾巴不可拆词组（{keep} nowrap），窄列只在词组间
+    // 折行；CSS 再加 text-wrap:balance + keep-all 兜底。
+    return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
+      '我会存进本地', { keep: '记忆哦～' }];
   }
   return ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
 }
@@ -172,6 +183,7 @@ export function mountHome(root, props) {
     for (const tok of summaryParts(p)) {
       if (typeof tok === 'string') summary.append(document.createTextNode(tok));
       else if (tok.br) summary.append(el('br'));
+      else if (tok.keep) summary.append(el('span', 'home-hero__summary-keep', tok.keep));
       else summary.append(el('strong', 'home-hero__summary-num', tok.num));
     }
     text.append(summary);
@@ -185,7 +197,7 @@ export function mountHome(root, props) {
     wrap.append(el('h2', 'home-today-h', '今天'));
     const face = el('div', 'home-today');
     for (const r of todayRows(p)) {
-      const b = el('button', `home-today__row${r.tone ? ` home-today__row--${r.tone}` : ''}`);
+      const b = el('button', `home-today__row m-press-soft${r.tone ? ` home-today__row--${r.tone}` : ''}`);
       b.type = 'button';
       b.dataset.action = 'goto';
       b.dataset.goto = r.goto;
@@ -228,7 +240,7 @@ export function mountHome(root, props) {
     body.append(el('p', '', p.error));
     sec.append(body);
     if (p.onRetry) {
-      const b = el('button', 'home-error__retry');
+      const b = el('button', 'home-error__retry m-press');
       b.type = 'button';
       b.dataset.action = 'retry';
       b.append(icon('refresh', 'home-error__retry-ic'));

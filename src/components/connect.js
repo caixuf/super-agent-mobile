@@ -11,7 +11,7 @@
 // status: 'unconfigured'|'connecting'|'connected'|'degraded'|'auth-failed'
 // props: { theme?, assistantName?（缺省随 theme，装配层现只传 theme，
 //   回落不得串名）, status, tier, config:{address,addressKind,tokenSaved,
-//   hostName,fingerprint}, health:{latencyMs,version,lastCheckedAt,
+//   hostName,fingerprint}, health:{transport,latencyMs,version,lastCheckedAt,
 //   lastSeenAt,checks:[{key,label,state,detail}]}, connectPhase,
 //   tasks:[{id,title,botName,status,stage,progress,updatedAt}],
 //   needYou:[{id,title,detail,kind,at}], online, dispatching,

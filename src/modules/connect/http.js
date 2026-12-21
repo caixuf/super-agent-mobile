@@ -8,6 +8,29 @@ import { readBodyCapped, cancelResponseBody } from '../providers.js';
 import { NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL } from '../native-http.js';
 
 /**
+ * 出站 init 构造单源（R16 P3 transport 双判定源收敛）：cfg.auth
+ * → credentials 置位只此一处。工厂 health.transport 用同一函数
+ * 构造等价 init 喂通道解析 outbound(init)，与实际请求同链判定，
+ * 不再 health 按 cfg.auth、通道按 init.credentials 两源可分叉。
+ */
+export function buildFetchInit(cfg, extra = {}) {
+  const init = { ...extra, headers: { ...(extra.headers || {}) } };
+  // credentials 由 cfg 独占决定，extra 不许覆盖（防双判定源复活）。
+  if (cfg?.auth === 'feishu-session') init.credentials = 'include';
+  else delete init.credentials;
+  // redirect:'error' 全出站收口（R5 P1 E2）：probe/pair/tasks/
+  // dispatch 全部经此 init。307/308 会把 body（派单内容/一次性
+  // 配对码）原样转发第三方，X-CSRF-Token/Idempotency-Key 自定义
+  // 头跨源不剥——主机是用户自选的、重定向目标不是，一律拒绝
+  // 不跟随（与 llm/providers 同口径，extra 不许覆盖）。经原生
+  // 桥时 redirect 字段被桥忽略、原生不跟随重定向、3xx 原样回
+  // JS 按 HTTP 错误分类（detail http-3xx），与 redirect:'error'
+  // 等义且分类更明说；Web 回落 fetch 时本字段生效。
+  init.redirect = 'error';
+  return init;
+}
+
+/**
  * ctx: {getCfg(), getGeneration(), fetchImpl, now, sleep, setTimer, clearTimer,
  *       makeError, scrub, noteSuccess, noteFailure}
  */
@@ -24,18 +47,7 @@ export function createHttpClient(ctx) {
     return cfgOf().token ? { Authorization: `Bearer ${cfgOf().token}` } : {};
   }
   function fetchInit(extra = {}) {
-    const init = { ...extra, headers: { ...(extra.headers || {}) } };
-    if (cfgOf()?.auth === 'feishu-session') init.credentials = 'include';
-    // redirect:'error' 全出站收口（R5 P1 E2）：probe/pair/tasks/
-    // dispatch 全部经此 init。307/308 会把 body（派单内容/一次性
-    // 配对码）原样转发第三方，X-CSRF-Token/Idempotency-Key 自定义
-    // 头跨源不剥——主机是用户自选的、重定向目标不是，一律拒绝
-    // 不跟随（与 llm/providers 同口径，extra 不许覆盖）。经原生
-    // 桥时 redirect 字段被桥忽略、原生不跟随重定向、3xx 原样回
-    // JS 按 HTTP 错误分类（detail http-3xx），与 redirect:'error'
-    // 等义且分类更明说；Web 回落 fetch 时本字段生效。
-    init.redirect = 'error';
-    return init;
+    return buildFetchInit(cfgOf(), extra);
   }
 
   // ---- HTTP 基础：超时/取消/错误分类（token 永不进错误信息）----

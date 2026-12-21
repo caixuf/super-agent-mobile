@@ -126,12 +126,15 @@ test('迁桥 connect 默认通道：pair/probe/tasks/dispatch 全走桥，全局
   await withEnv({ plugin }, async (fetchCalls) => {
     const c = makeConnect();
     await c.ready;
-    assert.equal(c.health().transport, 'native-bridge', '通道明说桥面');
+    // R16 P3：未配置无当前通道报 none，不拿将走通道冒充；
+    // 配对成功后 health.transport 明说桥面（下方断言）。
+    assert.equal(c.health().transport, 'none', '未配置 transport 明说 none');
     await c.pair(encodePairingPayload({
       base: 'http://192.168.1.10:8765', code: 'pair-code-123', fingerprint: FP,
       exp: Math.floor(Date.now() / 1000) + 300,
     }));
     assert.equal(c.state, 'connected');
+    assert.equal(c.health().transport, 'native-bridge', '已配置通道明说桥面');
     await c.listTasks();
     const r = await c.dispatch({ text: '干活' });
     assert.equal(r.text, '好');

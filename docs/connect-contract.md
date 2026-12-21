@@ -183,10 +183,16 @@ latency_ms, last_ok_at, last_probe_at, last_error:{code,message,at}|null,
 consecutive_failures, next_retry_at, fingerprint_short, auth, has_token,
 transport, storage_backend, warnings[], private_mode_paused,
 private_mode_unknown, private_gate_reason, rejected_transitions}`。
-`transport` 为当前出站通道明说（迁桥波）：`native-bridge`
-（不受 CORS 约束）/`web-fetch`（桥不可用回落或飞书 session
-cookie 例外，受主机 CORS 约束）/`injected`（测试/组装注入
-fetchImpl）。`subscribe(fn)` 订阅状态/健康
+`transport` 为当前出站通道明说（迁桥波，R16 P3 收单源）：
+`native-bridge`（不受 CORS 约束）/`web-fetch`（桥不可用回落
+或飞书 session cookie 例外，受主机 CORS 约束）/`injected`
+（测试/组装注入 fetchImpl）/`none`（未配置或桥与 fetch 皆无，
+不拿「若出站将走的通道」冒充当前通道）。判定单源：
+`outbound(init)` 同时产出 fetchImpl 与 transport，health 用
+`buildFetchInit(cfg)` 构造与真实请求同源的等价 init 喂同一
+函数，不再 health 按 `cfg.auth`、通道按 `init.credentials`
+双判定源。连接中心健康卡呈现该通道（飞书模式明说仍受 CORS
+约束），不只藏 API 面。`subscribe(fn)` 订阅状态/健康
 变更（快照副本，监听器异常不打断状态机）。配置代际（generation）守卫：
 配置变更后旧在途请求的结果不许回写状态（防竞态把新连接打回 offline）。
 

@@ -9,6 +9,7 @@
 // 安全：已存 token 永不进本件文案，字段占位只留 data-field-mount。
 
 import { esc, icon, badge, spinner, fmtWhen } from './primitives.js';
+import { transportLabel } from '../modules/native-http.js';
 
 // M4 收敛：连接域图标已收编进 C14 primitives 注册表，本地表删除。
 function xicon(name, size = 20) {
@@ -444,6 +445,7 @@ export function renderHealth(ctx, st) {
     </div>`
         : `<p class="connect__note">还没做过健康检查，点下面测一次，连通、鉴权、延迟一次看清。</p>`
     }
+    ${h.transport ? `<p class="connect__note connect__transport" data-transport="${esc(h.transport)}">${xicon(h.transport === 'native-bridge' ? 'check-circle' : 'alert-triangle', 14)} 出站通道：${esc(transportLabel(h.transport))}${h.transport === 'web-fetch' ? '——桥不可用或飞书 session cookie 模式下会这样，连不上时先核对主机 CORS，或改 token 配对走原生桥' : ''}。</p>` : ''}
     ${
       checks.length
         ? `<ul class="connect__checks">${checks

@@ -324,20 +324,49 @@ export function nativeFetchOrNull(env = globalThis) {
   }
 }
 
+// 通道人话标签单源（R16 P3 五处一口径）：connect UI / settings
+// 测试连接 / 发现结果共用此文案，不各写一份漂移。未知值原样
+// 回显不编造；null/空 = 本次没出站（如缓存结果），明说无通道。
+export function transportLabel(transport) {
+  switch (transport) {
+    case 'native-bridge': return '原生桥（不受 CORS 约束）';
+    case 'web-fetch': return '网页请求（受 CORS 约束）';
+    case 'injected': return '注入通道';
+    case 'none': return '无可用通道';
+    case null:
+    case undefined:
+    case '': return '未出站';
+    default: return String(transport);
+  }
+}
+
 // 默认出站通道解析：原生桥优先（绕 CORS），否则全局 fetch。
-// transport 明说当前通道（'native-bridge' | 'web-fetch'），
-// sync/connect 的 health/syncState 据此诚实暴露回落状态——
-// Web 环境回落 fetch 即受主机 CORS 约束，不冒充桥面已通。
+// transport 明说当前通道（'native-bridge' | 'web-fetch' |
+// 'none'），sync/connect 的 health/syncState 与 llm/providers/
+// settings 三旧调用方据此诚实暴露回落状态——Web 环境回落
+// fetch 即受主机 CORS 约束，不冒充桥面已通。桥与 fetch 皆无
+// 时报 'none' 且 fetchImpl 以 rejected promise 明说（R16 P3
+// 收紧：旧口径报 web-fetch 且同步抛 TypeError，口径假绿）。
 export function resolveOutboundFetch(env = globalThis) {
   const native = nativeFetchOrNull(env);
   if (native) return { fetchImpl: native, transport: 'native-bridge' };
+  if (typeof env.fetch !== 'function') {
+    return {
+      fetchImpl: async () => {
+        throw new TypeError('无可用出站通道：原生桥不在场且环境无 fetch 实现');
+      },
+      transport: 'none',
+    };
+  }
   return {
     fetchImpl: (...args) => env.fetch(...args),
     transport: 'web-fetch',
   };
 }
 
-// 默认出站 fetch：原生桥优先（绕 CORS），否则全局 fetch。
+// 默认出站 fetch 投影（保留导出兼容）：内部五处调用方已全改
+// resolveOutboundFetch 带 transport 明说（R16 P3），新代码勿用
+// 本投影静默丢通道信息。
 export function defaultFetch(env = globalThis) {
   return resolveOutboundFetch(env).fetchImpl;
 }

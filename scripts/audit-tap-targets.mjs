@@ -2,6 +2,13 @@
 // 元素，断言热区 ≥ --tap(44px)。
 // - 基类：cursor:pointer 或类名交互尾缀（含 button/btn/link/item/card
 //   等未知尾缀）→ 有效高度（min-height/height/padding+行高）须 ≥44；
+//   尾缀口径（R16 P2）：BEM 元素段再按 '-' 切末词入判——
+//   __drawer-row/__drawer-chip/__drawer-close、prim-chip、
+//   settings__theme-opt 等连字符元素此前尾段全名匹配全盲（抽屉
+//   行高缩到 1.9rem 审计仍 PASS），尺寸面与 kill 证据面统一
+//   同一谓词 isInteractiveClass，不许两面口径再分叉。末词误判的
+//   容器/徽标/文案（drawer-pill、prim-card、sec-item 等）逐条
+//   进 ALLOWLIST 明说，不许默默逃逸；
 // - 覆盖规则（后代组合 / --修饰 / @media/@supports/@layer/@container
 //   内 / 伪类态 / :where/:is 包裹 / 通配符 / 后代属性选择器）：只要
 //   声明了 height/min-height/width/min-width 且 <44 即违规；
@@ -68,6 +75,7 @@
 // markup 可点性跨行对账（注释里的伴随类不算伴随，见 auditAllowlistJs）。
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const INTERACTIVE_TAIL = new Set([
   'btn', 'button', 'chip', 'tab', 'cta', 'pill', 'toggle', 'switch', 'expand',
@@ -81,12 +89,17 @@ const tailOf = (cls) => cls.replace(/^\./, '').split('__').pop().split('--')[0];
 // 后是 x-btn.is-hidden，任一 点分段带交互尾缀即算可点证据；
 // 豁免面从严，该类名不是 .is-hidden 状态类（stateExempt 另判）。
 const classParts = (cls) => cls.replace(/^\./, '').split('.').filter(Boolean);
+// 统一谓词（R16 P2）：尾段全名或 '-' 末词命中交互词、或尾段以
+// btn/button 结尾（iconbtn/drawerbtn）即入判。尺寸面与 kill
+// 证据面共用此谓词——此前 kill 面用末词、尺寸面用全名，抽屉
+// 三件（drawer-row/chip/close）尺寸面 checked=0 全盲。
 const isInteractiveClass = (cls) => classParts(cls).some((part) => {
   const tail = tailOf(part);
-  return INTERACTIVE_TAIL.has(tail) || /(?:btn|button)$/.test(tail);
+  return INTERACTIVE_TAIL.has(tail)
+    || INTERACTIVE_TAIL.has(tail.split('-').pop())
+    || /(?:btn|button)$/.test(tail);
 });
-const hasInteractiveTail = (cls) => classParts(cls).some((part) =>
-  INTERACTIVE_TAIL.has(tailOf(part).split('-').pop()));
+const hasInteractiveTail = isInteractiveClass;
 // 不可点的同名装饰/容器/伴随类（热区由伴随基类提供，见理由）
 const ALLOWLIST = new Map([
   ['.chat-stream__chips', '容器'],
@@ -126,7 +139,36 @@ const ALLOWLIST = new Map([
   ['.settings__menu', '菜单容器，热区在 __menu-row'],
   ['.states-inline-confirm__row', '确认按钮行容器'],
   ['.tasks__item', '待办条目容器，热区在内部按钮'],
-  ['.settings__theme-check', '主题选中徽标，不可点，热区在 __theme-opt'], 
+  ['.settings__theme-check', '主题选中徽标，不可点，热区在 __theme-opt'],
+  // R16 盲区 50 类名逐一处置（末词入判后误判面）：真按钮
+  // （drawer-row/chip/close、mode-seg、guide-cta、pop-item、
+  // dispatch-send、manual-toggle、prim-chip、sec-back/check/
+  // more、theme-opt、status-detail-summary、need-row 等）入判
+  // 不进表；以下容器/徽标/文案/预览图明说豁免，markup 逐一核过。
+  ['.app-shell__drawer-pill', '抽屉行内状态徽标 span，不可点，热区在 __drawer-row'],
+  ['.chat-stream__guide-card', '引导卡容器 div，热区在 __guide-cta'],
+  ['.connect__field-row', '表单行容器 div，热区在内部字段/按钮'],
+  ['.connect__hero-link', '装饰流光点容器 span，不可点'],
+  ['.connect__need-item', '待确认条目容器 li，热区在内部 prim-btn'],
+  ['.mem-item', '记忆条目容器，热区在 __btn/__expand'],
+  ['.mem-item--busy', '记忆条目忙碌态修饰，同容器不可点'],
+  ['.mem-item--candidate', '记忆条目候选态修饰，同容器不可点'],
+  ['.mem-panel__field-row', '搜索/添加表单行容器 form，热区在内部字段/按钮'],
+  ['.prim-card', '卡片容器 section，热区在内部按钮'],
+  ['.sec-chip--accent', '状态徽标修饰，同 .sec-chip 不可点'],
+  ['.sec-chip--danger', '状态徽标修饰，同 .sec-chip 不可点'],
+  ['.sec-chip--neutral', '状态徽标修饰，同 .sec-chip 不可点'],
+  ['.sec-chip--ok', '状态徽标修饰，同 .sec-chip 不可点'],
+  ['.sec-chip--warn', '状态徽标修饰，同 .sec-chip 不可点'],
+  ['.sec-item', '日程条目容器 li，热区在内部 sec-check/按钮'],
+  ['.settings__backup-summary', '备份预览文案 p，不可点（summary 词尾误判）'],
+  ['.settings__flow-row', '数据流向展示行容器 div，不可点'],
+  ['.settings__preset-row', '供应商预设按钮行容器 div，热区在 __preset-btn'],
+  ['.settings__storage-row', '存储信息展示行 div，不可点'],
+  ['.settings__sync-summary', '同步状态文案 p，不可点（summary 词尾误判）'],
+  ['.settings__theme-thumb', '主题预览图 img，热区在 __theme-opt'],
+  ['.app-shell__mode-summary', '细提示叠加态摘要文案 span，热区在 __mode-seg'],
+  ['.app-shell__mode-more', '细提示「展开详情」文案 span，热区在 __mode-seg'],
 ]);
 
 // ---- 尺寸求值：calc/min/max/clamp/var/多单位，零 eval 递归下降 ----
@@ -1002,10 +1044,10 @@ export function auditTapCss(css, file = '<css>') {
     })();
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
     // 通配符+尺寸 / 属性-only 后代+尺寸（.wrap [data-x]{height:20px}）
-    // kill 构造证据扩围（R8）：连字符尾缀真可点类（home-chip/
-    // prim-chip 类，tailOf 只认 __ 尾缀认不出）单独出现
+    // kill 构造证据（R8 扩围，R16 与尺寸面统一谓词）：连字符
+    // 末词真可点类（prim-chip/__drawer-row 类）单独出现
     // pointer-events:none 等构造时也算可点证据，不许漏抓；
-    // 尺寸审计口径不变，避免连字符容器类全量误报。
+    // 容器/徽标误判走 ALLOWLIST 明说（R16 盲区 50 类名逐一处置）。
     const killEvidence = declaresKill && classes.some(hasInteractiveTail);
     const evidence = interactive.length > 0 || cursorPointer || elementInteractive
       || attrInteractive || killEvidence
@@ -1336,11 +1378,11 @@ export function auditTapTargets(root = 'src/components') {
   return { checked, violations };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { checked, violations } = auditTapTargets();
   if (violations.length) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/all值var同口径/:not不误豁免/状态形态锚定本体位+kill目标复合选择器（兄弟/:is并集/祖先disabled不误豁免）/@MEDIA大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/all值var同口径/:not不误豁免/状态形态锚定本体位+kill目标复合选择器（兄弟/:is并集/祖先disabled不误豁免）/@MEDIA大小写不敏感/BEM连字符元素末词入判（抽屉row/chip/close在审，R16），calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

@@ -90,7 +90,7 @@ import {
   modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel, keyFingerprint,
   MODELS_CACHE_TTL_MS, readBodyCapped, cancelResponseBody, SseLineBuffer,
 } from './providers.js';
-import { defaultFetch } from './native-http.js';
+import { resolveOutboundFetch } from './native-http.js';
 export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
 import {
   secureStore, SECURE_KEYS, redact as redactFn,
@@ -510,6 +510,10 @@ export const llm = {
   get storageBackend() {
     try { return secureStore.backend || 'unknown'; } catch { return 'unknown'; }
   },
+  // 当前默认出站通道明说（R16 P3）：native-bridge/web-fetch/
+  // none，与 syncState.transport/health.transport 同口径；
+  // 单次注入 fetchImpl 的调用以其 err.transport='injected' 为准。
+  get transport() { return resolveOutboundFetch().transport; },
   get endpointWarnings() {
     const eff = effectiveCfg();
     const warnings = eff.base ? validateEndpointSafe(eff.base).warnings : [];
@@ -728,7 +732,8 @@ export const llm = {
     const cachedUsable = cached && !target.keyWithheld
       && (cached.keyFp || '') === keyFp ? cached : null;
     if (cachedUsable && !opts.force && isCacheFresh(cachedUsable, nowMs)) {
-      return finish(cachedUsable, { fromCache: true, stale: false });
+      // 缓存命中本次未出站：transport=null 明说，不冒充通道。
+      return finish(cachedUsable, { fromCache: true, stale: false, transport: null });
     }
     // 本地端点可免 key 发现（与 configured 口径一致，非私密亦然）；
     // 远程无 key：已存 key 被绑定不变量扣住时明说，不拿旧 key 试。
@@ -739,7 +744,7 @@ export const llm = {
         : '还没填 key：填上 key 就能自动拉模型列表');
       if (cachedUsable) {
         return finish(cachedUsable, {
-          fromCache: true, stale: true,
+          fromCache: true, stale: true, transport: null,
           error: { kind: err.kind, message: err.message },
         });
       }
@@ -762,7 +767,7 @@ export const llm = {
       if (ctrl.signal.aborted) {
         throw new DiscoveryError('aborted', '已取消拉取模型列表');
       }
-      const { models } = await discoverModelsPure({
+      const { models, transport: discTransport } = await discoverModelsPure({
         base: baseForUrl, protocol: target.protocol, key: target.key,
         allowNoKey, boundOrigin: opts.boundOrigin,
         fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, signal: ctrl.signal,
@@ -813,7 +818,9 @@ export const llm = {
       cache = { ...cache, modelsCache: sanitizeModelsCache(
         { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs,
         [target.key, cache.key, cache.localKey].filter(Boolean)) };
-      return finish(entry, { fromCache: false, stale: false, cachePersisted });
+      return finish(entry, {
+        fromCache: false, stale: false, cachePersisted, transport: discTransport ?? null,
+      });
     } catch (e) {
       const err = e instanceof DiscoveryError ? e
         : new DiscoveryError('network', '连不上对方拉模型列表：检查网络与地址',
@@ -854,8 +861,11 @@ export const llm = {
       if (cachedUsable) {
         // 过期缓存兜底：旧列表可用但明说过期+刷新失败原因
         return finish(cachedUsable, {
-          fromCache: true, stale: true,
-          error: { kind: err.kind, message: err.message, status: err.status },
+          fromCache: true, stale: true, transport: err.transport ?? null,
+          error: {
+            kind: err.kind, message: err.message, status: err.status,
+            transport: err.transport ?? null,
+          },
         });
       }
       throw err;
@@ -1445,7 +1455,14 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
   const opts = validateOptions(options || {});
   // 出站默认走原生流式桥（绕 WebView CORS，见 native-http.js），
   // 无原生插件时回落全局 fetch；测试注入 fetchImpl 优先不变。
-  const fetchImpl = opts.fetchImpl || defaultFetch();
+  // 通道明说（R16 P3 五处一口径）：实际通道随错误 err.transport
+  // 暴露，成功面经 llm.transport getter 查当前默认通道（chat
+  // 返回纯文本契约不变，不塞字段破坏调用方）。
+  const outbound = opts.fetchImpl
+    ? { fetchImpl: opts.fetchImpl, transport: 'injected' }
+    : resolveOutboundFetch();
+  const fetchImpl = outbound.fetchImpl;
+  const transport = outbound.transport;
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const random = typeof opts.random === 'function' ? opts.random : Math.random;
   if (!hydrated) await ready; // 未水合不抢跑出站：等确证私密状态（P1 fail-closed）
@@ -1638,7 +1655,10 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
         const err = normalizeAttemptError(e, {
           abortKind, state, externalSignal: opts.signal,
         });
-        if (err && typeof err === 'object') err.attempts = attempt;
+        if (err && typeof err === 'object') {
+          err.attempts = attempt;
+          err.transport = transport;
+        }
         // 重试铁律：首 delta 前 + 可重试 + 有余量 + 非用户取消/总超时
         const canRetry = state.deltaCount === 0
           && err?.retryable === true

@@ -24,7 +24,8 @@ export function createProps(ctx) {
   const cb = {
     goto,
     refreshAll,
-    onAsk: text => sendText(text),
+    // onAsk 只归壳抽屉快捷提问（app.js 直传 shell），home B 版
+    // 已删该 prop，装配层不再给 home 传死 prop（R16 P3）。
     onNeedSettings: () => goto('me'),
     onBusyChange: busy => store.set({ chatBusy: !!busy }),
     onGotoMemory: () => goto('memory'),
@@ -158,6 +159,9 @@ export function createProps(ctx) {
         tokenSaved: h.has_token, hostName: h.host_name, fingerprint: h.fingerprint_short,
       },
       health: {
+        // 出站通道明说进 UI（R16 P3）：native-bridge/web-fetch
+        // 在连接中心健康卡呈现，飞书模式受 CORS 约束不再只藏 API 面。
+        transport: h.transport,
         latencyMs: h.latency_ms, version: h.host_version,
         lastCheckedAt: h.last_probe_at, lastSeenAt: h.last_ok_at,
         checks: h.state === 'connected'
@@ -249,7 +253,7 @@ export function createProps(ctx) {
         ...base,
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
-        onAsk: cb.onAsk, onGoto: cb.goto, onRetry: cb.refreshAll,
+        onGoto: cb.goto, onRetry: cb.refreshAll,
       };
       case 'chat': return {
         ...base, avatarSrc: themeMeta(s.theme).avatarSrc, llmConfigured: s.llmConfigured,

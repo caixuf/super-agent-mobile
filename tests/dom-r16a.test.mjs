@@ -99,7 +99,9 @@ test('R16 接线：chips/model-list/屏/modeBar/抽屉都绑渐隐，chat 屏除
     /bindScrollFade\(modelListEl, 'y'\)/);
   const shell = read('src/components/app-shell.js');
   assert.match(shell, /bindScrollFade\(modebar, 'x'\)/);
-  assert.match(shell, /bindScrollFade\(drawerBody, 'y'\)/);
+  // 抽屉件抽出后（契约 §9.2）drawerBody 渐隐绑定在抽屉件内，同口径断言。
+  assert.match(read('src/components/app-shell-drawer.js'),
+    /bindScrollFade\(drawerBody, 'y'\)/);
   assert.match(shell, /r\.key !== 'chat'.*bindScrollFade\(screens\[r\.key\], 'y'\)/s);
 });
 

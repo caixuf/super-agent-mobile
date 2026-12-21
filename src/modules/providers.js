@@ -31,7 +31,7 @@
 // 鉴权失败）、fetchedAt 未来毒化丢弃。key 绑定来源不变量（已存 key
 // 只发已存 origin）在 llm.js 接线层，契约 M11/§9.12。
 import { isSecretLike, validateEndpoint } from './security.js';
-import { defaultFetch } from './native-http.js';
+import { resolveOutboundFetch } from './native-http.js';
 
 // 鉴权头单一真相源（聊天/发现/测试连接共用，CORS 修复
 // 2026-12-21 模拟器实测）：真机/模拟器出站走原生流式桥
@@ -439,7 +439,7 @@ export function pickDefaultModel(models, { current = '', fallbackModels = [] } =
 }
 
 export class DiscoveryError extends Error {
-  constructor(kind, message, { status, hint, detail } = {}) {
+  constructor(kind, message, { status, hint, detail, transport } = {}) {
     super(message);
     this.name = 'DiscoveryError';
     this.kind = kind; // auth|balance|rate-limit|not-supported|server|http|
@@ -450,6 +450,10 @@ export class DiscoveryError extends Error {
     // 上游原文只进 detail（已 scrub），不拼进 message 上屏（R4 体验：
     // Failed to fetch / invalid api key 这类英文串不给用户看）。
     if (detail) this.detail = String(detail).slice(0, 160);
+    // 出站通道明说（R16 P3 五处一口径）：实际发出请求的错误带
+    // transport（native-bridge/web-fetch/injected/none），出站前
+    // 拒绝（no-base/insecure 等）不带——没出站不冒充通道。
+    if (transport !== undefined) this.transport = transport;
   }
 }
 
@@ -832,8 +836,13 @@ export async function discoverModels({
     Accept: 'application/json',
     ...authHeaders({ protocol, base, key }),
   };
-  const doFetch = typeof fetchImpl === 'function'
-    ? fetchImpl : defaultFetch();
+  // 通道明说（R16 P3）：注入优先明说 injected，缺省走
+  // resolveOutboundFetch 单源（桥优先/Web 回落/none），结果与
+  // 错误都带 transport，与 sync/connect 同口径不静默回落。
+  const outbound = typeof fetchImpl === 'function'
+    ? { fetchImpl, transport: 'injected' } : resolveOutboundFetch();
+  const doFetch = outbound.fetchImpl;
+  const transport = outbound.transport;
   const ctrl = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ctrl.abort(); },
@@ -941,7 +950,15 @@ export async function discoverModels({
       if (abortErr) throw abortErr;
       throw new DiscoveryError('bad-shape', '对方返回 200，但内容不是 JSON，认不出模型列表');
     }
-    return { models: parseModelsPayload(payload, { key }), url, status: res.status };
+    return {
+      models: parseModelsPayload(payload, { key }), url, status: res.status,
+      transport,
+    };
+  } catch (e) {
+    if (e instanceof DiscoveryError && e.transport === undefined) {
+      e.transport = transport;
+    }
+    throw e;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener?.('abort', onAbort);

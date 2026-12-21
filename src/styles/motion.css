@@ -116,22 +116,32 @@
 .m-rise-in  { animation: m-rise-in var(--dur-3) var(--ease-spring) both; }
 .m-pop      { animation: m-pop var(--dur-2) var(--ease-spring) both; }
 
-/* ---- 按压反馈：缩一点点立刻回，幅度小才不塑料 ----------------------------- */
-.m-press,
-.m-press-soft,
-.m-press-icon {
+/* ---- 按压反馈：缩一点点立刻回，幅度小才不塑料 -----------------------------
+   接线（R16 体验 P3-2）：prim-btn/prim-chip（primitives 构建器）、
+   壳 iconbtn/tab/抽屉 chip/modeBar 段、首页今天行真挂此类。
+   motion.css 在级联里排组件 CSS 之前，同特异性会被组件
+   transition（ease-out）盖掉、弹簧到不了手上——故选择器带
+   button 提一档特异性；transition 列表补齐 border-color/opacity，
+   不吞组件原有颜色/透明度过渡。:active 缩放幅度仍以组件规则
+   为准（prim-chip .96/tab .94 等既有手感不改），本类只管
+   松手弹簧回弹 + 按下快切。 */
+button.m-press,
+button.m-press-soft,
+button.m-press-icon {
   /* 松手走弹簧曲线回弹（灵动感来源），按下时下方 :active
      把时长/曲线切回快速 ease-out，跟手不拖。 */
   transition:
     transform var(--dur-2) var(--ease-spring),
     background-color var(--dur-1) var(--ease-out),
-    color var(--dur-1) var(--ease-out);
+    border-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
 }
-.m-press:active,
-.m-press-soft:active,
-.m-press-icon:active {
-  transition-duration: var(--dur-1), var(--dur-1), var(--dur-1);
-  transition-timing-function: var(--ease-out), var(--ease-out), var(--ease-out);
+button.m-press:active,
+button.m-press-soft:active,
+button.m-press-icon:active {
+  transition-duration: var(--dur-1), var(--dur-1), var(--dur-1), var(--dur-1), var(--dur-1);
+  transition-timing-function: var(--ease-out), var(--ease-out), var(--ease-out), var(--ease-out), var(--ease-out);
 }
 .m-press:active       { transform: scale(0.97); }
 .m-press-soft:active  { transform: scale(0.985); }
@@ -358,16 +368,17 @@
     animation: none;
     opacity: 1;
   }
-  .m-press,
-  .m-press-soft,
-  .m-press-icon,
+  /* 带 button 与上方接线规则同特异性，否则 reduced 关不掉弹簧过渡 */
+  button.m-press,
+  button.m-press-soft,
+  button.m-press-icon,
   .m-indicator,
   .m-hover-lift {
     transition: none;
   }
-  .m-press:active,
-  .m-press-soft:active,
-  .m-press-icon:active {
+  button.m-press:active,
+  button.m-press-soft:active,
+  button.m-press-icon:active {
     transform: none;
   }
 }

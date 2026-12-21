@@ -177,7 +177,14 @@
   font-size: 1.12rem;
   line-height: 1.55;
   font-weight: 700;
+  /* 折行防劈词/孤行（R16 体验 P3-3）：balance 匀行长、keep-all
+     只在词界断（不劈「喜欢」、不留「～」孤行），不可拆词组
+     走 .home-hero__summary-keep nowrap；break-word 仅兜底防溢出。 */
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
+.home-hero__summary-keep { white-space: nowrap; }
 .home-hero__summary-num {
   color: var(--accent);
   font-variant-numeric: tabular-nums;

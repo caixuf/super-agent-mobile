@@ -34,6 +34,7 @@ import {
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { EXPECTED_CERT_SHA256 } from './verify-apk.mjs';
+import { pathToFileURL } from 'node:url';
 
 export const BACKUP_DIR_DEFAULT = join(
   homedir(), 'workspace/user/super-agent-mobile-keystore-backup');
@@ -185,4 +186,4 @@ function main() {
   console.log(`  包裹私钥 ${wrapKeyPath}（600${created ? '，本次新建' : '，复用'}）；口令未落盘明文、未打印`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

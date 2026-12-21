@@ -27,6 +27,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 export const EXPECTED_CERT_SHA256 =
   '1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75';
@@ -115,4 +116,4 @@ function main() {
   console.log(`verify-apk PASS: ${apk} 证书 SHA-256 ${EXPECTED_CERT_SHA256}（apksigner ${apksigner}）`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

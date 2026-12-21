@@ -114,7 +114,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
   border: 2px solid color-mix(in srgb, var(--accent) 34%, var(--surface));
   background: var(--surface-2);
 }
-.app-shell__drawer-close { margin-left: auto; }
+/* 热区自证（R16 P2）：不只靠伴随 __iconbtn，自身声明 ≥--tap 进热区审计面 */
+.app-shell__drawer-close { margin-left: auto; min-width: var(--tap); min-height: var(--tap); }
 /* 抽屉滚动容器：滚动条三件套与首页屏同口径，渐隐走 bindScrollFade */
 .app-shell__drawer-body {
   flex: 1; min-height: 0;
@@ -164,8 +165,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
 .app-shell__drawer-rowtitle { font-size: var(--fs-m); font-weight: 700; line-height: 1.35; }
 .app-shell__drawer-rowsub {
   font-size: var(--fs-xs); line-height: 1.45; color: var(--muted);
-  /* 词组不拆：宁可整词折行/省略，不留单字孤行（长模型名走省略，aria 全文） */
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* 副文案与 pill 去重后已压短（P3-3），320 宽行内仍可能放不下：
+     允许整词折行、行高只在需要时涨，不再省略号截断信息
+     （旧 nowrap+ellipsis 把「点这里填自己的 API」截成「点这里填自…」）。
+     长模型名无词界时 break-word 兜底断开防溢出，aria 仍全文。 */
+  word-break: keep-all; overflow-wrap: break-word;
 }
 .app-shell__drawer-pill {
   flex: none;
@@ -238,6 +242,38 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
 .app-shell__mode-seg.is-warn { color: var(--warn); }
 button.app-shell__mode-seg { color: var(--accent-text); font-weight: 600; }
 button.app-shell__mode-seg:active { transform: scale(0.96); }
+/* 叠加态摘要条（R16 体验 P3-1）：长段+短段叠加默认合并一条，
+   异常短名全报 +「展开详情」，高度与单条细提示同档；点开才
+   渲染全文段 +「收起详情」。摘要整词折行不碎词，四叠 320 宽
+   至多两行（≤ 约 65px），远低于旧 182px 信息墙。 */
+.app-shell__mode-seg.is-stacked {
+  flex: 1 1 100%; white-space: normal; text-align: left;
+  border-radius: var(--radius-m, 14px);
+  padding: 8px 12px; line-height: 1.45;
+}
+.app-shell__mode-brief {
+  flex: 1; min-width: 0;
+  word-break: keep-all; overflow-wrap: break-word;
+}
+.app-shell__mode-hint {
+  flex: none; display: inline-flex; align-items: center; gap: 2px;
+  font-weight: 700; white-space: nowrap;
+}
+.app-shell__mode-hint svg { width: 14px; height: 14px; }
+.app-shell__mode-seg.is-toggle { flex: none; margin-left: auto; }
+.app-shell__mode-chev-up { transform: rotate(180deg); }
+/* 展开态短段等分并排（与 warn 等分同口径）：320 宽短段不再逐行
+   堆高，「收起详情」与短段同行，展开总高不超旧叠加态。 */
+.app-shell__modebar:has(.app-shell__mode-seg.is-toggle)
+  .app-shell__mode-seg:not(.is-long):not(.is-toggle) {
+  flex: 1 1 0; min-width: 0; white-space: normal;
+  justify-content: center; text-align: center;
+  padding: 5px 8px; gap: 5px;
+}
+.app-shell__modebar:has(.app-shell__mode-seg.is-toggle)
+  .app-shell__mode-seg:not(.is-long):not(.is-toggle) > span {
+  min-width: 0; word-break: keep-all; overflow-wrap: break-word;
+}
 
 /* ---------- 五屏容器（ID 选择器防御：组件 render 抹掉挂载点 class 也不破版） ---------- */
 #phone > main {
@@ -352,18 +388,18 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
    ≤430 的壳有意义，:has(.is-warn):not(:has(.is-long)) 本身即
    完整条件，去掉视口断点常开即按壳宽收口（矮横屏壳放宽 760
    且已有 nowrap 单行口径，下方横屏段恢复自然宽防 pill 拉伸）。 */
-.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)) {
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked)) {
   flex-wrap: nowrap; gap: 6px;
   padding-left: calc(var(--safe-l) + var(--space-3));
   padding-right: calc(var(--safe-r) + var(--space-3));
 }
-.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long))
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked))
   .app-shell__mode-seg:not(.is-long) {
   flex: 1 1 0; min-width: 0; white-space: normal;
   justify-content: center; text-align: center;
   padding: 5px 8px; gap: 5px;
 }
-.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long))
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked))
   .app-shell__mode-seg:not(.is-long) > span {
   min-width: 0; word-break: keep-all; overflow-wrap: break-word;
 }
@@ -376,7 +412,7 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
    430、三段同 430 口径带图标，本断点按视口判无断崖（壳 ≤390
    ⟺ 视口 ≤390，矮横屏壳 760 段宽更足）。 */
 @media (max-width: 390px) {
-  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):has(> :nth-child(3))
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked)):has(> :nth-child(3))
     .app-shell__mode-seg:not(.is-long) svg { display: none; }
 }
 
@@ -419,12 +455,12 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
      保单行（modeBar 46px、段 44px），等分 flex:1 会把两 pill
      拉到各 ~365px 居中成横幅。恢复自然宽/gap/边距，横屏降级态
      与常开前逐像素同口径；高横屏（高 >500）壳仍 430 走等分。 */
-  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)) {
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked)) {
     gap: var(--space-2);
     padding-left: calc(var(--safe-l) + var(--space-4));
     padding-right: calc(var(--safe-r) + var(--space-4));
   }
-  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long))
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked))
     .app-shell__mode-seg:not(.is-long) {
     flex: none; white-space: nowrap; padding: 4px 11px; gap: 6px;
   }
@@ -435,6 +471,19 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   }
   .app-shell__mode-seg.is-long svg { margin-top: 0; }
   .app-shell__mode-seg.is-long > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  /* 叠加摘要条横屏单行：壳 760 宽摘要放得下，超长省略（全文在
+     aria-label + 展开态），整条不横滑、高度不涨（P3-1）。 */
+  .app-shell__mode-seg.is-stacked {
+    flex: 1 1 auto; min-width: 0; padding: 4px 11px; line-height: 1.3;
+  }
+  .app-shell__mode-brief {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* 展开态短段横屏恢复自然宽单行（等分只为竖屏窄宽省高） */
+  .app-shell__modebar:has(.app-shell__mode-seg.is-toggle)
+    .app-shell__mode-seg:not(.is-long):not(.is-toggle) {
+    flex: none; white-space: nowrap; padding: 4px 11px; gap: 6px;
+  }
   #phone > main { padding-top: 2px; }
   #footerMount {
     padding-top: 2px;

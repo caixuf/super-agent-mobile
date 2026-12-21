@@ -22,6 +22,7 @@ import {
   BACKUP_DIR_DEFAULT, WRAP_KEY_DEFAULT, unwrapPassphrase,
   gpgDecryptToBuffer, sha256hex,
 } from './keystore-backup.mjs';
+import { pathToFileURL } from 'node:url';
 
 /** 解析 keytool -list -v 输出的证书 SHA256 指纹（去冒号小写）。 */
 export function parseKeytoolFingerprint(out) {
@@ -133,4 +134,4 @@ function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
