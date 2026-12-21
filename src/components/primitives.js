@@ -22,6 +22,29 @@ export function esc(value) {
     .replaceAll("'", '&#39;');
 }
 
+/**
+ * 行内富文本单源（R13 收口，模拟器目视瑕疵：助理气泡 `**冰美式**`
+ * 原样显示）：只认 **bold** / *italic* / `code` 三式，其余 Markdown
+ * （标题/列表/链接/图片）不渲染、原样留字，不假装全量 Markdown。
+ * 安全口径：先 esc 全文再注入本函数自造的 strong/em/code 标签，
+ * 原文里的 <script> 等一律转义后进 innerHTML；code 段内不解析
+ * 星号。未闭合标记（流式半截）原样显示，闭合后下一帧成形。
+ * 调用方只许对助理回复用；用户文本仍走 textContent 原样。
+ */
+export function renderInlineMd(text) {
+  const src = String(text ?? '');
+  return src.split(/(`[^`\n]+`)/g).map((seg) => {
+    if (seg.length > 1 && seg.startsWith('`') && seg.endsWith('`')) {
+      return `<code>${esc(seg.slice(1, -1))}</code>`;
+    }
+    return esc(seg)
+      .replace(/\*\*((?:[^*]|\*(?!\*))+?)\*\*/g,
+        (m, inner) => (inner.trim() && inner === inner.trim()
+          ? `<strong>${inner}</strong>` : m))
+      .replace(/(?<!\*)\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/g, '<em>$1</em>');
+  }).join('');
+}
+
 // ---------------------------------------------------------------- 图标注册表
 // 路径为 lucide 风格手绘几何（ISC 许可的 lucide 图标语言：2px 描边、圆角端点）。
 // fill 类图标（heart-fill / sparkle-fill）在路径上自带 fill，其余描边渲染。

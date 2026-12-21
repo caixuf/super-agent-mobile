@@ -1,4 +1,4 @@
-# super-agent-mobile 后端模块契约（冻结版 v2，2026-12-21 R2 修订；R12 修复集成同步）
+# super-agent-mobile 后端模块契约（冻结版 v2，2026-12-21 R2 修订；R13 收口集成同步）
 
 > **v2 修订（评审 R2 后，2026-12-21）**：R1 修复轮新语义（evidence_sources、
 > undo-restore、秘书 M10、sync/import 入境钳制、私密闸、clearTraces 状态失效、
@@ -39,8 +39,8 @@
 > §5 补 settings-backup→storage 边）、getJson 重试 sleep 罩
 > abort。基线残差登记已同波摘除。
 >
-> **R12 修复集成同步（评审基线 `57e2f19`，安全席 9.49/架构席
-> 9.5 守线；四线落地，待 R13 复评）**：R11-1/R11-2+R11-3 汇
+> **R12 修复集成同步（评审基线 `57e2f19`；四线落地，R13
+> 复评实证真闭）**：R11-1/R11-2+R11-3 汇
 > 五件经 R12 探针实证真闭。**R12-1（强 P3）已落地**：llm
 > `SseParser` 与 connect dispatch `feed` 小 chunk 长行拼接
 > 二次方 CPU（旧 `buf += chunk`+全量 `indexOf` 展平，llm
@@ -56,8 +56,25 @@
 > ≤500 字符 preview+`preview_truncated`、readOnlyUiView
 > 非普通对象拒绝+descriptor/preventExtensions 收口
 > （前端契约 §9）、dispatch 失败 partial 同带 dropped/
-> id 截断/truncated 计数。基线残差登记已同波摘除，
-> 未复评不改分。
+> id 截断/truncated 计数。基线残差登记已同波摘除。
+>
+> **R13 收口集成同步（评审基线 `99079f3`，架构席 9.5 守线/
+> 安全席 9.49 未达，整体未达 9.5）**：R12-1 线性化与
+> R12-2 五件经 R13 探针逐项实证真闭（llm 2MiB 长行
+> 1KiB chunk 6.5s→6ms、dispatch 250KiB 行 256B chunk
+> 1ms），架构席 R12 P3 三项全闭。R13 新抓 P3 批**已集成
+> 落地、待 R14 复评，未复评不改分**：架构两项
+> （`SseLineBuffer` 恰帽行 CRLF 跨 chunk 切分误拒、onLine
+> 抛错丢同 chunk 余文口径明说）、安全三件（R13-1
+> readOnlyUiView constructor.prototype 原型污染口收口、
+> R13-2 NFKC 兼容字形回显折叠、R13-3 冻结嵌套读炸/CRLF
+> 恰界/crafted-id 边角汇）。评审基线包 `0ccd4185…` 模拟器
+> 原包全链复测已落地（`report/emu-verify-r13-20261221.md`，
+> 安全席底线；真机仍未装、模拟器不冒充真机；收口新包
+> `3899312e…` 仅 P3 批+气泡粗体增量待复测/真机验）。
+> 安全席卡线账：E4 签名存量、真机设备证据为零、
+> sync/connect 未迁原生桥（迁桥或双通道口径真机实证为
+> 冲 9.5 条件）。
 
 > 背景：用户 2026-12-21 15:09 组织变更「前端拆分组件，后端拆分为模块，全速并行」。
 > 目标：后端架构与状态机 + 可靠性与安全双席 ≥9.5（实现者不自评）。
@@ -388,7 +405,7 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   （每字符只扫一次）只在括号归零时试 parse 一次，parse 失败
   标记本事件不再试凑——旧口径每行全量 join+试 parse 的二次方
   CPU（416KB 冻 25.6s）已消除（R12 原始攻击复跑 75ms）。
-  **行拼接面线性化（R12-1 已落地，待 R13 复评）**：旧
+  **行拼接面线性化（R12-1 已落地，R13 复评探针实证真闭）**：旧
   `buf += chunk`+全量 `indexOf` 展平在小 chunk 喂长行时
   二次方放大（2MiB 长行 16KiB chunk 367ms、1KiB chunk
   6.5s）；现走 providers 单源 `SseLineBuffer`（parts
@@ -533,7 +550,7 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
   （`SCRUB_INPUT_CAP=8192`）再抹、detail 终留 160，巨体
   不再全文投影。西里尔同形字变体（а/е/о/р/с/х 等大小写同形字）
   逐字 1:1 折叠进 normalizeEcho/scrub 投影（R11-3③ 已落地，
-  R12 复评实证；保长不漂移下标映射，真西里尔词非同形字母不动）。希腊/切罗基同形字扩表（R12-2① 已落地待 R13 复评）：α/ο/ρ/χ 等+大写同形、Ꭺ/Ꭼ/Ꮯ 等及小写形同口径 1:1 折叠，字符类由映射表键单源生成（加字只改表）；亚美尼亚等其它文字同形字未折，枚举边界明说；
+  R12 复评实证；保长不漂移下标映射，真西里尔词非同形字母不动）。希腊/切罗基同形字扩表（R12-2① 已落地，R13 复评实证）：α/ο/ρ/χ 等+大写同形、Ꭺ/Ꭼ/Ꮯ 等及小写形同口径 1:1 折叠，字符类由映射表键单源生成（加字只改表）；亚美尼亚等其它文字同形字未折，枚举边界明说；NFKC 兼容字形（数学粗体/圈字等）回显 R13-2 P3 已集成落地待 R14 复评（foldEchoChars 加 NFKC 按码点迭代保下标映射）；
   rot13 等未枚举变体仍属枚举边界，不宣称全防。
 - **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
   UI hint 必须明说（只带 key 不带对话）。
@@ -606,8 +623,8 @@ settings-backup UI 引用，R11-3④ 已落地、R12 复评实证）。
 connect-http / connect-dispatch，清单见上；另 providers
 本体内部自用）——M11 已是事实上的传输件宿主，无环、
 import-graph 绿，但自然归宿是 M12 native-http 或独立
-http-body 件，迁出理由比 R10 更强；providers 现 905 行
-（R12 修复集成终态实测：830→905，`SseLineBuffer` 单源+同形字扩表）。共享 abort 竞速样板亦复制多处（sync /
+http-body 件，迁出理由比 R10 更强；providers 现 942 行
+（R13 收口集成终态实测：905→942，R13-2 NFKC 折叠+R13-3 边角；R12 终态 830→905 为 `SseLineBuffer` 单源+同形字扩表）。共享 abort 竞速样板亦复制多处（sync /
 connect-http / connect-dispatch / providers / settings-
 config），helper 迁出时连 race 工厂一并收口单源，避免
 再复制。迁出时同步改 §5 依赖图、本节清单与 connect
@@ -635,13 +652,13 @@ body 读取全程。重定向口径（R5 P1 E2）：JS fetch
 
 | 出站面 | 代际（在途失效） | 私密闸 | 清痕 | 重定向/凭据去向 | 响应 body 帽（R10 登记，R11 对账） |
 |---|---|---|---|---|---|
-| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 流式累计双帽（字符 1,000,000/字节 8MiB）；错误体逐块帽 8KiB、非流式/无流式兜底逐块帽 8MiB+CL 预检零读断流（R9-1）；✅ SSE 解析事件累积总帽 2Mi 字符+单行帽+增量扫描试 parse 降频，超帽明说拒绝断流（R11-1 已落地、R12 复评实证真闭，见 §4 M6）；✅ 小 chunk 长行拼接线性化（R12-1 已落地待 R13 复评，providers 单源 `SseLineBuffer`，见 §4 M6） |
+| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 流式累计双帽（字符 1,000,000/字节 8MiB）；错误体逐块帽 8KiB、非流式/无流式兜底逐块帽 8MiB+CL 预检零读断流（R9-1）；✅ SSE 解析事件累积总帽 2Mi 字符+单行帽+增量扫描试 parse 降频，超帽明说拒绝断流（R11-1 已落地、R12 复评实证真闭，见 §4 M6）；✅ 小 chunk 长行拼接线性化（R12-1 已落地、R13 复评实证真闭，providers 单源 `SseLineBuffer`，见 §4 M6；恰帽行 CRLF 跨 chunk 误拒 P3 已集成落地待 R14 复评） |
 | llm discoverModels（M6+M11，经原生桥） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0）；⚠️ 杀进程窗口见下「E1 杀进程窗口」 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ 原生不跟随重定向（桥等义）；body 总超时/取消/1MiB 上限（R5 P1） | ✅ 逐块帽 1MiB+CL 预检，timer 罩 fetch+body 全程（R5/R9-1） |
 | providers discoverModels 纯函数（默认经原生桥） | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ 原生不跟随重定向（桥等义）；注入 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 同左（本层 timer+race 罩 body，逐块帽 1MiB） |
 | settings 测试连接（经原生桥） | inflight abort（销毁） | ✅ 私密态手动测试已拦截明说（R7 落地）；私密 unknown 态同拦 fail-closed（R10-3 已落地，R11 复评实证：settings-config/settings-provider 双面 `privateGate` 直读 `llm.privateModeUnknown` 真相源，文案区分 unknown/真私密，配置损坏/未水合时手动测试不带 typed key 出站） | 不落盘 | ✅ 原生不跟随重定向（桥等义） | ✅ 逐块帽 1MiB+CL 预检，错误体不读直接 cancel，timer/race 罩 body（R9-1） |
 | sync flush/fetchHostTasks/fetchHostRecall（M7，**未迁桥**，WebView fetch） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 | ✅ hostRequest `redirect:'error'`+`credentials:'omit'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 | ✅ 逐块帽 `SYNC_RESPONSE_MAX_BYTES` 2MiB（与 `JSON_CAP` 同口径）+CL 预检+timer/race 罩 headers+body 全程，错误体不读 cancel（R10-1 已落地） |
 | connect probe/tasks（M9，**未迁桥**，WebView fetch） | ✅ probe 过期闸 | private-gate | token 随 connect_cfg 清 | ✅ fetchInit 强制 `redirect:'error'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 | ✅ `readJson`/错误体逐块帽 `JSON_CAP` 2MiB+CL 预检，guard timer/race 罩 headers+body 全程（R10-1 已落地）；probe body 阶段超时/取消/超帽三态不吞成 connected（取消原样上抛不清 lastError、超时/超帽明说状态，坏 JSON 仍不判死；R11-3① 已落地、R12 复评实证）；GET 重试 sleep 段罩 caller abort（R11-3⑤，R12 实证） |
-| connect dispatch（M9，**未迁桥**） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 | ✅ 错误体逐块帽 `JSON_CAP` 2MiB、无流式兜底逐块帽 8MiB（`SSE_FALLBACK_CAP`）+CL 预检，流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径，单行 `SSE_LINE_CAP` 256KiB 之外），idle/总超时+abort 竞速罩 body（R10-1 已落地）；✅ cards 留存有界：`normalizeTask`/`normalizeRecallItem` 移除 `raw` 字段、id/status/时间戳等字段截断限型（单卡 ~1KB 量级），张数帽 `CARD_CAP=1000`，超帽新卡不留存+`truncated=true`+结果 `cards_dropped` 计数明说，已留存卡更新不受限；默认总时限 1h（`DISPATCH_DEFAULT_TIMEOUT_MS`，显式 `timeoutMs:0` 才无限）（R11-2/R11-3② 已落地、R12 复评实证真闭）；✅ dispatch 侧小 chunk 长行拼接同源线性化（R12-1 已落地待 R13 复评，`SseLineBuffer` 单源）；cards_dropped/`cards_id_truncated`/truncated 成功与失败（清痕作废除外）同带明说、raw 事件收窄 ≤500 字符 preview（R12-2 已落地待 R13 复评） |
+| connect dispatch（M9，**未迁桥**） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 | ✅ 错误体逐块帽 `JSON_CAP` 2MiB、无流式兜底逐块帽 8MiB（`SSE_FALLBACK_CAP`）+CL 预检，流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径，单行 `SSE_LINE_CAP` 256KiB 之外），idle/总超时+abort 竞速罩 body（R10-1 已落地）；✅ cards 留存有界：`normalizeTask`/`normalizeRecallItem` 移除 `raw` 字段、id/status/时间戳等字段截断限型（单卡 ~1KB 量级），张数帽 `CARD_CAP=1000`，超帽新卡不留存+`truncated=true`+结果 `cards_dropped` 计数明说，已留存卡更新不受限；默认总时限 1h（`DISPATCH_DEFAULT_TIMEOUT_MS`，显式 `timeoutMs:0` 才无限）（R11-2/R11-3② 已落地、R12 复评实证真闭）；✅ dispatch 侧小 chunk 长行拼接同源线性化（R12-1 已落地、R13 复评实证真闭，`SseLineBuffer` 单源）；cards_dropped/`cards_id_truncated`/truncated 成功与失败（清痕作废除外）同带明说、raw 事件收窄 ≤500 字符 preview（R12-2 已落地、R13 实证） |
 | connect pair（M9，POST 一次性配对码，**未迁桥**） | 配对码一次性+过期闸 | private-gate | 失败 token 不落盘 | ✅ 同 fetchInit；配对码不跨源转发 | ✅ 同 probe/tasks 口径（经同一 readJson/rawRequest 路径，R10-1 一并收口） |
 | extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 | 经 llm ✅ | 经 llm ✅（同聊天行） |
 | embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 | 本地资产，无凭据 | 本地资产 arrayBuffer+完整性校验，非网络面 |

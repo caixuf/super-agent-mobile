@@ -159,115 +159,134 @@ export function pairCodeProblem(raw) {
 
 let uidSeq = 0;
 
-// 分区只读 ui 视图（R11 集成收口 + R12-2④）：ctx.ui 不再直交本体
-// 可写对象——get 转发活读（本体写后分区下一次渲染读到新值，含嵌套
-// Set/对象/数组的方法与成员），set/delete/defineProperty 一律抛错，
-// 分区误写当场显式失败不静默改状态。本体仍持原 ui 引用，自身写
-// ui 不受影响。
-// R12-2④ 绕过面收口：①非普通对象（Date/RegExp/类实例等自带
-// mutator 方法、绑本体执行可改，如嵌套 Date.setTime）拒绝进视图，
-// 访问当场抛错明说——ui 形状只许标量/Set/Map/数组/普通对象，
-// 新字段要带这类值先改形状设计，不许静默漏本体；②普通对象/数组
-// 方法 this 绑视图不绑本体（方法内 this.x= 走 set 陷阱抛错、
-// this.嵌套 读到包装值，数组 map/forEach 元素同理）；③Set/Map
-// 方法须绑本体（内部槽），mutator 单独拦，读方法返回值/迭代器/
-// forEach 回调参数一律再包装，不漏本体元素；④descriptor.value
-// 包装、preventExtensions 抛错（防 freeze 视图冻本体）。
+// 分区只读 ui 视图（R11+R12-2④+R13-1/3）：ctx.ui/p/config 不直交本体可写
+// 对象——get 活读（本体写后下一次渲染读到新值，含嵌套），set/delete/define/
+// setPrototypeOf/preventExtensions 一律抛错（freeze 视图不冻本体），本体自写
+// 不受影响。口径：①形状只许标量/Set/Map/数组/普通对象，非普通对象（Date/
+// 类实例等自带 mutator）访问抛错不漏本体；②普通对象/数组方法与 getter
+// this 绑视图，Set/Map 绑本体（内部槽）但 mutator 拦、返回值/迭代器/forEach
+// 参数再包装，数组迭代器同走 wrapIterator，map/filter 新鲜数组副本原样给；
+// ③descriptor.value 包装；④继承 constructor 给受控构造器（可构造、
+// @@species 指回真构造器，prototype 冻结自有、污染不到全局；取舍：
+// view.x.constructor!==Object/Array、deepStrictEqual(view.x,本体) 判不等）；
+// getPrototypeOf 直交真原型（影子原型伤相等判定），同 realm 第一方代码本就
+// 能改全局原型——视图是纯度守卫非安全边界，防误写不防蓄意污染；⑤深冻结
+// 原样返回（isFrozen 保真），浅冻结克隆一层包装（不撞 invariant，isFrozen
+// 不保真），锁定只读属性指向可变对象访问抛错明说。形状约束：闭包捕获本体
+// 直接写的函数字段拦不住，ui/p/config 不许放闭包 mutator，只许经 this。
 export function readOnlyUiView(ui, label = 'ui') {
-  const cache = new WeakMap();
-  // Set/Map/数组的 mutator 方法绑本体执行会绕过 set 陷阱，单独拦。
+  const cache = new WeakMap(); const ctorCache = new WeakMap();
   const mutators = new Set(['add', 'set', 'delete', 'clear', 'push', 'pop',
     'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin']);
-  const isPlain = (t) => {
-    const p = Object.getPrototypeOf(t);
-    return p === Object.prototype || p === null;
-  };
+  const isPlain = (t) => [Object.prototype, null].includes(Object.getPrototypeOf(t));
   const wrappable = (v) => Array.isArray(v) || v instanceof Set
     || v instanceof Map || isPlain(v);
   const refuse = (prop) => {
-    throw new TypeError(
-      `connect 分区 ${label} 只读：字段 ${String(prop)} 是非普通对象`
+    throw new TypeError(`connect 分区 ${label} 只读：字段 ${String(prop)} 是非普通对象`
       + '（Date/类实例等自带 mutator），不进只读视图，请改 ui 形状');
   };
-  // 读到的值包装：对象须可包装否则拒绝，标量原样。
+  // 深冻结：全嵌套普通对象/数组冻结且无 getter/函数/Set/Map/Date 才真不可写。
+  const isDeepFrozen = (v, seen = new Set()) => {
+    if (typeof v === 'function') return false;
+    if (!v || typeof v !== 'object' || seen.has(v)) return true;
+    if (!wrappable(v) || v instanceof Set || v instanceof Map
+      || !Object.isFrozen(v)) return false;
+    seen.add(v);
+    return Reflect.ownKeys(v).every((k) => {
+      const d = Object.getOwnPropertyDescriptor(v, k);
+      return d && 'value' in d && isDeepFrozen(d.value, seen);
+    });
+  };
+  const controlledCtor = (real) => {
+    if (typeof real !== 'function') return real;
+    let ctor = ctorCache.get(real);
+    if (!ctor) {
+      ctor = function (...args) { return Reflect.construct(real, args); };
+      Object.defineProperties(ctor, {
+        name: { value: real.name || 'ReadOnlyCtor' },
+        prototype: { value: Object.freeze({}), writable: false },
+        [Symbol.species]: { get: () => real },
+      });
+      ctorCache.set(real, ctor);
+    }
+    return ctor;
+  };
+  // 锁定只读属性指向对象/函数：深冻结原样安全，其余抛错明说。
+  const lockedDesc = (t, prop) => {
+    const d = Reflect.getOwnPropertyDescriptor(t, prop);
+    return d && 'value' in d && !d.writable && !d.configurable && d.value
+      && ['object', 'function'].includes(typeof d.value) ? d : null;
+  };
+  const refuseLocked = (prop) => { throw new TypeError(`connect 分区 ${label} 只读：字段 ${String(prop)} 是锁定只读属性指向可变对象，无法包装也不漏本体，请改 ui 形状`); };
   const wrapValue = (value, prop) => {
     if (!value || typeof value !== 'object') return value;
     if (!wrappable(value)) refuse(prop);
+    if (cache.get(value)) return cache.get(value);
+    if ((Array.isArray(value) || isPlain(value)) && Object.isFrozen(value)) {
+      if (isDeepFrozen(value)) return value;
+      const clone = Array.isArray(value) ? Object.assign([], value)
+        : Object.assign(Object.create(Object.getPrototypeOf(value)), value);
+      const view = wrap(clone); cache.set(value, view); return view;
+    }
     return wrap(value);
   };
-  // Set/Map 迭代器：yield 的元素/键值对再包装，不漏本体。
   const wrapIterator = (it, prop) => ({
     next() {
       const r = it.next();
       if (r.done) return r;
       const v = Array.isArray(r.value)
-        ? r.value.map((x) => wrapValue(x, prop))
-        : wrapValue(r.value, prop);
+        ? r.value.map((x) => wrapValue(x, prop)) : wrapValue(r.value, prop);
       return { value: v, done: false };
     },
     [Symbol.iterator]() { return this; },
   });
+  const isIterator = (r) => r && typeof r === 'object'
+    && typeof r.next === 'function' && typeof r[Symbol.iterator] === 'function';
   const wrap = (target) => {
     let view = cache.get(target);
     if (view) return view;
+    const deny = (what) => () => { throw new TypeError(`connect 分区 ${label} 只读，不许 ${what}`); };
     view = new Proxy(target, {
       get(t, prop) {
-        const value = Reflect.get(t, prop, t);
-        // constructor 透传：数组 map/filter 的 species 构造靠它，
-        // 包装成普通函数会让结果数组形态异常；透传不漏本体引用，
-        // Object.assign(view.x, …) 仍走 set 陷阱抛错。
-        if (prop === 'constructor') return value;
-        if (typeof value === 'function') {
-          const isColl = t instanceof Set || t instanceof Map;
-          if ((isColl || Array.isArray(t)) && mutators.has(prop)) {
-            return () => {
-              throw new TypeError(`connect 分区 ${label} 只读，不许 ${String(prop)}`);
-            };
-          }
-          if (isColl) {
-            // 内部槽须绑本体；返回值/迭代器/forEach 参数再包装。
-            return (...args) => {
-              if (prop === 'forEach' && typeof args[0] === 'function') {
-                const cb = args[0];
-                args = [(v, k, m) => cb(
-                  wrapValue(v, prop), wrapValue(k, prop), view), args[1]];
-              }
-              const r = value.apply(t, args);
-              if (r && typeof r === 'object'
-                && typeof r.next === 'function'
-                && typeof r[Symbol.iterator] === 'function') {
-                return wrapIterator(r, prop);
-              }
-              return wrapValue(r, prop);
-            };
-          }
-          // 普通对象/数组方法：this 绑视图，写走 set 陷阱、读到包装值。
-          return (...args) => wrapValue(value.apply(view, args), prop);
+        // 自有 constructor 字段是数据按普通字段走，继承的给受控构造器。
+        if (prop === 'constructor'
+          && !Object.prototype.hasOwnProperty.call(t, prop)) {
+          return controlledCtor(Reflect.get(t, prop, t));
         }
-        return wrapValue(value, prop);
+        const locked = lockedDesc(t, prop);
+        if (locked) return isDeepFrozen(locked.value) ? locked.value : refuseLocked(prop);
+        const isColl = t instanceof Set || t instanceof Map;
+        const value = Reflect.get(t, prop, isColl ? t : view);
+        if (typeof value !== 'function') return wrapValue(value, prop);
+        if ((isColl || Array.isArray(t)) && mutators.has(prop)) return deny(String(prop));
+        return (...args) => {
+          if (isColl && prop === 'forEach' && typeof args[0] === 'function') {
+            const cb = args[0];
+            args = [(v, k) => cb(wrapValue(v, prop), wrapValue(k, prop), view),
+              args[1]];
+          }
+          const r = value.apply(isColl ? t : view, args);
+          if (isIterator(r)) return wrapIterator(r, prop);
+          if (!isColl && Array.isArray(r)) return r; // 新鲜数组副本原样给
+          return wrapValue(r, prop);
+        };
       },
-      set(_t, prop) {
-        throw new TypeError(`connect 分区 ${label} 只读，不许写 ${String(prop)}`);
-      },
-      deleteProperty(_t, prop) {
-        throw new TypeError(`connect 分区 ${label} 只读，不许删 ${String(prop)}`);
-      },
-      defineProperty(_t, prop) {
-        throw new TypeError(`connect 分区 ${label} 只读，不许定义 ${String(prop)}`);
-      },
-      setPrototypeOf() {
-        throw new TypeError(`connect 分区 ${label} 只读，不许改原型`);
-      },
-      preventExtensions() {
-        throw new TypeError(`connect 分区 ${label} 只读，不许 freeze/封扩展`);
-      },
+      set: (_t, prop) => deny(`写 ${String(prop)}`)(),
+      deleteProperty: (_t, prop) => deny(`删 ${String(prop)}`)(),
+      defineProperty: (_t, prop) => deny(`定义 ${String(prop)}`)(),
+      setPrototypeOf: () => deny('改原型')(),
+      preventExtensions: () => deny('freeze/封扩展')(),
       getOwnPropertyDescriptor(t, prop) {
         const desc = Reflect.getOwnPropertyDescriptor(t, prop);
         if (!desc) return desc;
-        if ('value' in desc) return { ...desc, value: wrapValue(desc.value, prop) };
+        if ('value' in desc) {
+          const locked = lockedDesc(t, prop);
+          if (locked) return isDeepFrozen(locked.value) ? desc : refuseLocked(prop);
+          return { ...desc, value: wrapValue(desc.value, prop) };
+        }
         if (typeof desc.get === 'function') {
-          const g = desc.get;
-          return { ...desc, get: () => wrapValue(g.call(t), prop) };
+          const g = desc.get; const isColl = t instanceof Set || t instanceof Map;
+          return { ...desc, get: () => wrapValue(g.call(isColl ? t : view), prop) };
         }
         return desc;
       },
@@ -276,7 +295,7 @@ export function readOnlyUiView(ui, label = 'ui') {
     return view;
   };
   if (!wrappable(ui)) refuse('(root)');
-  return wrap(ui);
+  return wrapValue(ui, '(root)');
 }
 
 export function mountConnect(el, props = {}) {

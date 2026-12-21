@@ -48,7 +48,10 @@
 //   .x-btn）/:is 并集分支（.x-btn:is(.is-hidden,.other)）/
 //   祖先 [disabled] 上不等于本体隐藏/禁用，不豁免；祖先
 //   [hidden]/.is-hidden 确隐藏保留豁免，祖先 fieldset[disabled]
-//   确禁用后代保留。all 值
+//   确禁用后代保留。函数伪类（R13）：:matches/:-webkit-any/
+//   :-moz-any 与 :is/:where 同为并集组，须每支都带状态形态
+//   才豁免；其余函数伪类括号段（:nth-child(1 of .is-hidden)
+//   等）整体剥离再判，内里状态串不算本体状态。all 值
 //   var() 与 kill 值同口径（R11）：可解析按解析值判重置，
 //   不可解析不可证违规。
 //   仓内现存 display:none 逐条对账（R10）：[hidden] 态与伪
@@ -649,11 +652,48 @@ export function auditTapCss(css, file = '<css>') {
     // 豁免；兄弟组合符（+/~）之前的复合段不是祖先，不算。
     const stateExempt = (() => {
       const attrRe = /\[\s*([\w-]+)\s*(?:[~|^$*]?=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*[isIS]?)?\]/g;
-      // 单个复合段（已剥 :not/:has、:is/:where 组另判）的状态判定：
+      // 剥全部函数伪类括号段（R13 P3）：:nth-child(1 of
+      // .is-hidden)/:host(.is-hidden) 内里状态串不是本体状态，
+      // 子串命中误豁免。:is/:where/:matches 等并集组已在
+      // compoundExempt 另判（每支须带状态），到这里的段一律剥。
+      // 属性段/引号内不剥（[data-x=":nth-child(.is-hidden)"]
+      // 是属性值不是伪类）。
+      const stripFunctionPseudos = (text) => {
+        let out = '';
+        for (let k = 0; k < text.length; k++) {
+          const c = text[k];
+          if (c === '[') {
+            let j = k + 1; let quote = null;
+            while (j < text.length) {
+              if (quote) { if (text[j] === quote) quote = null; }
+              else if (text[j] === '"' || text[j] === "'") quote = text[j];
+              else if (text[j] === ']') { j++; break; }
+              j++;
+            }
+            out += text.slice(k, j); k = j - 1; continue;
+          }
+          const m = /^::?-?[\w-]+\(/.exec(text.slice(k));
+          if (c === ':' && m) {
+            let d = 1; let j = k + m[0].length; let quote = null;
+            while (j < text.length && d > 0) {
+              const ch = text[j];
+              if (quote) { if (ch === quote) quote = null; }
+              else if (ch === '"' || ch === "'") quote = ch;
+              else if (ch === '(') d++;
+              else if (ch === ')') d--;
+              j++;
+            }
+            k = j - 1; continue;
+          }
+          out += c;
+        }
+        return out;
+      };
+      // 单个复合段（已剥 :not/:has、并集组另判）的状态判定：
       // mode 'self' 本体全状态形态；'ancestor' 只认确隐藏形态
       // （hidden 类/属性）+ fieldset 禁用。
       const compoundState = (compound, mode) => {
-        const bare = stripNotHas(compound);
+        const bare = stripFunctionPseudos(stripNotHas(compound));
         const isFieldset = /^fieldset(?![\w-])/i.test(bare.trim());
         for (const m of bare.matchAll(attrRe)) {
           const name = m[1].toLowerCase();
@@ -672,16 +712,17 @@ export function auditTapCss(css, file = '<css>') {
         return /\.is-hidden(?![\w-])/.test(noAttr)
           || (isFieldset && /:disabled(?![\w-])/.test(noAttr));
       };
-      // 复合段含 :is()/:where() 组：组外状态形态直接算；组内须
-      // 每个并集分支都带状态形态才算（单分支 :is(.is-hidden)
-      // 等于本体，一支 .other 即有非状态匹配面，不豁免）。
+      // 复合段含并集组（:is/:where 及旧名 :matches/:-webkit-any/
+      // :-moz-any，R13 P3）：组外状态形态直接算；组内须每个并集
+      // 分支都带状态形态才算（单分支 :is(.is-hidden) 等于本体，
+      // 一支 .other 即有非状态匹配面，不豁免）。
       const compoundExempt = (compound, mode) => {
         const bare = stripNotHas(compound);
         const groups = [];
         let outside = '';
         let rest = bare;
         for (;;) {
-          const m = /:(is|where)\(/i.exec(rest);
+          const m = /:(is|where|matches|-webkit-any|-moz-any)\(/i.exec(rest);
           if (!m) { outside += rest; break; }
           outside += rest.slice(0, m.index);
           let d = 1; let j = m.index + m[0].length;

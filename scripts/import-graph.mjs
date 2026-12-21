@@ -43,8 +43,10 @@
 // （/* file:'home.js' */、note:"file:'home.js'"）不再盖真值；
 // REGISTRY 定位跑剥离后文本（字符串/注释里的假 REGISTRY 不
 // 算），支持 Object.freeze({...}) 包裹，定义后变异（成员赋值/
-// Object.assign/defineProperty/delete/重赋值）显式报错。别名
-// 引用变异（const R=REGISTRY; R.home=...）静态不可判，明说下限。
+// 解构/for 头/Object.assign/defineProperty/delete/重赋值，含
+// 括号/逗号表达式/unicode 转义标识符形态，R13）显式报错。
+// 别名引用变异（const R=REGISTRY; R.home=...）静态不可判，
+// 明说下限：守卫防重构误改，不防作者蓄意别名绕过。
 // R12 工程 P2 终局：条目体深度 0 成员白名单 fail-closed——只许
 // 「静态裸键/引号键: 值」（file/mounts 各恰一次，普通元数据键
 // 同形态），后置 spread/计算键/getter/setter/方法简写/简写/
@@ -497,8 +499,12 @@ function stripLiteralsAndComments(code) {
       }
       if (closed > i) {
         const inner = code.slice(i + 1, closed);
+        // 内文判定与 moduleExports 抓取同口径（R13 P3）：export{
+        // 无空格合法 export 形态只被抓取认、内文判定漏认时，
+        // a / /export{mountHome}/g 伪 export 进表。两处正则须同步：
+        // export 后或空白+声明关键字、或直接 {/ *。
         if (!inner.includes(';')
-          && /\bexport\s+(?:async\s+)?(?:function|const|let|var|class|default|\{|\*)/.test(inner)) {
+          && /\bexport(?:\s+(?:async\s+)?(?:function|const|let|var|class|default)|\s*[{*])/.test(inner)) {
           let k = closed + 1;
           while (k < code.length && /[a-z]/i.test(code[k])) k++; // flags
           blank(i, k); i = k; prev = '/'; prevControlClose = false; continue;
@@ -534,6 +540,20 @@ export function importsSpecifier(code, spec) {
     let back = m.index - 1;
     while (back >= 0 && /\s/.test(stripped[back])) back--;
     if (stripped[back] === '.') continue;
+    if (m[0] === 'from') {
+      // 裸 from() 自定义函数调用不算 import（R13 P3）：真
+      // import/export-from 的 from 前必是绑定子句（} / 标识符 /
+      // *），且同语句（上一 ; 之后）内有 import/export 关键字、
+      // 关键字与 from 之间只有绑定子句字符（标识符/{}/,/*，
+      // 字符串名在剥离文本已成空格）。from('./x.js') 前一显著
+      // 字符是 ( / = / ; 等语句位形态，子句校验不过即跳过。
+      if (!/[\w$}*]/.test(stripped[back] || '')) continue;
+      const segStart = stripped.lastIndexOf(';', m.index) + 1;
+      const seg = stripped.slice(segStart, m.index);
+      const kw = [...seg.matchAll(/\b(?:import|export)\b/g)].pop();
+      if (!kw) continue;
+      if (!/^[\s\w$,{}*]*$/.test(seg.slice(kw.index + kw[0].length))) continue;
+    }
     let at = m.index + m[0].length;
     const skipGap = () => {
       for (;;) {
@@ -547,7 +567,8 @@ export function importsSpecifier(code, spec) {
       }
     };
     skipGap();
-    if (code[at] === '(') { at++; skipGap(); } // 动态 import(
+    // 括号只许动态 import(；from 后跟 ( 是函数调用不是子句。
+    if (m[0] === 'import' && code[at] === '(') { at++; skipGap(); }
     const q = code[at];
     if (q !== "'" && q !== '"') continue;
     let j = at + 1; let inner = '';
@@ -1042,25 +1063,85 @@ export function registryMountErrors(moduleCodes) {
   const stripped = stripLiteralsAndComments(assembly);
   const open = /\bREGISTRY\s*=\s*(?:Object\s*\.\s*freeze\s*\(\s*)?\{/.exec(stripped);
   if (!open) return ['app/assembly.js 未解析到 REGISTRY 表，mounts 对账不许静默跳过'];
-  // 定义后变异守卫（R11 P3，R12 补残口）：成员赋值（含逻辑赋值
-  // ??=/||=/&&= 与复合赋值）/Object.assign/defineProperty/
+  // 定义后变异守卫（R11 P3，R12/R13 补残口）：成员赋值（含逻辑
+  // 赋值 ??=/||=/&&= 与复合赋值）/Object.assign/defineProperty/
   // delete/重赋值都绕过字面量对账，显式报错；Object['assign']
   // 计算成员形态回原串同偏移读方法名判定（剥离文本里字符串已
   // 抹空），非字面量计算方法 Object[fn](REGISTRY) 无法静态
-  // 对账同报 fail-closed。别名引用变异静态不可判（明说下限）。
+  // 对账同报 fail-closed。R13 补：解构赋值位（({home:
+  // REGISTRY.home}=…)/[REGISTRY.home]=…）、for-of/in 头成员位、
+  // Object/Reflect 实参位括号与逗号表达式 ((REGISTRY)/(0,
+  // REGISTRY))、标识符 unicode 转义 (REGISTR\u0059/Object.
+  // \u0061ssign)——剥离文本里字符串/注释/正则已抹空，残留
+  // \u 转义只在标识符内，归一解码后再判（定义处本身用转义写
+  // REGISTRY 则定位不到、显式报错 fail-closed）。下限明说：
+  // 别名引用变异（const R=REGISTRY; R.home=…）静态不可判；
+  // 守卫防重构误改与上述形态，不防作者蓄意别名绕过。__proto__
+  // 路由条目/删到只剩一条 registry 单看可绿，完整性靠 smoke
+  // 可达性孤儿对账兜底（home 被顶替即 home.js 变孤儿红）。
   // 读取 REGISTRY[route] 与 Object.freeze(REGISTRY)/Object
   // ['freeze'](REGISTRY) 不算变异。
   const mutationErrors = [];
-  const memberAssign = /\bREGISTRY\s*\)*\s*(?:\.\s*[\w$]+|\[[^\]]*\])+\s*(?:\+\+|--(?![\w$])|(?:\?\?|\|\||&&|\*\*|<<|>>>|>>|[+\-*/%&|^])?=(?![=>]))/;
+  // normMap: norm 下标 -> stripped/原串下标，计算成员形态回
+  // 原串读方法名字面量时偏移不漂（转义解码改变长度）。
+  let norm = '';
+  const normMap = [];
+  {
+    let last = 0;
+    for (const m of stripped.matchAll(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g)) {
+      const ch = String.fromCodePoint(parseInt(m[1] || m[2], 16));
+      if (!/[\w$]/.test(ch)) continue;
+      for (let k = last; k < m.index; k++) { norm += stripped[k]; normMap.push(k); }
+      norm += ch; normMap.push(m.index);
+      last = m.index + m[0].length;
+    }
+    for (let k = last; k < stripped.length; k++) { norm += stripped[k]; normMap.push(k); }
+  }
+  const CHAIN = String.raw`(?:\s*\.\s*[\w$]+|\s*\[[^\]]*\])+`;
+  // 实参位 REGISTRY 本体/条目：裸、括号包裹、逗号表达式末项
+  // （逗号只许在括号内，Object.assign(foo, REGISTRY) 是读源
+  // 不算变异，不许误报）。括号嵌套认两层，更深蓄意形态下限。
+  const ARG_REG = String.raw`(?:REGISTRY\b|\(\s*(?:[^()]*,\s*)?REGISTRY\b(?:${CHAIN})?\s*\)|\(\s*\(\s*(?:[^()]*,\s*)?REGISTRY\b(?:${CHAIN})?\s*\)\s*\))`;
+  const memberAssign = new RegExp(
+    String.raw`\bREGISTRY\s*\)*${CHAIN}\s*\)*\s*(?:\+\+|--(?![\w$])|(?:\?\?|\|\||&&|\*\*|<<|>>>|>>|[+\-*/%&|^])?=(?![=>]))`);
+  // 解构赋值位：成员链后隔逗号余项/闭合 } ] 再跟 =（对象/数组
+  // 字面量读 {home: REGISTRY.home} 后无 = 不误报，==/=> 排除）。
+  const destructureAssign = new RegExp(
+    String.raw`\bREGISTRY${CHAIN}\s*(?:,[^=;{}[\]]*?)?(?:\s*[}\]]\s*)+=(?![=>])`);
+  // for-of/in 头成员位：for (REGISTRY.home of …)/for ({home:
+  // REGISTRY.home} of …) 是逐轮赋值；声明头 for (const x of
+  // REGISTRY.home) 是读，跳过。经典 for 头靠 memberAssign/
+  // destructureAssign 抓赋值位，这里只判 of/in。
+  const forHeadMutate = () => {
+    for (const m of norm.matchAll(/\bfor\s*\(/g)) {
+      let d = 1; let j = m.index + m[0].length;
+      const start = j;
+      while (j < norm.length && d > 0) {
+        if (norm[j] === '(') d++;
+        else if (norm[j] === ')') d--;
+        j++;
+      }
+      const head = norm.slice(start, j - 1);
+      if (/^\s*(?:await\s+)?(?:const|let|var)\b/.test(head)) continue;
+      // 成员链须在 of/in 之前（目标位）；for (x of REGISTRY.home)
+      // 成员链在源位是读，不误报。
+      const chainAt = new RegExp(String.raw`\bREGISTRY${CHAIN}`).exec(head);
+      const kwAt = /\b(?:of|in)\b/.exec(head);
+      if (chainAt && kwAt && chainAt.index < kwAt.index) return true;
+    }
+    return false;
+  };
   const computedMutate = () => {
     const mutators = {
       Object: new Set(['assign', 'defineProperty', 'defineProperties']),
       Reflect: new Set(['set', 'defineProperty', 'deleteProperty']),
     };
-    const re = /\b(Object|Reflect)\s*(?:\?\.)?\s*\[([^\]]*)\]\s*(?:\?\.)?\s*\(\s*REGISTRY\b/g;
-    for (const m of stripped.matchAll(re)) {
+    const re = new RegExp(
+      String.raw`\b(Object|Reflect)\s*(?:\?\.)?\s*\[([^\]]*)\]\s*(?:\?\.)?\s*\(\s*${ARG_REG}`, 'g');
+    for (const m of norm.matchAll(re)) {
       if (m[2].trim() !== '') return true; // 计算方法非字面量，不可证
-      const raw = assembly.slice(m.index, m.index + m[0].length);
+      const raw = assembly.slice(
+        normMap[m.index], normMap[m.index + m[0].length - 1] + 1);
       const lit = /\[\s*(['"])((?:\\.|(?!\1)[\s\S])*)\1\s*\]/.exec(raw);
       if (!lit) return true;
       const name = lit[2].replace(
@@ -1071,19 +1152,21 @@ export function registryMountErrors(moduleCodes) {
     }
     return false;
   };
-  if (memberAssign.test(stripped)
-    || /\bdelete\s+REGISTRY\b/.test(stripped)
-    || /(?:\+\+|--)\s*REGISTRY\b/.test(stripped)
-    || /\bObject\s*(?:\?\.)?\s*\.\s*(?:assign|defineProperty|defineProperties)\s*(?:\?\.)?\s*\(\s*REGISTRY\b/
-      .test(stripped)
-    || /\bReflect\s*(?:\?\.)?\s*\.\s*(?:set|defineProperty|deleteProperty)\s*(?:\?\.)?\s*\(\s*REGISTRY\b/
-      .test(stripped)
+  if (memberAssign.test(norm)
+    || destructureAssign.test(norm)
+    || forHeadMutate()
+    || /(?<![\w$.])delete\s*\(?\s*REGISTRY\b/.test(norm)
+    || /(?:\+\+|--)\s*\(?\s*REGISTRY\b/.test(norm)
+    || new RegExp(String.raw`\bObject\s*(?:\?\.)?\s*\.\s*(?:assign|defineProperty|defineProperties)\s*(?:\?\.)?\s*\(\s*${ARG_REG}`)
+      .test(norm)
+    || new RegExp(String.raw`\bReflect\s*(?:\?\.)?\s*\.\s*(?:set|defineProperty|deleteProperty)\s*(?:\?\.)?\s*\(\s*${ARG_REG}`)
+      .test(norm)
     || computedMutate()) {
     mutationErrors.push('app/assembly.js REGISTRY 定义后变异'
-      + '（成员赋值/Object.assign/defineProperty/delete）无法静态对账，'
-      + '不许静默跳过，改表须走定义处字面量');
+      + '（成员赋值/解构/for 头/Object.assign/defineProperty/delete）'
+      + '无法静态对账，不许静默跳过，改表须走定义处字面量');
   }
-  if ((stripped.match(/\bREGISTRY\s*=(?![=>])/g) || []).length > 1) {
+  if ((norm.match(/\bREGISTRY\s*=(?![=>])/g) || []).length > 1) {
     mutationErrors.push('app/assembly.js REGISTRY 重赋值无法静态对账，'
       + '不许静默跳过，改表须走定义处字面量');
   }

@@ -1,11 +1,14 @@
 // C05 消息气泡 — 纯展示组件（契约 docs/frontend-components-contract.md §3 C05）
 // props: { role:'user'|'assistant', text, at, status:'done'|'streaming'|'typing'|'error',
 //          footnote?, avatarSrc?, avatarAlt?, onRetry?, onCopy?, onFootnote? }
-// update({text,status,footnote,avatarSrc,at}) 供流式增量：只改 textContent，不重建 DOM。
-// 用户文本一律走 textContent，禁止拼 innerHTML（契约 §2.3）。
+// update({text,status,footnote,avatarSrc,at}) 供流式增量：只改文本节点
+// 内容，不重建 DOM。用户文本一律走 textContent 原样（契约 §2.3）；
+// 助理回复走 primitives renderInlineMd 单源行内富文本
+// （**bold**/*italic*/`code`，先转义后注入自造标签，R13 收口），
+// 错误态文案是系统话、原样 textContent 不解析标记。
 
 // M4 收敛：图标走 C14 primitives 单份。
-import { icon as primIcon, fmtTime } from './primitives.js';
+import { icon as primIcon, fmtTime, renderInlineMd } from './primitives.js';
 
 const ICON_COPY = primIcon('copy', { size: 14 });
 const ICON_RETRY = primIcon('refresh', { size: 14 });
@@ -67,10 +70,9 @@ export function mountMessageBubble(el, props = {}) {
 
   const bubble = document.createElement('div');
   bubble.className = 'message-bubble__body';
-  const textNode = document.createTextNode('');
   const textSpan = document.createElement('span');
   textSpan.className = 'message-bubble__text';
-  textSpan.append(textNode);
+  let renderedKey = null; // 文本+富文本开关未变不重写，流式帧不抖
   const cursor = document.createElement('span');
   cursor.className = 'message-bubble__cursor';
   cursor.setAttribute('aria-hidden', 'true');
@@ -144,7 +146,13 @@ export function mountMessageBubble(el, props = {}) {
   el.append(col);
 
   function render() {
-    if (textNode.nodeValue !== state.text) textNode.nodeValue = state.text;
+    const rich = state.role === 'assistant' && state.status !== 'error';
+    const key = `${rich ? 'md' : 'raw'}\0${state.text}`;
+    if (key !== renderedKey) {
+      renderedKey = key;
+      if (rich) textSpan.innerHTML = renderInlineMd(state.text);
+      else textSpan.textContent = state.text;
+    }
     el.dataset.status = state.status;
     bubble.classList.toggle('is-error', state.status === 'error');
     cursor.hidden = state.status !== 'streaming';

@@ -218,16 +218,21 @@ export function keyFingerprint(key) {
 }
 
 // 回显变体归一化（R8 P2 E5 + R10-3 全角 + R11-3 西里尔同形字
-// + R12-2① 希腊/切罗基同形字）：大小写翻转、去横线、
-// 分隔符换成 _/./斜杠、编码串里插分隔符分段、全角字母数字
-// （ｓｋａｂｃ…照着读就能拼回）——截图观众照样能拼回 key。
-// 比对前双方都压成「小写 + 只留字母数字」再查子串，一口径覆盖
-// key 本体与全部编码形态的上述变体（base64 的 +/=、base64url 的
-// -_ 在归一化里同被剥掉，hex 大写与小写同形，全角先折半角）。
+// + R12-2① 希腊/切罗基同形字 + R13-2 NFKC 兼容字形）：大小写
+// 翻转、去横线、分隔符换成 _/./斜杠、编码串里插分隔符分段、
+// 全角字母数字（ｓｋａｂｃ…照着读就能拼回）——截图观众照样能
+// 拼回 key。比对前双方都压成「小写 + 只留字母数字」再查子串，
+// 一口径覆盖 key 本体与全部编码形态的上述变体（base64 的
+// +/=、base64url 的 -_ 在归一化里同被剥掉，hex 大写与小写
+// 同形，全角先折半角）。
+// 兼容字形折叠（R13-2）：数学粗体（𝐚𝐁𝐜）、圈字（ⓐⒷⓒ）、
+// 上标/罗马数字/连字等照着读能拼回，与全角同档——逐码点
+// NFKC 一次全覆盖，不逐字枚举。NFKC 可展开一字多字（ﬁ→fi、
+// Ⅷ→VIII），scrub 投影按码点迭代并记源串起止下标，不漂移。
 // 同形字折叠：西里尔 а/е/о/р/с/х、希腊 α/ο/ρ/χ/ν/υ 等、切罗基
-// Ꭺ/Ꭼ/Ꮯ 等与拉丁字母同形、照着读能拼回 key，与全角同档。逐字
-// 1:1 映射（保长，scrub 投影下标映射不漂移）；只折同形字，真
-// 西里尔/希腊/切罗基词里的非同形字母不动，正常模型名不误伤。
+// Ꭺ/Ꭼ/Ꮯ 等与拉丁字母同形、照着读能拼回 key，与全角同档。只折
+// 同形字，真西里尔/希腊/切罗基词里的非同形字母不动，正常
+// 模型名不误伤（折叠只影响与 key 的比对，不改 id 本体）。
 // 枚举边界明说：亚美尼亚等其它文字的同形字未折（R12 残差候选），
 // 碎片线（31）与 secret 形态闸仍在，不冒充全文字覆盖。
 const HOMOGLYPHS = {
@@ -257,10 +262,18 @@ const HOMOGLYPHS = {
 // 字符类由映射表键单源生成：加同形字只改表，不再手抄第二份类。
 const HOMOGLYPH_RE = new RegExp(`[${Object.keys(HOMOGLYPHS).join('')}]`, 'g');
 function foldEchoChars(s) {
-  return String(s)
-    .replace(/[Ａ-Ｚａ-ｚ０-９]/g,
-      (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(HOMOGLYPH_RE, (c) => HOMOGLYPHS[c]);
+  // 逐码点 NFKC（R13-2）：数学字形是代理对，逐码元折叠永远
+  // 折不到；全角同被 NFKC 折半角，不再单列全角分支。NFKC 后
+  // 再过同形字表（µ NFKC→μ，表内 μ→u 同样命中）。
+  let out = '';
+  for (const ch of String(s)) {
+    // 同形表过两次：NFKC 会把个别同形字变形态（ϲ→ς、Ϲ→Σ），
+    // 先折原形再 NFKC，NFKC 产物（µ→μ）再折一次。
+    out += ch.replace(HOMOGLYPH_RE, (c) => HOMOGLYPHS[c])
+      .normalize('NFKC')
+      .replace(HOMOGLYPH_RE, (c) => HOMOGLYPHS[c]);
+  }
+  return out;
 }
 function normalizeEcho(s) {
   return foldEchoChars(s).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -446,13 +459,21 @@ function scrubNormFragments(s, norm) {
   // 折叠全角后整段锚定抹除（R10-3）；长 norm 仍 16 字符分段。
   const blockLen = Math.min(SCRUB_BLOCK, norm.length);
   let sNorm = '';
-  const idx = []; // sNorm 下标 -> 原串下标
-  for (let i = 0; i < s.length; i++) {
-    const c = foldEchoChars(s[i]).toLowerCase();
-    if (c.length === 1 && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
-      sNorm += c;
-      idx.push(i);
+  const idx = []; // sNorm 下标 -> 原串起始下标
+  const idxEnd = []; // sNorm 下标 -> 原串结束下标（代理对/NFKC 展开）
+  // 按码点迭代（R13-2）：数学字形代理对逐码元永远折不到；
+  // 一码点 NFKC 展开多字（ﬁ→fi）时每字都映射同一源串区间。
+  for (let i = 0; i < s.length;) {
+    const ch = String.fromCodePoint(s.codePointAt(i));
+    const folded = foldEchoChars(ch).toLowerCase();
+    for (const c of folded) {
+      if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+        sNorm += c;
+        idx.push(i);
+        idxEnd.push(i + ch.length);
+      }
     }
+    i += ch.length;
   }
   if (sNorm.length < blockLen) return s;
   const spans = []; // sNorm 坐标 [a, b)
@@ -475,7 +496,7 @@ function scrubNormFragments(s, norm) {
   let [curA, curB] = spans[0];
   const flush = () => {
     out += s.slice(cursor, idx[curA]) + '•••';
-    cursor = idx[curB - 1] + 1;
+    cursor = idxEnd[curB - 1];
   };
   for (let i = 1; i < spans.length; i++) {
     const [a, b] = spans[i];
@@ -706,6 +727,19 @@ export function cancelResponseBody(res) {
 // 前段 ≤ 后段即合并，二进制计数器式）使段长严格递减、段数有界，
 // 1 字节慢滴也不攒百万段。单行帽：凑齐行（剥 \r 后）与未凑齐
 // 累积长双查，超帽抛调用方 makeOversize() 的错误明说拒绝。
+// 恰帽 CRLF 跨 chunk（R13-3②/架构 P3）：行恰为帽长、chunk 切在
+// \r 与 \n 之间时 pending=帽+1（含未剥 \r），pending 查帽给
+// 尾随 \r 留 1 字符余量（它可能是 CRLF 的一半、成行时剥掉），
+// 同一合法行不因切分点不同一拒一放；下一 chunk 不是 \n 时
+// \r 成行内字符，后续 pending/成行查帽照常抓。takeRest 余串
+// 同理可为帽+1 且尾随 \r，两调用方都剥尾 \r 后用。
+// 行尾口径：只认 LF 切分、CRLF 剥 \r；CR-only 行尾不切分
+// （SSE 规范允许 CR，实际端点用 LF/CRLF，明说下限）。
+// onLine 抛错契约（架构 P3）：push 内 onLine 抛错即整 push
+// 作废——同 chunk 剩余行与尾段直接丢弃、已交付行不重放、
+// 缓冲停在该行已清状态。调用方必须把抛错当断流处理（现两
+// 解析器 oversize/stream-broken 均断流），不许容错续读同一
+// 缓冲指望余文还在。makeOversize 抛错同口径。
 export class SseLineBuffer {
   constructor(maxLineChars, makeOversize) {
     this.maxLineChars = maxLineChars;
@@ -737,7 +771,10 @@ export class SseLineBuffer {
         const last = this.parts.pop();
         this.parts[this.parts.length - 1] += last;
       }
-      if (this.pendingChars > this.maxLineChars) throw this.makeOversize();
+      // 尾随 \r 可能是跨 chunk CRLF 的一半，成行时剥掉，不计
+      // 入 pending 帽（恰帽行切分点决定生死，R13-3②）。
+      const effective = this.pendingChars - (tail.endsWith('\r') ? 1 : 0);
+      if (effective > this.maxLineChars) throw this.makeOversize();
     }
   }
 

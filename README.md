@@ -5,34 +5,39 @@
 super-agent 主机后解锁重活（多子代理、真浏览器、代码开发等主机侧能力）。
 瘦客户端方案已作废——手机不是主机的遥控器，主机是手机的肌肉。
 
-> **现状口径（2026-12-21，R12 双评审，评审基线 `57e2f19`）**：Android 先行（Capacitor 6），
+> **现状口径（2026-12-21，R13 双评审，评审基线 `99079f3`）**：Android 先行（Capacitor 6），
 > debug 自用包可构建、已验签（`debuggable=true`、versionCode 恒 1、release
 > 签名未落地，口径见 [`docs/apk-build.md`](docs/apk-build.md)「签名存量口径」）。
-> R12 双评审四席已出分（下表）：**架构席 9.5 达标（守线），其余三席+供应商单列
-> 未达（安全 9.49 差 0.01），整体未达 9.5，不宣称达标**。R11 四线修复
-> （registry 诱饵、R11-1/R11-2 安全 P2+R11-3 P3、体验 P3、契约文档）经 R12
-> 四席复评主体真闭；R12 新抓 registry 条目体后置覆盖 P2、R12-1 小 chunk
-> 长行拼接强 P3、体验 P3 一件，R12 四线修复已集成（registry 白名单、
-> R12-1+R12-2、体验 P3、契约文档），已落地待 R13 复评、未复评不改分。
-> 下述测试/APK 数字为 R12 修复集成当前包口径（集成线实测），
-> 分数仍为 R12 分、待 R13 复评，未复评不改分。
+> R13 双评审四席已出分（下表）：**工程席 9.5 达线、架构席 9.5 守线，
+> 体验 9.4 / 安全 9.49（差 0.01）/ 供应商单列 9.4 未达，
+> 整体未达 9.5，不宣称达标**。R12 四线修复（registry 条目体白名单 P2、
+> R12-1 小 chunk 长行拼接强 P3+R12-2 边角、体验 P3、契约文档）经 R13
+> 四席复评主体真闭；R13 新抓 P3 批（工程五项残口、架构两项窄边角、
+> 安全 R13-1/2/3）**已集成落地、待 R14 复评，未复评不改分**；
+> 评审基线包 `0ccd4185…` 模拟器原包全链复测**已落地**
+> （[`report/emu-verify-r13-20261221.md`](report/emu-verify-r13-20261221.md)），
+> 真机仍未装、真机账仍悬，模拟器不冒充真机。
+> 下述测试/APK 数字为 R13 收口集成包口径（P3 批+气泡粗体
+> 修复集成重打，集成线实测）；模拟器证据对应评审基线包
+> `0ccd4185…`，收口新包仅代码增量（P3 批+粗体）待模拟器
+> 复测或真机验，不冒充已验。分数为 R13 分。
 > 远程仓库未建（本地仓，无 remote）。
 > 未落地/未真机验的事项在「[未验项与残差](#未验项与残差明说)」逐项明说，不吹。
 
-### R12 双评审分数账（基线 `57e2f19`，换人复评，每席门槛 ≥9.5）
+### R13 双评审分数账（基线 `99079f3`，换人复评，每席门槛 ≥9.5）
 
-| 席 | R8 分 | R9 分 | R10 分 | R11 分 | R12 分 | 达标？ | 一句话依据（报告 `report/review-r12/`） |
-|---|---|---|---|---|---|---|---|
-| 前端体验 | 9.4 | 9.4 | 9.4 | 9.4 | **9.4** | ❌ 未达 | R11 P3 两件全真修（440/480/800/1024 降级 modeBar 106→54px、矮横屏自然宽不拉伸；短 key 刷新 meta 就近明说+stale 标注+零出站）、双主题七屏无回归；当前包真机/模拟器证据为零压住整体，新抓 P3 一件（短 key 自动路 meta 未同步，与刷新路口径不一致） |
-| 前端工程 | 9.4 | 9.4 | 9.4 | 9.4 | **9.4** | ❌ 未达 | R11 P2 主体真修（注释/字符串/正则/模板诱饵四式全红、变异守卫、ctx.ui 只读视图落地）；但 registry 条目体后置覆盖七式（spread/计算键/getter/方法/转义键）+ file 值转义双口径假绿（P2，探针证伪），唯一压线项，修法为条目体深度 0 成员白名单 fail-closed |
-| 后端架构/状态机 | 9.4 | 9.5 | 9.5 | 9.5 | **9.5** | ✅ **达标（守线）** | R11 唯一 P2 文档尾巴对账清零属实、本波新边同波登记，R11-1/R11-2 架构面真闭环；无 P0/P1/P2、必须改 0 条，新抓 P3 三项（ctx.ui 反射绕过、cards_dropped 错误路缺席、文档行数差一）记账不压线 |
-| 后端可靠性/安全 | 9.45 | 9.47 | 9.48 | 9.47 | **9.49** | ❌ 未达（差 0.01） | R11-1/R11-2+R11-3 汇五件代码面全部真闭（探针逐项过：SSE 25.6s→75ms、cards 留存 102MB→132KB 且明说）；新抓强 P3 R12-1 SSE 小 chunk 长行拼接二次方 CPU（llm 2MiB 长行 1KiB chunk 6.5s、桥上限 16KiB chunk 367ms，dispatch 同型）抵消涨分；E4 签名存量与当前包设备证据两账原样 |
-| 供应商自动发现（单列） | 9.4 | 9.4 | 9.4 | 9.4 | **9.4** | ❌ 未达 | 短 key 刷新路 meta 就近真修、401 去重保持、骨架文案失败明说齐；当前包原生桥无设备证据，9/13 家未实测靠角标，短 key 自动路 meta 陈旧小疵（体验 P3） |
+| 席 | R8 分 | R9 分 | R10 分 | R11 分 | R12 分 | R13 分 | 达标？ | 一句话依据（报告 `report/review-r13/`） |
+|---|---|---|---|---|---|---|---|---|
+| 前端体验 | 9.4 | 9.4 | 9.4 | 9.4 | 9.4 | **9.4** | ❌ 未达 | R12 唯一 P3 真修（短 key 自动路 meta 同步+stale+零出站，删空/恢复/401 全干净）、双主题七屏无回归、无新 P1/P2/P3，Web/mock 面已 9.5 水准；只剩当前包真机/模拟器证据为零一件压住（评审时口径；评审后基线包模拟器原包全链已落地、真机仍悬，待 R14 复评不改分） |
+| 前端工程 | 9.4 | 9.4 | 9.4 | 9.4 | 9.4 | **9.5** | ✅ **达线** | R12 唯一压线项终局闭合：registry 条目体深度 0 成员白名单 fail-closed，后置覆盖七式+file 转义两式+本席新形态 11 式全红，P3 顺手批六项全清，`npm test` 全链自跑绿（743+smoke+E2E 15 步）；新抓 P3 五项残口（变异守卫蓄意绕过形态/moduleExports `export{}` 口径/stateExempt 函数伪类/importsSpecifier 裸 `from()`/数组迭代器误拒）全为蓄意绕过/有兜底/fail-closed，不压线；已集成落地待 R14 复评 |
+| 后端架构/状态机 | 9.4 | 9.5 | 9.5 | 9.5 | 9.5 | **9.5** | ✅ **达标（守线）** | R12 本席 P3 三项全闭（ctx.ui 反射绕过、cards_dropped 错误路缺席、文档行数差一），R12-1 `SseLineBuffer` 单源归位正确、无新跨模块边且同波登记；无 P0/P1/P2、必须改 0 条，新抓 P3 两项窄边角（恰帽行 CRLF 跨 chunk 误拒、onLine 抛错丢同 chunk 余文口径未明说）记账不压线；已集成落地待 R14 复评 |
+| 后端可靠性/安全 | 9.45 | 9.47 | 9.48 | 9.47 | 9.49 | **9.49** | ❌ 未达（差 0.01） | R12-1 线性化+R12-2 五件探针逐项真闭（llm 2MiB 长行 1KiB chunk 6.5s→6ms），M6/M9 越过 9.5 线、代码面已配 9.5；E4 签名存量、当前包设备证据为零、sync/connect 未迁桥三账原样卡线（评审时口径；评审后基线包模拟器原包全链已落地、真机仍悬），新抓 P3 三件（R13-1 constructor.prototype 原型污染口、R13-2 NFKC 兼容字形回显、R13-3 边角汇）抵消表观涨幅；P3 批已集成落地待 R14 复评 |
+| 供应商自动发现（单列） | 9.4 | 9.4 | 9.4 | 9.4 | 9.4 | **9.4** | ❌ 未达 | 短 key 自动/刷新/删空/恢复/401 全路收口干净、去重保持、骨架文案失败明说齐，Web/mock 面无残账；当前包原生桥评审时无设备证据（评审后基线包模拟器原包全链已落地、真机仍悬，待 R14 复评），9/13 家未实测靠角标 |
 
-架构席 9.5 是单席达标：双席合同要求每席 ≥9.5，其余三席+供应商
-单列未达，**整体仍未达标**，不因架构一席达线宣称完工。
+工程、架构两席 9.5 是单席达标：双席合同要求每席 ≥9.5，体验/安全
+两席+供应商单列未达，**整体仍未达标**，不因两席达线宣称完工。
 
-**冲 9.5 条件（四席清单合并，细节以各报告为准；③④⑤ R12 修复集成已落地、待 R13 复评，未复评不改分）**：
+**冲 9.5 条件（四席清单合并，细节以各报告为准；④ P3 批已集成落地、基线包模拟器原包全链已落地，均待 R14 复评、未复评不改分）**：
 ①**当前包真机全链实证——仍悬**（真机 OnePlus 16 装当前包或其
 后继包，至少一家真 key 走通发现→点选→保存→测试→真聊→记忆
 召回留证据，重点复测原生 HttpStream 桥+Anthropic 协议真连；
@@ -40,64 +45,73 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
 安全席底线为模拟器原包复测、完整账为真机装机+迁移+
 clearTraces scope=all+私密五面+AAD 迁移）——体验/安全/
 供应商三席共同硬项，R4 起连悬至今，mock+模拟器旧包证据
-不计达标；②**签名存量 E4 真闭环——仍悬**（手机旧包
-`8a38516a…` 版本/导出 UI 确认+一次真迁移或明说放弃保数据、
-keystore 仓外加密备份登记+恢复演练、verify-apk 进默认交付链
-非 opt-in、debuggable+versionCode 恒 1 口径处置）；③**registry
-条目体后置覆盖 P2——已落地待 R13 复评**（条目体深度 0 成员
-白名单 fail-closed：只许普通键 `键: 值`，spread/计算键/
-get/set/method 简写/转义标识符键显式报错，后置覆盖七式
-全红；file 值含反斜杠显式报错、extractSpecifiers 同口径
-反转义对账，转义两式全红；P3 顺手批同波落地：变异守卫
-`??=`/`Object['assign']`+伴生假对账信息消除、moduleExports
-除法后正则、importsSpecifier 成员空格、stateExempt 锚定
-kill 目标复合选择器、ctx.ui/p/config 只读视图补齐
-（preventExtensions/descriptor 陷阱、非普通对象拒绝进
-视图）、docs 行数终态复核（connect.js 773、connect-
-sections.js 640、settings 家族 2515）；/tmp 清理后 E2E
-复跑全绿留痕见下量化锚点）；④**R12-1 小 chunk 长行拼接
-二次方 CPU（强 P3）——已落地待 R13 复评**（providers
-单源 `SseLineBuffer`：parts 数组+只扫新到文本找换行+
-凑齐行 join 一次+parts 几何合并，llm `SseParser` 与
-dispatch `feed` 同源线性化，不再各写一份 `buf += chunk`
-全量展平；R12-2 边角 P3 同波落地：同形字扩表希腊/
-切罗基（字符类由映射表键单源生成）、卡 id 超长截断加
-全长哈希后缀防同前缀碰撞+`cards_id_truncated` 计数明说、
-raw 事件收窄为 ≤500 字符 preview+`preview_truncated`
-不再外发整对象、readOnlyUiView 非普通对象拒绝+
-descriptor/preventExtensions 收口、dispatch 失败 partial
-同带 dropped/id 截断/truncated 计数）；⑤**体验 P3 一件
-——已落地待 R13 复评**（短 key 自动/刷新/点供应商三路
-同一收口同步面板 meta/stale 标注+零出站；此件清掉+
-①真机补上，体验席口径下即具备 9.5 条件）；⑥架构守线记账（契约文档与实现
-同波同步保持 R12 水准、新跨模块边先登记依赖图、已闭环
-记账同波摘除，再漏按机制失效扣分；新增累积/留存面须有
-帽+超帽明说；patrol 计数不上屏、耗时阈值宽松等存量
-记账延续，P3 不阻塞、回潮才扣）。
-已闭不再列：R11-1 llm SSE 事件帽/增量扫描、R11-2 dispatch
-cards 留存有界、R11-3 汇五件、registry 诱饵四式、体验
-R11 P3 两件、架构文档尾巴、R10-1 sync/connect body 帽、
-scrub/id 碎片 ≥31 对齐、settings 私密 unknown 闸。
-①真机、②E4 两账仍悬，③④⑤ 已落地待 R13 复评；
-下表量化数字为 R12 修复集成当前包口径（集成线实测）。
+不计达标；**评审基线包 `0ccd4185…` 模拟器原包全链复测
+已落地**（[`report/emu-verify-r13-20261221.md`](report/emu-verify-r13-20261221.md)：
+Pixel 6 AVD 原包 install→双主题→MiniMax 国内填 key 自动发现
+11 模型→选 DeepSeek-Flash 保存→测试连接→真聊天记住→记忆
+召回→杀进程重启记忆在，logcat CORS/FATAL/Uncaught 全 0），
+但那只是安全席底线、体验席完整账仍要真机，模拟器不冒充
+真机；收口新包 `3899312e…` 仅 P3 批+粗体代码增量、无模拟器/
+真机运行证据，待复测或真机验（体验席
+口径：真机补上即具备 9.5 条件）；②**签名存量 E4 真闭环
+——仍悬**（手机旧包 `8a38516a…` 版本/导出 UI 确认+一次真
+迁移或明说放弃保数据、keystore 仓外加密备份登记+恢复演练、
+verify-apk 进默认交付链非 opt-in、debuggable+versionCode
+恒 1 口径处置）；③**sync/connect 迁原生桥——仍悬**（或明说
+长期双通道口径并给 CORS/redirect 裂缝真机实证；迁桥前
+测试通 ≠ 实际通照旧记账，安全席冲 9.5 条件之一）；
+④**R13 新抓 P3 批——已集成落地、待 R14 复评，未复评不改分**（工程
+五项：变异守卫解构/括号/unicode 形态、moduleExports
+`export{}` 口径对齐、stateExempt 函数伪类并集、importsSpecifier
+裸 `from()`、ctx 只读视图数组迭代器误拒——清掉或逐项契约
+明说下限；架构两项：`SseLineBuffer` 恰帽行 CRLF 跨 chunk
+误拒、onLine 抛错口径明说；安全三件：R13-1 constructor
+透传原型污染口收口或改宣称、R13-2 foldEchoChars 加 NFKC
+归一化、R13-3 冻结嵌套读炸/CRLF 恰界/crafted-id 记账）；
+⑤工程/架构守线记账（契约文档与实现同波同步保持 R13
+水准、新跨模块边先登记依赖图、已闭环记账同波摘除，再漏
+按机制失效扣分；新增累积/留存/外发面须有帽+超帽明说、
+成功/失败两路明说口径对齐；helper 寄居 M11 已三件，再加
+传输件前先评估迁出；工程 P3 批下一波若原样挂着，守线
+复评按「已知残口不收口」重新计较；patrol 计数不上屏、
+耗时阈值宽松等存量记账延续，P3 不阻塞、回潮才扣）。
+已闭不再列：registry 条目体白名单 P2、R12-1 小 chunk 长行
+拼接线性化、R12-2 边角五件、体验 R12 P3、架构 R12 P3 三项、
+R11-1/R11-2/R11-3、registry 诱饵四式、R10-1 sync/connect
+body 帽、scrub/id 碎片 ≥31 对齐、settings 私密 unknown 闸。
+①真机、②E4、③未迁桥三账仍悬，④P3 批已集成落地待
+R14 复评，基线包模拟器原包全链已落地（安全席底线、真机
+完整账仍悬）；下表量化数字为 R13 收口集成包口径。
 
 **设备证据分账（不混账）**：①**旧包模拟器全链通（属实，降路线
 风险）**——工作区构建包（sha256 `129756ef…`）在 Pixel 6 AVD 上真
 key 全链走通：MiniMax 国内填 key 自动发现 11 模型→选 DeepSeek-Flash
 →保存→测试连接→真聊天流式→记忆召回，logcat CORS 拦截 0 条
 （`report/emu-cors-fix-20261221.md`），证明原生 HttpStream 桥 +
-Bearer 口径路线在模拟器 WebView 里真通。②**当前包真机未验（不替
-背书）**——该旧包不含 R7/R8 桥修复（cancel 墓碑/2MiB 队列上限/
-destroy/error 脱敏与 R8 桥边角），且非真机；当前包 `0ccd4185…`
-（R12 修复集成重打）**无模拟器、无真机运行证据**，
-OnePlus 16 未装当前包。旧包成绩不计当前包达标，当前包
-设备证据批见必须改①（仍悬）。
+Bearer 口径路线在模拟器 WebView 里真通。②**评审基线包模拟器
+原包全链通（已落地，安全席底线）**——`0ccd4185…`（R13 评审
+基线 `99079f3`，R12 修复集成重打，25,938,637 B）原字节装入
+Pixel 6 AVD（Android 14/API 34）全链走通：冷启动 1326 ms、
+原生桥在场（`__corsPatch=false` 无 fetch 改写）、双主题、
+MiniMax 国内填 key 自动发现 11 模型→选 DeepSeek-Flash 保存
+（key 不回显）→测试连接→真聊天记住→记忆召回→杀进程重启
+记忆与对话历史在，logcat CORS 拦截/FATAL/Uncaught/Console
+error 全 0（[`report/emu-verify-r13-20261221.md`](report/emu-verify-r13-20261221.md)，
+截图 `report/emu-verify-r13/shots/`）。目视瑕疵一件：助理气泡
+`**冰美式**` 粗体未渲染——收口波已修（primitives
+`renderInlineMd` 单源 **bold**/*italic*/`code`，先转义后注入，
+用户/错误态原样）。③**收口新包+真机未验（不替背书）**——
+R13 收口集成重打新包 `3899312e…` 与模拟器已验包 sha 不同，
+仅代码增量（P3 批+气泡粗体），**无模拟器、无真机运行证据**，
+待模拟器复测或真机验；OnePlus 16 未装基线包也未装新包，
+真机性能/耗电/embedding 延迟/厂商 WebView 差异未测。
+模拟器成绩不冒充真机，设备证据批见冲 9.5 条件①（真机仍悬）。
 
-| 量化锚点（R12 修复集成当前包） | 值 |
+| 量化锚点（R13 收口集成包，P3 批+气泡粗体重打） | 值 |
 |---|---|
 | 包名 / 版本 | `top.caixuf.superagent`，versionName 1.0 / versionCode 1，minSdk 22，target/compileSdk 34 |
-| debug APK | 25,938,637 B（约 24.7 MiB），其中本地 embedding 模型 24,010,842 B 占大头；sha256 `0ccd4185daf93f0da205bd848349b5a4b5caa3296c7765b517f6f7080e0770f4`；签名证书固定 `1089c560…`（含 @capacitor/filesystem+share 6.0.4；debug 自用包口径与指纹对账见 [`docs/apk-build.md`](docs/apk-build.md)「签名存量口径」） |
-| 单元/集成测试 | `npm test` 743/743 通过 + smoke PASS + E2E gate 15 步 PASS（R12 修复集成口径，集成线全量实跑；/tmp 清理后 E2E 复跑全绿） |
+| debug APK | 25,982,599 B（约 24.8 MiB），其中本地 embedding 模型 24,010,842 B 占大头；sha256 `3899312e683bd5afc6fa0d9f47d50140e9dfd599a329b2ad39255d9e3e87abd9`（模拟器已验包为评审基线包 `0ccd4185…` 25,938,637 B，新包仅 P3 批+粗体增量待复测/真机验）；签名证书固定 `1089c560…`（含 @capacitor/filesystem+share 6.0.4；debug 自用包口径与指纹对账见 [`docs/apk-build.md`](docs/apk-build.md)「签名存量口径」） |
+| 单元/集成测试 | `npm test` 757/757 通过 + smoke PASS + E2E gate 15 步 PASS（R13 收口集成口径，集成线全量实跑；743 基线 + P3 批回归 10 + 气泡富文本 4） |
 | 真渲染 E2E | 15 步，唯一门禁是 `npm test` 链内的 e2e-gate（自带 build+热区量测+截图隔离 /tmp；需 Chromium + mock 模型，非真机、非真 key）；`npm run test:e2e` 是同份用例的手动单跑入口（不 build、不跑热区、覆写仓内截图），单跑绿≠门禁绿，口径见 [`scripts/README.md`](scripts/README.md) |
 | 本地语义召回（构造集） | 36 事实 / 20 查询：recall@5 = 1.00，recall@1 = 0.95（小样本，见选型文档） |
 
@@ -248,8 +262,9 @@ cd android && ./gradlew assembleDebug                  # 普通开发机联网�
 ```bash
 # 验签（需 JDK 在 PATH；apksigner 在 SDK build-tools/34.0.0/）
 apksigner verify --print-certs super-agent-mobile-debug.apk
-# 当前包（R12 修复集成重打）：25,938,637 B，
-# sha256 0ccd4185daf93f0da205bd848349b5a4b5caa3296c7765b517f6f7080e0770f4
+# 当前包（R13 收口集成重打，P3 批+气泡粗体）：25,982,599 B，
+# sha256 3899312e683bd5afc6fa0d9f47d50140e9dfd599a329b2ad39255d9e3e87abd9
+# （模拟器原包全链已验包为评审基线包 0ccd4185…，新包待复测/真机验）
 # 签名证书 SHA-256：1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75
 # （Android Debug，已固定不再漂移；keystore 在 ~/workspace/toolchain/debug.keystore，
 #   不进 git，工程 signingConfig 显式指向它，缺失时构建显式失败——见 docs/apk-build.md「签名固定」）
@@ -328,11 +343,11 @@ localhost，其余 http 端点在 JS 层警告明说（局域网 http 真机拦�
 
 ## 未验项与残差（明说）
 
-以下事项在 R12 修复集成当前包 **未完成验证或未实现**，不得读作已交付（R12 四席已逐项回核、修复已集成，分数为 R12 分待 R13 复评）：
+以下事项在 R13 收口集成当前包 **未完成验证或未实现**，不得读作已交付（R13 四席已逐项回核，分数为 R13 分；R13 新抓 P3 批已集成落地待 R14 复评，评审基线包模拟器原包全链已落地、真机仍悬）：
 
 | 项 | 状态 |
 |---|---|
-| 真 BYOK key 聊天 | **旧包模拟器全链通、当前包未验**（分账见顶部）：旧包 `129756ef…` Pixel 6 AVD 真 key 发现 11 模型→保存→测试→真聊→记忆召回通、CORS 拦截 0 条；当前包 `0ccd4185…`（R12 修复集成）无模拟器/真机运行证据，真机真聊未验（真机账仍悬）。真 key 由用户自填，未索要、未硬编码 |
+| 真 BYOK key 聊天 | **基线包模拟器原包全链通、收口新包与真机未验**（分账见顶部）：基线包 `0ccd4185…`（R13 基线 `99079f3`）Pixel 6 AVD 真 key 发现 11 模型→保存→测试→真聊→记忆召回→杀进程重启记忆在、CORS 拦截 0 条（`report/emu-verify-r13-20261221.md`）；收口新包 `3899312e…` 仅 P3 批+粗体增量、无模拟器/真机运行证据待复测，真机真聊未验（真机账仍悬，模拟器不冒充真机）。真 key 由用户自填，未索要、未硬编码 |
 | 真主机联调（派单/任务/需要你/主机召回） | 未做。客户端 + mock server 验收完成；家里主机绑 `127.0.0.1:8765` 的可达卡点未解（见缺口 ②） |
 | 配对端点 `POST /api/pair`、同步端点 `POST /api/memories/sync`、推送唤醒 | **提案未实现**。App 遇 404 明说留队/引导手动兜底；同步游标未闭环 |
 | 扫码配对 | 未接入（按钮置灰明说）；粘贴配对内容/手动填写是现行主路径 |
@@ -341,11 +356,11 @@ localhost，其余 http 端点在 JS 层警告明说（局域网 http 真机拦�
 | Keystore 加密真落盘、清痕 scope=all 真机全清、私密模式真机出站 | 未真机验（模块 + 对抗测试已覆盖，缺真机证据） |
 | embedding 真机延迟/耗电/发热 | 未测。本机数据（单条约 2.2 ms 原生 CPU、WASM 约 87 ms 中位）非真机；原生 ORT 插件是否值得换，触发条件（真机 WASM p50 >150 ms 或加载 >3 s）未判定 |
 | 原生 Filesystem/Share 导出（DOCUMENTS / CACHE+Share） | 插件已补装并 cap sync 注册、APK 内插件清单与 dex 类已验，UI 路径 mock 测试覆盖；**真机导出未验**（Android 11+ DOCUMENTS 直写预计被分区存储拒、走 CACHE+Share 兜底，须真机确认分享落盘） |
-| 当前基线 APK 真机 UI 全链路 | 未完成。旧版曾上真机验过冷启动/记→召回/杀进程/飞行模式（`device-verify-20261221/`）、旧包曾在模拟器真 key 全链通（`report/emu-cors-fix-20261221.md`），均不代表当前基线；当前包 `0ccd4185…` 模拟器/真机均零运行证据、OnePlus 16 未装，复验未走完 |
+| 当前基线 APK 真机 UI 全链路 | 未完成。旧版曾上真机验过冷启动/记→召回/杀进程/飞行模式（`device-verify-20261221/`）、旧包曾在模拟器真 key 全链通（`report/emu-cors-fix-20261221.md`），均不代表当前基线；基线包 `0ccd4185…` 模拟器原包全链已落地（`report/emu-verify-r13-20261221.md`，安全席底线），但 OnePlus 16 未装基线包也未装收口新包 `3899312e…`，真机复验未走完、模拟器不冒充真机 |
 | 签名存量 / debug 口径 | 只有 debug 自用包（`debuggable=true`、versionCode 恒 1、release 签名未落地）；keystore 仓外备份未确认、恢复演练未做、构建后 `node scripts/verify-apk.mjs` 自动指纹对账（R6 新增）；手机旧包（`8a38516a…`）版本/导出 UI 未确认，确认前迁移不可执行、无导出 UI 不要卸载；verify-apk 仍 opt-in（`SA_BUILD_VERIFY_APK=1` 才串 build，`npm test` 链不含），**E4 账仍悬**。见 [`docs/apk-build.md`](docs/apk-build.md)「签名存量口径」 |
-| R12 未达标项 | 体验 9.4/工程 9.4/安全 9.49/供应商 9.4 未达 9.5，架构 9.5 单席达标（守线），整体未达标；冲 9.5 条件见顶部「R12 双评审分数账」，真机/E4 两账仍悬；registry 条目体白名单 P2、R12-1 小 chunk 长行拼接强 P3、体验 P3 一件已落地待 R13 复评，未复评不改分 |
-| 原生桥 HttpStream 信任边界 | 桥是任意 http/https URL 出站原语（任意 method/headers/body、响应全量可读、绕 CORS），桥本身无私密/代际闸，全靠 JS 调用方（llm/providers/settings 三处）与「WebView 无注入点」的受信本地代码前提；已登记后端契约四闸表「桥面口径」。R7 取消竞态/无界排队与 R8 桥边角四件已修（墓碑终态+会话随机 id、2MiB 队列界、并发 read 串行链、TOCTOU 复查闸、池 core=8，R9 复验闭环）；残差：取消复查后微秒窗明说不作硬保证、llm/settings/providers 整包读已改逐块帽（R9-1，R10 复验闭环；队列界是窗口界非总量界，总量帽在 JS 调用方）、scrub 超长 key 分段已闭（R9-2）、scrub 与模型 id 碎片线已对齐 ≥31（R10-2，R11 复评实证；西里尔同形字折叠 R11-3 已落地、R12 复评实证；希腊/切罗基同形字扩表 R12-2 已落地待 R13 复评，亚美尼亚等其它文字同形字未折、枚举边界明说）、sync/connect body 逐块帽+timer 罩 body 全程已落地（R10-1，R11 复评闭环，readBodyCapped 外部消费者五处：llm/settings-config/sync/connect-http/connect-dispatch）；R11-1 llm SSE 解析事件总帽、R11-2 dispatch cards 留存有界（`raw` 移除+`CARD_CAP=1000`+`cards_dropped`）已落地、R12 复评实证真闭，真机时序未验；R12-1 llm/dispatch SSE 小 chunk 长行拼接已落地待 R13 复评：providers 单源 `SseLineBuffer`（parts+只扫新文本+几何合并）两解析器同源线性化，登记见后端契约 §4 M6 与 connect 契约 §0；raw 事件已收窄 ≤500 字符 preview、`cards_id_truncated` 计数明说（R12-2） |
-| sync/connect 未迁桥 | M7 sync 与 M9 connect 仍走 WebView fetch、受主机 CORS 约束，settings 测试连接走桥不受约束——**测试通 ≠ 实际通**，主机无 CORS 头时测试绿、同步/派单仍挂。迁桥或主机补 CORS 头前照旧记账；另 R10-1 已落地并经 R11 复评闭环：两面 body 逐块帽（sync/connect 2MiB 同口径）+timer 罩 body 全程（口径见后端契约四闸表 body 帽列），帽落地不等于真主机已通；dispatch cards 留存 R11-2 已落地、R12 复评实证真闭见上行；dispatch 侧 R12-1 同型小 chunk 长行拼接已随 `SseLineBuffer` 单源落地待 R13 复评 |
+| R13 未达标项 | 体验 9.4/安全 9.49/供应商 9.4 未达 9.5，工程 9.5 达线、架构 9.5 守线，整体未达标；冲 9.5 条件见顶部「R13 双评审分数账」，真机/E4/未迁桥三账仍悬；R13 新抓 P3 批（工程五项/架构两项/安全 R13-1/2/3）已集成落地、基线包模拟器原包全链已落地，均待 R14 复评、未复评不改分；真机/E4/未迁桥仍悬 |
+| 原生桥 HttpStream 信任边界 | 桥是任意 http/https URL 出站原语（任意 method/headers/body、响应全量可读、绕 CORS），桥本身无私密/代际闸，全靠 JS 调用方（llm/providers/settings 三处）与「WebView 无注入点」的受信本地代码前提；已登记后端契约四闸表「桥面口径」。R7 取消竞态/无界排队与 R8 桥边角四件已修（墓碑终态+会话随机 id、2MiB 队列界、并发 read 串行链、TOCTOU 复查闸、池 core=8，R9 复验闭环）；残差：取消复查后微秒窗明说不作硬保证、llm/settings/providers 整包读已改逐块帽（R9-1，R10 复验闭环；队列界是窗口界非总量界，总量帽在 JS 调用方）、scrub 超长 key 分段已闭（R9-2）、scrub 与模型 id 碎片线已对齐 ≥31（R10-2，R11 复评实证；西里尔同形字折叠 R11-3 已落地、R12 复评实证；希腊/切罗基同形字扩表 R12-2 已落地、R13 复评实证，亚美尼亚等其它文字同形字未折、枚举边界明说；NFKC 兼容字形（数学粗体/圈字）回显 R13-2 P3 已集成落地待 R14 复评）、sync/connect body 逐块帽+timer 罩 body 全程已落地（R10-1，R11 复评闭环，readBodyCapped 外部消费者五处：llm/settings-config/sync/connect-http/connect-dispatch）；R11-1 llm SSE 解析事件总帽、R11-2 dispatch cards 留存有界（`raw` 移除+`CARD_CAP=1000`+`cards_dropped`）已落地、R12 复评实证真闭，真机时序未验；R12-1 llm/dispatch SSE 小 chunk 长行拼接已落地、R13 复评探针实证真闭（2MiB 长行 1KiB chunk 6.5s→6ms）：providers 单源 `SseLineBuffer`（parts+只扫新文本+几何合并）两解析器同源线性化，登记见后端契约 §4 M6 与 connect 契约 §0；raw 事件已收窄 ≤500 字符 preview、`cards_id_truncated` 计数明说（R12-2，R13 实证）；R13 新抓 P3 边角（恰帽行 CRLF 跨 chunk 误拒、constructor.prototype 原型污染口、冻结嵌套读炸）已集成落地待 R14 复评 |
+| sync/connect 未迁桥 | M7 sync 与 M9 connect 仍走 WebView fetch、受主机 CORS 约束，settings 测试连接走桥不受约束——**测试通 ≠ 实际通**，主机无 CORS 头时测试绿、同步/派单仍挂。迁桥或主机补 CORS 头前照旧记账；另 R10-1 已落地并经 R11 复评闭环：两面 body 逐块帽（sync/connect 2MiB 同口径）+timer 罩 body 全程（口径见后端契约四闸表 body 帽列），帽落地不等于真主机已通；dispatch cards 留存 R11-2 已落地、R12 复评实证真闭见上行；dispatch 侧 R12-1 同型小 chunk 长行拼接已随 `SseLineBuffer` 单源落地、R13 复评实证真闭；未迁桥本身仍是安全席冲 9.5 条件③（迁桥或双通道口径真机实证） |
 | E1 杀进程窗口 | discover 列表已落盘与私密 save/回滚写之间杀进程，重启可能「私密关+远程列表在盘」，回滚写覆盖不了进程死亡、无自动纠正；窗口毫秒级，真机时序未验。恢复靠重新保存模型配置/重开私密 |
 | 导出明文警告 UI | R6 已落地：明文警告+「记进记忆原文的 key 除外」边界+私密导入边界明说+白名单导出/device_id 不外发；真机原生分享落盘未验 |
 | 远程仓库 / iOS | 远程仓未建；iOS 未做（需 Mac + 开发者账号，后置） |
@@ -388,7 +403,7 @@ super-agent-mobile/
 | [`docs/code-workbench-feasibility.md`](docs/code-workbench-feasibility.md) | 手机代码工作台可行性（P4 轻量可选，重沙盒不产品化） | 结论有效，未实现 |
 | [`docs/selection.md`](docs/selection.md) | Capacitor vs Tauri Mobile 选型 | 历史记录（结论已落地） |
 | [`docs/api-contract.md`](docs/api-contract.md) | 早期接口契约 | 历史版，连接口径以 `connect-contract.md` 为准 |
-| `report/review-r1/` … `report/review-r12/` | 双评审 R1–R12 四席报告（体验/工程/架构/可靠性安全） | 评审记录；R12 对象为评审基线 `57e2f19`（分数账见顶部），R12 新抓三件修复已集成、待 R13 复评 |
+| `report/review-r1/` … `report/review-r13/` | 双评审 R1–R13 四席报告（体验/工程/架构/可靠性安全） | 评审记录；R13 对象为评审基线 `99079f3`（分数账见顶部），R13 新抓 P3 批已集成落地待 R14 复评、基线包模拟器原包全链已落地（`report/emu-verify-r13-20261221.md`） |
 | `report/integration-20261221/` | 真渲染 E2E 截图（双主题/记忆/秘书/连接） | 验收产物 |
 | `device-verify-20261221/` | 旧版真机验收报告与截图 | 历史证据，不代表当前基线 |
 
@@ -399,7 +414,7 @@ super-agent-mobile/
   动画只许一份实现）、主题单写权、组件 DOM id 用 uid 生成——口径见前端契约 §8。
 - **双评审门槛**：前端体验 + 工程、后端架构/状态机 + 可靠性/安全，两席独立评审、
   每席 ≥9.5 才算完工，实现者不自评；用户亲自给过是放行（waiver），不报达标。
-  R12 分数账见顶部（架构 9.5 单席达标守线，其余三席+供应商单列未达，整体未达标）。
+  R13 分数账见顶部（工程 9.5 达线、架构 9.5 守线，体验/安全两席+供应商单列未达，整体未达标）。
 - **验收口径**：真机真数据真链路（记/查/纠正/忘掉、聊天流式、提醒触达、
   杀进程/飞行模式；增强层走完部署→配对→派重活→结果回 App）。模拟截图与
   CI 绿不算完成；未验项明说，阶段完成不冒充任务完成。
