@@ -39,17 +39,17 @@ test('主体互换同偏好双保留：已记住列表两条并存，待确认�
   const now = Date.now();
   const items = [
     {
-      id: 'a1', text: '赵敏喜欢喝冰美式', kind: 'preference', source: 'manual',
+      id: 'a1', text: '林小满喜欢喝冰美式', kind: 'preference', source: 'manual',
       status: 'active', created: now, updated: now, hits: 0, conflict_with: [],
     },
     {
-      id: 'a2', text: '李龙飞喜欢喝冰美式', kind: 'preference', source: 'manual',
+      id: 'a2', text: '张小明喜欢喝冰美式', kind: 'preference', source: 'manual',
       status: 'active', created: now, updated: now, hits: 0, conflict_with: [],
     },
   ];
   const panel = mountMemoryPanel(root, { memory: fakeMemory(items) });
-  assert.match(root.textContent, /赵敏喜欢喝冰美式/);
-  assert.match(root.textContent, /李龙飞喜欢喝冰美式/);
+  assert.match(root.textContent, /林小满喜欢喝冰美式/);
+  assert.match(root.textContent, /张小明喜欢喝冰美式/);
   assert.doesNotMatch(root.textContent, /待确认 · 还没生效/);
   panel.destroy();
 });

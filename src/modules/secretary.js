@@ -80,14 +80,14 @@ export const PERMISSION_CATALOG = Object.freeze([
     degrade: '改用非精确闹钟，可能迟到几分钟；App 内到期显示不受影响',
   }),
   Object.freeze({
-    id: 'microphone', kind: 'delegated', android: [],
-    title: '麦克风', purpose: '语音速记走系统语音识别弹窗（RecognizerIntent 委托），App 不申请 RECORD_AUDIO、不自己录音',
-    when: '第一次用语音输入时（系统弹窗自带授权）', degrade: '系统无语音识别服务时语音不可用，打字记事照常',
+    id: 'microphone', kind: 'runtime', android: ['android.permission.RECORD_AUDIO'],
+    title: '麦克风', purpose: '语音速记：说一句话记成事项；只在你点语音时用，不后台录音',
+    when: '你点开启或第一次用语音速记时', degrade: '语音速记不可用，打字记事照常；可去系统设置里再开',
   }),
   Object.freeze({
-    id: 'camera', kind: 'delegated', android: [],
-    title: '相机', purpose: '拍照记事走系统相机委托（ACTION_IMAGE_CAPTURE），App 不申请 CAMERA 权限',
-    when: '第一次拍照记事时（系统相机自带授权）', degrade: '系统无相机应用时不能直接拍，可从相册选图或分享图片进来',
+    id: 'camera', kind: 'runtime', android: ['android.permission.CAMERA'],
+    title: '相机', purpose: '拍照记事：拍票据、白板、包裹面单记下来；只在你点拍照时用',
+    when: '你点开启或第一次拍照记事时', degrade: '不能直接拍，可从相册选图或分享图片进来；可去系统设置里再开',
   }),
   Object.freeze({
     id: 'location', kind: 'runtime',
@@ -1257,6 +1257,20 @@ export function createSecretary(env = {}) {
         ? '已跳系统设置页，请手动开启；回来后状态会自动刷新' : res?.note || null };
   }
 
+  /** 拒绝后跳系统设置手动开（special 类走各自设置页，运行时类跳 App 详情页）。 */
+  async function openPermissionSettings(id) {
+    const p = PERM_BY_ID.get(id);
+    if (!p) fail(SECRETARY_ERR.INVALID, `未知权限: ${id}`);
+    if (p.kind === 'special') return requestPermission(id);
+    const native = resolveNative();
+    if (!native?.openAppSettings) {
+      return { id, status: 'unavailable', note: '无原生桥，无法跳系统设置；请在系统设置→应用里手动开启' };
+    }
+    const res = await native.openAppSettings();
+    return { id, status: res?.status || 'settings-opened',
+      note: '已跳系统设置，请手动开启；回来后状态会自动刷新' };
+  }
+
   async function permissionStatus() {
     const native = resolveNative();
     const granted = native?.permissionStatus ? await native.permissionStatus() : {};
@@ -1336,7 +1350,7 @@ export function createSecretary(env = {}) {
     createGeofence, onGeofenceEvent,
     listGeofences: () => state.geofences.map((g) => structuredClone(g)),
     setNotificationPrefs, ingestNotifications, notificationSummary,
-    drainNative, requestPermission, permissionStatus,
+    drainNative, requestPermission, openPermissionSettings, permissionStatus,
     takePhoto, updateWidget, publishShortcuts, removeGeofence,
     _state: () => structuredClone(state), // 测试/导出用，不作前端契约
   };

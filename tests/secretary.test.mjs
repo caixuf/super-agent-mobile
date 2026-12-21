@@ -283,10 +283,10 @@ test('权限目录逐项：每项有用途+降级，通知监听带隐私说明�
 });
 test('requestPermission 无桥 unavailable 明说；后台位置未给前置权限 blocked', async () => {
   const s = mk(); await s.load();
-  assert.equal((await s.requestPermission('camera')).status, 'not-required',
-    '系统相机委托不申请 CAMERA');
-  assert.equal((await s.requestPermission('microphone')).status, 'not-required',
-    '系统语音识别委托不申请 RECORD_AUDIO');
+  assert.equal((await s.requestPermission('camera')).status, 'unavailable',
+    '相机运行时权限无桥明说不可用，不假装已开启');
+  assert.equal((await s.requestPermission('microphone')).status, 'unavailable',
+    '麦克风运行时权限无桥明说不可用');
   assert.equal((await s.requestPermission('boot')).status, 'granted');
   const native = { permissionStatus: async () => ({ location: 'denied' }),
     requestPermission: async () => ({ status: 'granted' }) };
@@ -296,6 +296,18 @@ test('requestPermission 无桥 unavailable 明说；后台位置未给前置权�
     requestPermission: async ({ id }) => ({ status: id === 'notification-listener' ? 'settings-opened' : 'granted' }) };
   const s3 = mk({ native: native2 }); await s3.load();
   assert.equal((await s3.requestPermission('notification-listener')).status, 'settings-opened');
+  // 麦克风/相机运行时申请真走原生桥，拒绝后跳 App 设置
+  const calls = [];
+  const native3 = {
+    permissionStatus: async () => ({ microphone: 'prompt', camera: 'denied' }),
+    requestPermission: async ({ id }) => { calls.push(id); return { status: 'granted' }; },
+    openAppSettings: async () => { calls.push('open-settings'); return { status: 'settings-opened' }; },
+  };
+  const s4 = mk({ native: native3 }); await s4.load();
+  assert.equal((await s4.requestPermission('microphone')).status, 'granted');
+  assert.equal((await s4.requestPermission('camera')).status, 'granted');
+  assert.equal((await s4.openPermissionSettings('camera')).status, 'settings-opened');
+  assert.deepEqual(calls, ['microphone', 'camera', 'open-settings']);
 });
 
 // ---------------------------------------------------------------- 持久化/原生 drain
@@ -340,10 +352,11 @@ test('AndroidManifest 秘书组件/权限齐全且 allowBackup 仍关', () => {
     'BIND_NOTIFICATION_LISTENER_SERVICE', 'android.intent.action.SEND',
     'APPWIDGET_UPDATE', 'allowBackup="false"',
   ]) assert.ok(manifest.includes(needle), `manifest 缺 ${needle}`);
-  // 秘书不得偷偷加宽备份/明文；拍照/语音系统委托不申请多余权限（评审 P2）
+  // 秘书不得偷偷加宽备份/明文；相机/麦克风运行时权限真声明真申请
+  // （2026-12-21 真机反馈委托路线开启按钮无反馈，改运行时申请）
   assert.ok(!manifest.includes('allowBackup="true"'));
-  assert.ok(!manifest.includes('android.permission.CAMERA'), '不申请 CAMERA');
-  assert.ok(!manifest.includes('android.permission.RECORD_AUDIO'), '不申请 RECORD_AUDIO');
+  assert.ok(manifest.includes('android.permission.CAMERA'), '声明 CAMERA');
+  assert.ok(manifest.includes('android.permission.RECORD_AUDIO'), '声明 RECORD_AUDIO');
   const filePaths = readFileSync(join(ROOT, 'android/app/src/main/res/xml/file_paths.xml'), 'utf8');
   assert.ok(!filePaths.includes('<external-path'), 'file_paths 不暴露整个外部存储');
   assert.ok(filePaths.includes('secretary-photos/') && filePaths.includes('secretary-attachments/'));

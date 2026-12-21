@@ -53,7 +53,7 @@ trimmed=0）桌面 Node govern 实测 6.0–12.2s（旧版同构造
 
 | # | R7 P2 | R8 判定 |
 |---|---|---|
-| 1 | correct/import 近重旁路 | ⚠️ **功能闭环，巡检引入新 P1**。correct 改文按同一嫌疑档重算：嫌疑 candidate 改文仍近重不转 active、标记保留（C4a）；active 改成长文近重 sim 0.909 降 candidate 标记（C4c）；门面传新 vec 供语义判据。import 整包直落双 manual 近重：门面导入当场 govern 巡检，硬近重合并、嫌疑档降后记者 candidate 标记、near_dup_marked 进导入结果文案；巡检幂等（第二轮 near=0、不自动转正，语义对实测）。**但巡检配对计数无预算**（新抓 P1）。误伤面：不同事实对（妈妈/爸爸生日、周一/周二周会、猫/狗槽位）cos 0.8 不降；「赵敏喜欢喝冰美式」vs「李龙飞喜欢喝冰美式」cos 0.8 被降 candidate——与 admit 同判据（C3c 实测 add 路同样降），是嫌疑档守卫的存量残差非巡检新增，归 P2-4 |
+| 1 | correct/import 近重旁路 | ⚠️ **功能闭环，巡检引入新 P1**。correct 改文按同一嫌疑档重算：嫌疑 candidate 改文仍近重不转 active、标记保留（C4a）；active 改成长文近重 sim 0.909 降 candidate 标记（C4c）；门面传新 vec 供语义判据。import 整包直落双 manual 近重：门面导入当场 govern 巡检，硬近重合并、嫌疑档降后记者 candidate 标记、near_dup_marked 进导入结果文案；巡检幂等（第二轮 near=0、不自动转正，语义对实测）。**但巡检配对计数无预算**（新抓 P1）。误伤面：不同事实对（妈妈/爸爸生日、周一/周二周会、猫/狗槽位）cos 0.8 不降；「林小满喜欢喝冰美式」vs「张小明喜欢喝冰美式」cos 0.8 被降 candidate——与 admit 同判据（C3c 实测 add 路同样降），是嫌疑档守卫的存量残差非巡检新增，归 P2-4 |
 | 2 | preview merge 文案分叉 | ✅ **闭环**。countsSentence 按模式分口径：merge 明说 invalid 是替换口径、个别同 id 异文高 version 可能带回并清墓碑；previewSemantics 同步改口径不再宣称「忘掉的不会被带回来」；来源分布与总数对不上时明说统计口径。引擎注释同步写死 preview=replace 口径 |
 | 3 | 墓碑不清异 id 同文；vu/hits 不钳 | ✅ **闭环**。入境墓碑 thash 清本地异 id 同文四态全清（active/candidate/superseded/规范化变体「用户 不吃 香菜。」同清，tombstoned=4，B5），同 id 仍 version 裁决，悬空 conflict 引用收口；valid_until 非 state 钳 now+5y（+10y 入境落 5.00y）、hits 钳 1e6（1e15→1000000，B6），导出侧同口径预钳、非法 vu fail-closed 按过期不洗永生 |
 | 4 | sync/connect 未迁桥；契约表登记 | ⚠️ **登记闭环，迁桥未做（记账不变）**。契约表新增 HttpStream 行+桥面口径专节（任意 URL 原语/调用方限定/受信本地代码承重假设/key 去向/重定向等义）、sync/connect 未迁桥裂缝专节明说「测试通≠实际通」、语音行同步证据制口径、llm/providers/settings 行注桥语义。sync/connect 本身仍走 WebView fetch（grep 实查），裂缝照旧记账不阻塞 |
@@ -116,7 +116,7 @@ fetch）、extraction 经 llm、embedding 本地资产、语音/TTS
    backup 导出句/导入预览/导入结果三处均不读 trimmed，
    legacy 库首导出静默裁剪对用户不可见，与「导出当场
    明说」的精神差最后一公里。
-4. 嫌疑档守卫残差：主体互换同偏好（赵敏/李龙飞喜欢喝
+4. 嫌疑档守卫残差：主体互换同偏好（林小满/张小明喜欢喝
    冰美式，cos 0.8）admit 与巡检同降 candidate，面板
    裁决只有合并/保留旧条、无「两者都真」出口；巡检降
    候选的 manual verified 条目 45 天确认窗内无人裁决

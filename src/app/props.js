@@ -136,7 +136,7 @@ export function createProps(ctx) {
     },
     onOpenSettings: async key => {
       const id = key === 'notification-access' ? 'notification-listener' : key;
-      await secretary.requestPermission(id);
+      await secretary.openPermissionSettings(id);
       refreshSecretaryPerms();
     },
     onRetry: () => { refreshAll(); refreshSecretaryPerms(); },
@@ -310,7 +310,7 @@ export function createProps(ctx) {
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
   home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy'],
-  chat: ['theme', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona'],
+  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
   me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],

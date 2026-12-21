@@ -371,7 +371,7 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   absolute-rule（必须/永远/不许/禁止/只能 + untrusted 来源）→ flag + conf≤0.5 + 禁自动转正；
   govern() 全量复扫，flag 变化写 audit。
 - 图谱边：supersede/conflict/same-cluster 建边；govern 清理悬空边（端点不存在/已 prune），
-  stats 暴露 edges/dangling（guanguan 悬空边 48.8% 教训，目标恒 0）。
+  stats 暴露 edges/dangling（生产记忆库悬空边 48.8% 教训，目标恒 0）。
 - prune 顺序：expired → superseded>90d → candidate>45d → 低 conf×久未召回 active
   （verified/manual 永不自动 prune，超限时报错明说而非静默删用户确认记忆）。
 - **收敛式契约（R9 明说，不称幂等）**：处置单调收敛——每跑只把条目

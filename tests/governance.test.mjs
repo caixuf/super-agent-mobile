@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   admit, approve, forget, correct, govern, governChanged, prune,
   harmfulScan, clusterKey, textSimilarity, isConflict, itemHash, memoryTextHash, lamportHealth,
+  promoteAutoRememberCandidates,
 } from '../src/modules/governance.js';
 
 const DAY = 86400e3;
@@ -691,7 +692,7 @@ describe('clusterKey 主题提取', () => {
     assert.equal(clusterKey('妈妈生日是3月5号'), 'slot:母亲生日');
     assert.equal(clusterKey('我的妈妈生日是3月5号'), 'slot:母亲生日');
     assert.equal(clusterKey('我住在上海安亭'), 'slot:住所');
-    assert.equal(clusterKey('女朋友叫赵敏'), 'slot:女朋友');
+    assert.equal(clusterKey('女朋友叫林小满'), 'slot:女朋友');
     assert.equal(clusterKey('我喜欢周杰伦的歌'), clusterKey('我喜欢听周杰伦的歌'));
     assert.equal(clusterKey('回复要简洁先给结论'), 'topic:回复风格');
     assert.equal(clusterKey('今天天气不错'), null);
@@ -920,8 +921,8 @@ describe('语义近重治理（R6 P2-2）', () => {
 
   test('语义嫌疑档：面板拒绝（forget candidate）保留旧条；untrusted 嫌疑同样标记', () => {
     const db = mkDb();
-    const a = admit(db, { text: '用户的女朋友叫赵敏', source: 'manual', vec: V1() }, T0).item;
-    const r = admit(db, { text: '他女友的名字是赵敏', source: 'llm-extract', vec: V08() }, T0 + 1000);
+    const a = admit(db, { text: '用户的女朋友叫林小满', source: 'manual', vec: V1() }, T0).item;
+    const r = admit(db, { text: '他女友的名字是林小满', source: 'llm-extract', vec: V08() }, T0 + 1000);
     assert.equal(r.item.status, 'candidate');
     assert.deepEqual(r.item.conflict_with, [a.id]);
     assert.equal(forget(db, r.item.id, T0 + DAY), true);
@@ -1231,8 +1232,8 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
 
   test('主体互换同偏好 admit 不误降 candidate（cos 0.8 双 active）', () => {
     const db = mkDb();
-    admit(db, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
-    const r = admit(db, { text: '李龙飞喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
+    admit(db, { text: '林小满喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const r = admit(db, { text: '张小明喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
     assert.equal(r.item.status, 'active', '不同主体同偏好是两条真事实，不得降候选');
     assert.deepEqual(r.item.conflict_with, []);
     assert.equal(byStatus(db, 'active').length, 2);
@@ -1240,17 +1241,17 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
 
   test('主体互换长文同偏好 sim≥0.85 不被硬近重吸收合并', () => {
     const db = mkDb();
-    admit(db, { text: '赵敏每天早上都喜欢喝冰美式，不加糖也不加奶', source: 'manual' }, T0);
-    const r = admit(db, { text: '李龙飞每天早上都喜欢喝冰美式，不加糖也不加奶', source: 'manual' }, T0 + 1000);
+    admit(db, { text: '林小满每天早上都喜欢喝冰美式，不加糖也不加奶', source: 'manual' }, T0);
+    const r = admit(db, { text: '张小明每天早上都喜欢喝冰美式，不加糖也不加奶', source: 'manual' }, T0 + 1000);
     assert.equal(r.action, 'added');
     assert.equal(byStatus(db, 'active').length, 2, '长文主体互换不得吸收掉一条');
   });
 
   test('主体互换 import 双 active 巡检不降候选；自称 vs 人名同样双保留', () => {
     const db = mkDb();
-    const a = admit(db, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0).item;
+    const a = admit(db, { text: '林小满喜欢喝冰美式', source: 'manual', vec: V1() }, T0).item;
     db.items.push({
-      ...structuredClone(a), id: 'mimport-subject', text: '李龙飞喜欢喝冰美式',
+      ...structuredClone(a), id: 'mimport-subject', text: '张小明喜欢喝冰美式',
       vec: V08(), conflict_with: [], created: T0 + 1000, updated: T0 + 1000,
     });
     const g = govern(db, T0 + DAY);
@@ -1259,32 +1260,32 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
 
     const db2 = mkDb();
     admit(db2, { text: '我喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
-    const r2 = admit(db2, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
-    assert.equal(r2.item.status, 'active', '我与赵敏是不同主体，双保留');
+    const r2 = admit(db2, { text: '林小满喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(r2.item.status, 'active', '我与林小满是不同主体，双保留');
     assert.equal(byStatus(db2, 'active').length, 2);
   });
 
   test('主体守卫边界：同主体改写仍降候选，代词 vs 人名不放行，属格/极性互换双保留', () => {
     // 同主体嫌疑改写照旧交面板
     const db = mkDb();
-    admit(db, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
-    const same = admit(db, { text: '赵敏最喜欢喝冰咖啡', source: 'manual', vec: V08() }, T0 + 1000);
+    admit(db, { text: '林小满喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const same = admit(db, { text: '林小满最喜欢喝冰咖啡', source: 'manual', vec: V08() }, T0 + 1000);
     assert.equal(same.item.status, 'candidate', '同主体近义改写仍须裁决');
     // 代词指代不明，可能同指人名，不放行
     const db2 = mkDb();
     admit(db2, { text: '他喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
-    const pron = admit(db2, { text: '李龙飞最喜欢喝冰咖啡', source: 'manual', vec: V08() }, T0 + 1000);
-    assert.equal(pron.item.status, 'candidate', '他可能就是李龙飞，不得双保留放行');
+    const pron = admit(db2, { text: '张小明最喜欢喝冰咖啡', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(pron.item.status, 'candidate', '他可能就是张小明，不得双保留放行');
     // 属格同槽不同主体
     const db3 = mkDb();
-    admit(db3, { text: '赵敏的生日是3月5号', source: 'manual', vec: V1() }, T0);
-    const poss = admit(db3, { text: '李龙飞的生日是3月5号', source: 'manual', vec: V08() }, T0 + 1000);
+    admit(db3, { text: '林小满的生日是3月5号', source: 'manual', vec: V1() }, T0);
+    const poss = admit(db3, { text: '张小明的生日是3月5号', source: 'manual', vec: V08() }, T0 + 1000);
     assert.equal(poss.item.status, 'active');
     assert.equal(byStatus(db3, 'active').length, 2);
     // 不同主体极性相反不是冲突
     const db4 = mkDb();
-    admit(db4, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
-    const opp = admit(db4, { text: '李龙飞不喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
+    admit(db4, { text: '林小满喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const opp = admit(db4, { text: '张小明不喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
     assert.equal(opp.item.status, 'active', '不同主体喜好相反是并存事实');
     assert.equal(byStatus(db4, 'active').length, 2);
   });
@@ -1421,5 +1422,49 @@ describe('R9 govern 记账（纯计数不落盘/收敛口径/cos 残差计数）
     assert.equal(g3.merged, 0, '收敛到不动点后处置计数全 0');
     assert.equal(g3.near_dup_marked, 0);
     assert.equal(byStatus(db, 'active').length, active2);
+  });
+});
+
+
+describe('自动记住（用户 2026-12-21 拍板）', () => {
+  test('llm-extract + autoRemember 无冲突直达 active，conf 钳 0.6 不 verified，govern 不降回', () => {
+    const db = mkDb();
+    const r = admit(db, { text: '用户周末喜欢爬山', source: 'llm-extract', autoRemember: true }, T0);
+    assert.equal(r.item.status, 'active');
+    assert.equal(r.reason, 'auto-remembered');
+    assert.equal(r.item.confidence, 0.55);
+    assert.equal(r.item.verified, false);
+    govern(db, T0 + DAY);
+    assert.equal(r.item.status, 'active', 'govern 巡检不降回候选');
+  });
+  test('冲突仍候选：自动记住不静默覆盖旧说法', () => {
+    const db = mkDb();
+    admit(db, { text: '我喜欢喝冰美式', source: 'manual' }, T0);
+    const r = admit(db, { text: '我不喜欢喝冰美式', source: 'llm-extract', autoRemember: true }, T0);
+    assert.equal(r.item.status, 'candidate');
+    assert.ok(r.item.conflict_with.length > 0);
+  });
+  test('dream/import 即使带 autoRemember 也不放行', () => {
+    const db = mkDb();
+    for (const source of ['dream', 'import', 'sync']) {
+      const r = admit(db, { text: `存量事实来自${source}渠道`, source, autoRemember: true }, T0);
+      assert.equal(r.item.status, 'candidate', source);
+    }
+  });
+  test('关自动记住（无 autoRemember）llm-extract 仍候选确认模式', () => {
+    const db = mkDb();
+    const r = admit(db, { text: '用户养了一只猫', source: 'llm-extract', status: 'candidate' }, T0);
+    assert.equal(r.item.status, 'candidate');
+  });
+  test('存量候选转正只动无冲突 llm-extract，dream/冲突不动', () => {
+    const db = mkDb();
+    admit(db, { text: '我喜欢喝冰美式', source: 'manual' }, T0);
+    const a = admit(db, { text: '用户周末喜欢爬山', source: 'llm-extract' }, T0).item;
+    const b = admit(db, { text: '我不喜欢喝冰美式', source: 'llm-extract' }, T0).item;
+    const c = admit(db, { text: '用户梦见自己会飞', source: 'dream' }, T0).item;
+    assert.equal(promoteAutoRememberCandidates(db, T0), 1);
+    assert.equal(a.status, 'active');
+    assert.equal(b.status, 'candidate');
+    assert.equal(c.status, 'candidate');
   });
 });

@@ -57,7 +57,7 @@ import java.util.Locale;
  *   setNotificationPrefs({contentCapture, allowlist})
  *   recognizeSpeech({lang}) -> {text, engine:'android-recognizer-intent'}
  *   speak({text,lang,rate}) / stopSpeak()
- *   capturePhoto() -> {uri, mime, sizeBytes}   // 系统相机 Intent 委托，无需 CAMERA 权限
+ *   capturePhoto() -> {uri, mime, sizeBytes}   // 系统相机 Intent 委托；CAMERA 运行时权限点开启时申请
  *   ocrImage({uri}) -> reject secretary/ocr-unavailable（无离线引擎，接口预留，不假装）
  *   addGeofence({id,label,lat,lng,radiusM,trigger,title}) -> {status: active|pending-permission}
  *   removeGeofence({id})
@@ -70,7 +70,8 @@ import java.util.Locale;
  */
 @CapacitorPlugin(name = "Secretary", permissions = {
         @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
-        // 拍照/语音走系统委托，不声明 CAMERA / RECORD_AUDIO（权限最小化，评审 P2）
+        @Permission(alias = "microphone", strings = {Manifest.permission.RECORD_AUDIO}),
+        @Permission(alias = "camera", strings = {Manifest.permission.CAMERA}),
         @Permission(alias = "location", strings = {
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION}),
@@ -127,6 +128,23 @@ public class SecretaryPlugin extends Plugin {
         return ContextCompat.checkSelfPermission(getContext(), perm) == PackageManager.PERMISSION_GRANTED;
     }
 
+    // 未申请(prompt,点开启弹系统框) vs 已拒绝(denied,去设置手动开)区分：
+    // checkSelfPermission 两者同为 denied，靠 asked 标记+rationale 判。
+    private String runtimeStatus(String id, String perm) {
+        if (granted(perm)) return "granted";
+        boolean asked = getContext().getSharedPreferences("sa_perm_asked", 0)
+                .getBoolean(id, false);
+        boolean rationale = getActivity() != null
+                && androidx.core.app.ActivityCompat
+                        .shouldShowRequestPermissionRationale(getActivity(), perm);
+        return (asked && !rationale) ? "denied" : "prompt";
+    }
+
+    private void markAsked(String id) {
+        getContext().getSharedPreferences("sa_perm_asked", 0)
+                .edit().putBoolean(id, true).apply();
+    }
+
     private boolean listenerEnabled() {
         return NotificationManagerCompat.getEnabledListenerPackages(getContext())
                 .contains(getContext().getPackageName());
@@ -138,8 +156,8 @@ public class SecretaryPlugin extends Plugin {
         r.put("notifications", Build.VERSION.SDK_INT < 33
                 || granted(Manifest.permission.POST_NOTIFICATIONS) ? "granted" : "denied");
         r.put("exact-alarm", SecretaryScheduler.canExact(getContext()) ? "granted" : "denied");
-        r.put("microphone", "not-required"); // RecognizerIntent 委托，App 不申请 RECORD_AUDIO
-        r.put("camera", "not-required"); // ACTION_IMAGE_CAPTURE 委托，App 不申请 CAMERA
+        r.put("microphone", runtimeStatus("microphone", Manifest.permission.RECORD_AUDIO));
+        r.put("camera", runtimeStatus("camera", Manifest.permission.CAMERA));
         boolean loc = granted(Manifest.permission.ACCESS_FINE_LOCATION)
                 || granted(Manifest.permission.ACCESS_COARSE_LOCATION);
         r.put("location", loc ? "granted" : "denied");
@@ -175,8 +193,11 @@ public class SecretaryPlugin extends Plugin {
                 requestPermissionForAlias("notifications", call, "permissionCallback");
                 return;
             case "microphone":
+                markAsked("microphone");
+                requestPermissionForAlias("microphone", call, "permissionCallback"); return;
             case "camera":
-                resolveStatus(call, "not-required"); return; // 系统委托，无需申请
+                markAsked("camera");
+                requestPermissionForAlias("camera", call, "permissionCallback"); return;
             case "location":
                 requestPermissionForAlias("location", call, "permissionCallback"); return;
             case "location-background":
@@ -187,6 +208,15 @@ public class SecretaryPlugin extends Plugin {
             default:
                 call.reject("未知权限: " + id, "secretary/invalid-input");
         }
+    }
+
+    /** 拒绝后跳本 App 系统设置页手动开启（运行时权限被永久拒绝时弹窗不再出现）。 */
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getContext().getPackageName()));
+        getActivity().startActivity(i);
+        resolveStatus(call, "settings-opened");
     }
 
     @PermissionCallback
@@ -203,6 +233,8 @@ public class SecretaryPlugin extends Plugin {
                     || granted(Manifest.permission.ACCESS_COARSE_LOCATION); break;
             case "location-background":
                 ok = granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION); break;
+            case "microphone": ok = granted(Manifest.permission.RECORD_AUDIO); break;
+            case "camera": ok = granted(Manifest.permission.CAMERA); break;
             default: ok = false;
         }
         status.put("status", ok ? "granted" : "denied");
