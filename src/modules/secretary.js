@@ -57,6 +57,8 @@ export const SECRETARY_LIMITS = Object.freeze({
   snoozeMaxMinutes: 24 * 60, snoozeMaxCount: 20,
   notificationRetentionMs: 7 * 24 * 3600 * 1000,
   captureDedupeWindowMs: 10 * 60 * 1000,
+  // 语音当场确认证据有效窗（R6 E2）：确认后 60 秒内用一次，过期/重放作废。
+  speechConfirmWindowMs: 60 * 1000,
 });
 
 export const STORE_KEY = 'sa_secretary_v1';
@@ -411,13 +413,32 @@ export function createSecretary(env = {}) {
   const resolveNative = () => env.native
     || globalThis.Capacitor?.Plugins?.Secretary || null;
 
-  // 语音/TTS 私密闸（R5 P1 E3）：系统语音识别/TTS 引擎可能联网
-  // （音频/播报文本经系统服务出设备），属出站面。私密开或状态
-  // 未知（fail-closed，与 chat/sync/dispatch 同口径）一律拒绝明说，
-  // 不沉默放行；opts.confirmOnlineSpeech===true 是用户当场确认
-  // 「知道可能联网仍要用」才放行，UI 不许自动传。
+  // 语音/TTS 私密闸（R5 P1 E3 + R6 E2 旁路收口）：系统语音识别/TTS
+  // 引擎可能联网（音频/播报文本经系统服务出设备），属出站面。私密开
+  // 或状态未知（fail-closed，与 chat/sync/dispatch 同口径）一律拒绝
+  // 明说，不沉默放行。
+  // 唯一旁路 = 用户当场确认证据：opts.confirmOnlineSpeech 必须是
+  // {confirmedAt:<确认时刻 ms>} 对象，且在 speechConfirmWindowMs 窗口
+  // 内、未被用过（WeakSet 一次性，同一对象重放作废）。旧布尔 true
+  // 不再放行——布尔可被配置/默认值长期自动传，证据带时间戳则存下来
+  // 就过期，逼调用方在用户手势当场现铸。契约口径（受信调用方）：
+  // 本模块无法证明那次点击真发生过，证据只能由 UI 在用户当场确认
+  // 「知道可能联网仍要用」的 handler 里现铸，禁止持久化、禁止默认
+  // 传参、禁止后台/定时任务传参；守卫测试全仓 grep 断言当前无任何
+  // 生产调用方传 confirmOnlineSpeech（tests/secretary.test.mjs）。
+  const usedSpeechConfirms = new WeakSet();
+  function hasFreshSpeechConfirm(opts) {
+    const ev = opts?.confirmOnlineSpeech;
+    if (!ev || typeof ev !== 'object' || usedSpeechConfirms.has(ev)) return false;
+    const at = ev.confirmedAt;
+    if (!Number.isFinite(at)) return false;
+    const age = nowFn() - at;
+    // 未来时间戳只容 5 秒时钟偏差，防预铸远期证据长期有效。
+    if (age < -5000 || age > SECRETARY_LIMITS.speechConfirmWindowMs) return false;
+    usedSpeechConfirms.add(ev);
+    return true;
+  }
   function assertSpeechAllowed(opts, what) {
-    if (opts?.confirmOnlineSpeech === true) return;
     let gate;
     try {
       const injected = typeof env.privateGate === 'function'
@@ -430,6 +451,8 @@ export function createSecretary(env = {}) {
       gate = { state: 'unknown', reason: '私密状态读取失败' };
     }
     if (gate?.state === 'off') return;
+    // 闸未放行才消费确认证据：私密关时不浪费用户一次确认。
+    if (hasFreshSpeechConfirm(opts)) return;
     fail(SECRETARY_ERR.SPEECH_UNAVAILABLE, gate?.state === 'on'
       ? `私密模式开着：${what}走系统语音服务、可能联网，已拒绝（不经本 App 上传也算出设备）；关掉私密模式再用，或打字记事`
       : `私密模式状态无法确证（${gate?.reason || '未知'}）：${what}可能经系统语音服务联网，已拒绝（fail-closed）；等配置读完或重新保存模型配置后再试`);

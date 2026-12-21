@@ -39,7 +39,7 @@
 // Bearer admin token；配对二维码携带形态与指纹（路线图口径）。
 // 安全：已保存 token 永不回填 DOM；新 token 只经回调上交，不进文案/日志/URL。
 
-import { esc, icon, badge, spinner, fmtWhen } from './primitives.js';
+import { esc, icon, badge, spinner, fmtWhen, mountField } from './primitives.js';
 
 // M4 收敛：连接域图标已收编进 C14 primitives 注册表，本地表删除。
 function xicon(name, size = 20) {
@@ -382,7 +382,6 @@ export function mountConnect(el, props = {}) {
     addressKind: p.config?.addressKind || null,
     address: p.config?.address || '',
     token: '',
-    showToken: false,
     pairCode: '',
     formErrors: {},
     formWarnings: [],
@@ -408,6 +407,65 @@ export function mountConnect(el, props = {}) {
   const kind = () =>
     config().addressKind || ui.addressKind || classifyAddress(config().address) || 'lan';
   const commands = () => ({ ...DEFAULT_INSTALL_COMMANDS, ...(p.installCommands || {}) });
+
+  // ---------------------------------------------------------- 表单字段
+  // 统一 C14 mountField（R6：原手拼字段收敛为占位+规格）。分区 HTML
+  // 只留 data-field-mount 占位，render 落 DOM 后 syncFields 挂载/更新：
+  // 分区未变输入 identity 不动（IME/选区不打断），变区按 ui 草稿重挂。
+  // 文案/placeholder/hint/error 与手拼版逐字一致，热区同 prim 规格；
+  // token/auth 走 secret 变体（只看刚输入值、10 秒/失焦掩码、粘贴去空格）。
+  const fieldHandles = new Map();
+  function formContext() {
+    const tier = status() === 'unconfigured' ? ui.tier : p.tier === 'cloud' ? 'cloud' : 'home';
+    const meta = TIERS.find((t) => t.key === tier) || TIERS[0];
+    const kinds = meta.kinds.length ? meta.kinds : ['lan', 'tailscale', 'domain'];
+    return { tier, kinds, activeKind: kinds.includes(ui.addressKind) ? ui.addressKind : kinds[0] };
+  }
+  function fieldSpecs() {
+    const { tier, activeKind } = formContext();
+    const kindMeta = ADDRESS_KINDS[activeKind];
+    const base = { clearable: false, autocomplete: 'off' };
+    return {
+      pairCode: { ...base, id: `${uid}-pair-code`, focusKey: 'pair-code', label: '粘贴配对内容',
+        value: ui.pairCode, placeholder: '把主机显示的配对内容整段粘进来',
+        enterKeyHint: 'go', error: ui.formErrors.pairCode || '' },
+      address: { ...base, id: `${uid}-address`, focusKey: 'address', label: '主机地址',
+        required: true, value: ui.address, inputMode: 'url', enterKeyHint: 'next',
+        icon: activeKind === 'domain' ? 'cloud' : activeKind === 'tailscale' ? 'link' : 'wifi',
+        placeholder: kindMeta.placeholder, error: ui.formErrors.address || '',
+        hint: ui.formErrors.address ? '' : kindMeta.hint },
+      token: { ...base, id: `${uid}-token`, focusKey: 'token', secret: true, icon: 'key',
+        secretLabel: '连接密码', label: '连接密码（token）', required: tier === 'cloud',
+        value: ui.token, enterKeyHint: 'go', error: ui.formErrors.token || '',
+        placeholder: config().tokenSaved ? '已保存，留空不改'
+          : tier === 'cloud' ? '一键脚本生成的强连接密码' : '主机开了鉴权才需要填',
+        hint: ui.formErrors.token ? ''
+          : `就是主机给你的连接密码，只存这台手机，不进日志、不进链接。${tier === 'cloud' ? '公网强制鉴权，至少 16 位。' : ''}` },
+      authToken: { ...base, focusKey: 'auth-token', secret: true, secretLabel: '连接密码',
+        ariaLabel: '新连接密码', value: ui.authToken,
+        placeholder: '粘贴新连接密码', error: ui.authError || '' },
+    };
+  }
+  function syncFields() {
+    const specs = fieldSpecs();
+    for (const mountEl of el.querySelectorAll('[data-field-mount]')) {
+      const key = mountEl.dataset.fieldMount;
+      if (!specs[key]) continue;
+      const { focusKey, ...spec } = specs[key];
+      let entry = fieldHandles.get(key);
+      if (!entry || entry.mountEl !== mountEl) {
+        entry?.handle.destroy(); // 旧占位已被分区重建替换，清掩码定时器
+        const handle = mountField(mountEl, spec);
+        handle.input.dataset.field = key;
+        handle.input.dataset.focusKey = focusKey;
+        entry = { mountEl, handle };
+        fieldHandles.set(key, entry);
+      } else entry.handle.update(spec);
+    }
+    for (const [key, entry] of fieldHandles) {
+      if (!el.contains(entry.mountEl)) { entry.handle.destroy(); fieldHandles.delete(key); }
+    }
+  }
 
   // ---------------------------------------------------------- 渲染骨架
   // 分区签名渲染（R3 P2-8）：每区 HTML 串即签名，未变区保留原 DOM 节点
@@ -451,6 +509,7 @@ export function mountConnect(el, props = {}) {
     const sameOrder = current.length === desired.length
       && current.every((n, i) => n === desired[i]);
     if (!sameOrder) el.replaceChildren(...desired);
+    syncFields();
 
     if (focusKey) {
       const next = el.querySelector(`[data-focus-key="${focusKey}"]`);
@@ -613,25 +672,17 @@ export function mountConnect(el, props = {}) {
     return `<section class="connect__card connect__pair" aria-labelledby="${uid}-pair-h">
       <h3 id="${uid}-pair-h" class="connect__card-title">${xicon('link', 18)}配对这台手机</h3>
       <p class="connect__card-body">这里是连接主机的唯一入口（设置里只看状态，不用两边填）。主机跑完一键脚本后，把它显示的配对内容整段复制下来粘到下面，地址、连接密码（token，就是主机给你的连接密码）和主机指纹一次核对；也可以直接手动填地址和连接密码。</p>
-      <div class="connect__pair-code">
-        <label class="prim-field__label" for="${uid}-pair-code">粘贴配对内容</label>
-        <div class="connect__inline-field">
-          <span class="prim-field__box connect__inline-box">
-            <input class="prim-field__input" id="${uid}-pair-code" data-focus-key="pair-code"
-              data-field="pairCode" value="${esc(ui.pairCode)}" placeholder="把主机显示的配对内容整段粘进来"
-              autocomplete="off" spellcheck="false" enterkeyhint="go">
-          </span>
-          <button type="button" class="prim-btn prim-btn--primary" data-act="pair-code"
-            ${ui.pairCode.trim() ? '' : 'disabled'}>用配对内容连接</button>
-        </div>
-        ${ui.formErrors.pairCode ? `<p class="prim-field__err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.formErrors.pairCode)}</span></p>` : ''}
+      <div class="connect__pair-code connect__field-row">
+        <div data-field-mount="pairCode"></div>
+        <button type="button" class="prim-btn prim-btn--primary" data-act="pair-code"
+          ${ui.pairCode.trim() ? '' : 'disabled'}>用配对内容连接</button>
       </div>
       <button type="button" class="connect__manual-toggle" data-act="manual-toggle"
         aria-expanded="${ui.manualOpen}" aria-controls="${uid}-manual">
         ${xicon('sliders', 16)}<span>手动填地址和连接密码</span>
         <span class="connect__step-chev" aria-hidden="true">${xicon('chevron-down', 17)}</span>
       </button>
-      ${ui.manualOpen ? `<div id="${uid}-manual">${renderConfigForm(tier)}</div>` : ''}
+      ${ui.manualOpen ? `<div id="${uid}-manual">${renderConfigForm()}</div>` : ''}
       <button type="button" class="prim-btn prim-btn--ghost prim-btn--block connect__scan"
         data-act="scan" ${scanReady ? '' : 'disabled aria-describedby="' + uid + '-scan-note"'}>
         ${xicon('qr', 18)}<span>扫码配对${scanReady ? '' : '（还没接入）'}</span>
@@ -640,12 +691,8 @@ export function mountConnect(el, props = {}) {
     </section>`;
   }
 
-  function renderConfigForm(tier) {
-    const meta = TIERS.find((t) => t.key === tier) || TIERS[0];
-    const kinds = meta.kinds.length ? meta.kinds : ['lan', 'tailscale', 'domain'];
-    const activeKind = kinds.includes(ui.addressKind) ? ui.addressKind : kinds[0];
-    const kindMeta = ADDRESS_KINDS[activeKind];
-    const tokenSaved = !!config().tokenSaved;
+  function renderConfigForm() {
+    const { kinds, activeKind } = formContext();
     return `<form class="connect__form" data-form="config" novalidate>
       <div class="connect__kind-seg" role="radiogroup" aria-label="地址形态">
         ${kinds
@@ -656,43 +703,8 @@ export function mountConnect(el, props = {}) {
           )
           .join('')}
       </div>
-      <div class="prim-field${ui.formErrors.address ? ' is-error' : ''}">
-        <label class="prim-field__label" for="${uid}-address">主机地址<span class="prim-field__req" aria-hidden="true">*</span></label>
-        <span class="prim-field__box">
-          <span class="prim-field__ic">${xicon(activeKind === 'domain' ? 'cloud' : activeKind === 'tailscale' ? 'link' : 'wifi', 18)}</span>
-          <input class="prim-field__input" id="${uid}-address" data-focus-key="address" data-field="address"
-            value="${esc(ui.address)}" placeholder="${esc(kindMeta.placeholder)}"
-            inputmode="url" autocomplete="off" spellcheck="false" enterkeyhint="next"
-            aria-invalid="${!!ui.formErrors.address}"
-            ${ui.formErrors.address ? `aria-describedby="${uid}-address-err"` : `aria-describedby="${uid}-address-hint"`}>
-        </span>
-        ${
-          ui.formErrors.address
-            ? `<p class="prim-field__err" id="${uid}-address-err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.formErrors.address)}</span></p>`
-            : `<p class="prim-field__hint" id="${uid}-address-hint">${esc(kindMeta.hint)}</p>`
-        }
-      </div>
-      <div class="prim-field${ui.formErrors.token ? ' is-error' : ''}">
-        <label class="prim-field__label" for="${uid}-token">连接密码（token）${tier === 'cloud' ? '<span class="prim-field__req" aria-hidden="true">*</span>' : ''}</label>
-        <span class="prim-field__box">
-          <span class="prim-field__ic">${xicon('key', 18)}</span>
-          <input class="prim-field__input" id="${uid}-token" data-focus-key="token" data-field="token"
-            type="${ui.showToken ? 'text' : 'password'}" value="${esc(ui.token)}"
-            placeholder="${tokenSaved ? '已保存，留空不改' : tier === 'cloud' ? '一键脚本生成的强连接密码' : '主机开了鉴权才需要填'}"
-            autocomplete="off" spellcheck="false" enterkeyhint="go"
-            aria-invalid="${!!ui.formErrors.token}"
-            ${ui.formErrors.token ? `aria-describedby="${uid}-token-err"` : `aria-describedby="${uid}-token-hint"`}>
-          <button type="button" class="prim-btn prim-btn--icon-plain connect__eye" data-act="toggle-token"
-            aria-label="${ui.showToken ? '隐藏连接密码' : '显示连接密码'}" aria-pressed="${ui.showToken}">
-            ${xicon(ui.showToken ? 'eye-off' : 'eye', 18)}
-          </button>
-        </span>
-        ${
-          ui.formErrors.token
-            ? `<p class="prim-field__err" id="${uid}-token-err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.formErrors.token)}</span></p>`
-            : `<p class="prim-field__hint" id="${uid}-token-hint">就是主机给你的连接密码，只存这台手机，不进日志、不进链接。${tier === 'cloud' ? '公网强制鉴权，至少 16 位。' : ''}</p>`
-        }
-      </div>
+      <div data-field-mount="address"></div>
+      <div data-field-mount="token"></div>
       ${ui.formWarnings.map((w) => `<p class="connect__warn-note">${xicon('alert-triangle', 15)}<span>${esc(w)}</span></p>`).join('')}
       ${ui.formNote ? `<p class="connect__note" role="status">${esc(ui.formNote)}</p>` : ''}
       <button type="submit" class="prim-btn prim-btn--primary prim-btn--block" ${ui.formBusy ? 'disabled aria-busy="true"' : ''}>
@@ -781,21 +793,11 @@ export function mountConnect(el, props = {}) {
   function renderAuthFix() {
     return `<section class="connect__card connect__auth-fix" aria-labelledby="${uid}-auth-h">
       <h3 id="${uid}-auth-h" class="connect__card-title">${xicon('key', 18)}换上新连接密码</h3>
-      <div class="connect__inline-field">
-        <span class="prim-field__box connect__inline-box">
-          <input class="prim-field__input" data-focus-key="auth-token" data-field="authToken"
-            type="${ui.showToken ? 'text' : 'password'}" value="${esc(ui.authToken)}"
-            placeholder="粘贴新连接密码" autocomplete="off" spellcheck="false"
-            aria-label="新连接密码" aria-invalid="${!!ui.authError}">
-          <button type="button" class="prim-btn prim-btn--icon-plain connect__eye" data-act="toggle-token"
-            aria-label="${ui.showToken ? '隐藏连接密码' : '显示连接密码'}" aria-pressed="${ui.showToken}">
-            ${xicon(ui.showToken ? 'eye-off' : 'eye', 18)}
-          </button>
-        </span>
+      <div class="connect__field-row">
+        <div data-field-mount="authToken"></div>
         <button type="button" class="prim-btn prim-btn--primary" data-act="auth-save"
           ${ui.authBusy ? 'disabled aria-busy="true"' : ''}>${ui.authBusy ? spinner({ size: 16, label: '验证中' }) : ''}<span>验证并连接</span></button>
       </div>
-      ${ui.authError ? `<p class="prim-field__err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.authError)}</span></p>` : ''}
       ${
         typeof p.onScanPair === 'function'
           ? `<button type="button" class="prim-btn prim-btn--ghost prim-btn--block" data-act="scan">${xicon('qr', 18)}<span>或者重新配对</span></button>`
@@ -1048,7 +1050,7 @@ export function mountConnect(el, props = {}) {
         ui.manageOpen
           ? `<div id="${uid}-manage" class="connect__manage-body">
         <p class="connect__card-body">改地址或换档位会重新走配对与健康检查；断开只是暂时不用主机，忘记主机会删掉这台手机里的地址和连接密码，主机上的数据不受影响。</p>
-        ${renderConfigForm(p.tier === 'cloud' ? 'cloud' : 'home')}
+        ${renderConfigForm()}
         <div class="connect__danger-zone">
           ${
             ui.confirmDisconnect
@@ -1093,9 +1095,7 @@ export function mountConnect(el, props = {}) {
   }
 
   async function submitConfig() {
-    const tier = status() === 'unconfigured' ? ui.tier : p.tier === 'cloud' ? 'cloud' : 'home';
-    const kinds = TIERS.find((t) => t.key === tier)?.kinds || [];
-    const addressKind = kinds.includes(ui.addressKind) ? ui.addressKind : kinds[0];
+    const { tier, activeKind: addressKind } = formContext();
     const v = validateConfig({
       tier,
       address: ui.address,
@@ -1238,10 +1238,6 @@ export function mountConnect(el, props = {}) {
       ui.formErrors = {};
       render();
       el.querySelector('[data-focus-key="address"]')?.focus({ preventScroll: true });
-    },
-    'toggle-token': () => {
-      ui.showToken = !ui.showToken;
-      render();
     },
     'cancel-connect': () => {
       void runMaybeAsync(() => p.onCancelConnect?.());
@@ -1462,6 +1458,8 @@ export function mountConnect(el, props = {}) {
       el.removeEventListener('change', onChange);
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('keydown', onKeydown);
+      for (const entry of fieldHandles.values()) entry.handle.destroy();
+      fieldHandles.clear();
       sectionDom.clear();
       el.innerHTML = '';
       el.classList.remove('connect');

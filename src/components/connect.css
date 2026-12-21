@@ -598,22 +598,31 @@
   font-size: var(--fs-l);
   box-shadow: var(--glow);
 }
-.connect__pair-code {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.connect__inline-field {
-  display: flex;
+/* mountField 字段 + 旁置按钮（配对/auth）：占位与 prim-field 本体
+   display:contents，让 label/box/hint/err 直接进网格——label 与
+   hint/err 整行，box 与按钮同行等高，布局与手拼版一致。 */
+.connect__field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-2);
   align-items: stretch;
 }
-.connect__inline-box {
-  flex: 1;
-  min-width: 0;
+.connect__field-row [data-field-mount],
+.connect__field-row .prim-field {
+  display: contents;
 }
-.connect__inline-field .prim-btn {
-  flex: none;
+.connect__field-row .prim-field__label,
+.connect__field-row .prim-field__hint,
+.connect__field-row .prim-field__err {
+  grid-column: 1 / -1;
+}
+.connect__pair-code .prim-btn {
+  grid-row: 2;
+  grid-column: 2;
+}
+.connect__auth-fix .connect__field-row .prim-btn {
+  grid-row: 1;
+  grid-column: 2;
 }
 .connect__manual-toggle {
   display: flex;
@@ -665,9 +674,6 @@
   color: var(--accent-text);
   box-shadow: var(--shadow-s);
   font-weight: var(--fw-semibold);
-}
-.connect__eye {
-  flex: none;
 }
 .connect__app-only .connect__check-list svg {
   color: var(--ok);

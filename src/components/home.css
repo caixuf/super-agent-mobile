@@ -453,29 +453,42 @@
   .home-skel__hero { min-height: 7.6rem; }
 }
 
-/* 横屏密度（R4 体验 P2）：932×430 hero 压缩成横幅、四宫格四列一行
-   进首屏（壳层横屏放宽 phone 列，见 app-shell.css）。chips 热区
-   仍 44px 不缩，压缩只收 hero/气泡/卡片视觉密度。 */
+/* 横屏密度（R4 体验 P2）：932×430 四宫格四列一行进首屏（壳层横屏
+   放宽 phone 列，见 app-shell.css）。chips 热区仍 44px 不缩。
+   hero 不再压成 3.4rem 横幅（R6 体验 P2-3：54px 高 + 图宽 48%/60%
+   cover 只剩头发/星球一条带、脸部裁没）：hero 抬到 7rem、图收窄
+   减放大倍率、object-position 对准脸/星球，高度上限防标题换行时
+   图跟着无限拉高。量测（760 列宽）：hero 728×112、grid 底 294，
+   壳层横屏内容区（430-顶栏/底栏约 330）内四宫格仍进首屏。 */
 @media (orientation: landscape) and (max-height: 500px) {
   .home { max-width: 100%; padding-top: var(--space-1, .25rem); }
-  .home-hero { min-height: 3.4rem; }
-  .home-hero__text { max-width: 72%; padding: .4rem 0 .4rem 1rem; }
+  .home-hero { min-height: 4.4rem; display: flex; align-items: center; }
+  .home-hero__img {
+    width: 30%; max-height: 7.5rem;
+    object-position: 50% 18%;
+  }
+  .home--nova .home-hero__img {
+    width: 40%; right: -.5rem; top: -.75rem;
+    height: calc(100% + 1.5rem); max-height: 8rem;
+    object-position: 50% 42%;
+  }
+  .home-hero__text { max-width: 66%; padding: .6rem 0 .6rem 1rem; }
   .home-hero__title { font-size: 1.12rem; line-height: 1.2; }
   .home-hero__title br { display: none; }
   .home-hero__sub { display: none; }
   .home-hero__date { display: none; }
-  .home-bubble-row { margin-top: .35rem; }
+  .home-bubble-row { margin-top: .2rem; }
   .home-bubble__avatar { width: 1.7rem; height: 1.7rem; }
   .home-bubble { padding: .3rem .65rem; font-size: .82rem; line-height: 1.35; }
-  .home-chips { margin-top: .35rem; }
-  .home-grid { grid-template-columns: repeat(4, 1fr); margin-top: .35rem; }
-  .home-card { min-height: 4rem; padding: .42rem .65rem; gap: .05rem; }
+  .home-chips { margin-top: .2rem; }
+  .home-grid { grid-template-columns: repeat(4, 1fr); margin-top: .2rem; }
+  .home-card { min-height: 3.4rem; padding: .34rem .65rem; gap: .05rem; }
   .home-card__ic { width: 1.45rem; height: 1.45rem; border-radius: .5rem; }
   .home-card__svg { width: .95rem; height: .95rem; }
   .home-card__title { white-space: nowrap; font-size: .8rem; }
   .home-card__value strong { font-size: 1.12rem; }
   .home-card__sub { font-size: .68rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .home-skel__hero { min-height: 3.4rem; }
+  .home-skel__hero { min-height: 4.4rem; }
   .home-skel__grid { grid-template-columns: repeat(4, 1fr); }
 }
 

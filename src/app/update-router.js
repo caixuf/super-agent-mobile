@@ -13,7 +13,11 @@
 //   继续延后不冲编辑态；force 只绕过签名外的「切入即比对」门，不绕编辑
 //   保护、也不绕 click 竞态延帧（R4 工程：force+relatedTarget 在屏内
 //   曾同步 deliver 吞 click）——force 时正在编辑同样延后并标脏，
-//   失焦/切屏补送（数据不丢，只是延一帧）。
+//   失焦/切屏补送（数据不丢，只是延一帧）；
+// - 异步来源 force（R6 条件 5）：生产四处 force（主机/权限/秘书 drain/
+//   清痕后全屏）都是异步刷新落点，用户可能正点屏内按钮，装配层统一
+//   传 deferFrame+screenEl 延一帧 deliver，click 先落；只传
+//   {force:true} 的同步调用保持同步语义（单测/切入补送依赖）。
 // 本模块不碰 DOM：isEditing 由装配层注入，纯逻辑可单测。
 
 function signature(props) {
@@ -70,8 +74,11 @@ export function createUpdateRouter({ getRoute, isEditing = () => false, schedule
      * 签名未变 deliver 内部跳过，重复 flush 零成本。
      * N3：传 relatedTarget + screenEl 且焦点仍落屏内时，延一帧 flush，
      * 让 click 先完成（装配层 onFocusOut 透传 e.relatedTarget 与屏元素）。
+     * R6：deferFrame=true（异步来源 force 的生产形态）无条件延一帧，
+     * 不依赖 relatedTarget 猜测用户是否正点按——异步落点与点按相撞
+     * 时重渲染换掉按钮节点会吞 click，延帧后补送不丢数据。
      */
-    flushRoute(route, { force = false, relatedTarget = null, screenEl = null, fromFocusOut = false } = {}) {
+    flushRoute(route, { force = false, relatedTarget = null, screenEl = null, fromFocusOut = false, deferFrame = false } = {}) {
       const entry = entries.get(route);
       if (!entry) return false;
       const editingNow = () => route === getRoute() && isEditing(route);
@@ -81,9 +88,9 @@ export function createUpdateRouter({ getRoute, isEditing = () => false, schedule
       }
       // relatedTarget 在屏内（正点屏内按钮）或 focusout 时为 null
       // （iOS 点按钮不聚焦，click 尚未落）：延一帧，deliver 前复查编辑态。
-      const focusRace = relatedTarget
+      const focusRace = deferFrame || (relatedTarget
         ? !!screenEl?.contains?.(relatedTarget)
-        : (fromFocusOut || screenEl != null); // screenEl 只在 focusout 路径传，null relatedTarget 同延帧
+        : (fromFocusOut || screenEl != null)); // screenEl 在 focusout/force 路径传，null relatedTarget 同延帧
       if (focusRace) { // force 也不绕 click 竞态延帧（R4）
         raf(() => {
           if (entries.get(route) !== entry) return;

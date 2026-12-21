@@ -869,3 +869,118 @@ describe('R3 线H 对抗（ledger 绑文本/存量自报/valid_until）', () => 
     assert.equal(lamportHealth({ lamport: 3 }).lamport_saturated, false);
   });
 });
+
+// ---------------------------------------------------------------- 语义近重治理（R6 P2-2）
+// 复现基线：已记住「我喜欢喝冰美式」再记改写同义「用户爱喝冰咖啡」
+// 两条 active 并存（文本 sim=0、cluster pref:冰美式≠pref:冰咖啡、
+// bge cos 实测 0.702 够不着 nearDupCosine 0.92 / 同簇吸收 0.75）。
+// 标定（真 bge-small-zh 量化模型构造集，2026-12-21 本机实测）：
+// 近义改写 cos 0.66–0.85；不同事实 cos 亦可达 0.89（猫/狗叫年糕），
+// 故 cos 单阈值分不开，嫌疑档 = cos≥0.75（沿用 clusterAbsorbCosine）
+// + 文本锚 sim≥0.15 + 无冲突 + 不同事实守卫（pref 对象/槽位/极性/时态）。
+describe('语义近重治理（R6 P2-2）', () => {
+  // 量化 vec 构造：cos([1,0,0,0],[0.8,0.6,0,0])=0.8（嫌疑档内）
+  const qvec = (arr, model = 'bge-small-zh-v1.5-quantized') => ({
+    model, dim: arr.length, q: 'i8',
+    d: Buffer.from(Uint8Array.from(arr.map((x) => Math.round(x * 127) & 0xff))).toString('base64'),
+  });
+  const V1 = () => qvec([1, 0, 0, 0]);
+  const V08 = () => qvec([0.8, 0.6, 0, 0]); // 与 V1 cos≈0.8
+
+  test('复现 R6：冰美式 vs 爱喝冰咖啡改写同义不并存两条 active', () => {
+    const db = mkDb();
+    admit(db, { text: '我喜欢喝冰美式', source: 'chat-rule' }, T0);
+    const r = admit(db, { text: '用户爱喝冰咖啡', source: 'chat-rule' }, T0 + 1000);
+    assert.equal(byStatus(db, 'active').length, 1, '近义改写并存两条 active');
+    assert.equal(live(db).length, 1);
+    assert.equal(r.action, 'deduped');
+    // llm-extract 改写同义同样吸收，不攒 candidate 副本
+    const db2 = mkDb();
+    admit(db2, { text: '用户喜欢喝冰美式', source: 'manual' }, T0);
+    const r2 = admit(db2, { text: '他爱喝冰的美国咖啡', source: 'llm-extract' }, T0 + 1000);
+    assert.equal(r2.action, 'deduped');
+    assert.equal(live(db2).length, 1);
+  });
+
+  test('语义嫌疑档：trusted 改写（cos 0.8）降 candidate 并标记近重关系，不静默并存', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户住在上海嘉定安亭', source: 'manual', vec: V1() }, T0).item;
+    const r = admit(db, { text: '他家在安亭，嘉定那边', source: 'chat-rule', vec: V08() }, T0 + 1000);
+    assert.equal(r.item.status, 'candidate', '嫌疑近重不得直达 active 与旧条并存');
+    assert.equal(r.reason, 'semantic-near-dup-candidate');
+    assert.deepEqual(r.item.conflict_with, [a.id], '须标记与既有条目的近重关系供面板裁决');
+    assert.equal(a.status, 'active');
+    assert.equal(byStatus(db, 'active').length, 1);
+    // 面板确认 = 合并（新条转正、旧条 superseded），不留两条 active
+    assert.equal(approve(db, r.item.id, T0 + DAY), true);
+    assert.equal(r.item.status, 'active');
+    assert.equal(a.status, 'superseded');
+    assert.equal(byStatus(db, 'active').length, 1);
+  });
+
+  test('语义嫌疑档：面板拒绝（forget candidate）保留旧条；untrusted 嫌疑同样标记', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户的女朋友叫赵敏', source: 'manual', vec: V1() }, T0).item;
+    const r = admit(db, { text: '他女友的名字是赵敏', source: 'llm-extract', vec: V08() }, T0 + 1000);
+    assert.equal(r.item.status, 'candidate');
+    assert.deepEqual(r.item.conflict_with, [a.id]);
+    assert.equal(forget(db, r.item.id, T0 + DAY), true);
+    assert.equal(a.status, 'active');
+    assert.deepEqual(a.conflict_with, []);
+    assert.equal(byStatus(db, 'active').length, 1);
+  });
+
+  test('语义嫌疑档：untrusted 撞已有 candidate 吸收，不攒第二份待确认副本', () => {
+    const db = mkDb();
+    admit(db, { text: '用户住在上海嘉定安亭', source: 'llm-extract', vec: V1() }, T0);
+    const r = admit(db, { text: '他家在安亭，嘉定那边', source: 'dream', vec: V08() }, T0 + DAY);
+    assert.equal(r.action, 'deduped');
+    assert.equal(live(db).length, 1);
+  });
+
+  test('误伤反例：不同事实 cos 同为 0.8 也不被嫌疑档误拦（trusted 照常 active 并存）', () => {
+    const cases = [
+      ['用户喜欢喝冰美式', '用户喜欢吃冰淇淋'],       // pref 对象不同
+      ['用户喜欢周杰伦的歌', '用户喜欢林俊杰的歌'],   // pref 对象不同
+      ['我的身高是一米七五', '我的体重是七十五公斤'], // 槽位不同
+      ['我的猫叫年糕', '我的狗叫年糕'],               // 槽位不同
+      ['我对花生过敏', '我对海鲜过敏'],               // 同槽不同过敏原（多值并存）
+      ['用户在备考研究生', '用户已经研究生毕业了'],   // 时态不同（进行 vs 完成）
+    ];
+    for (const [first, second] of cases) {
+      const db = mkDb();
+      admit(db, { text: first, source: 'manual', vec: V1() }, T0);
+      const r = admit(db, { text: second, source: 'chat-rule', vec: V08() }, T0 + 1000);
+      assert.equal(r.item.status, 'active', `不同事实被误拦: ${first} | ${second} reason=${r.reason}`);
+      assert.equal(byStatus(db, 'active').length, 2, `${first} | ${second}`);
+      assert.deepEqual(r.item.conflict_with, [], `${first} | ${second}`);
+    }
+  });
+
+  test('极性相反不是近重：不喜欢冰咖啡走冲突裁决，不被嫌疑档吞掉', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户喜欢喝冰美式', source: 'manual', vec: V1() }, T0).item;
+    const r = admit(db, { text: '用户不喜欢喝冰咖啡', source: 'llm-extract', vec: V08() }, T0 + 1000);
+    assert.equal(r.item.status, 'candidate');
+    assert.notEqual(r.reason, 'semantic-near-dup-candidate');
+    assert.deepEqual(r.item.conflict_with, [a.id]);
+    assert.equal(a.status, 'active');
+  });
+
+  test('hash 兜底向量不触发语义嫌疑档（hash cos 非语义，实测近义/异事实不可分）', () => {
+    const db = mkDb();
+    admit(db, { text: '用户住在上海嘉定安亭', source: 'manual', vec: qvec([1, 0, 0, 0], 'hash-256') }, T0);
+    const r = admit(db, { text: '他家在安亭，嘉定那边', source: 'chat-rule', vec: qvec([0.8, 0.6, 0, 0], 'hash-256') }, T0 + 1000);
+    assert.equal(r.item.status, 'active');
+    assert.deepEqual(r.item.conflict_with, []);
+  });
+
+  test('嫌疑 candidate 零自动转正：govern 不绕过面板裁决', () => {
+    const db = mkDb();
+    admit(db, { text: '用户住在上海嘉定安亭', source: 'manual', vec: V1() }, T0);
+    const r = admit(db, { text: '他家在安亭，嘉定那边', source: 'chat-rule', vec: V08() }, T0 + 1000);
+    govern(db, T0 + 2 * DAY);
+    assert.equal(r.item.status, 'candidate');
+    assert.equal(byStatus(db, 'active').length, 1);
+  });
+});

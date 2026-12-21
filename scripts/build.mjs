@@ -2,9 +2,10 @@ import {
   cpSync, rmSync, mkdirSync, existsSync, copyFileSync, readFileSync,
   writeFileSync, readdirSync, statSync,
 } from 'node:fs';
-import { join } from 'node:path';
-import { createHash } from 'node:crypto';
-const hash8 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 8);
+import { join, dirname } from 'node:path';
+import {
+  hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, rewriteSpecifiers, graphHashOf,
+} from './import-graph.mjs';
 const bytes = (s) => Buffer.byteLength(s, 'utf8');
 // 预检（评审 M15）：index.html 静态引用的 CSS/JS 缺一即构建失败，不把缺文件打进包。
 const indexHtml = readFileSync('src/index.html', 'utf8');
@@ -45,10 +46,20 @@ for (const f of walkJsEarly('src')) {
   }
   jsOutputs.set(rel, result.outputText);
 }
-rmSync('dist', { recursive: true, force: true });
-mkdirSync('dist', { recursive: true });
-cpSync('src', 'dist', { recursive: true });
-cpSync('assets', 'dist/assets', { recursive: true });
+// vendor ort 预检（R6 条件 3）：onnxruntime-web 是已声明 dependency，
+// 缺失即环境坏，明说失败——旧口径 WARN 后照常出包，embedding 的
+// vendor import 指向不存在文件，等于把坏 import 打进包。模型文件
+// 不进 git、hash fallback 是设计内降级，仍只 WARN（见文末）。
+const ortDist = 'node_modules/onnxruntime-web/dist';
+const vendorHashes = [];
+for (const f of VENDOR_FILES) {
+  const p = join(ortDist, f);
+  if (!existsSync(p)) {
+    console.error(`build FAIL: vendor 缺失 ${p}（onnxruntime-web 已声明 dependency，先 npm install）`);
+    process.exit(1);
+  }
+  vendorHashes.push(hash8(readFileSync(p)));
+}
 
 // ---- CSS 合并 + minify（R2 M15，零依赖）----
 // src 保持 18 条静态 link 的确定性级联（M2）；dist 按 link 顺序拼成单文件
@@ -74,9 +85,37 @@ function minifyCss(css) {
 const cssLinks = [...indexHtml.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m => m[1]);
 const cssRaw = cssLinks.map(href => readFileSync(join('src', href), 'utf8')).join('\n');
 const cssMin = minifyCss(cssRaw);
-// 内容 hash 文件名（R3 P2-4）：bundle/app 入口带指纹，Web/WebView 缓存
-// 下新 HTML 不会配旧 CSS/JS；smoke 校验文件名 hash 与内容一致。
+// 内容 hash 文件名（R3 P2-4）：bundle 带内容指纹，Web/WebView 缓存
+// 下新 HTML 不会配旧 CSS；smoke 校验文件名 hash 与内容一致。
 const bundleName = `bundle.${hash8(cssMin)}.css`;
+
+// ---- 整图指纹 + 全模块改名（R6 条件 3，假绿清零）----
+// 旧口径只有入口 app.<hash>.js 带指纹，子模块裸名 URL 不变，缓存可
+// 拿旧子模块配新入口。现全部 JS 模块（含入口与 vendor ort 入口）
+// 改名为 name.<graphHash>.js，产物内 import/动态 import/REGISTRY
+// 路径同步改写；任一源变化全部 URL 变。改写在删 dist 之前完成：
+// 坏 import / 裸 specifier 在此显式失败，旧 dist 不被毁、坏包不出。
+const graphHash = graphHashOf([...jsOutputs.entries()], cssMin, vendorHashes);
+const knownPaths = new Set(jsOutputs.keys());
+const rewritten = new Map(); // rel -> 改写后产物
+let importEdges = 0;
+const rewriteErrors = [];
+for (const [rel, out] of jsOutputs) {
+  const r = rewriteSpecifiers(out, rel, graphHash, knownPaths);
+  rewritten.set(rel, r.code);
+  importEdges += r.deps.length;
+  rewriteErrors.push(...r.errors);
+}
+if (rewriteErrors.length) {
+  for (const e of rewriteErrors) console.error('build FAIL:', e);
+  process.exit(1);
+}
+const appName = renamedRel('app.js', graphHash);
+
+rmSync('dist', { recursive: true, force: true });
+mkdirSync('dist', { recursive: true });
+cpSync('src', 'dist', { recursive: true });
+cpSync('assets', 'dist/assets', { recursive: true });
 writeFileSync(join('dist', bundleName), cssMin);
 let distHtml = indexHtml.replace(/<link rel="stylesheet" href="[^"]+">\n?/g, '');
 distHtml = distHtml.replace('</head>', `<link rel="stylesheet" href="${bundleName}">\n</head>`);
@@ -104,19 +143,15 @@ for (const f of srcJs) {
 let jsDistBytes = 0;
 for (const f of srcJs) {
   const rel = f.slice('src/'.length);
-  const out = jsOutputs.get(rel);
-  writeFileSync(join('dist', rel), out);
+  const out = rewritten.get(rel);
+  // 裸名副本（cpSync 带入）删除，只留带指纹改名文件——dist 内出现
+  // 裸名模块即 smoke 红，不给缓存留旧 URL。
+  rmSync(join('dist', rel), { force: true });
+  const dest = join('dist', renamedRel(rel, graphHash));
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, out);
   jsDistBytes += bytes(out);
 }
-// 整图指纹（R4 工程 P2-1）：全部 JS 转译产物 + CSS bundle 的内容
-// 哈希编进入口文件名——只改子模块时 app 名与 index 必变，Web/WebView
-// 缓存不会拿旧子模块配新入口。smoke 按同一算法从 dist 现算比对。
-const graphHash = hash8([...jsOutputs.entries()].sort(([a], [b]) => a.localeCompare(b))
-  .map(([rel, out]) => `${rel}\0${out}`).join('\0') + '\0' + cssMin);
-const appOut = readFileSync('dist/app.js');
-const appName = `app.${hash8(Buffer.concat([appOut, Buffer.from(`\0${graphHash}`)]))}.js`;
-writeFileSync(join('dist', appName), appOut);
-rmSync('dist/app.js', { force: true });
 distHtml = distHtml.replace('src="app.js"', `src="${appName}"`);
 writeFileSync('dist/index.html', distHtml);
 // 清空目录残留（dist/styles 等 CSS 删空后）
@@ -129,14 +164,17 @@ writeFileSync('dist/index.html', distHtml);
 console.log(`css bundle: ${cssLinks.length} files ${bytes(cssRaw)}B -> ${bundleName} ${bytes(cssMin)}B `
   + `(-${Math.round((1 - bytes(cssMin) / bytes(cssRaw)) * 100)}%)`);
 console.log(`js: src 全量 ${jsRawBytes}B（modules ${jsByArea.modules || 0}B / components ${jsByArea.components || 0}B / app ${jsByArea.app || 0}B / top ${jsByArea.top || 0}B）`
-  + ` -> dist ${jsDistBytes}B（typescript 去注释+diagnostics 门禁，未做变量改名 minify）入口 ${appName} 整图指纹 ${graphHash}`);
+  + ` -> dist ${jsDistBytes}B（typescript 去注释+diagnostics 门禁，未做变量改名 minify）入口 ${appName} 整图指纹 ${graphHash}`
+  + `，${rewritten.size} 模块全改名带指纹、${importEdges} 条 import 边已改写对账`);
 
 // 本地 embedding 运行时 + 模型（预装进 App，离线可用；模型文件不进 git）
-const ortDist = 'node_modules/onnxruntime-web/dist';
-if (existsSync(ortDist)) {
-  mkdirSync('dist/vendor', { recursive: true });
-  for (const f of ['ort.wasm.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'])
-    copyFileSync(`${ortDist}/${f}`, `dist/vendor/${f}`);
+// vendor 已在预检确认齐全：ort 入口改名带指纹（embedding 的动态
+// import 已改写指向它），wasm 兄弟件由 ort 按目录固定名加载不改名。
+mkdirSync('dist/vendor', { recursive: true });
+for (const f of VENDOR_FILES) {
+  const dest = f === 'ort.wasm.min.mjs'
+    ? join('dist', renamedRel(VENDOR_ORT, graphHash)) : join('dist/vendor', f);
+  copyFileSync(join(ortDist, f), dest);
 }
 const model = 'models/bge-small-zh-v1.5/onnx/model_quantized.onnx';
 if (existsSync(model)) {

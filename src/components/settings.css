@@ -241,6 +241,8 @@
   max-height: 11rem; overflow-y: auto; padding: .1rem;
 }
 .settings__model-meta { overflow-wrap: anywhere; }
+/* 旧列表标注（R6 体验 P2）：发现失败/stale 时降饱和，与 meta 文案同口径 */
+.settings__model-list--stale { opacity: .55; }
 
 /* ---------- 表单：C14 prim-field 单份，只贴合 settings 底色/圆角 ---------- */
 .settings__field { display: grid; }
@@ -489,6 +491,9 @@
   display: grid; gap: var(--space-2, .5rem);
 }
 .settings__backup-out[hidden], .settings__backup-preview[hidden] { display: none; }
+/* 导出裸 JSON 默认折叠（R6 体验 P2）：展开才占屏 */
+.settings__backup-fold { display: grid; gap: var(--space-2, .5rem); }
+.settings__backup-fold[hidden] { display: none; }
 .settings__backup-text {
   width: 100%; box-sizing: border-box;
   min-height: 5.5rem; resize: vertical;

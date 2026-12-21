@@ -99,9 +99,11 @@ test('发现成功双协议：URL 与鉴权头正确，只带必需头', async (
     assert.deepEqual(r.models, ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
     assert.equal(seen[0].url, '/anthropic/v1/models');
     assert.equal(seen[0].method, 'GET');
-    assert.equal(seen[0].headers['x-api-key'], KEY);
-    assert.equal(seen[0].headers['anthropic-version'], '2023-06-01');
-    assert.equal(seen[0].headers.authorization, undefined);
+    // CORS 钉子：Anthropic 兼容发现默认 Bearer 单头（MiniMax
+    // 预检不放行 x-api-key/anthropic-version，2026-12-21 实测）。
+    assert.equal(seen[0].headers.authorization, `Bearer ${KEY}`);
+    assert.equal(seen[0].headers['x-api-key'], undefined);
+    assert.equal(seen[0].headers['anthropic-version'], undefined);
     assert.ok(!seen[0].url.includes(KEY), 'key 不进 URL');
   });
   await withServer((req, res) => json(res, 200, {
@@ -373,14 +375,14 @@ test('R4 P0 key 绑定双向探针：已存 key 只发已存 origin，换家未�
   });
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /^https:\/\/api\.deepseek\.com\//);
-  assert.equal(calls[0].init.headers['x-api-key'], DS_KEY);
+  assert.equal(calls[0].init.headers.Authorization, `Bearer ${DS_KEY}`);
   assert.equal(calls[0].init.redirect, 'error', '发现出站拒绝重定向');
   assert.deepEqual(r.models, ['m-flash-1']);
   // ⑤ 同 origin 复用已存 key 合法（不传 key 去已存地址）
   const r2 = await llm.discoverModels({ fetchImpl, force: true });
   assert.equal(calls.length, 2);
   assert.match(calls[1].url, /^https:\/\/api\.minimax\.cn\//);
-  assert.equal(calls[1].init.headers['x-api-key'], MM_KEY);
+  assert.equal(calls[1].init.headers.Authorization, `Bearer ${MM_KEY}`);
   assert.ok(r2.models.length);
   // 反向：已存 DeepSeek 时点 MiniMax 不复用 DeepSeek key
   await llm.save({
@@ -805,4 +807,107 @@ test('R5 P2 缓存展示验 keyFp + sanitize 编码/嵌入回显过滤', async (
       base: 'https://x.example', protocol: 'openai' },
   }, Date.now(), [echoKey]);
   assert.deepEqual(clean.k.models, ['good-model-1']);
+});
+
+// ---------- R6 线 A 对抗：落盘后校验失败回滚写（E1 变体） ----------
+
+test('R6 E1 落盘窗口取消（cancelDiscovery/外部 signal）：回滚写后磁盘无远程列表', async () => {
+  for (const mode of ['cancelDiscovery', 'signal']) {
+    await llm.clear();
+    await llm.save({
+      base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+      model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+    });
+    const { fetchImpl } = captureFetch(['remote-model-r6']);
+    const hang = hangNextSecureSet();
+    try {
+      const ctrl = new AbortController();
+      const pending = llm.discoverModels({
+        fetchImpl, force: true,
+        ...(mode === 'signal' ? { signal: ctrl.signal } : {}),
+      });
+      const abortAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+      await tick(); await tick(); // discover 完成、落盘 set 挂起中（已在途）
+      if (mode === 'cancelDiscovery') {
+        assert.equal(llm.cancelDiscovery(), 1, '取消一个在途发现');
+      } else ctrl.abort();
+      hang.release(); // 在途 set 真落盘，落盘后校验才发现已取消
+      await abortAssert;
+      assert.ok(!JSON.stringify(llm.cfg.modelsCache || {}).includes('remote-model-r6'),
+        `${mode} 后内存 cache 无远程列表`);
+      const raw = await secureStore.getAsync('llm_cfg');
+      assert.ok(raw && !raw.includes('remote-model-r6'),
+        `${mode} 后磁盘 llm_cfg 无远程列表（重启不复活）`);
+      const disk = JSON.parse(raw);
+      assert.equal(disk.privateMode, false, `${mode} 后磁盘私密态与内存一致`);
+      assert.equal(disk.model, 'MiniMax-M3.1-Flash', `${mode} 回滚写保留原配置`);
+      assert.equal(disk.key, MM_KEY, `${mode} 回滚写保留已存 key`);
+    } finally { hang.restore(); }
+  }
+});
+
+test('R6 E1 复合变体：落盘窗口开私密且私密 save 落盘失败，磁盘最终私密开且无远程列表', async () => {
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  const { fetchImpl } = captureFetch(['remote-model-r6']);
+  const hang = hangNextSecureSet();
+  // 第二次 set（私密 save）失败，之后直通（回滚写应成功）
+  const hangSet = secureStore.set;
+  let setCalls = 0;
+  secureStore.set = async (k, v) => {
+    setCalls += 1;
+    if (setCalls === 2) throw new Error('mock secure set failure');
+    return hangSet.call(secureStore, k, v);
+  };
+  try {
+    const pending = llm.discoverModels({ fetchImpl, force: true });
+    const privAssert = assert.rejects(pending, (e) => e.kind === 'private'
+      && /没有保存/.test(e.message));
+    await tick(); await tick(); // discover 落盘 set 挂起中
+    const privSave = llm.setPrivateMode(true); // 窗口内开私密，其 save 排队且将失败
+    const privSaveAssert = assert.rejects(privSave, /未能落盘/);
+    hang.release();
+    await privAssert;
+    await privSaveAssert; // 私密保存失败本身显式报错，不假装已保存
+    assert.equal(llm.privateMode, true, '内存私密态为开');
+    assert.ok(!JSON.stringify(llm.cfg.modelsCache || {}).includes('remote-model-r6'),
+      '内存 cache 无远程列表');
+    const raw = await secureStore.getAsync('llm_cfg');
+    assert.ok(raw && !raw.includes('remote-model-r6'),
+      '磁盘 llm_cfg 无远程列表（回滚写覆盖，重启不复活）');
+    assert.equal(JSON.parse(raw).privateMode, true,
+      '磁盘私密态与内存一致（回滚写当前 cache）');
+  } finally {
+    secureStore.set = hangSet;
+    hang.restore();
+    await llm.setPrivateMode(false);
+  }
+});
+
+test('R6 E1 落盘窗口取消后紧跟合法 save：最终以新 save 为准且无远程列表', async () => {
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  const { fetchImpl } = captureFetch(['remote-model-r6']);
+  const hang = hangNextSecureSet();
+  try {
+    const pending = llm.discoverModels({ fetchImpl, force: true });
+    const abortAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+    await tick(); await tick();
+    assert.equal(llm.cancelDiscovery(), 1);
+    const savePending = llm.save({ model: 'MiniMax-M4' }); // 窗口内合法新配置
+    hang.release();
+    await abortAssert;
+    await savePending;
+    const raw = await secureStore.getAsync('llm_cfg');
+    assert.ok(raw && !raw.includes('remote-model-r6'), '磁盘无远程列表');
+    assert.equal(JSON.parse(raw).model, 'MiniMax-M4',
+      '回滚写不覆盖更新的合法 save');
+    assert.equal(llm.cfg.model, 'MiniMax-M4');
+  } finally { hang.restore(); }
 });

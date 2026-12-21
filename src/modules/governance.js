@@ -13,6 +13,10 @@
 // 2. 同簇再蒸馏吸收：新 untrusted 条撞已有 active/candidate（精确 /
 // 近重复 cos≥0.92 或 bigram Jaccard≥0.85 / 同 cluster 且语义相近）
 // 只给已有条记佐证，不新建副本 —— 每晚蒸馏同义规则攒不出第二份。
+// 语义近重嫌疑档（R6 P2-2）：改写同义够不着近重复阈值（如冰美式/
+// 冰咖啡 cos 0.702、异簇）时，cos≥0.75+文本锚+不同事实守卫命中者
+// 不静默并存——降 candidate 并以 conflict_with 标记近重关系交面板
+// 裁决（确认=合并取代旧条，拒绝=保留旧条），阻自动转正、零召回。
 // 3. 佐证独立性（R2 第二刀）：渠道 ≠ 独立来源。佐证按「认识论类别」计：
 // manual/chat-rule/undo-restore 各一类（且须本机记账背书，见下），
 // dream+llm-extract 合计只算一类 untrusted（同一模型幻觉经蒸馏与抽取
@@ -69,6 +73,19 @@ export const GOV_LIMITS = Object.freeze({
   nearDupCosine: 0.92, // 契约冻结阈值
   clusterAbsorbJaccard: 0.35, // 同簇吸收下限（防同义改写攒副本）
   clusterAbsorbCosine: 0.75,
+  // 语义近重嫌疑档（R6 P2-2）：改写同义够不着近重复阈值时不静默并存，
+  // 降 candidate 标记近重关系交面板裁决（确认=合并取代旧条，拒绝=保留旧条）。
+  // 标定（真 bge-small-zh 量化构造集 2026-12-21 本机实测）：近义改写
+  // cos 0.66–0.85（冰美式/冰咖啡 0.702、住所改写 0.804、女友改写 0.849）；
+  // 不同事实 cos 亦可达 0.70–0.89（冰淇淋 0.765、林俊杰 0.833、猫/狗 0.885），
+  // cos 单阈值不可分——嫌疑档须 cos≥0.75（沿用 clusterAbsorbCosine）
+  // + 文本锚 sim≥0.15 + 无冲突 + 不同事实守卫（见 distinctFactGuard）。
+  // cos 0.66–0.75 的弱改写（如考研 0.741、电瓶车通勤 0.658）仍会漏，
+  // 靠同义折叠（美式→咖啡等）与同簇吸收兜底，残差明说不假装全覆盖。
+  // hash 兜底向量 cos 非语义（近义 0.12–0.42 与异事实 0.22–0.78 全重叠），
+  // 不触发嫌疑档，只走文本判据。
+  semanticNearDupCosine: 0.75,
+  semanticNearDupMinSim: 0.15,
   autoPromoteEvidence: 2, // 佐证类别数下限（evidence 派生值口径，见头注释 3）
   autoPromoteSources: 2, // 认识论类别下限且须含 trusted 类（传输/test 不计）
   autoPromoteDays: 2,
@@ -310,6 +327,10 @@ const SYNONYMS = [
   ['不要啰嗦', '简洁'], ['别啰嗦', '简洁'], ['不啰嗦', '简洁'],
   ['回答', '回复'], ['答复', '回复'], ['表达', '回复'], ['语言', '回复'],
   ['偏好', '喜欢'], ['喜好', '喜欢'], ['钟爱', '喜欢'],
+  ['爱喝', '喜欢'], ['爱吃', '喜欢'], ['爱听', '喜欢'], ['爱看', '喜欢'],
+  // 饮品上位词折叠（R6 P2-2）：美式/拿铁是咖啡的下位词，「冰美式」与
+  // 「冰咖啡」是同一喜好事实；温度词保留，冰咖啡≠热咖啡仍可分。
+  ['美式咖啡', '咖啡'], ['美国咖啡', '咖啡'], ['美式', '咖啡'], ['拿铁', '咖啡'],
   ['讨厌', '不喜欢'], ['厌恶', '不喜欢'],
   ['女朋友', '伴侣'], ['女友', '伴侣'], ['男朋友', '伴侣'], ['男友', '伴侣'],
   ['老婆', '妻子'], ['老公', '丈夫'], ['妈妈', '母亲'], ['爸爸', '父亲'],
@@ -820,6 +841,46 @@ export function isConflict(aText, aCluster, bText, bCluster, sim = null) {
   return conflictOf(aText, aCluster, pa, bText, bCluster, pb, s);
 }
 
+// 不同事实守卫（R6 P2-2）：语义 cos 高但结构上是两条不同事实时，
+// 嫌疑档不得误拦。构造反例集（cos 注入 0.8 仍须并存）见 governance tests。
+function distinctFactGuard(aText, aCluster, pa, bText, bCluster, pb) {
+  // 喜好极性相反是冲突不是近重（conflictOf 低 sim 时可能漏，这里兜底）
+  if (pa.polarity && pb.polarity && pa.polarity !== pb.polarity) return true;
+  // 数值不同是改值/不同事实（生日/身高体重类）
+  if (pa.numbers.length && pb.numbers.length && pa.numbers.join(',') !== pb.numbers.join(',')) return true;
+  // 时态不同：进行中 vs 已完成（备考研究生 ≠ 已经研究生毕业）
+  const done = (t) => /(已经|已|毕业|完成|结束|考上)/.test(t);
+  const doing = (t) => /(正在|备考|准备|打算|计划|在考)/.test(t);
+  if ((done(aText) && doing(bText)) || (doing(aText) && done(bText))) return true;
+  const aSlot = aCluster?.startsWith('slot:') ? aCluster.slice(5) : null;
+  const bSlot = bCluster?.startsWith('slot:') ? bCluster.slice(5) : null;
+  // 不同槽位是不同事实（身高≠体重、猫≠狗），cos 再高不拦
+  if (aSlot && bSlot && aSlot !== bSlot) return true;
+  // 同槽不同值：单值槽冲突判据已覆盖；多值槽（过敏原）值不同是并存事实
+  if (aSlot && aSlot === bSlot) {
+    const allergen = (t) => t.match(/对(.{1,12}?)过敏/)?.[1] || null;
+    const va = allergen(aText) || slotValue(aText);
+    const vb = allergen(bText) || slotValue(bText);
+    if (va && vb && va !== vb && !va.includes(vb) && !vb.includes(va)) return true;
+  }
+  // 喜好对象不同且互不包含是不同喜好（冰美式≠冰淇淋、周杰伦≠林俊杰）；
+  // 包含关系（周杰伦的歌⊃周杰伦）仍算嫌疑近重
+  const aPref = aCluster?.startsWith('pref:') ? canonicalText(aCluster.slice(5)) : null;
+  const bPref = bCluster?.startsWith('pref:') ? canonicalText(bCluster.slice(5)) : null;
+  if (aPref && bPref && aPref !== bPref && !aPref.includes(bPref) && !bPref.includes(aPref)) return true;
+  return false;
+}
+
+// vec 是否语义模型向量（嫌疑档只认语义 cos；hash 兜底 cos 非语义不触发）。
+// 生产路径 vec 恒带 model 戳（quantizeVec）；无戳数组按维度认：≥512 视为
+// 语义模型旧形态，256 为 hash 兜底。
+function isSemanticVec(a, b) {
+  const model = a?.model || b?.model;
+  if (model) return !String(model).startsWith('hash');
+  const dim = (Array.isArray(a) && a.length) || (Array.isArray(b) && b.length) || a?.dim || b?.dim || 0;
+  return dim >= 512;
+}
+
 // 与已有条目的关系分类（admit / govern 合并共用）
 function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
   const pa = draftProf || profileOf(draftText);
@@ -843,7 +904,15 @@ function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
   const clusterSimilar = sameCluster
     && (sim >= GOV_LIMITS.clusterAbsorbJaccard
       || (cos !== null && cos >= GOV_LIMITS.clusterAbsorbCosine));
-  return { item, exact, sim, cos, sameCluster, conflict, nearDup, clusterSimilar };
+  // 语义近重嫌疑（R6 P2-2）：够不着近重复/同簇吸收、但语义高度相近的
+  // 改写同义。处置与近重复不同——不吸收丢弃（证据不够硬），降 candidate
+  // 标记关系交面板裁决；不同事实守卫挡误拦（见 distinctFactGuard）。
+  const semanticNearDup = !exact && !nearDup && !conflict
+    && cos !== null && cos >= GOV_LIMITS.semanticNearDupCosine
+    && sim >= GOV_LIMITS.semanticNearDupMinSim
+    && isSemanticVec(draftVec, item.vec)
+    && !distinctFactGuard(draftText, draftCluster, pa, item.text, item.cluster, pb);
+  return { item, exact, sim, cos, sameCluster, conflict, nearDup, clusterSimilar, semanticNearDup };
 }
 
 // ---------------------------------------------------------------- admit
@@ -958,9 +1027,16 @@ export function admit(db, draft, now = Date.now()) {
     else if (it.status === 'superseded') dead.push(c);
   }
   const absorbable = live
-    .filter((c) => !c.conflict && (c.nearDup || c.clusterSimilar))
+    .filter((c) => !c.conflict && (c.nearDup || c.clusterSimilar
+      // untrusted 嫌疑撞已有 candidate：吸收进待确认条，不攒第二份副本
+      // （撞 active 则走下方嫌疑档降 candidate 标记，见 semanticTargets）
+      || (c.semanticNearDup && c.item.status === 'candidate')))
     .sort((x, y) => (y.exact - x.exact) || (y.sim - x.sim));
   const conflicts = live.filter((c) => c.conflict);
+  // 语义近重嫌疑目标（R6 P2-2）：与 active 嫌疑相近的新条不静默并存
+  const semanticTargets = live
+    .filter((c) => c.semanticNearDup && c.item.status === 'active')
+    .sort((x, y) => (y.cos - x.cos) || (y.sim - x.sim));
 
   // ---- 吸收路径：同义再蒸馏到此为止，不攒副本
   // trusted 新条只吸收精确/近重复（同簇不同细节是新事实，不吞）；
@@ -999,7 +1075,12 @@ export function admit(db, draft, now = Date.now()) {
     // untrusted 吸收：只记佐证（每天至多一次），不刷新 updated、不抬 active conf
     const counted = recordEvidence(db, item, now, { source });
     audit(db, now, 'admit-deduped', item.id, `source=${source} evidence=${counted ? '+1-independent' : 'same-source'}`);
-    return { item, action: 'deduped', reason: absorbTarget.exact ? 'exact-duplicate' : 'same-cluster-absorbed' };
+    return {
+      item, action: 'deduped',
+      reason: absorbTarget.exact ? 'exact-duplicate'
+        : (absorbTarget.semanticNearDup && !absorbTarget.nearDup && !absorbTarget.clusterSimilar)
+          ? 'semantic-near-dup-absorbed' : 'same-cluster-absorbed',
+    };
   }
 
   // ---- superseded 防复活：untrusted 撞已被取代的旧值，吸收丢弃不复活
@@ -1013,7 +1094,13 @@ export function admit(db, draft, now = Date.now()) {
 
   // ---- 新建条目
   const wantCandidate = draft.status === 'candidate';
-  const status = trust.trusted && !wantCandidate && !forcesCandidate(flags) ? 'active' : 'candidate';
+  // 语义近重嫌疑（R6 P2-2）：trusted 新条与已有 active 嫌疑相近时降
+  // candidate 交面板裁决，不静默并存两条 active；untrusted 本就是
+  // candidate，同样标记关系。secret/过期等既有不变量不受影响
+  // （candidate 零召回、conflict_with 阻自动转正）。
+  const semanticDemote = semanticTargets.length > 0;
+  const status = trust.trusted && !wantCandidate && !forcesCandidate(flags) && !semanticDemote
+    ? 'active' : 'candidate';
   const isImport = source === 'import';
   const created = isImport && Number.isFinite(draft.created) && draft.created > 0
     ? Math.min(draft.created, now) : now;
@@ -1072,13 +1159,26 @@ export function admit(db, draft, now = Date.now()) {
     for (const c of stale) supersedeItem(db, c.item, item, now);
     if (stale.length) { action = 'superseded-old'; reason = 'trusted-superseded-candidate'; }
   }
+  // 语义近重标记（R6 P2-2）：复用 conflict_with 面板裁决通道——
+  // 面板确认（approve）= 合并（新条转正、近重旧条 superseded），
+  // 面板拒绝（forget candidate）= 保留旧条；标记同时阻自动转正。
+  // 新字段会被 storage 入境规范化剥掉，故只用既有持久化结构标记。
+  if (semanticDemote && status === 'candidate') {
+    for (const c of semanticTargets) linkConflict(db, item, c.item, now);
+    if (!conflicts.length) reason = 'semantic-near-dup-candidate';
+  }
   // 同簇边：只连最近一条同簇活条目，防边数平方膨胀
   const sameClusterPeer = live
     .filter((c) => c.sameCluster && c.item.status !== 'superseded')
     .sort((x, y) => y.sim - x.sim)[0];
   if (sameClusterPeer) addEdge(db, item.id, sameClusterPeer.item.id, 'same-cluster', now);
-  audit(db, now, 'admit', item.id, `source=${source} status=${status} conf=${confidence}`);
-  return { item, action, reason };
+  audit(db, now, 'admit', item.id,
+    `source=${source} status=${status} conf=${confidence}`
+    + (semanticDemote ? ` near_dup=${semanticTargets[0].item.id} cos=${semanticTargets[0].cos?.toFixed(3)}` : ''));
+  return {
+    item, action, reason,
+    ...(semanticDemote ? { nearDupWith: semanticTargets.map((c) => c.item.id) } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- approve / forget / correct

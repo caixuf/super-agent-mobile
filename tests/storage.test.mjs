@@ -2,9 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createStorage, loadDb, saveDb, exportBackup, importBackup,
+  createStorage, loadDb, saveDb, exportBackup, importBackup, previewBackup,
   emptyDb, migrateV1, serializeEnvelope, parseEnvelope,
-  setPruneHook, itemHash, cyrb53, STORAGE_LIMITS, memoryTextHashLocal,
+  setPruneHook, itemHash, cyrb53, STORAGE_LIMITS, BACKUP_LIMITS,
+  IMPORT_FUTURE_SKEW_MS, memoryTextHashLocal,
 } from '../src/modules/storage.js';
 import { SaError, ERR } from '../src/modules/errors.js';
 
@@ -486,8 +487,9 @@ test('导入非法: 坏 JSON / checksum 篡改 / 未知模式抛 IMPORT_INVALID'
   assert.throws(() => importBackup('nope', { store }),
     (e) => e.code === ERR.IMPORT_INVALID);
   const db = emptyDb('dev-x', NOW);
-  seedItem(db, 'x');
-  const backup = exportBackup(db, { now: NOW }).replace('dev-x', 'dev-y');
+  seedItem(db, 'tamper-target-text');
+  // R6: device_id 不再随备份外发，篡改目标改条目文本（checksum 必坏）
+  const backup = exportBackup(db, { now: NOW }).replace('tamper-target-text', 'tampered-text');
   assert.throws(() => importBackup(backup, { store }),
     (e) => e.code === ERR.IMPORT_INVALID);
   assert.throws(() => importBackup(exportBackup(db), { mode: 'overwrite', store }),
@@ -996,4 +998,291 @@ test('对抗 R4 P1: import 墓碑同文 thash 收紧与 sync 对齐（同/异 id
   importBackup(forgedBackup(evil3), { mode: 'replace', store: store2, now: NOW });
   const back3 = loadDb({ store: store2, now: NOW });
   assert.deepEqual(back3.items.map((i) => i.id), ['mkeep'], 'replace 同文过滤、异文保留');
+});
+
+// ---------- R6 线B 对抗：入境上限 / 重复 id / edges 同判法 / preview 单源 / 导出纵深 ----------
+
+test('对抗 R6 P2-1: 超限条数整包拒绝（15万最小条目不 RangeError、本地不动）', () => {
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  seedItem(local, '本地原有记忆', { id: 'mlocal' });
+  saveDb(local, { store, now: NOW });
+  const before = store.get('sa_mem_v2');
+
+  // arch 探针原形：15 万最小条目（payload 可能 <4MB，条数上限兜底）
+  const huge = emptyDb('dev-evil', NOW);
+  huge.items = Array.from({ length: 150000 }, (_, i) => ({ id: 'm' + i, text: 'x' }));
+  const hugeText = forgedBackup(huge);
+  for (const mode of ['merge', 'replace']) {
+    assert.throws(() => importBackup(hugeText, { mode, store, now: NOW }),
+      (e) => e instanceof SaError && e.code === ERR.IMPORT_INVALID
+        && /上限/.test(e.message), mode);
+    assert.throws(() => previewBackup(hugeText, { now: NOW }),
+      (e) => e.code === ERR.IMPORT_INVALID, `preview ${mode}`);
+  }
+  // 边界：恰 2000 条合法放行（preview 计数，不触发整包拒绝）
+  const atCap = emptyDb('dev-ok', NOW);
+  atCap.items = Array.from({ length: BACKUP_LIMITS.maxItems },
+    (_, i) => ({ id: 'm' + i, text: '记忆' + i, source: 'manual', status: 'active', version: 1 }));
+  assert.equal(previewBackup(forgedBackup(atCap), { now: NOW }).counts.items,
+    BACKUP_LIMITS.maxItems);
+  // 三类数组各超 2000 一条即拒
+  const overItems = emptyDb('dev-evil', NOW);
+  overItems.items = Array.from({ length: BACKUP_LIMITS.maxItems + 1 },
+    (_, i) => ({ id: 'm' + i, text: 'x' }));
+  assert.throws(() => importBackup(forgedBackup(overItems), { store, now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID && /items/.test(e.message));
+  const overTombs = emptyDb('dev-evil', NOW);
+  overTombs.tombstones = Array.from({ length: BACKUP_LIMITS.maxTombstones + 1 },
+    (_, i) => ({ id: 't' + i, hash: 'h', at: NOW, version: 1 }));
+  assert.throws(() => importBackup(forgedBackup(overTombs), { store, now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID && /tombstones/.test(e.message));
+  const overEdges = emptyDb('dev-evil', NOW);
+  seedItem(overEdges, '甲', { id: 'ma' });
+  seedItem(overEdges, '乙', { id: 'mb' });
+  overEdges.edges = Array.from({ length: BACKUP_LIMITS.maxEdges + 1 },
+    () => ({ from: 'ma', to: 'mb', rel: 'related', created: NOW }));
+  assert.throws(() => importBackup(forgedBackup(overEdges), { store, now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID && /edges/.test(e.message));
+  // payload 字节超 4MiB（条数合法也拒）
+  const fat = emptyDb('dev-evil', NOW);
+  seedItem(fat, '长'.repeat(1500000), { id: 'mfat' }); // UTF-8 约 4.5MB
+  assert.throws(() => importBackup(forgedBackup(fat), { store, now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID && /payload/.test(e.message));
+  // 非文本/空文本同口径
+  assert.throws(() => importBackup('', { store, now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID);
+  assert.throws(() => previewBackup(null, { now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID);
+  // 本地库全程未动
+  assert.equal(store.get('sa_mem_v2'), before);
+  assert.deepEqual(loadDb({ store, now: NOW }).items.map((i) => i.id), ['mlocal']);
+});
+
+test('对抗 R6 P2-2: 重复 id 去重保高 version，added 与落地一致（replace+merge）', () => {
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '旧版文本', { id: 'mdup', version: 1, updated: NOW });
+  seedItem(evil, '新版文本', { id: 'mdup', version: 3, updated: NOW });
+  seedItem(evil, '中版文本', { id: 'mdup', version: 2, updated: NOW + 1000 });
+  // 同 version 比 updated
+  seedItem(evil, '同版旧更新', { id: 'mdup2', version: 2, updated: NOW });
+  seedItem(evil, '同版新更新', { id: 'mdup2', version: 2, updated: NOW + 5000 });
+  // 重复墓碑保高 version
+  evil.tombstones.push(
+    { id: 'mtomb', hash: 'h1', at: NOW, version: 1, origin: 'dev-evil' },
+    { id: 'mtomb', hash: 'h2', at: NOW, version: 5, origin: 'dev-evil' });
+  for (const mode of ['replace', 'merge']) {
+    const store = memStore();
+    const r = importBackup(forgedBackup(evil), { mode, store, now: NOW });
+    const db = loadDb({ store, now: NOW });
+    assert.equal(db.items.length, 2, mode);
+    assert.equal(r.added, 2, `${mode} added 不含被去重覆盖者`);
+    const byId = Object.fromEntries(db.items.map((i) => [i.id, i]));
+    assert.equal(byId.mdup.text, '新版文本', mode);
+    assert.equal(byId.mdup2.text, '同版新更新', mode);
+    assert.equal(db.tombstones.length, 1, mode);
+    assert.equal(db.tombstones[0].version, 5, mode);
+    assert.ok(r.skipped >= 3, `${mode} 重复丢弃计入 skipped=${r.skipped}`);
+  }
+  // merge 胜者与本地裁决：本地 v2，入境重复 v1+v3 → added 只计 1
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  seedItem(local, '本地文本', { id: 'mdup', version: 2 });
+  saveDb(local, { store, now: NOW });
+  const r = importBackup(forgedBackup(evil), { mode: 'merge', store, now: NOW });
+  assert.equal(r.added, 2); // mdup 更新 + mdup2 新增
+  assert.equal(loadDb({ store, now: NOW }).items.find((i) => i.id === 'mdup').text, '新版文本');
+});
+
+test('对抗 R6 P2-2: edges 毒化同判法（rel 白名单/去重/禁自环/悬空端点，replace+merge）', () => {
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '甲记忆', { id: 'ma', version: 1 });
+  seedItem(evil, '乙记忆', { id: 'mb', version: 1 });
+  evil.edges = [
+    { from: 'ma', to: 'mb', rel: 'related', created: NOW }, // 合法
+    { from: 'ma', to: 'mb', rel: 'related', created: NOW }, // 重复
+    { from: 'ma', to: 'mb', rel: 'evil-rel', created: NOW }, // rel 不在白名单
+    { from: 'ma', to: 'ma', rel: 'related', created: NOW }, // 自环
+    { from: 'ma', to: 'mghost', rel: 'related', created: NOW }, // 悬空端点
+    { from: 'mb', to: 'ma', rel: 'conflicts', created: NOW }, // 合法
+  ];
+  for (const mode of ['replace', 'merge']) {
+    const store = memStore();
+    importBackup(forgedBackup(evil), { mode, store, now: NOW });
+    const db = loadDb({ store, now: NOW });
+    assert.equal(db.edges.length, 2, mode);
+    assert.ok(db.edges.every((e) => e.from !== e.to), mode);
+    assert.deepEqual(db.edges.map((e) => e.rel).sort(), ['conflicts', 'related'], mode);
+  }
+  // merge 时本地存量毒化 edges 一并清洗
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  seedItem(local, '甲记忆', { id: 'ma', version: 1 });
+  seedItem(local, '乙记忆', { id: 'mb', version: 1 });
+  local.edges = [
+    { from: 'ma', to: 'ma', rel: 'related', created: NOW },
+    { from: 'ma', to: 'mb', rel: 'evil-rel', created: NOW },
+  ];
+  saveDb(local, { store, now: NOW });
+  importBackup(forgedBackup(evil), { mode: 'merge', store, now: NOW });
+  const db = loadDb({ store, now: NOW });
+  assert.equal(db.edges.length, 2);
+  assert.ok(db.edges.every((e) => e.from !== e.to && e.rel !== 'evil-rel'));
+});
+
+test('对抗 R6 E3: 植入凭据字段导出剔除（白名单+扩正则），device_id 不外发', () => {
+  const db = emptyDb('dev-secret-id-123', NOW);
+  seedItem(db, '普通记忆喜欢冰美式', { id: 'm1' });
+  seedItem(db, '正文里提到 dev-secret-id-123 这个标识', { id: 'm2' });
+  // meta / item / 嵌套植入凭据字段（安全席探针原形）
+  Object.assign(db.meta, {
+    auth: 'planted-auth-value', authorization: 'planted-authorization-value',
+    cookie: 'planted-cookie-value', session: 'planted-session-value',
+    passwd: 'planted-passwd-value', pwd: 'planted-pwd-value',
+    bearer: 'planted-bearer-value', api_key: 'planted-apikey-value',
+  });
+  Object.assign(db.items[0], {
+    auth: 'planted-item-auth', nested: { cookie: 'planted-nested-cookie' },
+    session_id: 'planted-session-id',
+  });
+  db.audit.push({ at: NOW, op: 'x', id: null, detail: 'from dev-secret-id-123 ok' });
+  db.tombstones.push({ id: 'mt', hash: 'h', at: NOW, version: 2, origin: 'dev-secret-id-123' });
+  const backup = exportBackup(db, { now: NOW });
+  for (const planted of ['planted-auth-value', 'planted-authorization-value',
+    'planted-cookie-value', 'planted-session-value', 'planted-passwd-value',
+    'planted-pwd-value', 'planted-bearer-value', 'planted-apikey-value',
+    'planted-item-auth', 'planted-nested-cookie', 'planted-session-id']) {
+    assert.ok(!backup.includes(planted), `${planted} 外泄`);
+  }
+  assert.ok(!backup.includes('dev-secret-id-123'), 'device_id 外泄（含 origin/正文/audit）');
+  assert.ok(backup.includes('喜欢冰美式'), '普通记忆保真');
+  const payload = JSON.parse(JSON.parse(backup).payload);
+  assert.equal('device_id' in payload, false);
+  assert.equal('origin' in payload.items[0], false);
+  // 导入侧容忍 device_id 缺失、保留本机 id
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  saveDb(local, { store, now: NOW });
+  const r = importBackup(backup, { mode: 'replace', store, now: NOW });
+  assert.equal(r.added, 2);
+  assert.equal(loadDb({ store, now: NOW }).device_id, local.device_id);
+  // 旧备份带 device_id：忽略不克隆（merge+replace）
+  const oldStyle = emptyDb('dev-old-backup-id', NOW);
+  seedItem(oldStyle, '旧备份记忆', { id: 'mold' });
+  for (const mode of ['merge', 'replace']) {
+    const s2 = memStore();
+    const l2 = loadDb({ store: s2, now: NOW });
+    saveDb(l2, { store: s2, now: NOW });
+    importBackup(forgedBackup(oldStyle), { mode, store: s2, now: NOW });
+    assert.equal(loadDb({ store: s2, now: NOW }).device_id, l2.device_id, mode);
+  }
+});
+
+test('对抗 R6 P2-3: previewBackup 与 import 计数一致（dry-run 清洗口径）', () => {
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '手动活跃记忆', { id: 'mactive', source: 'manual', status: 'active', version: 1 });
+  seedItem(evil, '梦境候选记忆', { id: 'mcand', source: 'dream', status: 'active', version: 1 });
+  seedItem(evil, '已过期记忆', {
+    id: 'mexp', source: 'manual', status: 'active', version: 1,
+    created: NOW - 86400e3, valid_until: NOW - 1000,
+  });
+  seedItem(evil, '已被取代记忆', { id: 'msup', source: 'manual', status: 'superseded', version: 1 });
+  seedItem(evil, '重复旧版', { id: 'mdup', source: 'manual', status: 'active', version: 1 });
+  seedItem(evil, '重复新版', { id: 'mdup', source: 'manual', status: 'active', version: 2 });
+  seedItem(evil, '被忘掉的同文', { id: 'mother', source: 'manual', status: 'active', version: 9 });
+  seedItem(evil, '毒化版本记忆', { id: 'mpoison', source: 'manual', status: 'active', version: 2_000_000 });
+  evil.items.push({ id: 'mbad', text: '   ' }); // 清洗非法
+  evil.tombstones.push({
+    id: 'mgone', hash: itemHash('被忘掉的同文', 'mgone'),
+    thash: memoryTextHashLocal('被忘掉的同文'), at: NOW, version: 10, origin: 'dev-evil',
+  });
+  evil.edges = [
+    { from: 'mactive', to: 'mcand', rel: 'related', created: NOW },
+    { from: 'mactive', to: 'mcand', rel: 'evil-rel', created: NOW },
+    { from: 'mactive', to: 'mactive', rel: 'related', created: NOW },
+  ];
+  const text = forgedBackup(evil);
+
+  // preview 不写存储（带 store 窥时钟也不动本地）
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  seedItem(local, '本地记忆', { id: 'mlocal' });
+  saveDb(local, { store, now: NOW });
+  const beforeRaw = store.get('sa_mem_v2');
+  const preview = previewBackup(text, { store, now: NOW });
+  assert.equal(store.get('sa_mem_v2'), beforeRaw, 'preview 只读不动本地');
+  assert.equal(preview.kind, 'sa-memory-backup');
+  assert.equal(preview.schema, 2);
+  assert.equal(preview.exported_at, NOW);
+  assert.equal(preview.checksumOk, true);
+  // 落地口径：active=mactive+mdup，candidate=mcand（dream 强制），
+  // expiredOrSuperseded=mexp+msup，invalid=重复1+墓碑挡1+毒化1+非法1
+  assert.deepEqual(preview.counts, {
+    items: 5, tombstones: 1, edges: 1,
+    active: 2, candidate: 1, expiredOrSuperseded: 2, invalid: 4,
+  });
+
+  // replace 落地与 preview 逐项对账（空库时钟与 preview 同口径）
+  const store2 = memStore();
+  const r = importBackup(text, { mode: 'replace', store: store2, now: NOW });
+  const db = loadDb({ store: store2, now: NOW });
+  assert.equal(r.added, preview.counts.items);
+  assert.equal(r.tombstoned, preview.counts.tombstones);
+  assert.equal(r.skipped + r.rejected, preview.counts.invalid);
+  assert.equal(r.rejected, 1);
+  assert.equal(db.edges.length, preview.counts.edges);
+  const byStatus = { active: 0, candidate: 0, other: 0 };
+  for (const i of db.items) {
+    if (i.status === 'active') byStatus.active++;
+    else if (i.status === 'candidate') byStatus.candidate++;
+    else byStatus.other++;
+  }
+  assert.equal(byStatus.active, preview.counts.active);
+  assert.equal(byStatus.candidate, preview.counts.candidate);
+  assert.equal(byStatus.other, preview.counts.expiredOrSuperseded);
+
+  // 校验失败与 import 同口径 SaError
+  const tampered = text.replace('手动活跃记忆', '被篡改的记忆');
+  for (const fn of [() => previewBackup(tampered, { now: NOW }),
+    () => importBackup(tampered, { store: memStore(), now: NOW })]) {
+    assert.throws(fn, (e) => e instanceof SaError && e.code === ERR.IMPORT_INVALID);
+  }
+  assert.throws(() => previewBackup('{"kind":"other"}', { now: NOW }),
+    (e) => e.code === ERR.IMPORT_INVALID);
+});
+
+test('对抗 R6 P2-5: created/updated 未来时间钳制 now+3h（条目/墓碑/edges）', () => {
+  const TEN_YEARS = 10 * 365 * 86400e3;
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '未来记忆', {
+    id: 'mfuture', source: 'manual', status: 'active', version: 1,
+    created: NOW + TEN_YEARS, updated: NOW + TEN_YEARS,
+    valid_from: NOW + TEN_YEARS, last_recalled: NOW + TEN_YEARS,
+    history: [{ text: '旧文', at: NOW + TEN_YEARS, by: 'manual' }],
+  });
+  seedItem(evil, '正常记忆', { id: 'mnormal', version: 1 });
+  evil.tombstones.push({ id: 'mt', hash: 'h', at: NOW + TEN_YEARS, version: 2, origin: 'dev-evil' });
+  evil.edges = [{ from: 'mfuture', to: 'mnormal', rel: 'related', created: NOW + TEN_YEARS }];
+  const cap = NOW + IMPORT_FUTURE_SKEW_MS;
+  for (const mode of ['replace', 'merge']) {
+    const store = memStore();
+    importBackup(forgedBackup(evil), { mode, store, now: NOW });
+    const db = loadDb({ store, now: NOW });
+    const item = db.items.find((i) => i.id === 'mfuture');
+    assert.equal(item.created, cap, mode);
+    assert.equal(item.updated, cap, mode);
+    assert.equal(item.valid_from, cap, mode);
+    assert.equal(item.last_recalled, cap, mode);
+    assert.equal(item.history[0].at, cap, mode);
+    assert.equal(db.tombstones[0].at, cap, mode);
+    assert.equal(db.edges[0].created, cap, mode);
+    // 3h 内时钟偏差不钳
+    const ok = emptyDb('dev-evil', NOW);
+    seedItem(ok, '偏差内记忆', {
+      id: 'mskew', version: 1, created: NOW + 3600e3, updated: NOW + 3600e3,
+    });
+    const s2 = memStore();
+    importBackup(forgedBackup(ok), { mode, store: s2, now: NOW });
+    assert.equal(loadDb({ store: s2, now: NOW }).items[0].created, NOW + 3600e3, mode);
+  }
 });

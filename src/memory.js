@@ -26,7 +26,7 @@
 //   - syncNow 组装：flush 队列 + mergeRemote 合并远端 + 落盘，app 层在
 //     连接成功/回前台/联网恢复时触发；私密模式暂停出站（不 flush）。
 import {
-  storage, loadDb, saveDb, setPruneHook, exportBackup, importBackup, emptyDb,
+  storage, loadDb, saveDb, setPruneHook, exportBackup, importBackup, previewBackup, emptyDb,
   ALL_NATIVE_KEYS,
 } from './modules/storage.js';
 import {
@@ -421,6 +421,10 @@ export const memory = {
     return syncInFlight;
   },
   exportBackup: () => exportBackup(ensureDb()),
+  // 预览单源（R6）：带本机 lamport 基准，invalid 计数与实际 import 同口径；
+  // cleared 态不 ensureDb（预览不许复活已清库），按空库口径。
+  previewBackup: (text) => previewBackup(text,
+    cleared ? {} : { localLamport: ensureDb().lamport || 0 }),
   importBackup(str, opts) {
     if (!cleared) ensureDb();
     const r = importBackup(str, opts); // import 自行 load/save

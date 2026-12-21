@@ -423,3 +423,10 @@ test('R2 写放大: 懒重嵌后台化不阻塞，失败逐条明说进报告', 
   assert.equal(ok.vec.dim, 4);
   assert.equal(bad.vec, null); // 失败不写假 vec
 });
+
+test('语义近重两条不双双进召回：candidate 近重零召回，只回 active 旧条', () => {
+  const active = item('我喜欢喝冰美式', { cluster: 'pref:冰美式' });
+  const cand = item('用户爱喝冰咖啡', { cluster: 'pref:冰咖啡', status: 'candidate' });
+  const r = rankItems([active, cand], '喜欢喝冰', null, { limit: 5, now: NOW });
+  assert.deepEqual(r.map((x) => x.id), [active.id]);
+});

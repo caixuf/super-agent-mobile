@@ -1,24 +1,55 @@
 // 冒烟守门（评审 M15 扩围）：全部组件 js/css + 装配模块存在性、index.html
 // 静态 CSS 引用完整且顺序确定、app.js 瘦身线、生产探针已删。
 // R4 工程 P2-2：smoke 先 build 再验产物——验的永远是当前 src 的产物，
-// 不验上次的陈旧 dist。SA_SMOKE_NO_BUILD=1 可跳过 build（此时仍按
-// 整图指纹从 dist 现算比对，陈旧/被改产物照样红）。
+// 不验上次的陈旧 dist。R6 条件 3：旧逃逸口 SA_SMOKE_NO_BUILD 已删
+// ——它跳过 build 后指纹只是 dist 自洽，src 改了未 build 照样绿，
+// 注释却写「陈旧照样红」，是假绿口径。现在设了它直接红并明说，
+// 不许静默忽略装没事；smoke 永远先 build。
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { auditTapTargets } from './audit-tap-targets.mjs';
+import {
+  hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, unrenameRel,
+  extractSpecifiers, resolveSpecifier, unrewriteCode, graphHashOf,
+} from './import-graph.mjs';
 
 const fail = msg => { console.error('smoke FAIL:', msg); process.exit(1); };
-if (process.env.SA_SMOKE_NO_BUILD !== '1') {
+if (process.env.SA_SMOKE_NO_BUILD) {
+  fail('SA_SMOKE_NO_BUILD 已删除（R6 假绿清零）：smoke 必须先 build 验当前 src，不许拿陈旧 dist 冒充绿');
+}
+{
   const build = spawnSync(process.execPath, ['scripts/build.mjs'], { stdio: 'inherit' });
   if (build.status !== 0) fail('build 失败（smoke 前置 build）');
 }
 
-const components = readdirSync('src/components').filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));
+// 组件拆分件（R6 条件 1 settings 拆分）：与父组件共享 CSS 的子模块
+// 不是独立组件，不逼它交假空 CSS；豁免须父 CSS 存在且父 JS 真
+// import 它（孤儿拆分件不许豁免），它一旦有独立 CSS 必须移出豁免
+// 表并静态引用。JS 存在性/dist 改名/import 对账/热区扫描照常全覆盖。
+const SUBMODULES = new Map([
+  ['settings-provider', 'settings'],
+  ['settings-backup', 'settings'],
+]);
+const allComponentJs = readdirSync('src/components')
+  .filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));
+const components = allComponentJs.filter(n => !SUBMODULES.has(n));
 if (!components.length) fail('src/components 为空');
 for (const name of components) {
   if (!existsSync(join('src/components', `${name}.css`))) fail(`组件缺 CSS: ${name}.css`);
+}
+for (const [sub, parent] of SUBMODULES) {
+  if (!allComponentJs.includes(sub)) continue;
+  if (existsSync(join('src/components', `${sub}.css`))) {
+    fail(`${sub} 已有独立 CSS，应移出 smoke SUBMODULES 豁免并静态引用`);
+  }
+  if (!existsSync(join('src/components', `${parent}.css`))) {
+    fail(`拆分件 ${sub} 的父组件缺 CSS: ${parent}.css`);
+  }
+  const parentJs = readFileSync(join('src/components', `${parent}.js`), 'utf8');
+  if (!parentJs.includes(`./${sub}.js`)) {
+    fail(`拆分件 ${sub} 未被 ${parent}.js import，孤儿件不许豁免`);
+  }
 }
 const needSrc = [
   'src/index.html', 'src/style.css', 'src/app.js', 'src/api.js',
@@ -27,6 +58,7 @@ const needSrc = [
   'src/styles/tokens.css', 'src/styles/base.css', 'src/styles/motion.css',
   'assets/xiaotao-card.jpg', 'assets/nova-hero.jpg',
   ...components.flatMap(n => [`src/components/${n}.js`, `src/components/${n}.css`]),
+  ...allComponentJs.filter(n => SUBMODULES.has(n)).map(n => `src/components/${n}.js`),
 ];
 for (const f of needSrc) if (!existsSync(f)) fail(`missing ${f}`);
 
@@ -60,7 +92,7 @@ if (/window\.__sa\s*=/.test(appJs)) fail('window.__sa 生产探针未删');
 if (/exists\(|injectCss/.test(appJs)) fail('app.js 仍有 CSS 探活注入');
 // 图标单真源（R2 M4）：index 不再带 sprite，组件不引用 #i-*
 if (/<symbol|#i-[a-z]/.test(html)) fail('index.html sprite 未删（图标应走 primitives 注册表）');
-for (const name of components) {
+for (const name of allComponentJs) {
   const js = readFileSync(`src/components/${name}.js`, 'utf8');
   if (/#i-[a-z]/.test(js)) fail(`${name}.js 仍引用 sprite #i-*`);
 }
@@ -70,14 +102,15 @@ if (tap.violations.length) fail(`热区审计 ${tap.violations.length} 处 <44px
 const styleCss = readFileSync('src/style.css', 'utf8');
 if (/--[\w-]+\s*:/.test(styleCss.replace(/\/\*[\s\S]*?\*\//g, ''))) fail('style.css 仍有过渡 token 定义');
 
-// dist 存在时验产物完整（组件改名/缺失在 build 产物里也要报）
-// R2 M15：dist CSS 已合并为 bundle.css 单文件，index 只引用它
+// dist 产物对账（R6 条件 3）：全部模块改名带整图指纹，import 目标
+// 逐条核存在，graphHash 从 dist 还原现算——坏 import / 裸名子模块 /
+// 被改产物在这里红，不许 build+smoke 双绿放行。
 let distChecked = 0;
+let importChecked = 0;
 if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产出或被删）');
 {
   const distHtml = readFileSync('dist/index.html', 'utf8');
-  const hash8 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 8);
-  // bundle/app 入口内容 hash（R3 P2-4）：文件名指纹必须与内容一致
+  // bundle 内容 hash（R3 P2-4）：文件名指纹必须与内容一致
   const bundleFile = readdirSync('dist').find(f => /^bundle\.[0-9a-f]{8}\.css$/.test(f));
   if (!bundleFile) fail('dist 缺 bundle.<hash>.css（内容指纹）');
   if (!distHtml.includes(`href="${bundleFile}"`)) fail(`dist/index 未引用 ${bundleFile}`);
@@ -91,43 +124,79 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
   const appFile = readdirSync('dist').find(f => /^app\.[0-9a-f]{8}\.js$/.test(f));
   if (!appFile) fail('dist 缺 app.<hash>.js（整图指纹）');
   if (!distHtml.includes(`src="${appFile}"`)) fail(`dist/index 未引用 ${appFile}`);
+  const graphHash = unrenameRel(appFile).hash;
   distChecked++;
-  // dist JS 全量扩查（R3 M15）：src 每个 .js 都要在 dist（app.js 改 hash 名除外），
-  // 含 src/modules 全部子模块，不再只查组件与 assembly。
+
   const walkJs = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
     const p = join(dir, e.name);
     return e.isDirectory() ? walkJs(p) : e.name.endsWith('.js') ? [p] : [];
   });
-  for (const f of walkJs('src')) {
-    const rel = f.slice('src/'.length);
-    if (rel === 'app.js') continue;
-    if (!existsSync(join('dist', rel))) fail(`dist 缺 JS: ${rel}`);
+  // src 每个 .js 都要在 dist 以改名形态存在，裸名副本不许残留
+  // （裸名 URL 是缓存配旧子模块的入口）。
+  const srcRels = walkJs('src').map(f => f.slice('src/'.length));
+  for (const rel of srcRels) {
+    if (!existsSync(join('dist', renamedRel(rel, graphHash)))) {
+      fail(`dist 缺改名 JS: ${renamedRel(rel, graphHash)}（源 ${rel}）`);
+    }
+    if (existsSync(join('dist', rel))) fail(`dist 残留裸名 JS: ${rel}（子模块不许裸名 URL）`);
     distChecked++;
   }
-  // 整图指纹现算比对（R4 P2-1）：全部 dist JS（app.<hash>.js 按
-  // app.js 计）+ bundle CSS 重算 graphHash，入口名必须与之一致——
-  // 子模块被改/陈旧而入口名没变时在这里红。
-  const distJs = walkJs('dist')
-    .filter(f => !f.startsWith(join('dist', 'vendor')))
-    .map(f => {
-      let rel = f.slice('dist/'.length);
-      if (/^app\.[0-9a-f]{8}\.js$/.test(rel)) rel = 'app.js';
-      return [rel, readFileSync(f, 'utf8')];
-    })
-    .sort(([a], [b]) => a.localeCompare(b));
-  const graphHash = hash8(distJs.map(([rel, out]) => `${rel}\0${out}`).join('\0')
-    + '\0' + bundle);
-  const appBuf = readFileSync(join('dist', appFile));
-  const expectApp = `app.${hash8(Buffer.concat([appBuf, Buffer.from(`\0${graphHash}`)]))}.js`;
-  if (appFile !== expectApp) {
-    fail(`整图指纹不一致：入口 ${appFile}，现算应为 ${expectApp}（子模块与入口脱节）`);
+  // dist 内全部 JS（vendor 兄弟件除外）必须同指纹改名，无裸名、无异指纹
+  const distJs = walkJs('dist').filter(f => !f.startsWith(join('dist', 'vendor')));
+  const renamedPaths = new Set();
+  const entries = [];
+  for (const f of distJs) {
+    const rel = f.slice('dist/'.length);
+    const un = unrenameRel(rel);
+    if (!un) fail(`dist 裸名 JS 不许存在: ${rel}`);
+    if (un.hash !== graphHash) fail(`dist JS 指纹不一致: ${rel}（整图应为 ${graphHash}）`);
+    renamedPaths.add(rel);
+    entries.push([un.rel, readFileSync(f, 'utf8'), rel]);
+  }
+  if (entries.length !== srcRels.length) {
+    fail(`dist JS 数 ${entries.length} 与 src ${srcRels.length} 不一致（多/漏模块）`);
+  }
+  // vendor 三件：ort 入口改名带指纹，兄弟件固定名；内容哈希进整图
+  const vendorHashes = [];
+  for (const f of VENDOR_FILES) {
+    const rel = f === 'ort.wasm.min.mjs' ? renamedRel(VENDOR_ORT, graphHash) : `vendor/${f}`;
+    if (!existsSync(join('dist', rel))) fail(`dist 缺 vendor: ${rel}`);
+    vendorHashes.push(hash8(readFileSync(join('dist', rel))));
+    distChecked++;
+  }
+  // import 目标存在性逐条对账：specifier 必须带同指纹、解析目标
+  // 必须在 dist 真实存在；registry 路径字符串同查。坏 import 红。
+  for (const [, code, rel] of entries) {
+    for (const { spec, kind } of extractSpecifiers(code, renamedPaths)) {
+      importChecked++;
+      if (kind === 'registry') {
+        if (!existsSync(join('dist', spec))) fail(`${rel}: registry 目标不存在: ${spec}`);
+        continue;
+      }
+      const target = resolveSpecifier(rel, spec);
+      if (target === null) fail(`${rel}: 裸/绝对 specifier 不许进 dist: ${spec}`);
+      const un = unrenameRel(target);
+      if (!un || un.hash !== graphHash) {
+        fail(`${rel}: import 未带整图指纹 ${graphHash}: ${spec}`);
+      }
+      if (!existsSync(join('dist', target))) {
+        fail(`${rel}: import 目标不存在: ${spec}（解析为 ${target}）`);
+      }
+    }
+  }
+  // 整图指纹现算比对：dist 产物还原改写后按 build 同算法重算，
+  // 与文件名指纹不一致即子模块被改/陈旧/与入口脱节。
+  const restored = entries.map(([rel, code]) => [rel, unrewriteCode(code, graphHash, renamedPaths)]);
+  const recomputed = graphHashOf(restored, bundle, vendorHashes);
+  if (recomputed !== graphHash) {
+    fail(`整图指纹不一致：文件名 ${graphHash}，dist 现算 ${recomputed}（子模块与入口脱节）`);
   }
   for (const f of ['dist/assets/xiaotao-card.jpg', 'dist/assets/nova-hero.jpg']) {
     if (!existsSync(f)) fail(`missing ${f}`);
     distChecked++;
   }
 }
-console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines, tap-targets ${tap.checked} checked, dist ${distChecked} files（整图指纹现算一致）`);
+console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines, tap-targets ${tap.checked} checked, dist ${distChecked} files, import ${importChecked} 边对账存在（全模块改名带指纹、整图现算一致）`);
 // E2E 已进 npm test 常规门禁（R3）：scripts/e2e-gate.mjs 先 build 再跑
 // 真 Chromium，截图隔离到 /tmp；无 Chromium 门禁红（R4，SKIP 不绿）。
 console.log('note: E2E 在 npm test 链内（e2e-gate：build + Chromium 真渲染，截图 /tmp）');

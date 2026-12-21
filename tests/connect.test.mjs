@@ -948,3 +948,97 @@ test('R5 P1 redirect 收口：probe/pair/dispatch/tasks 出站 init 全 error', 
   const dispatchInit = inits.find((x) => x.url.endsWith('/api/chat/stream')).init;
   assert.ok(dispatchInit.headers['Idempotency-Key'], '派单带幂等键且不跨源转发');
 });
+
+// ---------------------------------------------------------- C15 组件字段
+// R6：connect 表单字段统一 C14 mountField（原 prim-field 手拼收敛）。
+// 锁文案/placeholder/hint/error、secret 眼睛、输入 identity 与提交链。
+test('C15 connect 组件：mountField 四字段文案/眼睛/错误/提交不回归', async () => {
+  const { installDom, buildPhone } = await import('./dom-shim.mjs');
+  const dom = installDom();
+  buildPhone(dom.document);
+  const root = dom.document.querySelector('#screen-connect');
+  const { mountConnect } = await import('../src/components/connect.js');
+  const saved = [];
+  const handle = mountConnect(root, {
+    status: 'unconfigured', tier: 'home', online: true,
+    config: {}, health: {}, tasks: [], needYou: [],
+    onPairCode: async () => {},
+    onSaveConfig: async (cfg) => { saved.push(cfg); },
+  });
+  const field = (name) => root.querySelector(`[data-field="${name}"]`);
+  const mount = (name) => root.querySelector(`[data-field-mount="${name}"]`);
+
+  // 配对字段：label/placeholder/按钮禁用态与手拼版一致
+  const pair = field('pairCode');
+  assert.ok(pair, '配对输入存在');
+  assert.equal(mount('pairCode').querySelector('.prim-field__label').textContent, '粘贴配对内容');
+  assert.equal(pair.getAttribute('placeholder'), '把主机显示的配对内容整段粘进来');
+  const pairBtn = root.querySelector('[data-act="pair-code"]');
+  assert.equal(pairBtn.hasAttribute('disabled'), true, '空配对内容按钮禁用');
+  pair.value = 'garbage';
+  dom.fire(pair, 'input');
+  assert.equal(pairBtn.disabled, false, '填入后按钮点亮');
+  pairBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(mount('pairCode').querySelector('.prim-field__err').textContent, /格式不对/);
+  assert.equal(field('pairCode').value, 'garbage', '报错后草稿保留');
+
+  // 手动表单：address/token label、hint、placeholder
+  root.querySelector('[data-act="manual-toggle"]').click();
+  const address = field('address');
+  const token = field('token');
+  assert.equal(mount('address').querySelector('.prim-field__label').textContent, '主机地址*');
+  assert.equal(address.getAttribute('placeholder'), 'http://192.168.1.20:8765');
+  assert.match(mount('address').querySelector('.prim-field__hint').textContent, /同一个 Wi-Fi/);
+  assert.equal(mount('token').querySelector('.prim-field__label').textContent, '连接密码（token）');
+  assert.match(mount('token').querySelector('.prim-field__hint').textContent, /只存这台手机/);
+  assert.equal(token.getAttribute('type'), 'password', 'token 默认掩码');
+
+  // secret 眼睛：空时禁用（已存不回显），填入后可看刚输入值
+  const eye = mount('token').querySelector('.prim-field__eye');
+  assert.equal(eye.disabled, true, '空 token 眼睛禁用');
+  token.value = 'host-token-123456';
+  dom.fire(token, 'input');
+  assert.equal(eye.disabled, false, '填入后眼睛点亮');
+  eye.click();
+  assert.equal(token.type, 'text');
+  assert.equal(eye.getAttribute('aria-pressed'), 'true');
+  eye.click();
+  assert.equal(token.type, 'password', '再点重新掩码');
+
+  // 空地址提交：错误就近字段、hint 让位；输入即清错误且不重建
+  const form = root.querySelector('[data-form="config"]');
+  dom.fire(form, 'submit');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(mount('address').querySelector('.prim-field__err').textContent, /先填主机地址/);
+  assert.equal(mount('address').querySelector('.prim-field__hint').hidden, true, '错误时 hint 隐藏');
+  address.value = 'http://192.168.1.20:8765';
+  dom.fire(address, 'input');
+  assert.equal(mount('address').querySelector('.prim-field__err').hidden, true, '输入清错误');
+  assert.equal(field('address'), address, '清错误不重建输入');
+
+  // 合法提交：回调拿到归一化地址+token，成功后 token 草稿清空
+  dom.fire(root.querySelector('[data-form="config"]'), 'submit');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].address, 'http://192.168.1.20:8765');
+  assert.equal(saved[0].token, 'host-token-123456');
+  assert.equal(field('token').value, '', '保存成功清空 token 草稿');
+
+  // 鉴权失败态：auth 字段 aria-label/placeholder/空提交错误
+  handle.update({
+    status: 'auth-failed', tier: 'home',
+    config: { address: 'http://192.168.1.20:8765', addressKind: 'lan', tokenSaved: true },
+  });
+  const auth = field('authToken');
+  assert.ok(auth, 'auth 输入存在');
+  assert.equal(auth.getAttribute('aria-label'), '新连接密码');
+  assert.equal(auth.getAttribute('placeholder'), '粘贴新连接密码');
+  assert.equal(auth.getAttribute('type'), 'password');
+  root.querySelector('[data-act="auth-save"]').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(mount('authToken').querySelector('.prim-field__err').textContent, /先把新连接密码填进来/);
+
+  handle.destroy();
+  assert.equal(root.children.length, 0, 'destroy 清空');
+});

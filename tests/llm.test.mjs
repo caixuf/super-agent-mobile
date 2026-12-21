@@ -711,7 +711,7 @@ test('MODEL_PRESETS 与 CCP 配置逐字一致，默认 MiniMax 秘书档', asyn
   for (const p of MODEL_PRESETS) assert.ok(!('key' in p), '预设不内置 key');
 });
 
-test('Anthropic 流式：/v1/messages + x-api-key + system 抽顶层 + thinking 不混正文', async () => {
+test('Anthropic 流式：/v1/messages + Bearer 单头（CORS 钉子）+ system 抽顶层 + thinking 不混正文', async () => {
   await llm.save({
     base: 'https://api.minimax.cn/anthropic', key: TEST_KEY,
     model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', presetId: 'minimax-flash',
@@ -741,10 +741,12 @@ test('Anthropic 流式：/v1/messages + x-api-key + system 抽顶层 + thinking 
   assert.equal(full, '你好呀');
   assert.deepEqual(deltas, ['你好', '呀']);
   assert.equal(seen.url, 'https://api.minimax.cn/anthropic/v1/messages');
-  assert.equal(seen.init.headers['x-api-key'], TEST_KEY);
-  assert.equal(seen.init.headers['anthropic-version'], '2023-06-01');
-  assert.equal(seen.init.redirect, 'error', '聊天出站拒绝重定向，x-api-key 不跨源转发');
-  assert.ok(!('Authorization' in seen.init.headers), 'Anthropic 不发 Bearer');
+  // CORS 回归钉子（2026-12-21 模拟器实测）：MiniMax 预检不放行
+  // x-api-key/anthropic-version，Anthropic 兼容默认 Bearer 单头。
+  assert.equal(seen.init.headers.Authorization, `Bearer ${TEST_KEY}`);
+  assert.ok(!('x-api-key' in seen.init.headers), '不发 x-api-key（预检不放行）');
+  assert.ok(!('anthropic-version' in seen.init.headers), '不发 anthropic-version（预检不放行）');
+  assert.equal(seen.init.redirect, 'error', '聊天出站拒绝重定向，key 不跨源转发');
   assert.equal(seen.body.system, '你是小桃');
   assert.equal(seen.body.max_tokens, 4096);
   assert.deepEqual(seen.body.messages, [{ role: 'user', content: 'hi' }]);

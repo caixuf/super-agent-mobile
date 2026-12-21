@@ -19,7 +19,7 @@
 // API key，UI 明说，不假装支持 OAuth。
 //
 // 发现口径：GET {base}/v1/models（base 已以 /vN 结尾则 {base}/models），
-// Anthropic 协议带 x-api-key + anthropic-version，OpenAI 兼容带 Bearer。
+// 鉴权头走 authHeaders 单一真相源（见下 CORS 口径）。
 // 请求只带鉴权必需头，不带对话/记忆/设备信息；key 不进 URL/日志/错误。
 // 本文件是纯逻辑（目录/URL/解析/分类/默认选中/缓存策略），私密闸与
 // 落盘在 llm.js 接线层——发现请求与聊天同闸（fail-closed）。
@@ -30,6 +30,37 @@
 // 鉴权失败）、fetchedAt 未来毒化丢弃。key 绑定来源不变量（已存 key
 // 只发已存 origin）在 llm.js 接线层，契约 M11/§9.12。
 import { isSecretLike, validateEndpoint } from './security.js';
+import { defaultFetch } from './native-http.js';
+
+// 鉴权头单一真相源（聊天/发现/测试连接共用，CORS 修复
+// 2026-12-21 模拟器实测）：真机/模拟器出站走原生流式桥
+// （native-http.js）本不受 CORS 约束；浏览器兜底时请求头集合
+// 决定预检生死——MiniMax（cn/io）预检只放行 Authorization/
+// Content-Type/Accept，不含 x-api-key/anthropic-version，旧头
+// 集合在 WebView 必挂；DeepSeek/Kimi/DashScope/Z.AI 预检放行
+// authorization+content-type。实测 Bearer 对 MiniMax
+// deepseek-flash 列表/流式/最小消息均 200，DeepSeek Bearer
+// 返回 402 余额（鉴权被接受，非 401）。故 Anthropic 协议
+// 默认 Bearer 单头；仅 Anthropic 官方端点保留
+// x-api-key+anthropic-version 并带官方直连浏览器头
+// anthropic-dangerous-direct-browser-access（其预检对
+// https://localhost 返回 403，Web 兜底大概率仍挂、原生桥
+// 不受影响，未实测明说）。OpenAI/方舟预检连 Authorization
+// 都不放行，只能靠原生桥，换头救不了。
+export function authHeaders({ protocol = 'openai', providerId = '', base = '', key = '' } = {}) {
+  if (!key) return {};
+  if (protocol !== 'anthropic') return { Authorization: `Bearer ${key}` };
+  let host = '';
+  try { host = new URL(base).hostname; } catch { host = ''; }
+  if (providerId === 'anthropic' || host === 'api.anthropic.com') {
+    return {
+      'x-api-key': key,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    };
+  }
+  return { Authorization: `Bearer ${key}` };
+}
 
 export const PROVIDERS = [
   {
@@ -421,16 +452,12 @@ export async function discoverModels({
   if (!key && !allowNoKey) {
     throw new DiscoveryError('no-key', '还没填 key：填上 key 就能自动拉模型列表');
   }
-  const anthropic = protocol === 'anthropic';
-  const headers = { Accept: 'application/json' };
-  if (anthropic) {
-    if (key) headers['x-api-key'] = key;
-    headers['anthropic-version'] = '2023-06-01';
-  } else if (key) {
-    headers.Authorization = `Bearer ${key}`;
-  }
+  const headers = {
+    Accept: 'application/json',
+    ...authHeaders({ protocol, base, key }),
+  };
   const doFetch = typeof fetchImpl === 'function'
-    ? fetchImpl : (...a) => globalThis.fetch(...a);
+    ? fetchImpl : defaultFetch();
   const ctrl = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ctrl.abort(); },
@@ -446,14 +473,18 @@ export async function discoverModels({
   // body 读取同样在 timer/abort 保护圈内（R5 P1）：真 fetch 靠
   // ctrl.signal 断流；无 reader 的 fake/兜底 res 用 race 保证
   // 超时/取消一定 settle，不裸 await res.json()/res.text()。
-  const raceAbort = (p) => Promise.race([p, new Promise((_, reject) => {
-    if (ctrl.signal.aborted) {
-      const e = new Error('aborted'); e.name = 'AbortError'; reject(e); return;
-    }
-    ctrl.signal.addEventListener('abort', () => {
+  // 单个共享 abort promise（R6 arch P2-6）：每 chunk race 不再
+  // 累积监听器；预 abort 时立即拒绝。
+  const abortPromise = new Promise((_, reject) => {
+    const fail = () => {
       const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
-    }, { once: true });
-  })]);
+    };
+    if (ctrl.signal.aborted) { fail(); return; }
+    ctrl.signal.addEventListener('abort', fail, { once: true });
+  });
+  abortPromise.catch(() => {}); // 无 race 消费时不 unhandled
+  const raceAbort = (p) => Promise.race([p, abortPromise]);
+  const utf8Bytes = (str) => new TextEncoder().encode(String(str)).byteLength;
   async function readBody(res) {
     const declared = Number(res.headers?.get?.('content-length'));
     if (Number.isFinite(declared) && declared > cap) {
@@ -466,11 +497,20 @@ export async function discoverModels({
       let text = '';
       let bytes = 0;
       for (;;) {
-        const { done, value } = await raceAbort(reader.read());
+        let chunk;
+        try { chunk = await raceAbort(reader.read()); }
+        catch (e) {
+          try { await reader.cancel(); } catch { /* 尽力断流 */ }
+          throw e;
+        }
+        const { done, value } = chunk;
         if (done) break;
         if (typeof value === 'string') {
-          bytes += value.length;
-          if (bytes > cap) { ctrl.abort(); throw tooLarge(); }
+          bytes += utf8Bytes(value);
+          if (bytes > cap) {
+            try { await reader.cancel(); } catch { /* 尽力断流 */ }
+            ctrl.abort(); throw tooLarge();
+          }
           text += value;
         } else if (value) {
           bytes += value.byteLength ?? value.length ?? 0;
@@ -486,12 +526,12 @@ export async function discoverModels({
     }
     if (typeof res.text === 'function') {
       const text = await raceAbort(res.text());
-      if (String(text).length > cap) throw tooLarge();
+      if (utf8Bytes(text) > cap) throw tooLarge();
       return { text: String(text) };
     }
     if (typeof res.json === 'function') {
       const payload = await raceAbort(res.json());
-      if (JSON.stringify(payload)?.length > cap) throw tooLarge();
+      if (utf8Bytes(JSON.stringify(payload) ?? '') > cap) throw tooLarge();
       return { payload };
     }
     return { text: '' };
@@ -507,6 +547,11 @@ export async function discoverModels({
     return null;
   };
   try {
+    // 预 abort 不出站（R6 arch P2-6）：fetchImpl 忽略 signal 也不真发。
+    if (ctrl.signal.aborted) {
+      const e = new Error('aborted'); e.name = 'AbortError';
+      throw classifyAbort(e);
+    }
     let res;
     try {
       res = await doFetch(url, {

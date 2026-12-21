@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SecureStorePlugin.class);
         registerPlugin(SecretaryPlugin.class);
+        registerPlugin(HttpStreamPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

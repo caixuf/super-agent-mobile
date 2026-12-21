@@ -44,6 +44,20 @@ export function createAssembly(ctx) {
     isEditing: route => editingInScreen(document, route),
   });
 
+  // 异步来源 force 统一入口（R6 条件 5）：主机/权限/drain/清痕刷新都
+  // 是异步落点，用户可能正点屏内按钮——传 screenEl + deferFrame 延
+  // 一帧 deliver，click 先落不被重渲染吞；relatedTarget 传当前焦点
+  // （屏内按钮聚焦时 router 同样延帧，iOS 不聚焦时靠 deferFrame 兜）。
+  // 生产 force 不许再裸传 {force:true} 同步 deliver。
+  function flushForce(route) {
+    return router.flushRoute(route, {
+      force: true,
+      deferFrame: true,
+      relatedTarget: document.activeElement ?? null,
+      screenEl: document.querySelector(`#screen-${route}`),
+    });
+  }
+
   // 流式期间关 role=log 的 aria-live，完成后恢复（M10 读屏不逐 token 刷）。
   const setStreamingLive = streaming => {
     const log = document.querySelector('#screen-chat [role="log"]');
@@ -118,7 +132,7 @@ export function createAssembly(ctx) {
       hostCache = { tasks: t.tasks, pending: p.tasks, at: Date.now() };
       store.set({ hostPending: p.tasks.length });
       refreshCounts();
-      router.flushRoute('connect', { force: true });
+      flushForce('connect');
     } catch (e) {
       console.warn('[app] 主机任务拉取失败（保留缓存）', e?.message || e);
     } finally { hostRefreshing = false; }
@@ -132,7 +146,7 @@ export function createAssembly(ctx) {
         status: p.status === 'granted' ? 'granted' : p.status === 'denied' || p.status === 'blocked' ? 'denied'
           : p.status === 'unavailable' ? 'unavailable' : 'prompt',
       }));
-      router.flushRoute('secretary', { force: true });
+      flushForce('secretary');
     } catch { /* 权限状态读不到时组件按未申请展示，不编造已授权 */ }
   }
 
@@ -264,7 +278,7 @@ export function createAssembly(ctx) {
       const verified = report.verified === true && rescan.verified === true
         && failed.length === 0;
       refreshAll();
-      for (const route of Object.keys(REGISTRY)) router.flushRoute(route, { force: true });
+      for (const route of Object.keys(REGISTRY)) flushForce(route);
       return {
         ...report, cleared: [...new Set([...(report.cleared || []), ...(rescan.cleared || [])])],
         failed, verified, invalidated,
@@ -287,7 +301,7 @@ export function createAssembly(ctx) {
         : await secretary.drainNative();
       if (r && (r.captures > 0 || r.notifications > 0 || (r.actions || []).length)) {
         refreshAll();
-        router.flushRoute('secretary', { force: true });
+        flushForce('secretary');
       }
       return r;
     } catch (e) {

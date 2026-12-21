@@ -5,13 +5,13 @@
 // 原生桥注入（闹钟计划/drain 幂等/权限分步）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   createSecretary, nextOccurrence, validateRule, parseCaptureIntent,
   summarizeNotifications, redactSensitive, permissionPlan, assessPermissions,
-  PERMISSION_CATALOG, SECRETARY_ERR, STORE_KEY, STORE_QUARANTINE_KEY, isSecretLikeText,
+  PERMISSION_CATALOG, SECRETARY_ERR, SECRETARY_LIMITS, STORE_KEY, STORE_QUARANTINE_KEY, isSecretLikeText,
 } from '../src/modules/secretary.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -607,11 +607,33 @@ test('R5 P1 语音/TTS 私密闸：私密开/未知拒绝明说，确认才放�
   await assert.rejects(() => priv.speak('你好'),
     (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE && /私密模式开着/.test(e.message));
   assert.equal(nativeCalls.length, 0, '私密态根本不调系统语音服务');
-  // 当场确认放行 + preferOffline 下传原生
-  const r = await priv.recognizeOnce({ confirmOnlineSpeech: true });
+  // R6 E2 旁路收口：旧布尔 true 不再放行（可被默认值长期自动传）
+  await assert.rejects(() => priv.recognizeOnce({ confirmOnlineSpeech: true }),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE && /私密模式开着/.test(e.message));
+  await assert.rejects(() => priv.speak('你好', { confirmOnlineSpeech: true }),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE);
+  // 过期证据（超窗口）与远期预铸证据同样不放行
+  const win = SECRETARY_LIMITS.speechConfirmWindowMs;
+  await assert.rejects(
+    () => priv.recognizeOnce({ confirmOnlineSpeech: { confirmedAt: T0 - win - 1 } }),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE);
+  await assert.rejects(
+    () => priv.recognizeOnce({ confirmOnlineSpeech: { confirmedAt: T0 + 60_000 } }),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE);
+  await assert.rejects(
+    () => priv.recognizeOnce({ confirmOnlineSpeech: { confirmedAt: 'now' } }),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE);
+  assert.equal(nativeCalls.length, 0, '无效证据一律不调系统语音服务');
+  // 当场确认证据（窗口内时间戳）放行 + preferOffline 下传原生
+  const evidence = { confirmedAt: T0 };
+  const r = await priv.recognizeOnce({ confirmOnlineSpeech: evidence });
   assert.equal(r.text, '记一下');
   assert.equal(nativeCalls[0][1].preferOffline, true);
   assert.match(r.note, /优先离线/);
+  // 一次性：同一证据对象重放作废，再用须用户重新当场确认
+  await assert.rejects(() => priv.recognizeOnce({ confirmOnlineSpeech: evidence }),
+    (e) => e.code === SECRETARY_ERR.SPEECH_UNAVAILABLE);
+  assert.equal(nativeCalls.length, 1, '重放证据不二次调原生');
 
   const unknown = mk({ native,
     privateGate: () => ({ state: 'unknown', reason: '配置未水合' }) });
@@ -623,4 +645,35 @@ test('R5 P1 语音/TTS 私密闸：私密开/未知拒绝明说，确认才放�
   const off = mk({ native, privateGate: () => ({ state: 'off' }) });
   await off.load();
   assert.equal((await off.speak('好的')).engine, 'android-tts');
+
+  // 私密关时不消费确认证据：关→开后同一证据仍可用一次
+  let gateState = 'off';
+  const flip = mk({ native, privateGate: () => ({ state: gateState }) });
+  await flip.load();
+  const ev = { confirmedAt: T0 };
+  await flip.speak('好的', { confirmOnlineSpeech: ev });
+  gateState = 'on';
+  assert.equal((await flip.recognizeOnce({ confirmOnlineSpeech: ev })).text, '记一下',
+    'off 态未消费证据');
+});
+
+test('R6 E2 守卫：无生产调用方自动传 confirmOnlineSpeech（全仓 grep 断言）', () => {
+  // 契约：确认证据只能由 UI 在用户当场确认 handler 里现铸；当前生产
+  // 代码零传参（props.js recognizeOnce() 无参）。谁将来接确认 UI，
+  // 必须先改这条守卫并说明手势来源——不许悄悄加自动传参绕过私密闸。
+  const srcDir = join(ROOT, 'src');
+  const offenders = [];
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith('.js')
+        && full !== join(srcDir, 'modules', 'secretary.js')
+        && readFileSync(full, 'utf8').includes('confirmOnlineSpeech')) {
+        offenders.push(full.slice(ROOT.length + 1));
+      }
+    }
+  };
+  walk(srcDir);
+  assert.deepEqual(offenders, [], '生产代码不得传 confirmOnlineSpeech');
 });

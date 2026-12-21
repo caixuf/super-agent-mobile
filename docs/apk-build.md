@@ -2,10 +2,11 @@
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
 （仓根副本 `super-agent-mobile-debug.apk`，同字节），R5 T 集成线产物
-（基线 `92a5356` + R/S/T 未提交改动，含 @capacitor/filesystem+share
-6.0.4 补装）25,921,331 字节（约 24.7 MiB，含
+（当前基线 `3d1683a`，含 @capacitor/filesystem+share
+6.0.4 补装；下述字节/sha256 为 R6 修复集成重打产物数字）
+25,918,575 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `94ff85d934340c2d4ccee7ceae450bde41f56e19a1451adc3d312944b564021e`，
+sha256 `b78996ecf64faed7d82700c5b245a88371126e541f82a90a584994df533082e5`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
 （见下「签名固定」；R5 T 线 build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
@@ -84,6 +85,49 @@ git 仓、不要发到公开渠道）。
 `/root/.android` 重新生成——证明签名只认固定位置；
 `SUPER_AGENT_DEBUG_KEYSTORE` 指向不存在路径时构建显式失败、不生成文件。
 
+## 签名存量口径（写死，R6 安全席 E4）
+
+当前交付形态是 **debug 自用包**，不是正式发布包。以下口径在 release
+签名落地前恒成立，文档/汇报不得把 debug 包说成可分发成品：
+
+| 项 | 现状口径 | 风险/后果明说 |
+|---|---|---|
+| 构建类型 | 只有 debug 包（`assembleDebug`），release 无 signingConfig、未签名 | release 签名未落地；上架/对外分发前必须另做 release 签名与混淆评估 |
+| debuggable | `debuggable=true`（AGP debug 构建类型默认，Manifest 未显式关闭；R6 安全席 APK xmltree 实测） | 物理接触 + adb 授权下 `adb run-as` 可读 App 私有数据（含加密库文件与明文附件）；只适合自用/内测，不要把 debug 包发给他人长期使用 |
+| versionCode | 恒 `1`（versionName 恒 `1.0`，`android/app/build.gradle` 写死） | 系统不靠 versionCode 区分新旧：同签名 `install -r` 覆盖任意新旧包，装错旧包无系统拦截，靠人核 sha256/构建时间；商店/自动更新渠道不可用 |
+| 签名证书 | 固定 Android Debug 证书 `1089c560…`（见「签名固定」） | 证书与 keystore 绑定，丢失且无副本即不可再生（见备份登记表） |
+
+### keystore 备份登记表（如实登记，状态未确认不许写已备份）
+
+| 栏位 | 登记值 |
+|---|---|
+| keystore 位置（构建机） | `~/workspace/toolchain/debug.keystore`（权限 600，不进 git） |
+| 证书 SHA-256 指纹 | `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75` |
+| keystore 文件 sha256 | `fdb02274e5a49b5e159c0a1bd553337330347e1639c82c53b1f918124cffb023` |
+| alias | `androiddebugkey`（口令为 Android debug 标准值，非秘密；keystore 本体仍不外发） |
+| 仓外加密备份位置 | **未确认**（只有「请留一份」的建议，无已备份登记证据） |
+| 备份状态 | **未确认**：是否已有仓外副本、副本是否加密、放在哪，均无登记 |
+| 恢复演练 | **未做**：未验过用备份副本在另一位置构建出同证书包 |
+
+备份落地后回填上表（位置只写介质/保险库名，不写口令），并做一次恢复
+演练（副本指向 `SUPER_AGENT_DEBUG_KEYSTORE` 构建 + 下节指纹对账）再把
+状态改已确认。在此之前，keystore 单点丢失 = 证书不可再生 = 已装包
+无法 `install -r` 升级，只能走数据迁移。
+
+### 构建后指纹对账（每次交付/装机前必做）
+
+构建本身**没有**指纹断言门禁：`SUPER_AGENT_DEBUG_KEYSTORE` 若指向
+异证 keystore，构建照常成功、证书悄悄变。所以每次重打后、装机前
+人工对账，不符停装、先查 keystore 指向：
+
+```bash
+apksigner verify --print-certs super-agent-mobile-debug.apk
+# 必须核对：Signer #1 certificate SHA-256 digest =
+# 1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75
+# 前缀 1089c560… 对不上 = 签错证书，禁止 install，禁止卸载旧包
+sha256sum super-agent-mobile-debug.apk   # 与交付记录的 sha256 对账
+```
+
 ## 旧证书包数据迁移（8a38516a… → 1089c560…，只此一次）
 
 手机上若装的是旧证书（`8a38516a…`）签的包，`adb install -r` 新包会因签名
@@ -97,7 +141,11 @@ git 仓、不要发到公开渠道）。
    四步可执行的前提是**旧包本身含导出 UI**：卸载前先在旧包里
    打开导出入口、导出成功并确认备份文件在 App 外。若手机上是
    无导出 UI 的更早旧包，**不要卸载**（卸了无 UI 恢复路径），
-   先确认现包版本/证书再定迁移方式。
+   先确认现包版本/证书再定迁移方式。**存量现状（R6 安全席 E4）**：
+   手机已装旧包（`8a38516a…`）的版本与是否含导出 UI 尚未确认，
+   确认前迁移路径对该机不可执行、数据保全悬空——先在旧包里核
+   导出入口（设置→数据与私密→记忆备份）再谈卸载；无导出 UI 时
+   只能明说放弃保数据或另寻提取路径，不许先卸后想。
 1. 在旧包 App 内导出记忆备份，备份文件存到 App 外（下载目录/云盘/电脑），
    确认文件存在且非空再继续。备份只含记忆库（事实/偏好/墓碑/图谱），
    **不含凭据**（API key、主机 token 刻意剔除，secret 原文 redact 不可逆），
@@ -179,7 +227,10 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 - 当前基线包真机 UI 全链路复验未走完（旧版真机证据见 `device-verify-20261221/`，
   不代表当前基线）。装机命令：`adb install -r super-agent-mobile-debug.apk`
   （同包名同签名升级保留数据；前提是手机上已是固定证书 `1089c560…` 的包）。
-- release 包 / 正式签名未做；debug 签名已固定（见「签名固定」），证书 SHA-256
+- release 包 / 正式签名未做，当前为 debug 自用包口径（`debuggable=true`、
+  versionCode 恒 1，风险见「签名存量口径」）；keystore 仓外备份未确认、
+  恢复演练未做（见备份登记表）；构建无自动指纹断言，靠构建后人工
+  对账 `1089c560…`。debug 签名已固定（见「签名固定」），证书 SHA-256
   `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
   （`apksigner verify --print-certs` 实测，两次重建一致）。手机上若还是旧证书
   `8a38516a…` 的包，须走「旧证书包数据迁移」一次性切换；导出/导入 UI

@@ -86,10 +86,11 @@ import { SaError, ERR } from './errors.js';
 // 私密闸同闸、端点安全校验、列表缓存随 llm_cfg 落安全区）。
 import {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
-  discoverModels as discoverModelsPure, DiscoveryError,
+  discoverModels as discoverModelsPure, DiscoveryError, authHeaders,
   modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel, keyFingerprint,
   MODELS_CACHE_TTL_MS,
 } from './providers.js';
+import { defaultFetch } from './native-http.js';
 export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
 import {
   secureStore, SECURE_KEYS, redact as redactFn,
@@ -194,6 +195,7 @@ function effectiveCfg() {
     // 私密本地端点按 OpenAI 兼容口径（Ollama 等）；远程认配置的 protocol
     protocol: local ? 'openai' : normalizeProtocol(cache.protocol),
     presetId: cache.presetId || '',
+    providerId: local ? '' : (cache.providerId || ''),
     privateMode: !!cache.privateMode,
     local,
   };
@@ -238,17 +240,19 @@ try {
 
 // 落盘串行队列：save/clear/迁移的 secureStore 写按序执行，防竞态互相覆盖。
 let persistQueue = Promise.resolve();
+function enqueuePersistRaw(fn) {
+  const run = persistQueue.then(fn, fn);
+  persistQueue = run.catch(() => {});
+  return run;
+}
 function enqueuePersist(fn) {
   const gen = generation;
-  const guarded = async () => {
+  return enqueuePersistRaw(async () => {
     // 清痕/新配置已 bump 代际：旧落盘作废，防 pending 把已清 key 写回（P0-1）。
     // save 后紧跟 save 时旧写跳过无妨（新写覆盖）；clear 的 remove 是新代际照跑。
     if (gen !== generation) return;
     return fn();
-  };
-  const run = persistQueue.then(guarded, guarded);
-  persistQueue = run.catch(() => {});
-  return run;
+  });
 }
 
 function redactText(text) {
@@ -748,7 +752,16 @@ export const llm = {
     opts.signal?.addEventListener?.('abort', onExternalAbort, { once: true });
     if (opts.signal?.aborted) ctrl.abort();
     inflightDiscoveries.add(ctrl);
+    // R6 E1：本次 discover 的 set 是否可能已落盘（set 调用前置位，
+    // 含 set 抛错但原生侧已写的含糊失败）。落盘后校验失败
+    // （aborted/private）时据此排队回滚写，见 catch。
+    let persistMayHaveLanded = false;
     try {
+      // 预 abort 不出站（arch P2-6 llm 侧：纯层不自查 signal，
+      // 本层出站前先查，fetchImpl 忽略 signal 也不会真发请求）。
+      if (ctrl.signal.aborted) {
+        throw new DiscoveryError('aborted', '已取消拉取模型列表');
+      }
       const { models } = await discoverModelsPure({
         base: baseForUrl, protocol: target.protocol, key: target.key,
         allowNoKey, boundOrigin: opts.boundOrigin,
@@ -770,6 +783,10 @@ export const llm = {
       // set 已在途时开私密，私密 save 排队在后、snapshot 不含
       // 远程列表，最终落盘状态与「没有保存」文案一致。clear 同
       // 窗口：remove 排队在后覆盖，最终为空。
+      // R6 E1 变体补下半场：set 已在途时取消（无后续 save 覆盖）
+      // 或开私密但私密 save 落盘失败（覆盖落空）时，磁盘残留
+      // 远程列表与「没有保存」文案不符——catch 里排队回滚写
+      // 当前 cache 把磁盘拉回与内存一致（见 catch 注释）。
       let cachePersisted = true;
       try {
         await enqueuePersist(async () => {
@@ -781,6 +798,7 @@ export const llm = {
             { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs,
             [target.key, cache.key, cache.localKey].filter(Boolean));
           const snapshot = { ...cache, modelsCache: nextCache };
+          persistMayHaveLanded = true; // set 一旦发出即可能落盘
           await secureStore.set(SECURE_KEY, JSON.stringify(snapshot));
         });
       } catch (e) {
@@ -801,7 +819,37 @@ export const llm = {
         : new DiscoveryError('network', '连不上对方拉模型列表：检查网络与地址',
           { detail: redactText(e?.message || e) });
       // 代际/私密丢弃与用户取消不走过期缓存兜底（旧列表也不许复活上屏）
-      if (err.kind === 'aborted' || err.kind === 'private') throw err;
+      if (err.kind === 'aborted' || err.kind === 'private') {
+        // R6 E1 回滚写：本次 set 可能已落盘而落盘后校验失败时，
+        // 排队重写当前 cache（clear 后 cache 为空则 remove），使
+        // 磁盘最终态与「已丢弃、没有保存」一致、重启不复活远程
+        // 列表。语义要点：①写执行时刻的当前 cache 而非入队时
+        // snapshot——更新的合法 save 无论排在回滚前（其配置已在
+        // cache 里，回滚写同值）还是回滚后（其落盘排队在后覆盖）
+        // 都不会被旧值覆盖，故回滚走 raw 队列不带代际守卫（带
+        // 守卫反而会在私密 save 失败时被代际跳过、兜底落空）；
+        // ②await 回滚完成才抛错，调用方看到拒绝时磁盘已拉回；
+        // ③回滚本身失败不掩盖原错误，但明说进 message（文案
+        // 不许继续假报「没有保存」）。set 未发出（排队期复检
+        // 丢弃/出站前取消）时 persistMayHaveLanded 为 false，
+        // 磁盘未被本次污染，不做多余写。
+        if (persistMayHaveLanded) {
+          try {
+            await enqueuePersistRaw(async () => {
+              if (!cache || Object.keys(cache).length === 0) {
+                await secureStore.remove(SECURE_KEY);
+                eraseLegacy();
+              } else {
+                await secureStore.set(SECURE_KEY, JSON.stringify({ ...cache }));
+              }
+            });
+          } catch {
+            err.rollbackFailed = true;
+            err.message += '（且回滚落盘失败，重启后可能仍看到这次列表，请重新保存一次模型配置）';
+          }
+        }
+        throw err;
+      }
       assertStillValid();
       if (cachedUsable) {
         // 过期缓存兜底：旧列表可用但明说过期+刷新失败原因
@@ -1155,9 +1203,14 @@ async function consumeStream(res, state, emit, resetIdle, limits = {}) {
   });
 
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let rawBytes = 0;
   const feed = (chunk) => {
-    rawBytes += typeof chunk === 'string' ? chunk.length : (chunk?.byteLength ?? chunk?.length ?? 0);
+    // 字符串 chunk 按 UTF-8 字节数计数（arch P2-6 llm 侧同族：
+    // 按字符数计多字节 payload 可超字节上限通过）
+    rawBytes += typeof chunk === 'string'
+      ? encoder.encode(chunk).length
+      : (chunk?.byteLength ?? chunk?.length ?? 0);
     if (rawBytes > (limits.maxResponseBytes ?? Infinity)) {
       throw makeError(ERR.LLM_BAD_RESPONSE,
         `模型流式响应超过累计大小上限（${limits.maxResponseBytes} 字节），已中断并保留已生成内容`,
@@ -1203,7 +1256,9 @@ async function consumeStream(res, state, emit, resetIdle, limits = {}) {
 
 async function consumeJson(res, resetIdle, limits = {}) {
   const text = typeof res.text === 'function' ? await res.text() : '';
-  if (text.length > (limits.maxResponseBytes ?? Infinity)) {
+  // 字节上限按 UTF-8 字节数判（arch P2-6 llm 侧同族）；无上限时不编码
+  const maxBytes = limits.maxResponseBytes ?? Infinity;
+  if (Number.isFinite(maxBytes) && new TextEncoder().encode(text).length > maxBytes) {
     throw makeError(ERR.LLM_BAD_RESPONSE,
       `模型响应超过累计大小上限（${limits.maxResponseBytes} 字节），已拒绝`, { retryable: false });
   }
@@ -1300,7 +1355,9 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
     throw new TypeError('onDelta 必须是函数');
   }
   const opts = validateOptions(options || {});
-  const fetchImpl = opts.fetchImpl || ((...args) => globalThis.fetch(...args));
+  // 出站默认走原生流式桥（绕 WebView CORS，见 native-http.js），
+  // 无原生插件时回落全局 fetch；测试注入 fetchImpl 优先不变。
+  const fetchImpl = opts.fetchImpl || defaultFetch();
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const random = typeof opts.random === 'function' ? opts.random : Math.random;
   if (!hydrated) await ready; // 未水合不抢跑出站：等确证私密状态（P1 fail-closed）
@@ -1464,13 +1521,13 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
             'Content-Type': 'application/json',
             Accept: stream ? 'text/event-stream' : 'application/json',
             // 本地端点免 key 时不发鉴权头；有 key 才发（远程必填，见 configured）。
-            // Anthropic 协议用 x-api-key + anthropic-version（CCP 两家同口径），
-            // OpenAI 兼容用 Bearer。key 只进请求头，不进 URL/日志。
-            ...(eff.key
-              ? (anthropic
-                ? { 'x-api-key': eff.key, 'anthropic-version': '2023-06-01' }
-                : { Authorization: `Bearer ${eff.key}` })
-              : {}),
+            // 鉴权头集合走 authHeaders 单一真相源（CORS 口径见
+            // providers.js：Anthropic 兼容默认 Bearer 单头）。
+            // key 只进请求头，不进 URL/日志。
+            ...authHeaders({
+              protocol: eff.protocol, providerId: eff.providerId,
+              base: baseForUrl, key: eff.key,
+            }),
           },
           body,
           signal: ctrl.signal,
