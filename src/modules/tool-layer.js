@@ -193,7 +193,7 @@ for (const c of candidates) {
 try {
 const obj = JSON.parse(c);
 if (obj && typeof obj.tool === 'string' && byName.has(obj.tool)) {
-return { id: '', name: obj.tool, args: obj.args?? {}, via: 'json-intent'};
+return { id: '', name: obj.tool, args: obj.args?? {}, via: 'json-intent', raw: c};
 }
 } catch { /* 继续试下一个候选 */}
 }
@@ -307,6 +307,7 @@ set: (k, v) => { try { globalThis.localStorage?.setItem(k, v);} catch { /* 明�
 const listeners = new Set();
 const active = new Map(); // localId -> capsule（进行中派单）
 let seq = 0;
+let flushing = false;
 
 function emit(receipt) {
 for (const fn of listeners) { try { fn(receipt);} catch { /* 监听器异常不打断 */}}
@@ -322,6 +323,13 @@ return Array.isArray(arr)? arr.filter((q) => q && q.id && q.args): [];
 } catch { return [];}
 }
 function saveQueue(q) { storage.set(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_CAP)));}
+try {
+const q0 = loadQueue();
+if (q0.some((x) => x.status === 'sending')) {
+saveQueue(q0.map((x) => (x.status === 'sending'
+? { ...x, status: 'unknown', error: '上次发送中途进程结束，状态未明', at: now() } : x)));
+}
+} catch { /* 队列读失败不阻断启动 */ }
 
 function privatePaused() {
 // 私密闸 fail-closed：判定抛错/非布尔一律当暂停（与 connect 同口径）。
@@ -357,22 +365,32 @@ emit({ type: 'progress',...r, capsule: active.get(localId)});
 }
 },
 });
+const cards = res?.cards || [];
+const cardFailed = cards.length > 0
+&& cards.every((c) => FAILED.has(String(c.status || '').toLowerCase()));
+if (cardFailed) {
+active.delete(localId);
+emit({ type: 'failed', avatar: 'sorry',
+capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `卡住了：${title}`, needsYou: false },
+rawText: String(res?.text || '').slice(0, 20000), cards });
+return { ok: false, phase: 'failed', text: res?.text || '' };
+}
 const doneCap = {
-...active.get(localId), phase: 'done', status: 'done',
-line: `搞定啦：${title}`,
+...(active.get(localId) || { id: localId, title, progress: null, needsYou: false }),
+phase: 'done', status: 'done', line: `搞定啦：${title}`,
 };
 active.delete(localId);
 emit({
 type: 'done', capsule: doneCap, avatar: 'happy',
 rawText: String(res?.text || '').slice(0, 20000),
-cards: res?.cards || [],
+cards,
 });
 return { ok: true, phase: 'done', text: res?.text || ''};
 } catch (e) {
 active.delete(localId);
 const code = e?.code || '';
 // 发出前失败（未配置/鉴权/私密闸）：任务没被受理，可明说重来。
-const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected']
+const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected', 'connect/offline']
 .includes(code);
 const phase = notAccepted? 'failed': 'unknown';
 emit({
@@ -387,7 +405,7 @@ needsYou: false,
 rawText: String(e?.partial || e?.message || e || '').slice(0, 4000),
 error: String(e?.message || e || ''),
 });
-return { ok: false, phase, error: String(e?.message || e || ''), sawCard, fromQueue};
+return { ok: false, phase, code, error: String(e?.message || e || ''), sawCard, fromQueue};
 }
 })();
 return run;
@@ -481,10 +499,13 @@ forModel: `已派给后台：${title}。告诉用户交给我了、办好喊他�
 
 // 连上后冲队列：顺序派，发出后失败的标 unknown 不重发（非幂等）。
 async function flushQueue() {
+if (flushing) return { flushed: 0, remaining: loadQueue().length, reason: 'busy' };
 if (!connect.configured || connect.state!== 'connected') {
 return { flushed: 0, remaining: loadQueue().length, reason: 'not-connected'};
 }
+flushing = true;
 let flushed = 0;
+try {
 for (;;) {
 const q = loadQueue();
 const item = q.find((x) => x.status === 'queued');
@@ -499,8 +520,15 @@ q2.push({...item, status: 'unknown', error: r.error, at: now()});
 }
 saveQueue(q2);
 flushed += 1;
-if (!r.ok && r.phase === 'failed') break; // 鉴权/私密类先停，别连环失败
+if (!r.ok && r.code === 'connect/offline') {
+const q3 = loadQueue();
+q3.push({ ...item, status: 'queued' });
+saveQueue(q3);
+break;
 }
+if (!r.ok && r.phase === 'failed') break;
+}
+} finally { flushing = false; }
 return { flushed, remaining: loadQueue().filter((x) => x.status === 'queued').length};
 }
 

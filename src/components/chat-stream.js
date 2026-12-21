@@ -520,8 +520,16 @@ export function mountChatStream(el, props = {}) {
         intent = parseJsonIntent(lastText);
         if (intent) {
           calls = [intent];
-          // 意图 JSON 不进展示：回滚本轮缓冲（gate 未放行时 acc 未污染）
-          if (gateOpen && held) { /* 已放行则保留，极少见 */ }
+          // 意图 JSON 不进展示：gate 未放行时 acc 未污染；已放行
+          // （正文在前 JSON 在后）则从展示文本里 scrub 掉 JSON 段。
+          held = '';
+          if (intent.raw && getAcc().includes(intent.raw)) {
+            const cleaned = getAcc().replace(intent.raw, '').replace(/```(?:json)?\s*```/g, '').trim();
+            setAcc(cleaned);
+            out.text = cleaned;
+            out.status = cleaned ? 'streaming' : 'typing';
+            syncView(out);
+          }
           lastText = '';
         } else if (held) {
           onDelta(held);
@@ -963,8 +971,9 @@ export function mountChatStream(el, props = {}) {
       const raw = r.rawText ? `\n\n原文：\n${String(r.rawText).slice(0, 3000)}` : '';
       const text = cap.line + (['done', 'failed', 'unknown'].includes(r.type) ? raw : '');
       const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
-        : r.type === 'done' ? '后台办完 · 原文在上'
-          : r.type === 'unknown' ? '状态未明 · 不重复派' : '';
+        : cap.phase === 'needs-you' ? '等你确认 · 去「连接」页或电脑上确认'
+          : r.type === 'done' ? '后台办完 · 原文在上'
+            : r.type === 'unknown' ? '状态未明 · 不重复派' : '';
       if (!m) {
         m = addMessage({
           id: uid(), role: 'assistant', text, at: Date.now(), status: 'done',

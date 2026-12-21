@@ -37,7 +37,8 @@ const out = { base, steps: {} };
 await connect.ready;
 await connect.configureManual({ base, token });
 const health = await connect.probe();
-out.steps.probe = { state: health.state, latency_ms: health.latency_ms, transport: health.transport };
+out.steps.probe = { state: health.state, latency_ms: health.latency_ms, transport: health.transport, last_error: health.last_error };
+console.log('PROBE', JSON.stringify(out.steps.probe));
 
 out.steps.needs_you = await layer.execute({ name: 'needs_you', args: {} })
   .then((r) => ({ ok: r.ok, count: r.capsules?.length, error: r.error }));
@@ -54,11 +55,12 @@ const del = await layer.execute({
   },
 });
 out.steps.delegate = { ok: del.ok, accepted: !!del.accepted, queued: !!del.queued, error: del.error };
+if (del.queued) { console.log('QUEUED, flush after probe'); await connect.probe(); void layer.flushQueue(); }
 const deadline = Date.now() + 240_000;
 while (Date.now() < deadline
   && !receipts.some((r) => ['done', 'failed', 'unknown'].includes(r.type))) {
   await new Promise((r) => setTimeout(r, 2000));
-  console.log(`...等待派单回执 ${receipts.map((r) => r.type).join(',') || '无'}`);
+  if (receipts.length) console.log(`...等待派单回执 ${receipts.map((r) => r.type).join(',')}`);
 }
 out.receipts = receipts;
 out.ok = health.state === 'connected' && receipts.some((r) => r.type === 'done');

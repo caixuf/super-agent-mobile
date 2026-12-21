@@ -66,8 +66,8 @@ export function normalizeRecallItem(raw) {
   return {
     id,
     ...(id_truncated ? { id_truncated: true } : {}),
-    text: String(t.text ?? t.content ?? t.memory ?? '').slice(0, 4000),
-    score: typeof t.score === 'number' && Number.isFinite(t.score) ? t.score : null,
+    text: String(t.text ?? t.content ?? t.memory ?? t.statement ?? t.label ?? '').slice(0, 4000),
+    score: [t.score, t.activation, t.confidence].find((x) => typeof x === 'number' && Number.isFinite(x)) ?? null,
     kind: typeof t.kind === 'string' ? t.kind.slice(0, 64) : null,
     source: typeof t.source === 'string' ? t.source.slice(0, 200) : null,
   };

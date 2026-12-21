@@ -302,3 +302,55 @@ test('chatWithTools 工具结果回喂：anthropic tool_result 块透传', async
   assert.equal(res.text, '有一件等你确认');
   assert.equal(body.messages[2].content[0].type, 'tool_result');
 });
+
+test('修复波：并发冲队列不双派、sending 残留转 unknown、cards 全失败不报 done', async () => {
+  let dispatches = 0;
+  const conn = fakeConnect({
+    state: 'offline',
+    async dispatch() {
+      dispatches += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      return { text: 'ok', cards: [{ id: 't9', status: 'done' }] };
+    },
+  });
+  const layer = createToolLayer({ connect: conn, storage: memStorage() });
+  await layer.execute({ name: 'delegate_task', args: { task: '重活' } });
+  conn.state = 'connected';
+  await Promise.all([layer.flushQueue(), layer.flushQueue(), layer.flushQueue()]);
+  assert.equal(dispatches, 1, '并发 flush 只派一次');
+
+  const st = memStorage();
+  st.set('sa_tool_queue_v1', JSON.stringify([
+    { id: 'q1', args: { task: 'x' }, queuedAt: 1, status: 'sending' },
+  ]));
+  const layer2 = createToolLayer({ connect: fakeConnect(), storage: st });
+  assert.equal(layer2.queue()[0].status, 'unknown');
+
+  const receipts = [];
+  const failLayer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '失败了', cards: [{ id: 't1', status: 'failed' }] }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r),
+  });
+  await failLayer.execute({ name: 'delegate_task', args: { task: 'x' } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(receipts.at(-1).type, 'failed');
+});
+
+test('修复波：connect/offline 未发出回队列不丢单', async () => {
+  const conn = fakeConnect({
+    state: 'offline',
+    async dispatch() {
+      const e = new Error('连接主机失败，派单未发出');
+      e.code = 'connect/offline';
+      throw e;
+    },
+  });
+  const layer = createToolLayer({ connect: conn, storage: memStorage() });
+  await layer.execute({ name: 'delegate_task', args: { task: '重活' } });
+  conn.state = 'connected';
+  await layer.flushQueue();
+  assert.equal(layer.queue().length, 1);
+  assert.equal(layer.queue()[0].status, 'queued');
+});

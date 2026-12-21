@@ -418,10 +418,10 @@ test('派单 SSE：delta+卡片进度归一化、请求字段、Idempotency-Key'
     assert.equal(r.text, '已派单，子代理在跑');
     assert.equal(r.cards.length, 1);
     assert.equal(r.cards[0].status, 'done');
-    assert.ok(r.conversation_id.startsWith('client-')); // R2 线 F：通用 client 前缀，不绑 mobile
+    assert.equal(r.conversation_id, ''); // 真主机契约：未指定省略字段，主机自动建主会话
     assert.deepEqual(events.map((e) => e.kind), ['delta', 'card', 'delta', 'card']);
     const req = requests.find((x) => x.path === '/api/chat/stream');
-    assert.deepEqual(Object.keys(req.body).sort(), ['conversation_id', 'messages', 'model']);
+    assert.deepEqual(Object.keys(req.body).sort(), ['messages', 'model']);
     assert.equal(req.body.model, 'host-model');
     assert.deepEqual(req.body.messages, [{ role: 'user', content: '帮我修 CI' }]);
     assert.ok(req.headers['idempotency-key']);
