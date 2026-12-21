@@ -7,7 +7,7 @@ import { memory, extractByRules, embedState } from './memory.js';
 import { warmupEmbed } from './embed.js';
 import { llm, chatStream } from './llm.js';
 import { sync, connect } from './api.js';
-import { secretary, secretaryReady, flushSecretary } from './secretary.js';
+import { secretary, secretaryReady, flushSecretary, drainSecretary } from './secretary.js';
 import { parseCaptureIntent } from './modules/secretary.js';
 
 const savedTheme = localStorage.getItem('sa_theme');
@@ -36,7 +36,7 @@ let shell = null;
 const assembly = createAssembly({
   store, getShell: () => shell, applyTheme,
   memory, extractByRules, embedState, llm, chatStreamRaw: chatStream,
-  sync, connect, secretary, parseCaptureIntent,
+  sync, connect, secretary, parseCaptureIntent, drainSecretary,
 });
 
 // 后端水合有界等待防白屏，超时后各屏显式报错可重试。
@@ -74,16 +74,24 @@ async function flushMemorySync() {
   } finally { syncFlushing = false; }
 }
 connect.subscribe(() => { assembly.refreshAll(); assembly.refreshHost(); flushMemorySync(); });
-secretaryReady.then(() => { assembly.refreshAll(); assembly.refreshSecretaryPerms(); });
+// secretaryReady 后 drain 原生捕获并刷新计数（P0-3；门面启动已 drain 一次，
+ // 此处再 drain 兜启动竞态，nativeId 去重幂等）
+secretaryReady.then(async () => {
+  await assembly.drainSecretaryNow();
+  assembly.refreshAll(); assembly.refreshSecretaryPerms();
+});
 assembly.refreshHost();
 flushMemorySync();
 window.addEventListener('online', () => { assembly.refreshAll(); flushMemorySync(); });
 window.addEventListener('storage', assembly.refreshAll);
 window.addEventListener('focus', assembly.refreshAll);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { assembly.refreshAll(); secretary.tick(); assembly.refreshHost(); flushMemorySync(); }
+  // 回前台：tick + drain 原生捕获 + 周期 govern（≥6h）+ 主机/同步刷新（P0-3）
+  if (!document.hidden) { assembly.onForeground(); flushMemorySync(); }
   else { memory.flush().catch(() => {}); flushSecretary().catch(() => {}); }
 });
+// 长开不回前台时周期 govern 检查（30min 检查、6h 才真跑，见 assembly）
+setInterval(() => assembly.maybeGovernNow(), 30 * 60 * 1000);
 window.addEventListener('pagehide', () => { memory.flush().catch(() => {}); flushSecretary().catch(() => {}); });
 // 语义模型就绪/失败是异步状态：轮询到终态为止，modeBar 明说不假装。
 let embedPolls = 0;

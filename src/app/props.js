@@ -32,7 +32,8 @@ export function createProps(ctx) {
     onThemeChange: theme => applyTheme(theme),
     onGoodnight: () => sendText('晚安'),
     onPrivateModeChange: () => refreshAll(),
-    onClearTraces: () => clearTraces(),
+    // scope/confirm 透传（R2 N1/P0-1）：丢弃参数曾把「清除全部」降级成只清对话
+    onClearTraces: (opts) => clearTraces(opts),
   };
 
   const connectCb = {
@@ -214,7 +215,8 @@ export function createProps(ctx) {
       ];
       const sum = secretary.notificationSummary();
       notifications = nativeBridge || sum.total > 0 ? {
-        total: sum.total, important: (sum.highlights || []).length, updatedAt: now,
+        total: sum.total, important: (sum.highlights || []).length,
+        updatedAt: sum.updatedAt ?? null, // 数据真源时间（N4），非构造时间恒脏
         groups: (sum.byApp || []).map(g => ({ app: g.app, count: g.count })),
       } : null; // 无原生桥且无数据：明说缺席，不编造 0 条摘要
     } catch (e) {

@@ -5,36 +5,15 @@
 // 颜色/间距/圆角/字号只引用 C01 token 变量, 本文件与 home.css 无硬编码色值。
 // 所有动态文本走 textContent; innerHTML 仅用于下方静态 SVG 图标串(无用户数据)。
 
-const ICONS = {
-  cal: '<rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
-  brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>',
-  chat: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H9l-5 4Z"/>',
-  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
-  spark: '<path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/><path d="M19 15.5l.8 2.2L22 18.5l-2.2.8L19 21.5l-.8-2.2L16 18.5l2.2-.8Z"/>',
-  heart: '<path d="M12 20.5S4 15.6 4 9.9A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.9c0 5.7-8 10.6-8 10.6Z"/>',
-  chev: '<path d="m9 5 7 7-7 7"/>',
-  alert: '<path d="M12 4 2.8 20h18.4Z"/><path d="M12 10v4.5M12 17.4v.1"/>',
-  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5"/>',
-  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>',
-  check: '<path d="m4.5 12.5 5 5 10-11"/>',
+// M4 收敛：图标走 C14 primitives 单份，不再私造图标集。
+import { el, iconEl } from './primitives.js';
+
+const ICON_ALIAS = {
+  cal: 'calendar', spark: 'sparkles', chev: 'chevron-right', alert: 'alert-triangle',
 };
 
 function icon(name, cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  if (cls) svg.setAttribute('class', cls);
-  // 静态图标路径, 不含任何动态/用户数据。
-  svg.innerHTML = ICONS[name] || '';
-  return svg;
-}
-
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
+  return iconEl(ICON_ALIAS[name] || name, { size: 24, className: cls || '' });
 }
 
 const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -352,12 +331,7 @@ export function mountHome(root, props) {
 
     root.append(hero(), bubble());
 
-    if (!p.online) {
-      const off = el('p', 'home-offline', '现在离线：本地记忆和待办照常可用，模型聊天等有网再继续。');
-      off.setAttribute('role', 'status');
-      root.append(off);
-    }
-
+    // 离线提示只留壳层 modeBar 一处（R2 P1-4 去重），首页不再叠横幅。
     const chips = el('div', 'home-chips');
     chips.setAttribute('aria-label', '快捷提问');
     for (const item of QUICK_CHIPS) chips.append(chip(item, 'ask'));
@@ -401,8 +375,20 @@ export function mountHome(root, props) {
   return {
     update(nextProps) {
       if (destroyed) return;
-      p = normalize({ ...props, ...nextProps });
+      const prev = p;
+      const next = normalize({ ...props, ...nextProps });
       props = { ...props, ...nextProps };
+      p = next;
+      // 浅比较早退：数据面与回调都没变就不重建 hero/卡片（M3）。
+      const sig = (x) => JSON.stringify({
+        theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
+        counts: x.counts, llmConfigured: x.llmConfigured, modelName: x.modelName,
+        online: x.online, state: x.state, error: x.error,
+        heroSrc: x.heroSrc, avatarSrc: x.avatarSrc,
+      });
+      if (sig(next) === sig(prev)
+        && next.onAsk === prev.onAsk && next.onGoto === prev.onGoto
+        && next.onRetry === prev.onRetry) return;
       render();
     },
     destroy() {

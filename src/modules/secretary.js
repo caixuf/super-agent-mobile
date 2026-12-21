@@ -295,6 +295,9 @@ export function summarizeNotifications(items, { now = Date.now(), sinceMs = null
   highlights.sort((a, b) => b.postedAt - a.postedAt);
   return {
     total: list.length,
+    // 数据真源时间（最新一条通知的 postedAt），非构造时间——装配层签名去重
+    // 靠它判脏，用 Date.now() 会恒脏全量重建（FE 工程 N4）。无数据为 null。
+    updatedAt: list.length ? Math.max(...list.map((n) => n.postedAt || 0)) || null : null,
     byApp: [...byApp.values()].sort((a, b) => b.count - a.count || b.latestAt - a.latestAt),
     highlights: highlights.slice(0, 20),
     note: '汇总只在本机生成；验证码/密钥形态已打码；无内容捕获权限时只有计数、没有摘要。',
@@ -317,6 +320,35 @@ function emptyState() {
     attachments: [], geofences: [], notifications: [],
     notificationPrefs: { contentCapture: false, allowlist: [] },
     audit: [], lastError: null };
+}
+
+export const SECRETARY_SCHEMA_VERSION = 1;
+
+/**
+ * schema 迁移入口（R2 P0-2 预留）：load 一律经此，未来升版在此逐级迁移，
+ * 不认识的未来版本抛错走隔离+禁写，绝不拿空状态覆盖新版数据。
+ * v0（无 schema 字段的早期形状）补齐缺省字段升 v1；v1 原样校验。
+ */
+export function migrateSecretaryState(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    fail(SECRETARY_ERR.STORE_CORRUPT, '秘书数据不是对象，无法迁移');
+  }
+  const schema = parsed.schema ?? 0;
+  if (!Number.isInteger(schema) || schema < 0 || schema > SECRETARY_SCHEMA_VERSION) {
+    fail(SECRETARY_ERR.STORE_CORRUPT,
+      `秘书数据 schema=${parsed.schema} 不认识（本版最高 v${SECRETARY_SCHEMA_VERSION}），已隔离未覆盖；请升级 App`);
+  }
+  // v0 -> v1：字段补齐（缺数组补空、prefs 补缺省），已有数据逐字保留
+  const base = emptyState();
+  const out = { ...base, ...parsed, schema: SECRETARY_SCHEMA_VERSION,
+    notificationPrefs: { ...base.notificationPrefs, ...(parsed.notificationPrefs || {}) } };
+  for (const k of ['reminders', 'tasks', 'confirmations', 'captures',
+    'attachments', 'geofences', 'notifications', 'audit']) {
+    if (!Array.isArray(out[k])) {
+      fail(SECRETARY_ERR.STORE_CORRUPT, `秘书数据字段 ${k} 形态损坏，无法迁移`);
+    }
+  }
+  return out;
 }
 
 function memoryKv() {
@@ -355,6 +387,9 @@ export function createSecretary(env = {}) {
   let loadFailed = false;
   let persistChain = Promise.resolve();
   let lastPersistError = null;
+  // 清痕代际（R2 P0-1）：resetAfterClear bump，清前排队的 persist（捕获了
+  // 旧 state 序列化串）执行时跳过，防 flush 把已清秘书数据写回。
+  let persistGeneration = 0;
 
   // 水合守卫（评审 P0-4）：未 load 成功前一切写操作显式拒绝，绝不拿空
   // state 覆盖已持久化数据；load 失败（损坏隔离）后同样禁止写，原数据保留。
@@ -378,7 +413,11 @@ export function createSecretary(env = {}) {
   }
   function persist() {
     const raw = JSON.stringify(state);
-    const run = persistChain.then(() => kv.set(STORE_KEY, raw)).then(
+    const gen = persistGeneration;
+    const run = persistChain.then(() => {
+      if (gen !== persistGeneration) return; // 清痕后旧写失效，不写回
+      return kv.set(STORE_KEY, raw);
+    }).then(
       () => {
         lastPersistError = null;
         if (typeof state.lastError === 'string' && state.lastError.startsWith('persist failed')) {
@@ -419,7 +458,24 @@ export function createSecretary(env = {}) {
       state.lastError = 'store-corrupt';
       fail(SECRETARY_ERR.STORE_CORRUPT, '秘书数据读取失败，禁止写覆盖原数据', { cause: e });
     }
-    if (raw === null || raw === undefined || raw === '') { loaded = true; loadFailed = false; return stats(); }
+    if (raw === null || raw === undefined || raw === '') {
+      // 区分「确为空」与「读不到」（R2 P0-2）：storage fail-closed 时 get
+      // 返回 null 但 slotError 在场——那是读不到，loadFailed 禁写，绝不
+      // 拿空状态首次写覆盖 sa_secretary_v1 原文。
+      let slotErr = null;
+      try {
+        slotErr = typeof kv.slotError === 'function' ? kv.slotError(STORE_KEY)
+          : typeof kv._slotError === 'function' ? kv._slotError(STORE_KEY) : null;
+      } catch { slotErr = null; }
+      if (slotErr) {
+        loadFailed = true;
+        state.lastError = 'store-corrupt';
+        fail(SECRETARY_ERR.STORE_CORRUPT,
+          '秘书数据读不到（存储层 fail-closed，原文可能还在），禁止写覆盖；请重启 App 重试',
+          { cause: slotErr instanceof Error ? slotErr : undefined });
+      }
+      loaded = true; loadFailed = false; return stats();
+    }
     let parsed;
     try { parsed = JSON.parse(raw); } catch (e) {
       // 损坏绝不静默空库：隔离原文 + 显式抛错（旧 load() 病灶不重犯）
@@ -429,17 +485,37 @@ export function createSecretary(env = {}) {
       fail(SECRETARY_ERR.STORE_CORRUPT,
         `秘书数据损坏，已隔离到 ${STORE_QUARANTINE_KEY}，未覆盖原数据`, { cause: e });
     }
-    if (!parsed || parsed.schema !== 1 || !Array.isArray(parsed.reminders)) {
+    try {
+      state = migrateSecretaryState(parsed);
+    } catch (e) {
       try { await kv.set(STORE_QUARANTINE_KEY, raw); } catch { /* 同上 */ }
       loadFailed = true;
       state.lastError = 'store-corrupt';
-      fail(SECRETARY_ERR.STORE_CORRUPT, '秘书数据 schema 不认识，已隔离，未覆盖原数据');
+      throw e;
     }
-    state = { ...emptyState(), ...parsed,
-      notificationPrefs: { ...emptyState().notificationPrefs, ...(parsed.notificationPrefs || {}) } };
     loaded = true;
     loadFailed = false;
     return stats();
+  }
+
+  /**
+   * scope=all 清后内存失效（装配层调用，R2 P0-1）：state 回空、代际 bump
+   * 使排队 persist 失效、kv 键排队删除（覆盖 storage pending 旧值）。
+   * 清后 loaded=true 空状态可用（等同新装），flush 不写回旧数据。
+   */
+  async function resetAfterClear() {
+    persistGeneration += 1;
+    state = emptyState();
+    loaded = true;
+    loadFailed = false;
+    lastPersistError = null;
+    const removals = [];
+    if (typeof kv.remove === 'function') {
+      removals.push(Promise.resolve(kv.remove(STORE_KEY)).catch(() => {}));
+      removals.push(Promise.resolve(kv.remove(STORE_QUARANTINE_KEY)).catch(() => {}));
+    }
+    await Promise.all(removals);
+    return { invalidated: true, generation: persistGeneration };
   }
 
   // ---------------------------------------------------------- 提醒
@@ -521,7 +597,7 @@ export function createSecretary(env = {}) {
     }
     // 确认队列过期 + 任务跟进到期一并扫描，秘书 tick 一处收口
     const expiredConfirmations = expireConfirmations(now);
-    const followUps = tickTasks(now);
+    const followUps = tickTasks(now, { persist: false }); // tick 统一 touch 落盘
     if (deliveries.length || missed.length || expiredConfirmations || followUps.length) {
       touch('tick', null, `deliveries=${deliveries.length} missed=${missed.length}`, now);
     }
@@ -594,12 +670,14 @@ export function createSecretary(env = {}) {
 
   /** 给原生 AlarmManager 的计划（纯数据，可测）；无桥时明说 in-app-only。 */
   function nativeAlarmPlan() {
+    assertLoaded('nativeAlarmPlan'); // 未 load 时 plan=[] 会被误读成「清全部闹钟」
     return state.reminders
       .filter((r) => r.status === 'scheduled' && r.nextFire !== null)
       .map((r) => ({ id: r.id, title: r.title, note: r.note, fireAt: r.nextFire, rule: r.rule }));
   }
 
   async function syncNativeAlarms() {
+    assertLoaded('syncNativeAlarms'); // 未 load 时 plan=[] 下发等于清掉全部原生闹钟（R2 P0-2）
     const native = resolveNative();
     const plan = nativeAlarmPlan();
     if (!native?.scheduleReminders) {
@@ -661,7 +739,8 @@ export function createSecretary(env = {}) {
     touch('task.transition', id, `${from}->${to}`, now);
     return structuredClone(t);
   }
-  function tickTasks(now = nowFn()) {
+  function tickTasks(now = nowFn(), { persist = true } = {}) {
+    assertLoaded('tickTasks'); // 未 load 静默空跑+变更不落盘是假成功温床（R2 P0-2）
     const moved = [];
     for (const t of state.tasks) {
       if (t.status === 'waiting' && t.followUpAt !== null && t.followUpAt <= now) {
@@ -671,6 +750,7 @@ export function createSecretary(env = {}) {
         moved.push(structuredClone(t));
       }
     }
+    if (moved.length && persist) touch('task.followup-due', null, `moved=${moved.length}`, now);
     return moved;
   }
   const listTasks = (status = null) => state.tasks
@@ -1029,7 +1109,9 @@ export function createSecretary(env = {}) {
         }
         if (item.kind === 'image' && item.uri) {
           await capturePhoto({ uri: item.uri, mime: item.mime, source: item.source || 'share',
-            note: item.text || '', nativeId: item.nativeId }, now);
+            // 图片分享 note 截断 4000 对齐文本分享（P2；原生侧同截，JS 纵深）
+            note: String(item.text || '').slice(0, SECRETARY_LIMITS.textChars),
+            nativeId: item.nativeId }, now);
           captures++;
         } else if (item.text) {
           captureText({ text: item.text, source: item.source || 'share',
@@ -1168,7 +1250,7 @@ export function createSecretary(env = {}) {
   }
 
   return {
-    load, flush, stats,
+    load, flush, stats, resetAfterClear,
     createReminder, listReminders, tick, snoozeReminder, completeReminder,
     cancelReminder, rescheduleReminder, nativeAlarmPlan, syncNativeAlarms,
     createTask, listTasks, transitionTask, tickTasks,

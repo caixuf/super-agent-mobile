@@ -139,26 +139,15 @@
   }
 }
 
-.connect__offline {
-  display: flex;
-  gap: var(--space-2);
-  align-items: flex-start;
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-m);
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: var(--fs-s);
-  line-height: var(--lh-normal);
-}
-.connect__offline svg {
-  flex: none;
-  margin-top: 0.1rem;
-}
 
 /* ------------------------------------------------------------ 通用卡/节 */
 .connect__card {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  /* 卡面密度（R2 P1-5）：角落光晕派生自 token，Nova 下不再是平卡 */
+  background:
+    radial-gradient(8rem 5rem at 110% -18%, color-mix(in srgb, var(--accent-2) 22%, transparent), transparent 70%),
+    radial-gradient(6rem 4rem at -10% 116%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+    var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
   border-radius: var(--radius-l);
   box-shadow: var(--shadow-s);
   padding: var(--space-4);
@@ -404,8 +393,10 @@
   min-height: 5rem;
   text-align: left;
   padding: var(--space-3) var(--space-4);
-  background: var(--surface);
-  border: 1.5px solid var(--border);
+  background:
+    radial-gradient(7rem 4.5rem at 108% -24%, color-mix(in srgb, var(--accent-2) 20%, transparent), transparent 70%),
+    var(--surface);
+  border: 1.5px solid color-mix(in srgb, var(--accent) 16%, var(--border));
   border-radius: var(--radius-l);
   box-shadow: var(--shadow-s);
   cursor: pointer;

@@ -5,7 +5,7 @@
 // 共享层单份（评审 M4）：图标走 C14 primitives icon()，toast/confirm/占位/
 // errBar 走 C12 states，输入栏走 C06 composer——壳内不再私造第二份。
 // 边界：不碰后端；数据只来自 props.store，动作经回调上抛装配层。
-import { icon as primIcon } from './primitives.js';
+import { iconEl as icon, el } from './primitives.js';
 import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
 
 export const ROUTES = [
@@ -25,12 +25,12 @@ const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
 export function themeMeta(theme) {
   return theme === 'nova'
     ? {
-        name: 'Nova', sub: '超级智能体 · 在线', avatarSrc: 'assets/nova-avatar.jpg',
-        themeColor: '#070d22', composerPh: '输入你的想法，与 Nova 对话…',
+        name: 'Nova', sub: '超级智能体 · 在线', subOff: '超级智能体', avatarSrc: 'assets/nova-avatar.jpg',
+        themeColor: '#070d22', composerPh: '和 Nova 说点什么…',
         toggleIcon: 'sun', toggleLabel: '切换到小桃粉白主题',
       }
     : {
-        name: '小桃', sub: '在线 · 随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
+        name: '小桃', sub: '在线 · 随时陪你', subOff: '随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
         themeColor: '#fff5f7', composerPh: '和 小桃 说点什么…',
         toggleIcon: 'moon', toggleLabel: '切换到深空 Nova 主题',
       };
@@ -60,18 +60,6 @@ export function createStore(initial) {
   };
 }
 
-// C14 图标字符串 -> DOM 节点（单份图标系统，评审 M4）。
-function icon(name, cls) {
-  const tpl = document.createElement('template');
-  tpl.innerHTML = primIcon(name, { className: cls || '' });
-  return tpl.content.firstElementChild;
-}
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
-}
 const capBadge = n => (n > 99 ? '99+' : String(n));
 
 const PLACEHOLDER = {
@@ -339,7 +327,7 @@ export function mountAppShell(root, props) {
       if (avatar.getAttribute('src') !== meta.avatarSrc) avatar.src = meta.avatarSrc;
       avatar.alt = `${meta.name}头像`;
       nameTx.textContent = meta.name;
-      subTx.textContent = s.online ? meta.sub : '离线 · 本地记忆可用';
+      subTx.textContent = s.online ? meta.sub : meta.subOff; // 离线提示只留 modeBar 一处，且不宣称在线
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
       themeBtn.setAttribute('aria-label', meta.toggleLabel);
@@ -400,8 +388,17 @@ export function mountAppShell(root, props) {
   else if (!initial) history.replaceState(null, '', `#/${store.get().route}`);
   render(store.get(), null);
 
+  let lastUpdateSig = '';
   return {
-    update() { render(store.get(), null); },
+    update() {
+      // 浅比较早退（R2）：store 相关字段签名不变不全量 render
+      const s = store.get();
+      const sig = JSON.stringify([s.route, s.theme, s.online, s.llmConfigured,
+        s.modelName, s.syncConfigured, s.embed, s.counts]);
+      if (sig === lastUpdateSig) return;
+      lastUpdateSig = sig;
+      render(s, null);
+    },
     navigate,
     setScreenState,
     showError,

@@ -92,6 +92,10 @@
 }
 .composer__field textarea::placeholder {
   color: var(--placeholder, var(--muted));
+  /* 长 placeholder 不折行撑高输入栏（360 宽 Nova 实测折两行挤首屏） */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .composer__field.has-counter textarea {
   padding-bottom: 24px;
@@ -229,8 +233,10 @@
   font-size: var(--fs-xs, 0.75rem);
   color: var(--muted);
 }
-.composer__pop-item:active {
+.composer__pop-item:active,
+.composer__pop-item:focus-visible {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
+  outline: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

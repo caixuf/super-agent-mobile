@@ -3,21 +3,22 @@
 // 方法: focus() / setValue(text) / clear() / update({theme,busy,placeholder}) / destroy()
 // 无真语音实现 → 不出现语音钮（契约红线：禁止假 🎙）；＋ 为真实快捷指令弹层。
 
-const ICON_PLUS =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-const ICON_SEND =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// M4 收敛：图标走 C14 primitives 单份。
+import { icon as primIcon } from './primitives.js';
+
+const ICON_PLUS = primIcon('plus', { size: 22 });
+const ICON_SEND = primIcon('send', { size: 21 });
 
 // 快捷指令：prefill 只填入待编辑（不冒充已发送），send 立即发送完整文案（禁止正则剥字）。
 const QUICK_ACTIONS = [
   { kind: 'prefill', title: '记住我喜欢…', desc: '填入后补全，存进本地记忆', value: '记住我喜欢' },
   { kind: 'send', title: '你记得我什么', desc: '查看本地记住的全部内容', value: '你记得我什么' },
-  { kind: 'send', title: '我喜欢喝什么？', desc: '用本地记忆召回回答', value: '我喜欢喝什么？' },
+  { kind: 'send', title: '我喜欢喝什么？', desc: '用本地找到的相关记忆回答', value: '我喜欢喝什么？' },
 ];
 
 const PLACEHOLDERS = {
   xiaotao: '和小桃说点什么…',
-  nova: '输入你的想法，与 Nova 对话…',
+  nova: '和 Nova 说点什么…',
 };
 
 export function mountComposer(el, props = {}) {
@@ -111,6 +112,7 @@ export function mountComposer(el, props = {}) {
     return state.placeholder || PLACEHOLDERS[state.theme];
   }
 
+  let cachedLineHeight = 0; // M16：不每 input 读 getComputedStyle，量一次缓存
   function autosize() {
     // 隐藏期间(display:none 的屏) scrollHeight 为 0, 量出的高度会把草稿
     // 上半截裁掉(R1 P1 实测复现)。隐藏时不写死高度, 回到 auto 自然高,
@@ -122,7 +124,10 @@ export function mountComposer(el, props = {}) {
     }
     // 1–4 行自适应；超过 4 行内部滚动。先归零再测，避免只增不减。
     textarea.style.height = 'auto';
-    const line = parseFloat(getComputedStyle(textarea).lineHeight) || 24;
+    if (!cachedLineHeight) {
+      cachedLineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 24;
+    }
+    const line = cachedLineHeight;
     const max = line * 4 + 20; // 上下 padding 合计
     textarea.style.height = `${Math.min(textarea.scrollHeight, max)}px`;
     textarea.style.overflowY = textarea.scrollHeight > max ? 'auto' : 'hidden';
@@ -168,6 +173,8 @@ export function mountComposer(el, props = {}) {
     pop.classList.add('is-open');
     plusBtn.setAttribute('aria-expanded', 'true');
     plusBtn.classList.add('is-open');
+    // 菜单键盘模式（M9/M16）：打开即聚焦首项，方向键/Home/End 导航。
+    pop.querySelector('.composer__pop-item')?.focus();
   }
   function closePop(returnFocus = false) {
     if (!popOpen) return;
@@ -190,10 +197,21 @@ export function mountComposer(el, props = {}) {
   }, { signal, capture: true });
 
   el.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && popOpen) {
+    if (!popOpen) return;
+    if (e.key === 'Escape') {
       e.stopPropagation();
       closePop(true);
+      return;
     }
+    if (e.key === 'Tab') { closePop(); return; }
+    const items = [...pop.querySelectorAll('.composer__pop-item')];
+    const idx = items.indexOf(document.activeElement);
+    let next = null;
+    if (e.key === 'ArrowDown') next = items[(idx + 1) % items.length];
+    else if (e.key === 'ArrowUp') next = items[(idx - 1 + items.length) % items.length];
+    else if (e.key === 'Home') next = items[0];
+    else if (e.key === 'End') next = items[items.length - 1];
+    if (next) { e.preventDefault(); next.focus(); }
   }, { signal });
 
   // 中文输入法守卫：composition 期间的 Enter 是选词确认，绝不能发送。
@@ -243,7 +261,10 @@ export function mountComposer(el, props = {}) {
   return {
     update(next = {}) {
       if (destroyed) return;
-      if (next.theme !== undefined) state.theme = next.theme === 'nova' ? 'nova' : 'xiaotao';
+      if (next.theme !== undefined) {
+        state.theme = next.theme === 'nova' ? 'nova' : 'xiaotao';
+        cachedLineHeight = 0; // 主题可能改字号，行高缓存失效重测
+      }
       if (next.busy !== undefined) {
         state.busy = !!next.busy;
         if (state.busy) closePop();

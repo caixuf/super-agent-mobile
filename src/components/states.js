@@ -4,7 +4,8 @@
 //   toast(msg, {type, actionLabel, onAction, timeout})
 //   confirmDialog({title, body, okLabel, cancelLabel, danger}) -> Promise<boolean>
 //   renderEmpty(el, props) / renderSkeleton(el, {rows, variant}) / renderError(el, {msg, onRetry})
-// 另补：renderOffline / mountOfflineBanner（离线横幅）、showErrBar / hideErrBar（全局错误条）。
+// 另补：showErrBar / hideErrBar（全局错误条）、mountInlineConfirm（卡内确认条）。
+// 离线提示由 app-shell modeBar 单份呈现，旧 offline banner 零调用已删（R2 M4 死代码）。
 //
 // 纪律：
 // - 异步三态齐全、禁止静默失败：重试按钮自带 busy 态，onRetry 抛错时显式报「重试没成功」。
@@ -17,6 +18,12 @@
 //   关闭后焦点还给打开者；破坏性确认默认聚焦「取消」，防误触回车。
 
 import { icon, esc, button } from './primitives.js';
+
+// update 浅比较早退（R2 性能项）：数据字段全等则不重渲染，保焦点/滚动。
+const shallowSame = (a, b) => {
+  const ka = Object.keys(a); const kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(k => Object.is(a[k], b[k]));
+};
 
 const REDUCED = () =>
   typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -47,7 +54,11 @@ export function renderEmpty(el, props = {}) {
   }
   render();
   return {
-    update(patch = {}) { p = { ...p, ...patch }; render(); },
+    update(patch = {}) {
+      const next = { ...p, ...patch };
+      if (shallowSame(p, next)) return;
+      p = next; render();
+    },
     destroy() { el.innerHTML = ''; },
   };
 }
@@ -111,56 +122,12 @@ export function renderError(el, props = {}) {
   }
   render();
   return {
-    update(patch = {}) { p = { ...p, ...patch }; retryFailed = false; render(); },
-    destroy() { el.innerHTML = ''; },
-  };
-}
-
-// ---------------------------------------------------------------- offline 横幅
-// renderOffline(el, {msg, onRetry, retryLabel}) 静态渲染一条；
-// mountOfflineBanner(el, props) 监听 online/offline 自动显隐，返回 {destroy, refresh}。
-export function renderOffline(el, props = {}) {
-  const p = {
-    msg: '现在是离线状态，本地记忆和待办照常可用；连上网后会自动恢复。',
-    retryLabel: '重新检测', ...props,
-  };
-  el.innerHTML = `
-    <div class="states-offline" role="status">
-      <span class="states-offline__ic" aria-hidden="true">${icon('wifi-off', { size: 19 })}</span>
-      <p>${esc(p.msg)}</p>
-      ${p.onRetry ? button({ label: p.retryLabel, variant: 'text', dataAction: 'retry' }) : ''}
-    </div>`;
-  el.querySelector('[data-action="retry"]')?.addEventListener('click', () => p.onRetry?.());
-  return { destroy() { el.innerHTML = ''; } };
-}
-
-export function mountOfflineBanner(el, props = {}) {
-  let handle = null;
-  function refresh() {
-    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-    if (offline && !handle) {
-      handle = renderOffline(el, {
-        ...props,
-        onRetry: props.onRetry || (() => { refresh(); if (navigator.onLine) toast('网络已恢复', { type: 'success' }); }),
-      });
-      props.onChange?.(false);
-    } else if (!offline && handle) {
-      handle.destroy(); handle = null;
-      props.onChange?.(true);
-    }
-  }
-  const onOnline = () => { refresh(); toast('网络已恢复', { type: 'success' }); };
-  const onOffline = () => refresh();
-  addEventListener('online', onOnline);
-  addEventListener('offline', onOffline);
-  refresh();
-  return {
-    refresh,
-    destroy() {
-      removeEventListener('online', onOnline);
-      removeEventListener('offline', onOffline);
-      handle?.destroy(); handle = null;
+    update(patch = {}) {
+      const next = { ...p, ...patch };
+      if (shallowSame(p, next) && !retryFailed) return;
+      p = next; retryFailed = false; render();
     },
+    destroy() { el.innerHTML = ''; },
   };
 }
 
@@ -168,6 +135,9 @@ export function mountOfflineBanner(el, props = {}) {
 // toast(msg, {type:'success'|'error'|'info', actionLabel, onAction, timeout})
 // 返回 {dismiss()}。error 用 role=alert，其余 role=status；带动作默认停留更久。
 const TOAST_MAX = 3;
+// 队列上限（R2 M16）：可见 3 + 排队至多 3，超限丢最旧排队条（不丢正在看的），
+// 防异常刷屏时 toast 无界堆积、关一条补一条永无止境。
+const TOAST_QUEUE_MAX = 3;
 const toastQueue = [];
 const toastLive = new Map(); // key -> entry（去重）
 let toastHost = null;
@@ -203,9 +173,17 @@ export function toast(msg, { type = 'info', actionLabel = '', onAction = null, t
   entry.handle = { dismiss: () => dismissToast(entry) };
   toastLive.set(key, entry);
   toastQueue.push(entry);
+  while (toastQueue.length > TOAST_QUEUE_MAX) {
+    const dropped = toastQueue.shift();
+    clearTimeout(dropped.timer);
+    toastLive.delete(dropped.key);
+  }
   pumpToasts();
   return entry.handle;
 }
+
+/** 当前排队（未上屏）toast 数，诊断/测试用。 */
+export function pendingToastCount() { return toastQueue.length; }
 
 function pumpToasts() {
   const host = ensureToastHost();
@@ -321,6 +299,53 @@ function openConfirm({
     // 破坏性操作默认聚焦取消，防回车误确认；普通确认聚焦确认钮。
     dlg.querySelector(danger ? '[data-action="cancel"]' : '[data-action="ok"]').focus();
   });
+}
+
+
+// ---------------------------------------------------------------- 卡内确认条
+// mountInlineConfirm(el, {text, okLabel, cancelLabel, danger, groupLabel,
+//   onOk, onCancel}) -> {show(text?), hide(), destroy(), okBtn, cancelBtn, el}
+// settings 清除配置 / memory-item 忘掉拒绝共用一份（R2 M4 confirm 收敛）；
+// 模态确认仍走 confirmDialog，两者同属 C12 确认体系，不再各组件私造。
+export function mountInlineConfirm(el, props = {}) {
+  let p = { okLabel: '确认', cancelLabel: '取消', danger: true, ...props };
+  el.className = `states-inline-confirm${p.className ? ` ${p.className}` : ''}`;
+  el.setAttribute('role', 'group');
+  if (p.groupLabel) el.setAttribute('aria-label', p.groupLabel);
+  el.hidden = true;
+  const tx = document.createElement('p');
+  tx.className = 'states-inline-confirm__tx';
+  const row = document.createElement('div');
+  row.className = 'states-inline-confirm__row';
+  row.innerHTML = [
+    button({ label: p.cancelLabel, variant: 'ghost', dataAction: 'cancel' }),
+    button({ label: p.okLabel, variant: p.danger ? 'danger' : 'primary', dataAction: 'ok' }),
+  ].join('');
+  el.replaceChildren(tx, row);
+  const okBtn = row.querySelector('[data-action="ok"]');
+  const cancelBtn = row.querySelector('[data-action="cancel"]');
+  const onOk = () => p.onOk?.();
+  const onCancel = () => p.onCancel?.();
+  okBtn.addEventListener('click', onOk);
+  cancelBtn.addEventListener('click', onCancel);
+  return {
+    el, okBtn, cancelBtn, tx,
+    show(text, patch = {}) {
+      p = { ...p, ...patch };
+      if (text != null) tx.textContent = text;
+      else if (p.text != null) tx.textContent = p.text;
+      el.hidden = false;
+      // 破坏性确认默认聚焦取消，防回车误确认（与 confirmDialog 同纪律）
+      (p.danger ? cancelBtn : okBtn).focus();
+    },
+    hide() { el.hidden = true; },
+    get hidden() { return el.hidden; },
+    destroy() {
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      el.replaceChildren();
+    },
+  };
 }
 
 // ---------------------------------------------------------------- errBar

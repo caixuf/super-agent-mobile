@@ -51,12 +51,11 @@
   inset: -0.55rem;
   border-radius: 50%;
   border: 1.5px dashed color-mix(in srgb, var(--accent) 38%, transparent);
-  animation: states-ring-spin 26s linear infinite;
+  animation: prim-spin 26s linear infinite;
 }
 .states-empty__medal--neutral .states-empty__ring {
   border-color: color-mix(in srgb, var(--muted) 34%, transparent);
 }
-@keyframes states-ring-spin { to { transform: rotate(360deg); } }
 .states-empty__title {
   font-size: var(--fs-l, 1.0625rem);
   font-weight: 700;
@@ -141,14 +140,13 @@
   background: linear-gradient(100deg, transparent 22%,
     var(--skeleton-shine, color-mix(in srgb, var(--surface) 72%, transparent)) 50%, transparent 78%);
   transform: translateX(-100%);
-  animation: states-shimmer 1.45s var(--states-ease) infinite;
+  animation: prim-shimmer-x 1.45s var(--states-ease) infinite;
   pointer-events: none;
 }
 .states-skel__row:nth-child(2)::after, .states-skel__card:nth-child(2)::after,
 .states-skel__bubble:nth-child(2)::after { animation-delay: 140ms; }
 .states-skel__row:nth-child(3)::after, .states-skel__card:nth-child(3)::after,
 .states-skel__bubble:nth-child(3)::after { animation-delay: 280ms; }
-@keyframes states-shimmer { to { transform: translateX(100%); } }
 
 /* ------------------------------------------------------------ error 块 */
 .states-error {
@@ -195,38 +193,26 @@
   .states-error--compact .prim-btn { margin-left: 3.25rem; }
 }
 
-/* ------------------------------------------------------------ offline 横幅 */
-.states-offline {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3, 0.75rem);
-  padding: 0.35rem var(--space-2, 0.5rem) 0.35rem var(--space-4, 1rem);
-  min-height: var(--tap, 44px);
-  background: var(--prim-warn-tint);
-  border: 1px solid color-mix(in srgb, var(--warn) 36%, var(--border));
+/* ------------------------------------------------------------ 卡内确认条 */
+.states-inline-confirm {
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+  padding: var(--space-3, 0.75rem);
   border-radius: var(--radius-m, 0.875rem);
+  background: var(--prim-danger-tint);
+}
+.states-inline-confirm[hidden] { display: none; }
+.states-inline-confirm__tx {
+  margin: 0;
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.55;
   color: var(--text);
 }
-.states-offline__ic {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: 50%;
-  color: var(--prim-warn-text);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 30%, var(--border));
+.states-inline-confirm__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 0.5rem);
 }
-.states-offline p {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--fs-s, 0.8125rem);
-  font-weight: 560;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-.states-offline .prim-btn { flex: none; color: var(--prim-warn-on-tint); }
 
 /* ------------------------------------------------------------ toast */
 .states-toasts {
@@ -340,11 +326,8 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-xl, 1.5rem);
   box-shadow: var(--shadow-l, 0 24px 56px color-mix(in srgb, var(--text) 26%, transparent));
-  animation: states-dialog-in 240ms var(--states-ease);
+  animation: prim-pop-in 240ms var(--states-ease);
 }
-@keyframes states-dialog-in {
-  from { opacity: 0; transform: translateY(0.9rem) scale(0.96); }
-  to { opacity: 1; transform: none; }
 }
 .states-dialog__medal {
   display: grid;

@@ -295,31 +295,46 @@ test('半截流：首 delta 后中断带 partial 且不重发', async () => {
   });
 });
 
-test('idle 超时：首 delta 前重试成功；首 delta 后 stream-broken 带 partial', async () => {
-  await withServer((req, res, body, count) => {
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    if (count === 1) return; // 挂着不发字节，触发 idle
-    res.end(sse(['醒了']));
-  }, async (base, count) => {
-    await configure(base);
-    const full = await chatStream(MSG, () => {},
-      { ...fastOpts, idleTimeoutMs: 250, timeoutMs: 5000 });
-    assert.equal(full, '醒了');
-    assert.equal(count(), 2);
+test('idle 超时：首 delta 前重试成功；首 delta 后 stream-broken 带 partial（注入 fetch 去 flaky）', async () => {
+  // 确定性注入：首 attempt 挂起直到 idle abort，次 attempt 立即回 SSE——
+  // 不依赖真 server 在并行负载下的响应时序（R2 架构席 flaky 根因）。
+  await configure('https://api.example.com/v1');
+  let calls = 0;
+  const hangUntilAbort = (url, init) => new Promise((_, reject) => {
+    init.signal.addEventListener('abort', () => {
+      const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+    }, { once: true });
   });
+  const full = await chatStream(MSG, () => {}, {
+    ...fastOpts, idleTimeoutMs: 30, timeoutMs: 5000, retries: 2,
+    fetchImpl: async (url, init) => {
+      calls += 1;
+      if (calls === 1) return hangUntilAbort(url, init);
+      return { ok: true, status: 200, headers: {}, text: async () => sse(['醒了']) };
+    },
+  });
+  assert.equal(full, '醒了');
+  assert.equal(calls, 2, 'idle 首 delta 前恰重试一次');
 
-  await withServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    res.write(sse(['一半']).replace('data: [DONE]\n\n', ''));
-    // 之后沉默
-  }, async (base, count) => {
-    await configure(base);
-    await assert.rejects(
-      chatStream(MSG, () => {}, { ...fastOpts, idleTimeoutMs: 250, timeoutMs: 5000 }),
-      (e) => e.code === 'llm/stream-broken' && e.partial === '一半' && e.timeoutKind === 'idle',
-    );
-    assert.equal(count(), 1);
-  });
+  // 首 delta 后沉默：async iterator 先吐一帧再挂起，idle -> stream-broken
+  let calls2 = 0;
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      ...fastOpts, idleTimeoutMs: 30, timeoutMs: 5000,
+      fetchImpl: async (url, init) => {
+        calls2 += 1;
+        return {
+          ok: true, status: 200, headers: {},
+          body: (async function* () {
+            yield sse(['一半']).replace('data: [DONE]\n\n', '');
+            await hangUntilAbort(url, init); // 之后沉默直到 idle abort
+          })(),
+        };
+      },
+    }),
+    (e) => e.code === 'llm/stream-broken' && e.partial === '一半' && e.timeoutKind === 'idle',
+  );
+  assert.equal(calls2, 1, '首 delta 后不重发');
 });
 
 test('总超时与 idle 分离：慢速滴流重置 idle 但逃不过总超时', async () => {
@@ -584,4 +599,47 @@ test('harmful-suspect 消息不进出站 system，其余逐字透传', async () 
     ], () => {}, fastOpts);
     assert.equal(full, '好');
   });
+});
+
+test('R2 P1: 流式累计大小上限——正文/原始字节超帽中断带 partial 不重试灌爆', async () => {
+  await configure('https://api.example.com/v1');
+  let calls = 0;
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      ...fastOpts, maxResponseChars: 5,
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: true, status: 200, headers: {},
+          text: async () => sse(['12345', '67890']) };
+      },
+    }),
+    (e) => e.code === 'llm/stream-broken' && e.partial === '12345',
+  );
+  assert.equal(calls, 1, '超帽不重试');
+  // 原始字节帽（keepalive 噪声灌爆同样拦）
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      ...fastOpts, maxResponseBytes: 64,
+      fetchImpl: async () => ({ ok: true, status: 200, headers: {},
+        text: async () => `:${'x'.repeat(500)}\n\n${sse(['好'])}` }),
+    }),
+    (e) => e.code === 'llm/bad-response' && /累计大小上限/.test(e.message),
+  );
+});
+
+test('R2 P1: LAN http 本地端点明说真机 cleartext 拦截；兜底双真相源已拆', async () => {
+  await llm.save({ base: 'https://api.example.com/v1', key: TEST_KEY, model: 'm',
+    localBase: 'http://192.168.1.10:11434/v1', localModel: 'ollama' });
+  assert.ok(llm.endpointWarnings.some((w) => /cleartext/.test(w) && /真机/.test(w)),
+    `LAN http 须明说真机拦截: ${llm.endpointWarnings}`);
+  await llm.save({ localBase: 'http://127.0.0.1:11434/v1' });
+  assert.ok(!llm.endpointWarnings.some((w) => /cleartext 只放行 localhost，此端点在真机将被/.test(w)),
+    'localhost 不误报拦截');
+  assert.deepEqual(llm.dependencyFallback, [], '动态兜底已拆，无双真相源');
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/modules/llm.js', import.meta.url), 'utf8');
+  for (const banned of ['fallbackSecureStore', 'FALLBACK_ERR', 'function fallbackRedact',
+    'fallbackValidateEndpoint', "await import('./security.js')", "await import('./errors.js')"]) {
+    assert.ok(!src.includes(banned), `生产代码不得残留 ${banned}`);
+  }
 });

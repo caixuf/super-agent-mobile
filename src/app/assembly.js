@@ -7,6 +7,7 @@ import { createProps, ROUTE_DEPS } from './props.js';
 import { createUpdateRouter, editingInScreen } from './update-router.js';
 import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
+import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
 
 const REGISTRY = {
   home: { file: 'components/home.js', mounts: ['mountHome'] },
@@ -22,6 +23,9 @@ export function createAssembly(ctx) {
   const {
     store, getShell, memory, extractByRules, embedState, llm, chatStreamRaw,
     sync, connect, secretary, parseCaptureIntent, applyTheme,
+    // 测试注入缝（缺省真实现）：清痕后端 / drain / 时钟
+    clearTracesBackend = securityClearTraces,
+    drainSecretary = null, nowFn = () => Date.now(),
   } = ctx;
   const handles = {};
   const loading = {};
@@ -157,21 +161,131 @@ export function createAssembly(ctx) {
     } catch (e) { console.error('[app] composer.update failed', e); }
   }
 
-  // 清对话痕迹单入口：优先 chat 组件 clear()（同步其内存态），未装配时删键。
-  function clearTraces() {
-    if (handles.chat && typeof handles.chat.clear === 'function') {
-      const before = (() => { try { return JSON.parse(localStorage.getItem('sa_chat_v1'))?.messages?.length; } catch { return null; } })();
-      handles.chat.clear();
-      return { removed: before ?? undefined };
+  // 清痕单入口（R2 P0-1 一票否决项）：scope 透传 M8 security.clearTraces
+  // 真实现，绝不降级。session = 对话痕迹（chat 组件 clear 同步内存态 +
+  // 后端清 sa_chat_v1/sessionStorage 并回读验证，口径一致）；
+  // all = 全部本机数据：先失效全部内存态（memory db / llm cfg / secretary
+  // state / connect·sync 配置 / secureStore 缓存与 pending 队列）再后端
+  // 全清，flush 后复扫——清后任何 flush 都不许把旧数据写回，写回即
+  // verified=false 明说，不假报清净。
+  let clearing = false;
+  async function clearTraces(opts = {}) {
+    const scope = opts?.scope ?? 'session';
+    if (scope === 'session') {
+      let removed;
+      if (handles.chat && typeof handles.chat.clear === 'function') {
+        try { removed = JSON.parse(localStorage.getItem('sa_chat_v1'))?.messages?.length; } catch { removed = undefined; }
+        handles.chat.clear(); // 同步 chat 内存态（其 save 写空记录，后端随后删键验证）
+      }
+      const report = await clearTracesBackend({ scope: 'session' });
+      return { ...report, ...(removed !== undefined ? { removed } : {}) };
     }
-    let removed = null;
+    if (scope !== 'all') {
+      // 非法 scope 交后端抛 TypeError 明说，不自作主张降级 session
+      return clearTracesBackend(opts);
+    }
+    if (opts.confirm !== true) {
+      return clearTracesBackend({ scope: 'all', confirm: opts.confirm }); // 后端拒绝并明说
+    }
+    if (clearing) throw new Error('清痕进行中，请等这次清完');
+    clearing = true;
+    const invalidated = [];
+    const invalidateFailed = [];
+    const step = async (name, fn) => {
+      try { await fn(); invalidated.push(name); }
+      catch (e) { invalidateFailed.push({ key: `invalidate:${name}`,
+        error: { name: 'Error', code: 'storage/unavailable',
+          message: `内存态失效失败：${e?.message || e}` } }); }
+    };
     try {
-      const raw = JSON.parse(localStorage.getItem('sa_chat_v1') || 'null');
-      const arr = Array.isArray(raw) ? raw : raw?.messages;
-      if (Array.isArray(arr)) removed = arr.length;
-    } catch { /* 按未知报 */ }
-    localStorage.removeItem('sa_chat_v1');
-    return { removed: removed ?? undefined };
+      // ① chat 内存态先清（防其 saveTimer 把对话写回）
+      if (handles.chat && typeof handles.chat.clear === 'function') {
+        await step('chat', () => handles.chat.clear());
+      }
+      // ② connect/sync 配置失效（unpair/clear 会落盘删除，先于后端全清；
+      //    sync 队列一并丢弃，清痕后不许旧 op 出站或写回）
+      await step('connect', async () => { if (connect.unpair) await connect.unpair(); });
+      await step('sync', async () => { if (sync.clear) await sync.clear({ dropQueue: true }); });
+      // ③ 各内存态失效 + pending 队列代际作废
+      await step('memory', () => memory._invalidateAfterClear?.());
+      await step('llm', () => llm._invalidateAfterClear?.());
+      await step('secretary', () => secretary.resetAfterClear?.());
+      await step('secureStore', () => secureStore._invalidateAfterClear?.());
+      hostCache = { tasks: [], pending: [], at: 0 };
+      secretaryPerms = null;
+      // ④ flush 全部队列（pending 只剩删除类写入）后后端全清+回读验证
+      await memory.flush?.().catch(() => {});
+      await secretary.flush?.().catch(() => {});
+      const report = await clearTracesBackend({ scope: 'all', confirm: true });
+      // ⑤ 清后 flush 复扫：flush 若写回，后端第二遍会清出实物 -> 明说
+      //    writeback 且 verified=false（数据已再清，但不假装一次清净）
+      await memory.flush?.().catch(() => {});
+      await secretary.flush?.().catch(() => {});
+      await secureStore.flush?.().catch(() => {});
+      const rescan = await clearTracesBackend({ scope: 'all', confirm: true });
+      const writeback = (rescan.cleared || []).filter((k) =>
+        k !== 'sessionStorage' && !k.startsWith('native:secretary-')
+        && !k.startsWith('native:secure-store-')); // 原生 clearAll 报告项每遍都在，非写回
+      const failed = [...(report.failed || []), ...invalidateFailed];
+      if (writeback.length) {
+        failed.push({ key: 'writeback-after-clear',
+          error: { name: 'Error', code: 'storage/unavailable',
+            message: `清后 flush 写回了 ${writeback.join('、')}，已二次清除；请重启 App 后再清一次确认` } });
+      }
+      const verified = report.verified === true && rescan.verified === true
+        && failed.length === 0;
+      refreshAll();
+      for (const route of Object.keys(REGISTRY)) router.flushRoute(route, { force: true });
+      return {
+        ...report, cleared: [...new Set([...(report.cleared || []), ...(rescan.cleared || [])])],
+        failed, verified, invalidated,
+        restartRequired: false, // 内存态已全失效，无需强制重启才算清
+      };
+    } finally { clearing = false; }
+  }
+
+  // 原生捕获 drain + 周期 govern（R2 P0-3）：secretaryReady 后与回前台
+  // 调用；drain 到捕获/通知就刷新计数与秘书屏。govern 启动预热在门面，
+  // 周期触发在此：距上次 govern ≥6h 且回前台/定时检查时跑一轮。
+  let lastGovernAt = nowFn();
+  let draining = false;
+  async function drainSecretaryNow() {
+    if (draining) return null;
+    draining = true;
+    try {
+      const r = drainSecretary
+        ? await drainSecretary()
+        : await secretary.drainNative();
+      if (r && (r.captures > 0 || r.notifications > 0 || (r.actions || []).length)) {
+        refreshAll();
+        router.flushRoute('secretary', { force: true });
+      }
+      return r;
+    } catch (e) {
+      console.error('[app] drain 原生捕获失败（捕获保留待重试）', e);
+      return { mode: 'error', captures: 0, notifications: 0, actions: [],
+        warning: `原生捕获处理失败：${e?.message || e}（已保留，下次回前台重试）` };
+    } finally { draining = false; }
+  }
+  function maybeGovernNow() {
+    const now = nowFn();
+    if (now - lastGovernAt < 6 * 3600 * 1000) return null;
+    lastGovernAt = now;
+    try {
+      const report = memory.governNow();
+      refreshAll();
+      return report;
+    } catch (e) {
+      console.error('[app] 周期 govern 失败', e);
+      return { error: String(e?.message || e) };
+    }
+  }
+  async function onForeground() {
+    refreshAll();
+    try { secretary.tick(); } catch (e) { console.warn('[app] secretary tick 失败', e); }
+    await drainSecretaryNow();
+    maybeGovernNow();
+    refreshHost();
   }
 
   async function sendText(text) {
@@ -212,7 +326,7 @@ export function createAssembly(ctx) {
         title: '清空对话记录？', body: '只清对话记录，本地记忆和待办不受影响。', okLabel: '清空', danger: true,
       });
       if (!ok) return;
-      clearTraces();
+      await clearTraces({ scope: 'session' });
       toast('对话记录已清空');
       return;
     }
@@ -232,14 +346,18 @@ export function createAssembly(ctx) {
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
   }
-  // 编辑失焦后补上被延后的 update（焦点离开编辑控件才 flush）。
-  function onFocusOut() {
+  // 编辑失焦后补上被延后的 update（N3 全链路）：透传 relatedTarget 与
+  // 屏元素，焦点仍落屏内按钮时 router 延一帧 flush，click 不被重渲染吞。
+  function onFocusOut(e) {
     const route = store.get().route;
-    requestAnimationFrame(() => router.flushRoute(route));
+    const relatedTarget = e?.relatedTarget ?? null;
+    const screenEl = document.querySelector(`#screen-${route}`);
+    requestAnimationFrame(() => router.flushRoute(route, { relatedTarget, screenEl }));
   }
 
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,
     sendText, onMenuAction, onStoreChange, onFocusOut,
+    clearTraces, drainSecretaryNow, maybeGovernNow, onForeground,
   };
 }

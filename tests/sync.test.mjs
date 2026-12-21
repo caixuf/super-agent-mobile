@@ -7,7 +7,7 @@ import {
   configureSync, enqueueOp, enqueueOps, flushSync, syncNow, mergeRemote,
   fetchHostTasks, fetchHostRecall, tickLamport, observeLamport,
   compareVersionTuple, validateSyncEndpoint, itemHash,
-  sanitizeRemoteItem, LAMPORT_MAX_SKEW,
+  sanitizeRemoteItem, LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX,
 } from '../src/modules/sync.js';
 
 // ---------- 测试替身 ----------
@@ -162,9 +162,9 @@ test('remote dream/llm: conf=1.0 active 注入被钳 candidate + conf<=0.6 + 未
   }
   assert.equal(byId.d4.status, 'candidate');
   assert.ok(byId.d4.confidence <= 0.5);
-  assert.equal(byId.d5.status, 'active'); // manual 合法 active 不误伤
+  assert.equal(byId.d5.status, 'active'); // manual 状态保真不误伤
   assert.equal(byId.d5.confidence, 0.95);
-  assert.equal(byId.d5.verified, true);
+  assert.equal(byId.d5.verified, false); // R2: verified 不随入境，本机确认才 verified
 });
 
 test('对抗 E1: sanitizeRemoteItem 转正形状全伪造（verified/evidence/absolute）一律钳制', async () => {
@@ -299,17 +299,19 @@ test('remote 脏数据: 无 id/text/version skipped，超长截断 flag，坏 ve
       item({ id: 'bad2', version: -1 }),
       item({ id: 'long', text: '长'.repeat(3000) }),
       item({ id: 'vec1', vec: [0.1, 0.2] }),
-      item({ id: 'vec2', vec: { model: 'bge-small-zh', dim: 512, q: 'i8', d: 'aGVsbG8=' } }),
+      item({ id: 'vec2', vec: { model: 'bge-small-zh', dim: 512, q: 'i8', d: Buffer.alloc(512).toString('base64') } }),
+      item({ id: 'vec3', vec: { model: 'bge', dim: 512, q: 'i8', d: 'aGVsbG8=' } }), // dim/d 不一致丢弃
       item({ id: 'exp', valid_until: clock - 1 }),
     ],
   }, clock);
   assert.equal(r.skipped, 3);
-  assert.equal(r.added, 4);
+  assert.equal(r.added, 5);
   const byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
   assert.equal(byId.long.text.length, 2000);
   assert.ok(byId.long.flags.includes('truncated'));
   assert.equal(byId.vec1.vec, null);
   assert.equal(byId.vec2.vec.dim, 512);
+  assert.equal(byId.vec3.vec, null); // dim 谎报 vec 丢弃待懒重嵌
   assert.equal(byId.exp.status, 'expired');
 });
 
@@ -734,4 +736,116 @@ test('对抗(B线): 私密模式 flush 留队不发请求，关掉后同闸放�
   const r2 = await flushSync({ force: true });
   assert.equal(fetchCount, 1);
   assert.equal(r2.sent, 1);
+});
+
+// ---------- R2 修复线A 对抗 ----------
+test('对抗 R2 P0-3: remote undo-restore 降 candidate 不删墓碑不复活', async () => {
+  await setup();
+  const clean = sanitizeRemoteItem(item({
+    source: 'undo-restore', status: 'active', confidence: 0.95, verified: true,
+  }), clock);
+  assert.equal(clean.status, 'candidate');
+  assert.equal(clean.verified, false);
+  assert.ok(clean.confidence <= 0.6);
+  const d = db({ tombstones: [{ id: 'm1', hash: 'h', at: 1000, version: 6, origin: 'phone' }], lamport: 6 });
+  const r = mergeRemote(d, {
+    items: [item({ source: 'undo-restore', status: 'active', confidence: 0.95, verified: true, version: 99 })],
+  }, clock);
+  assert.equal(r.added, 0);
+  assert.equal(r.skipped, 1);
+  assert.equal(d.items.length, 0); // 不复活
+  assert.equal(d.tombstones.length, 1); // 不删墓碑
+  assert.ok(d.audit.some((a) => a.op === 'sync-undo-restore-blocked'));
+  // 中文别名同样降级
+  const alias = sanitizeRemoteItem(item({ source: '撤销恢复', status: 'active', verified: true }), clock);
+  assert.equal(alias.status, 'candidate');
+  assert.equal(alias.verified, false);
+});
+
+test('对抗 R2: sanitizeRemoteItem 无免钳制开关（传 local:true 仍按远端钳）', async () => {
+  await setup();
+  const r = sanitizeRemoteItem(item({
+    source: 'dream', status: 'active', confidence: 0.9, verified: true, evidence: 3,
+    evidence_sources: ['dream', 'manual', 'chat-rule'],
+  }), clock, { local: true });
+  assert.equal(r.status, 'candidate');
+  assert.equal(r.verified, false);
+  assert.equal(r.evidence, 1);
+  assert.deepEqual(r.evidence_sources, ['dream']);
+  assert.deepEqual(r.evidence_ledger, [{ source: 'dream', day: r.evidence_ledger[0].day, via: 'sync' }]);
+});
+
+test('对抗 R2: Lamport 棘轮到绝对上限为止，tick 饱和不回绕', async () => {
+  await setup();
+  const d = db({ lamport: LAMPORT_ABSOLUTE_MAX - 5 });
+  observeLamport(d, LAMPORT_ABSOLUTE_MAX + LAMPORT_MAX_SKEW); // 超绝对上限不采信
+  assert.equal(d.lamport, LAMPORT_ABSOLUTE_MAX - 5);
+  const r = mergeRemote(d, {
+    items: [item({ id: 'ratchet', version: LAMPORT_ABSOLUTE_MAX + 1 })],
+  }, clock);
+  assert.equal(r.added, 0);
+  assert.equal(r.skipped, 1);
+  for (let i = 0; i < 10; i++) tickLamport(d);
+  assert.equal(d.lamport, LAMPORT_ABSOLUTE_MAX); // 饱和
+  // 贴窗棘轮多轮推进也被绝对上限截停
+  const d2 = db({ lamport: 0 });
+  for (let round = 0; round < 200; round++) {
+    mergeRemote(d2, { items: [item({ id: `r${round}`, version: d2.lamport + LAMPORT_MAX_SKEW })] }, clock);
+    assert.ok(d2.lamport <= LAMPORT_ABSOLUTE_MAX);
+  }
+  assert.equal(d2.lamport, LAMPORT_ABSOLUTE_MAX);
+});
+
+test('对抗 R2: 水合期 enqueue 缓冲重放不丢，flush 等水合', async () => {
+  const m = new Map();
+  // 预置持久化队列一条 op
+  const seeded = {
+    schema: 1, attempts: 0, next_retry_at: 0, auth_blocked: false,
+    ops: [{ op_id: 'phone:old:1:upsert', type: 'upsert', item: item({ id: 'old', version: 1 }), version: 1, at: 1 }],
+  };
+  m.set('sa_sync_queue_v1', JSON.stringify(seeded));
+  const slowStore = {
+    backend: 'memory-test',
+    get: (k) => new Promise((res) => setTimeout(() => res(m.has(k) ? m.get(k) : null), 30)),
+    set: (k, v) => { m.set(k, String(v)); },
+    remove: (k) => { m.delete(k); },
+  };
+  let fetchCount = 0;
+  const ready = configureSync({
+    storage: slowStore, secureStore: null,
+    fetchImpl: async () => { fetchCount++; return resp(200, { accepted_op_ids: [] }); },
+    now: () => clock, random: () => 0,
+  });
+  // 水合完成前入队 + flush：入队缓冲、flush 等水合后才发
+  const enq = enqueueOp({ type: 'upsert', item: item({ id: 'new', version: 2 }) });
+  assert.equal(enq.buffered, true);
+  assert.equal(sync.queueLength, 1); // 缓冲可见（持久化旧 op 尚未读回）
+  sync.save({ base: 'https://host.example.com' }); // 水合前 save 串行化
+  const flushed = flushSync({ force: true });
+  await ready;
+  assert.equal(sync.queueLength, 2); // 旧 op + 缓冲 op 都在，不互相覆盖
+  const persisted = JSON.parse(m.get('sa_sync_queue_v1'));
+  assert.deepEqual(persisted.ops.map((o) => o.item.id).sort(), ['new', 'old']);
+  const fr = await flushed;
+  assert.equal(fetchCount, 1);
+  assert.equal(fr.remaining, 2); // accepted 空，整队留存
+  await setup(); // 复位
+});
+
+test('对抗 R2: 私密闸读失败 fail-closed 拒绝出站明说', async () => {
+  let fetchCount = 0;
+  await configureSync({
+    storage: fakeStore(), secureStore: null,
+    fetchImpl: async () => { fetchCount++; return resp(200, { accepted_op_ids: [] }); },
+    isPrivateMode: () => { throw new Error('cfg corrupt'); },
+    now: () => clock, random: () => 0,
+  });
+  await sync.save({ base: 'https://host.example.com' });
+  enqueueOp({ type: 'upsert', item: item({ id: 'p1', version: 1 }) });
+  const r = await flushSync({ force: true });
+  assert.equal(fetchCount, 0); // 绝不默认放行
+  assert.equal(r.sent, 0);
+  assert.equal(r.error.detail, 'private-mode-unknown');
+  assert.equal(sync.queueLength, 1);
+  await setup();
 });

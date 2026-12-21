@@ -3,6 +3,8 @@
 //          onCorrect(id,text), onForget(id) }  回调可返回 Promise；抛错或返回 false 时条目内显式报错。
 // item 字段以 memory.js 现结构为准：{id,text,kind,source,status,created,updated,hits,score?}
 // 用户文本一律 textContent / 文本节点渲染，禁止拼 innerHTML（契约 §2.3）。
+import { el } from './primitives.js';
+import { mountInlineConfirm } from './states.js';
 
 const SOURCE_LABEL = {
   '手动': '手动添加',
@@ -36,9 +38,11 @@ const KIND_LABEL = {
   person: '人物', event: '事件', place: '地点', routine: '习惯', other: '其他',
 };
 
-function isDoc(item) {
+/** 文档分类唯一口径（kind=doc 或 source 带 doc/文档/导入），panel 共用不私造。 */
+export function isDocItem(item) {
   return item.kind === 'doc' || /doc|文档|导入/.test(String(item.source || ''));
 }
+const isDoc = isDocItem;
 
 function fmtTime(ts) {
   if (!ts) return '';
@@ -93,14 +97,9 @@ function appendHighlighted(parent, text, query) {
   }
 }
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-
+let itemSeq = 0;
 export function mountMemoryItem(root, props) {
+  const uid = `mem-item-${++itemSeq}`;
   let { item, mode = 'active', highlight = '' } = props;
   const cb = props;
   const ac = new AbortController();
@@ -168,7 +167,7 @@ export function mountMemoryItem(root, props) {
       ta.value = stripMemoryPrefix(item.text);
       ta.maxLength = 300;
       ta.rows = Math.min(5, Math.max(2, Math.ceil(ta.value.length / 24)));
-      ta.id = `mem-edit-${item.id}`;
+      ta.id = `${uid}-edit`;
       label.htmlFor = ta.id;
       const foot = el('div', 'mem-item__edit-foot');
       const count = el('span', 'mem-item__count', `${ta.value.trim().length} / 300`);
@@ -241,29 +240,28 @@ export function mountMemoryItem(root, props) {
     // ---- 操作区 / 内联确认 ----
     if (editing) return;
     if (confirming) {
-      const strip = el('div', 'mem-item__confirm');
-      strip.setAttribute('role', 'group');
-      strip.setAttribute('aria-label', confirming === 'forget' ? '确认忘掉' : '确认拒绝');
-      strip.append(el('p', 'mem-item__confirm-text',
-        confirming === 'forget'
-          ? '忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 6 秒内可撤销。'
-          : '拒绝后会留下已拒绝记录，不会再重复提出；点完 6 秒内可撤销。'));
-      const row = el('div', 'mem-item__ops');
-      const cancel = el('button', 'mem-item__btn mem-item__btn--ghost', '先不');
-      cancel.type = 'button'; cancel.disabled = busy;
+      const strip = el('div');
       const backOp = confirming;
-      cancel.addEventListener('click', () => { confirming = null; render(); focusBtn(backOp); }, { signal });
-      const ok = el('button', 'mem-item__btn mem-item__btn--danger',
-        busy ? '处理中…' : (confirming === 'forget' ? '确认忘掉' : '确认拒绝'));
-      ok.type = 'button'; ok.disabled = busy;
-      ok.addEventListener('click', () => {
-        if (confirming === 'forget') run(() => cb.onForget && cb.onForget(item.id), '忘掉失败，再试一次');
-        else run(() => cb.onReject && cb.onReject(item.id), '拒绝失败，再试一次');
-      }, { signal });
-      row.append(cancel, ok);
-      strip.append(row);
+      const handle = mountInlineConfirm(strip, {
+        className: 'mem-item__confirm',
+        groupLabel: confirming === 'forget' ? '确认忘掉' : '确认拒绝',
+        okLabel: busy ? '处理中…' : (confirming === 'forget' ? '确认忘掉' : '确认拒绝'),
+        cancelLabel: '先不',
+        danger: true,
+        onCancel: () => { confirming = null; render(); focusBtn(backOp); },
+        onOk: () => {
+          if (confirming === 'forget') run(() => cb.onForget && cb.onForget(item.id), '忘掉失败，再试一次');
+          else run(() => cb.onReject && cb.onReject(item.id), '拒绝失败，再试一次');
+        },
+      });
+      handle.okBtn.disabled = busy;
+      handle.cancelBtn.disabled = busy;
+      handle.okBtn.classList.add('mem-item__btn', 'mem-item__btn--danger');
+      handle.cancelBtn.classList.add('mem-item__btn', 'mem-item__btn--ghost');
       root.append(strip);
-      requestAnimationFrame(() => ok.focus());
+      handle.show(confirming === 'forget'
+        ? '忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 6 秒内可撤销。'
+        : '拒绝后会留下已拒绝记录，不会再重复提出；点完 6 秒内可撤销。');
       return;
     }
 
@@ -305,10 +303,18 @@ export function mountMemoryItem(root, props) {
 
   return {
     update(next) {
+      const prevItem = item; const prevMode = mode; const prevHl = highlight;
       if (next.item) item = next.item;
       if (next.mode) mode = next.mode;
       if (next.highlight != null) highlight = next.highlight;
       Object.assign(cb, next);
+      // 浅比较早退：条目关键字段/mode/highlight 全等不重渲染
+      const sameItem = prevItem === item || (prevItem && item
+        && prevItem.id === item.id && prevItem.text === item.text
+        && prevItem.kind === item.kind && prevItem.source === item.source
+        && prevItem.status === item.status && prevItem.updated === item.updated
+        && prevItem.hits === item.hits && prevItem.score === item.score);
+      if (sameItem && prevMode === mode && prevHl === highlight) return;
       if (!editing) render();
     },
     destroy() {

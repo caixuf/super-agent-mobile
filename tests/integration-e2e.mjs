@@ -168,7 +168,7 @@ try {
 
   // 二级屏：秘书 / 连接
   await evaluate(`location.hash = '#/secretary'`);
-  await waitFor('秘书屏', `!document.querySelector('#screen-secretary').hidden && document.querySelector('#screen-secretary').innerText.includes('快速捕获')`);
+  await waitFor('秘书屏', `!document.querySelector('#screen-secretary').hidden && document.querySelector('#screen-secretary').innerText.includes('随手记给我')`);
   await sleep(500);
   await shot('xiaotao-secretary.png');
   step('贴身秘书二级屏装配');

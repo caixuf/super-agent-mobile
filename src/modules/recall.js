@@ -1,7 +1,8 @@
 // M3 recall —— 混合检索排序（纯函数，零 IO，不碰存储/网络/DOM）
 // 契约：docs/backend-modules-contract.md §4 M3（冻结 v1）
-// 依赖：无（依赖图 recall ──▶ errors；本模块无错误路径需抛 SaError，脏数据一律
-//       安全跳过/降级打分，绝不因单条坏 item 让整轮召回崩掉）。
+// 依赖：M8 security.isSecretLike（secret 判据单一真相源，R2 收敛；
+//       本模块无错误路径需抛 SaError，脏数据一律安全跳过/降级打分，
+//       绝不因单条坏 item 让整轮召回崩掉）。
 //
 // 门面（memory.js）组装方式：
 //   const qv = await embed(query, true);            // number[] | null
@@ -19,6 +20,8 @@
 //   { model, vec: number[] }                   门面推荐形态
 //   { model, dim, q: 'i8', d: base64 }         冻结数据模型形态（int8 量化，/127 还原）
 //   null                                       embedding 不可用 → 全员 keyword-only
+
+import { isSecretLike } from './security.js';
 
 export const SCORE_WEIGHTS = Object.freeze({ cos: 0.50, keyword: 0.30, confidence: 0.10, recency: 0.10 });
 export const RECALL_THRESHOLD = 0.08;
@@ -76,22 +79,13 @@ export function keywordScore(q, text) {
 }
 
 // ---------------------------------------------------------------- secret 二道防线
-// 主防线是 M4 治理打 'secret-like' flag、M8 isSecretLike；本模块依赖图不许 import M8，
-// 故此处只做保守形态复扫：flag 漏打（sync 导入/旧数据迁移）时 secret 仍零召回注入 LLM。
-// 形态要求「赋值/令牌形状」，「我的密码管理器是 1Password」「讨厌密码太长」不误伤。
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{8,}/,                                            // OpenAI 式 key
-  /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd)\b\s*[:=]\s*\S+/i,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{8,}/i,
-  /(?:密码|口令|密钥|令牌)\s*(?:是|为|[:：=])\s*\S+/,
-  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
-  /\bAKIA[0-9A-Z]{16}\b/,                                              // AWS access key id
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,                                    // GitHub token
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,                                  // Slack token
-];
+// 主防线是 M4 治理打 'secret-like' flag；二道防线直接引用 M8
+// security.isSecretLike 同一形态表（AIza/glpat/hf_/npm_/stripe/JWT/
+// 私钥头等全覆盖，R2 对齐），flag 漏打（迁移/存量）时 secret 仍零召回。
+// 本模块不再持形态表副本。
 function isSecretLikeItem(item) {
   if (Array.isArray(item.flags) && item.flags.includes('secret-like')) return true;
-  return SECRET_PATTERNS.some((re) => re.test(item.text));
+  return isSecretLike(item.text);
 }
 
 // ---------------------------------------------------------------- vec 解析
@@ -258,7 +252,17 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
     if (cluster !== null && (clusterCount.get(cluster) || 0) >= CLUSTER_CAP) continue;
     seenText.add(textKey);
     if (cluster !== null) clusterCount.set(cluster, (clusterCount.get(cluster) || 0) + 1);
-    out.push({ ...s.item, score: s.score, parts: s.parts, stale_vec: s.stale });
+    // 拷贝隔离：数组字段复制，调用方改返回对象不回污染 db 条目（浅拷贝残差）
+    out.push({
+      ...s.item,
+      flags: Array.isArray(s.item.flags) ? [...s.item.flags] : s.item.flags,
+      conflict_with: Array.isArray(s.item.conflict_with) ? [...s.item.conflict_with] : s.item.conflict_with,
+      evidence_sources: Array.isArray(s.item.evidence_sources) ? [...s.item.evidence_sources] : s.item.evidence_sources,
+      evidence_days: Array.isArray(s.item.evidence_days) ? [...s.item.evidence_days] : s.item.evidence_days,
+      evidence_ledger: Array.isArray(s.item.evidence_ledger)
+        ? s.item.evidence_ledger.map((e) => ({ ...e })) : s.item.evidence_ledger,
+      score: s.score, parts: s.parts, stale_vec: s.stale,
+    });
   }
   return out;
 }
@@ -308,4 +312,78 @@ export function planLazyReembed(items, query, queryVec, { limit = LAZY_REEMBED_L
     || updatedOf(b.item) - updatedOf(a.item)
     || (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0));
   return candidates.slice(0, cap).map((c) => c.item);
+}
+
+// ---------------------------------------------------------------- 写放大治理（门面接线件）
+// 评审 P1-7：recall 每轮整信封 saveDb + 串行重嵌阻塞返回。门面改法：
+//   const writeback = createRecallWriteback(); // 门面单例
+//   const { needsPersist } = writeback.record(store.items, ranked, now);
+//   if (needsPersist) saveDb(store);
+//   void runLazyReembedBackground(stale, embedQuantized, {
+//     onDone: () => saveDb(store),
+//     onError: (id, err) => { /* 明说记账，不静默 */ },
+//   });
+//   return ranked; // 不等重嵌、不等 hits 落盘
+// hits 内存计数永不丢，落盘节流合并；进程被杀最多丢一个节流窗的 hits
+// 计数（非记忆本体，明说取舍）。
+
+/** hits/last_recalled 回写节流器：内存即时计数，needsPersist 按间隔合并。 */
+export function createRecallWriteback({ persistIntervalMs = 30_000 } = {}) {
+  let lastPersistAt = null;
+  let pendingHits = 0;
+  return {
+    record(items, ranked, now = Date.now()) {
+      const byId = new Map((Array.isArray(items) ? items : []).map((i) => [i?.id, i]));
+      let updated = 0;
+      for (const r of Array.isArray(ranked) ? ranked : []) {
+        const it = byId.get(r?.id);
+        if (!it) continue;
+        it.hits = (Number.isFinite(it.hits) ? it.hits : 0) + 1;
+        it.last_recalled = now;
+        updated++;
+      }
+      pendingHits += updated;
+      const needsPersist = pendingHits > 0
+        && (lastPersistAt === null || now - lastPersistAt >= persistIntervalMs);
+      if (needsPersist) { lastPersistAt = now; pendingHits = 0; }
+      return { updated, needsPersist, pendingHits };
+    },
+    /** 切后台/关机前强制落盘判定：有未落盘 hits 即 needsPersist。 */
+    flush(now = Date.now()) {
+      const needsPersist = pendingHits > 0;
+      if (needsPersist) { lastPersistAt = now; pendingHits = 0; }
+      return { needsPersist };
+    },
+    get pendingHits() { return pendingHits; },
+  };
+}
+
+/**
+ * 懒重嵌后台执行：逐条 embed 写回 item.vec，不阻塞召回返回。
+ * 失败逐条收集并经 onError 明说（绝不静默吞），Promise resolve 报告
+ * {done, failed:[{id,error}]}；全部完成调 onDone（门面落盘）。
+ * embedFn(text) 应返回量化 vec 或 null（null 计 failed 明说）。
+ */
+export function runLazyReembedBackground(plan, embedFn, { onDone, onError } = {}) {
+  const items = Array.isArray(plan) ? plan : [];
+  return (async () => {
+    let done = 0;
+    const failed = [];
+    for (const item of items) {
+      try {
+        const vec = await embedFn(item.text);
+        if (!vec) throw new Error('embed 返回空 vec');
+        item.vec = vec;
+        done++;
+      } catch (e) {
+        failed.push({ id: item?.id ?? null, error: e?.message || String(e) });
+        try { onError?.(item?.id ?? null, e); } catch { /* 回调异常不掩盖报告 */ }
+      }
+    }
+    const report = { done, failed };
+    try { onDone?.(report); } catch (e) {
+      report.onDoneError = e?.message || String(e); // 落盘失败明说进报告
+    }
+    return report;
+  })();
 }

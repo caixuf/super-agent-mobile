@@ -63,6 +63,7 @@ export const ERR = Object.freeze({
   CONNECT_PAIRING_REJECTED: 'connect/pairing-rejected',
   CONNECT_FINGERPRINT_MISMATCH: 'connect/fingerprint-mismatch',
   CONNECT_ENDPOINT_MISSING: 'connect/endpoint-missing',
+  CONNECT_BAD_TRANSITION: 'connect/bad-transition', // R2 状态机守卫，值冻结
   CONNECT_WEAK_TOKEN: 'connect/weak-token',
   // M10 secretary
   SECRETARY_INVALID: 'secretary/invalid-input',

@@ -361,13 +361,13 @@ test('导出: 不含凭据字段与墓碑明文；导入 merge 往返', () => {
 
   const storeB = memStore();
   const r = importBackup(backup, { mode: 'merge', store: storeB, now: NOW });
-  assert.deepEqual(r, { added: 2, skipped: 0, tombstoned: 0 });
+  assert.deepEqual(r, { added: 2, skipped: 0, tombstoned: 0, rejected: 0 });
   const dbB = loadDb({ store: storeB, now: NOW });
   assert.equal(dbB.items.length, 2);
   assert.equal(dbB.tombstones.length, 1);
   // 重复导入：同版本同 updated 全 skipped
   const r2 = importBackup(backup, { mode: 'merge', store: storeB, now: NOW });
-  assert.deepEqual(r2, { added: 0, skipped: 2, tombstoned: 0 });
+  assert.deepEqual(r2, { added: 0, skipped: 2, tombstoned: 0, rejected: 0 });
 });
 
 test('导入 merge: 墓碑删本地条目且防复活；新版本胜出', () => {
@@ -654,4 +654,172 @@ test('对抗(B线): forget/correct 后 bak 不留被忘/旧明文', () => {
   assert.ok(bakRaw.includes('普通保留内容'), '未动条目 bak 照常保留');
   const bakDb = parseEnvelope(bakRaw, NOW);
   assert.ok(!bakDb.items.some((i) => i.id === gone.id));
+});
+
+// ---------- R2 修复线A 对抗 ----------
+function forgedBackup(db) {
+  const payload = JSON.stringify(db);
+  return JSON.stringify({
+    kind: 'sa-memory-backup', schema: 2, exported_at: NOW,
+    checksum: cyrb53(payload), payload,
+  });
+}
+
+test('对抗 R2 P0-2: 导入 version=999,999,999 拒绝计数，lamport 不毒化（merge+replace）', () => {
+  for (const mode of ['merge', 'replace']) {
+    const evil = emptyDb('dev-evil', NOW);
+    seedItem(evil, '毒化条目', { id: 'mpoison', version: 999_999_999 });
+    seedItem(evil, '正常条目', { id: 'mok', version: 3 });
+    evil.tombstones.push({ id: 'mtpoison', hash: 'h', at: NOW, version: 999_999_999, origin: 'dev-evil' });
+    const store = memStore();
+    const r = importBackup(forgedBackup(evil), { mode, store, now: NOW });
+    assert.equal(r.rejected, 2, mode); // 条目+墓碑超上限拒绝并计数明说
+    const db = loadDb({ store, now: NOW });
+    assert.ok(db.lamport <= 3, `${mode} lamport=${db.lamport} 被毒化`);
+    assert.deepEqual(db.items.map((i) => i.id), ['mok'], mode);
+    assert.equal(db.tombstones.length, 0, mode);
+    assert.ok(db.audit.some((a) => String(a.detail).includes('rejected_over_cap=2')), mode);
+  }
+});
+
+test('对抗 R2 P0-2: id 超长拒绝、vec dim/d 不一致丢弃、合法 vec 保真', () => {
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '超长 id 条目', { id: 'm' + 'x'.repeat(200), version: 1 });
+  seedItem(evil, 'vec 谎报条目', {
+    id: 'mvecbad', version: 1,
+    vec: { model: 'bge', dim: 512, q: 'i8', d: 'aGVsbG8=' }, // 5 字节 ≠ 512
+  });
+  seedItem(evil, 'vec 超长 d 条目', {
+    id: 'mveclong', version: 1,
+    vec: { model: 'bge', dim: 4, q: 'i8', d: 'A'.repeat(100000) },
+  });
+  seedItem(evil, 'vec 合法条目', {
+    id: 'mvecok', version: 1,
+    vec: { model: 'bge', dim: 4, q: 'i8', d: Buffer.alloc(4).toString('base64') },
+  });
+  const store = memStore();
+  const r = importBackup(forgedBackup(evil), { mode: 'merge', store, now: NOW });
+  assert.equal(r.added, 3);
+  assert.equal(r.skipped, 1); // 超长 id
+  const byId = Object.fromEntries(loadDb({ store, now: NOW }).items.map((i) => [i.id, i]));
+  assert.equal(byId.mvecbad.vec, null);
+  assert.equal(byId.mveclong.vec, null);
+  assert.equal(byId.mvecok.vec.dim, 4);
+});
+
+test('对抗 R2 P0-3: undo-restore 导入降 candidate 不删墓碑；manual verified 不随入境', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '将被忘掉的记忆', { id: 'mgone', version: 3 });
+  saveDb(db, { store, now: NOW });
+  // 本机墓碑 version 5
+  const db2 = loadDb({ store, now: NOW });
+  db2.items = [];
+  db2.tombstones.push({ id: 'mgone', hash: itemHash('将被忘掉的记忆', 'mgone'), at: NOW, version: 5, origin: db2.device_id });
+  db2.lamport = 5;
+  saveDb(db2, { store, now: NOW });
+
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '将被忘掉的记忆', {
+    id: 'mgone', source: 'undo-restore', status: 'active', confidence: 0.95, verified: true, version: 99,
+  });
+  seedItem(evil, '手动记忆保真', {
+    id: 'mmanual', source: 'manual', status: 'active', confidence: 0.95, verified: true, version: 6,
+  });
+  seedItem(evil, '撤销恢复新条', {
+    id: 'mundo', source: 'undo-restore', status: 'active', confidence: 0.95, verified: true, version: 6,
+  });
+  const r = importBackup(forgedBackup(evil), { mode: 'merge', store, now: NOW });
+  const back = loadDb({ store, now: NOW });
+  const byId = Object.fromEntries(back.items.map((i) => [i.id, i]));
+  assert.equal(byId.mgone, undefined); // 高 version undo-restore 不复活
+  assert.ok(back.tombstones.some((t) => t.id === 'mgone')); // 墓碑不删
+  assert.equal(byId.mundo.status, 'candidate');
+  assert.equal(byId.mundo.verified, false);
+  assert.ok(byId.mundo.confidence <= 0.6);
+  assert.equal(byId.mmanual.status, 'active'); // 状态保真
+  assert.equal(byId.mmanual.verified, false); // verified 不随入境
+  assert.ok(r.skipped >= 1);
+});
+
+test('对抗 R2 E3: 原生探测失败且库非空 → 写闸关闭，空库不覆盖主槽/device_id', async () => {
+  const plugin = fakeNativePlugin({ unavailable: true });
+  plugin.map.set('sa_mem_v2', 'ORIGINAL-ENVELOPE');
+  plugin.map.set('sa_device_id', 'dev-orig');
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  const db = loadDb({ store, now: NOW });
+  assert.match(db.meta.load_error, /storage\/unavailable/);
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e instanceof SaError && e.code === ERR.STORAGE_CORRUPT);
+  await store.flush();
+  assert.equal(plugin.map.get('sa_mem_v2'), 'ORIGINAL-ENVELOPE'); // 本体完好
+  assert.equal(plugin.map.get('sa_device_id'), 'dev-orig'); // 未确认空库不写 device_id
+  assert.match(store.stats().write_blocked, /storage\/unavailable/);
+});
+
+test('对抗 R2 E3: 双槽解密失败 → saveDb 拒绝、秘书键 set 拒绝、原文不覆盖', async () => {
+  const plugin = fakeNativePlugin({
+    corruptKeys: new Set(['sa_mem_v2', 'sa_mem_v2_bak', 'sa_secretary_v1']),
+  });
+  plugin.map.set('sa_mem_v2', 'cipher-main');
+  plugin.map.set('sa_mem_v2_bak', 'cipher-bak');
+  plugin.map.set('sa_secretary_v1', 'cipher-sec');
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  const db = loadDb({ store, now: NOW });
+  assert.match(db.meta.load_error, /storage\/corrupt/);
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_CORRUPT);
+  // 秘书空状态写回同型拦截（storage 侧写闸）
+  await assert.rejects(store.set('sa_secretary_v1', '{"empty":true}'),
+    (e) => e.code === ERR.STORAGE_CORRUPT);
+  await store.flush();
+  assert.equal(plugin.map.get('sa_mem_v2'), 'cipher-main');
+  assert.equal(plugin.map.get('sa_secretary_v1'), 'cipher-sec');
+});
+
+test('对抗 R2 E3: 双槽原文损坏 → 双隔离后才允许写新库，隔离原文保留', () => {
+  const store = memStore();
+  void store.set('sa_mem_v2', '{"checksum":"00000000000000","schema":2}');
+  void store.set('sa_mem_v2_bak', 'not json at all');
+  const db = loadDb({ store, now: NOW });
+  assert.equal(db.meta.quarantined, true);
+  assert.equal(store.get('sa_mem_v2_quarantine'), '{"checksum":"00000000000000","schema":2}');
+  assert.equal(store.get('sa_mem_v2_quarantine_bak'), 'not json at all');
+  seedItem(db, '恢复后新记忆');
+  saveDb(db, { store, now: NOW }); // 隔离成功允许写
+  const back = loadDb({ store, now: NOW });
+  assert.equal(back.items.length, 1);
+  assert.equal(back.meta.load_error, undefined);
+  assert.ok(back.meta.recovered_load_error);
+  assert.equal(store.get('sa_mem_v2_quarantine'), '{"checksum":"00000000000000","schema":2}');
+});
+
+test('对抗 R2 E6: migrateV1 套导入清洗（dream/secret/undo-restore/test 全降级）', () => {
+  const raw = JSON.stringify({
+    items: [
+      { id: 'd1', text: '梦里蒸馏的规则', source: 'dream', status: 'active', created: NOW, updated: NOW },
+      { id: 's1', text: '我的密钥是 AIza' + 'A'.repeat(35), source: '手动', status: 'active', created: NOW, updated: NOW },
+      { id: 'u1', text: '撤销恢复的条目', source: '撤销恢复', status: 'active', created: NOW, updated: NOW },
+      { id: 't1', text: '测试条目', source: 'test', status: 'active', created: NOW, updated: NOW },
+      { id: 'm1', text: '我喜欢喝冰美式', source: '手动', status: 'active', created: NOW, updated: NOW },
+      { id: 'x1', text: '未知来源条目', source: 'web-scrape', status: 'active', created: NOW, updated: NOW },
+    ],
+    tombstones: [],
+  });
+  const db = migrateV1(raw, { deviceId: 'dev-t', now: NOW });
+  const byId = Object.fromEntries(db.items.map((i) => [i.id, i]));
+  assert.equal(byId.d1.status, 'candidate');
+  assert.equal(byId.s1.status, 'candidate');
+  assert.equal(byId.s1.verified, false);
+  assert.ok(byId.s1.flags.includes('secret-like'));
+  assert.equal(byId.u1.status, 'candidate');
+  assert.ok(byId.u1.confidence <= 0.6);
+  assert.equal(byId.t1.status, 'candidate');
+  assert.equal(byId.x1.status, 'candidate');
+  assert.equal(byId.x1.source, 'unknown');
+  assert.equal(byId.m1.status, 'active'); // 本机旧数据 manual 干净条目保真
+  assert.equal(byId.m1.verified, true);
+  for (const i of db.items) assert.ok(Array.isArray(i.evidence_ledger));
 });

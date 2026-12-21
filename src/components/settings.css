@@ -80,15 +80,6 @@
   letter-spacing: .01em;
   color: var(--hero-text, var(--st-text));
 }
-.settings__pro {
-  padding: .1rem .45rem;
-  border-radius: var(--radius-s, .5rem);
-  background: var(--st-grad);
-  color: var(--st-on-accent);
-  font-size: var(--fs-xs, .75rem);
-  font-weight: 700;
-  letter-spacing: .06em;
-}
 .settings__hero-sub { margin: 0; color: var(--hero-muted, var(--st-muted)); font-size: var(--fs-s, .875rem); }
 .settings__hero-pills { display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem); margin-top: var(--space-1, .25rem); }
 .settings__pill, .settings__badge {
@@ -129,9 +120,8 @@
   background: var(--st-accent-2);
 }
 .settings__pill[data-kind="busy"] .settings__dot, .settings__badge[data-kind="busy"] .settings__dot {
-  animation: settings-pulse 1s ease-in-out infinite;
+  animation: prim-pulse 1s ease-in-out infinite;
 }
-@keyframes settings-pulse { 50% { opacity: .3; } }
 .settings__hero-img {
   position: absolute; right: 0; top: 0;
   width: 52%; height: 100%;
@@ -203,50 +193,20 @@
 .settings__theme-opt[data-on="true"] .settings__theme-check { opacity: 1; transform: scale(1); }
 .settings__theme-now { margin: 0; color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
 
-/* ---------- 表单 ---------- */
-.settings__field { display: grid; gap: var(--space-1, .25rem); }
-.settings__label { font-size: var(--fs-s, .875rem); font-weight: 600; }
-.settings__input-box {
-  display: flex; align-items: center;
-  border: 1.5px solid var(--st-border-strong);
+/* ---------- 表单：C14 prim-field 单份，只贴合 settings 底色/圆角 ---------- */
+.settings__field { display: grid; }
+.settings .prim-field__box {
+  border-color: var(--st-border-strong);
   border-radius: var(--radius-s, .75rem);
   background: var(--st-input-bg);
-  transition: border-color .18s ease, box-shadow .18s ease;
 }
-.settings__input-box:focus-within {
+.settings .prim-field__box:focus-within {
   border-color: var(--st-focus);
   box-shadow: 0 0 0 3px var(--st-accent-soft);
 }
-.settings__field[data-invalid="true"] .settings__input-box { border-color: var(--st-danger); }
-.settings__field[data-invalid="true"] .settings__input-box:focus-within {
-  box-shadow: 0 0 0 3px var(--st-danger-soft);
-}
-.settings__input {
-  flex: 1; min-width: 0;
-  min-height: 3rem;
-  padding: .65rem .8rem;
-  border: 0; background: none;
-  color: var(--st-text);
-  font: inherit;
-  font-size: max(var(--fs-m, 1rem), 16px);
-  outline: none;
-}
-.settings__input::placeholder { color: var(--placeholder, var(--st-muted)); }
-.settings__input--secret {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  letter-spacing: .04em;
-}
-.settings__icon-btn {
-  display: grid; place-items: center;
-  width: var(--tap, 44px); height: var(--tap, 44px); flex: none;
-  border: 0; border-radius: var(--radius-m, .875rem);
-  background: none; color: var(--st-muted);
-}
-.settings__icon-btn:active { background: var(--st-accent-soft); color: var(--st-accent-text); }
-.settings__icon-btn:disabled { opacity: .35; }
-.settings__icon-btn[aria-pressed="true"] { color: var(--st-accent-text); }
+.settings .prim-field.is-error .prim-field__box { border-color: var(--st-danger); }
+.settings .prim-field__hint { font-size: var(--fs-xs, .75rem); }
 .settings__hint { margin: 0; color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
-.settings__error { margin: 0; color: var(--st-danger); font-size: var(--fs-s, .875rem); font-weight: 600; }
 
 /* ---------- 按钮 ---------- */
 .settings__btn-row { display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem); }
@@ -294,7 +254,6 @@
   background: var(--st-danger-soft);
 }
 .settings__confirm[hidden] { display: none; }
-.settings__confirm-tx { margin: 0; font-size: var(--fs-s, .875rem); }
 
 /* ---------- 状态区 ---------- */
 .settings__status {
@@ -317,8 +276,7 @@
 .settings__status[data-kind="busy"] .settings__status-icon { color: var(--st-accent-2); }
 .settings__status-tx { display: grid; gap: .15rem; min-width: 0; }
 .settings__status-tx span { opacity: .88; overflow-wrap: anywhere; }
-.settings__spin { animation: settings-spin .9s linear infinite; }
-@keyframes settings-spin { to { transform: rotate(360deg); } }
+.settings__spin { animation: prim-spin .9s linear infinite; }
 
 /* ---------- 菜单 / 本地数据 ---------- */
 .settings__menu { display: grid; gap: var(--space-2, .5rem); }
@@ -376,7 +334,7 @@
 }
 
 /* 主题切换过渡: 只动颜色类属性, 不引发布局抖动 */
-.settings__hero, .settings__card, .settings__menu-row, .settings__input-box,
+.settings__hero, .settings__card, .settings__menu-row, .settings .prim-field__box,
 .settings__theme-opt, .settings__status, .settings__pill, .settings__badge {
   transition: background-color .24s ease, border-color .24s ease, color .24s ease;
 }

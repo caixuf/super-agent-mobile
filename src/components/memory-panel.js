@@ -1,37 +1,23 @@
 // C07 记忆面板：筛选 segmented / 来源分层（文档不混排）/ 搜索召回 / 手动添加 / 分页
 // 内部组合 C08（条目）+ C09（健康度）。props: { onCountsChange?, memory?, toast? }
 //   memory 默认用后端单例（../memory.js），可注入同签名实现便于联调；
-//   toast 可注入 C12 的 toast(msg,{actionLabel,onAction})，缺省用面板内撤销条。
+//   toast 可注入，缺省走 C12 states toast 单份（面板内嵌 toast 兜底已删，R2 M4）。
+// 共享层收敛（R2 M4）：segmented/chips/field/icon/el 走 C14 primitives，
+// empty/error/skeleton/toast 走 C12 states，面板不再私造第二份。
 // 后端接口（契约 §4 冻结）：list / recall / add / stats / approve / forget / correct。
 // 撤销忘掉 = add(原文本,{source:'撤销恢复'}) 生成新条目，已忘掉记录不破坏（契约 C08）。
 // 来源落盘为独立枚举 undo-restore（trusted 同 manual，撞墓碑放行），
 // 面板不再需要本机标注表兜底（R1 P1 已根治）。
 import { memory as defaultMemory, embedState } from '../memory.js';
-import { mountMemoryItem, stripMemoryPrefix } from './memory-item.js';
-
+import { mountMemoryItem, stripMemoryPrefix, isDocItem as isDoc } from './memory-item.js';
 import { mountMemoryHealth } from './memory-health.js';
+import { el, iconEl, mountSegmented, mountField, chip } from './primitives.js';
+import { toast as statesToast, renderEmpty, renderError, renderSkeleton } from './states.js';
 
 const PAGE = 20;
 const MAX_LEN = 300;
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-function icon(name) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('aria-hidden', 'true');
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', `#i-${name}`); // sprite 由 C02 在 index.html 维护
-  svg.append(use);
-  return svg;
-}
-// 文档分类与 C08 徽标口径一致：kind=doc 或 source 带 doc/文档/导入
-function isDoc(item) {
-  return item.kind === 'doc' || /doc|文档|导入/.test(String(item.source || ''));
-}
+let panelSeq = 0;
 
 export function mountMemoryPanel(root, props = {}) {
   const memory = props.memory || defaultMemory;
@@ -55,8 +41,11 @@ export function mountMemoryPanel(root, props = {}) {
     addError: '',
   };
   let itemMounts = [];
-  let toastTimer = null;
   let searchSeq = 0;
+  const uid = `mem-panel-${++panelSeq}`; // 双挂载 id 不撞（R2 M12）
+  let lastDataSig = null;
+  let lastSegSig = '';
+  let lastChipsSig = '';
   let debounce = null;
 
   root.classList.add('mem-panel');
@@ -69,89 +58,80 @@ export function mountMemoryPanel(root, props = {}) {
     onGotoCandidates: () => switchTab('candidate'),
   });
 
-  const seg = el('div', 'mem-panel__seg');
-  seg.setAttribute('role', 'tablist');
-  seg.setAttribute('aria-label', '记忆筛选');
-  const segBtns = {};
-  for (const [key, label] of [['active', '已记住'], ['candidate', '待确认']]) {
-    const b = el('button', 'mem-panel__seg-btn');
-    b.type = 'button';
-    b.setAttribute('role', 'tab');
-    b.dataset.tab = key;
-    b.append(el('span', '', label));
-    if (key === 'candidate') {
-      const badge = el('i', 'mem-panel__badge');
-      badge.hidden = true;
-      b.append(badge);
-      segBtns.badge = badge;
-    }
-    b.addEventListener('click', () => switchTab(key), { signal });
-    segBtns[key] = b;
-    seg.append(b);
+  // 筛选 segmented：C14 mountSegmented 单份（私造 seg 已删）
+  const segMount = el('div', 'mem-panel__seg');
+  const segOptions = cand => [
+    { value: 'active', label: '已记住' },
+    { value: 'candidate', label: '待确认', badge: cand || 0, badgeTone: 'danger-solid' },
+  ];
+  const seg = mountSegmented(segMount, {
+    label: '记忆筛选', role: 'tab', value: state.tab, options: segOptions(0),
+    onChange: key => switchTab(key),
+  });
+  function syncSeg(cand) {
+    const sig = `${state.tab}:${cand}`;
+    if (sig === lastSegSig) return;
+    lastSegSig = sig;
+    seg.update({ value: state.tab, options: segOptions(cand) });
   }
-  seg.addEventListener('keydown', e => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const next = state.tab === 'active' ? 'candidate' : 'active';
-    switchTab(next);
-    segBtns[next].focus();
-  }, { signal });
 
-  // 来源分层 chips（有文档时才出现，避免无数据噪声）
+  // 来源分层 chips（有文档时才出现，避免无数据噪声）：C14 chip 单份 + 委托
   const chips = el('div', 'mem-panel__chips');
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', '按来源筛选');
-  const chipBtns = {};
-  for (const [key, label] of [['personal', '个人事实'], ['doc', '文档参考'], ['all', '全部']]) {
-    const b = el('button', 'mem-panel__chip');
-    b.type = 'button';
-    b.dataset.source = key;
-    b.append(el('span', '', label), el('i', 'mem-panel__chip-count'));
-    b.addEventListener('click', () => {
-      state.source = key; state.visible = PAGE; renderList();
-    }, { signal });
-    chipBtns[key] = b;
-    chips.append(b);
+  chips.addEventListener('click', e => {
+    const btn = e.target.closest?.('[data-value]');
+    if (!btn || !chips.contains(btn)) return;
+    state.source = btn.dataset.value; state.visible = PAGE; renderList();
+  }, { signal });
+  function syncChips() {
+    const counts = {
+      personal: state.activeItems.length - state.docCount,
+      doc: state.docCount,
+      all: state.activeItems.length,
+    };
+    const sig = `${state.source}:${counts.personal}:${counts.doc}:${counts.all}`;
+    if (sig === lastChipsSig) return;
+    lastChipsSig = sig;
+    chips.innerHTML = [['personal', '个人事实'], ['doc', '文档参考'], ['all', '全部']]
+      .map(([key, label]) => chip({
+        label, count: counts[key], selected: state.source === key, dataValue: key,
+      })).join('');
   }
 
-  // 搜索
+  // 搜索 / 手动添加：C14 mountField 单份（清除钮/图标/aria 都走共享层）
   const searchForm = el('form', 'mem-panel__field-row');
-  const searchLabel = el('label', 'mem-panel__sr', '搜索记忆');
-  searchLabel.htmlFor = 'mem-panel-query';
-  // 标签文案与按钮一致说人话（召回是内部黑话，不上屏）
-  const searchField = el('span', 'mem-panel__field');
-  searchField.append(icon('search'));
-  const queryInput = document.createElement('input');
-  queryInput.id = 'mem-panel-query';
-  queryInput.type = 'search';
-  queryInput.placeholder = '搜记忆，如：咖啡';
-  queryInput.autocomplete = 'off';
-  queryInput.enterKeyHint = 'search';
-  const clearBtn = el('button', 'mem-panel__clear');
-  clearBtn.type = 'button';
-  clearBtn.setAttribute('aria-label', '清空搜索');
-  clearBtn.append(icon('x'));
-  clearBtn.hidden = true;
-  searchField.append(queryInput, clearBtn);
+  const searchMount = el('div', 'mem-panel__field-mount');
+  const searchField = mountField(searchMount, {
+    id: `${uid}-query`, ariaLabel: '搜索记忆', icon: 'search', type: 'search',
+    placeholder: '搜记忆，如：咖啡', enterKeyHint: 'search',
+    onClear: () => clearSearch(),
+    onInput: v => {
+      clearTimeout(debounce);
+      const q = v.trim();
+      if (!q) {
+        if (state.searchResults || state.searchError) { clearSearchState(); renderList(); }
+        return;
+      }
+      debounce = setTimeout(() => runSearch(q), 350);
+    },
+  });
+  const queryInput = searchField.input;
   const searchBtn = el('button', 'mem-panel__pill', '搜索');
   searchBtn.type = 'submit';
-  searchForm.append(searchLabel, searchField, searchBtn);
+  searchForm.append(searchMount, searchBtn);
 
-  // 手动添加
   const addForm = el('form', 'mem-panel__field-row');
-  const addLabel = el('label', 'mem-panel__sr', '手动记一条');
-  addLabel.htmlFor = 'mem-panel-new';
-  const addField = el('span', 'mem-panel__field');
-  addField.append(icon('plus'));
-  const addInput = document.createElement('input');
-  addInput.id = 'mem-panel-new';
-  addInput.placeholder = '手动记一条，如：妈妈生日是3月5号';
-  addInput.autocomplete = 'off';
-  addInput.enterKeyHint = 'done';
-  addInput.maxLength = MAX_LEN;
-  addField.append(addInput);
+  const addMount = el('div', 'mem-panel__field-mount');
+  const addField = mountField(addMount, {
+    id: `${uid}-new`, ariaLabel: '手动记一条', icon: 'plus', clearable: false,
+    placeholder: '手动记一条，如：妈妈生日是3月5号', enterKeyHint: 'done',
+    maxLength: MAX_LEN,
+  });
+  const addInput = addField.input;
   const addBtn = el('button', 'mem-panel__pill', '记住');
   addBtn.type = 'submit';
-  addForm.append(addLabel, addField, addBtn);
+  addForm.append(addMount, addBtn);
   const addErr = el('p', 'mem-panel__form-err');
   addErr.setAttribute('role', 'alert');
   addErr.hidden = true;
@@ -165,13 +145,7 @@ export function mountMemoryPanel(root, props = {}) {
   moreBtn.type = 'button';
   moreBtn.hidden = true;
 
-  // 面板内 toast（C12 未注入时）：撤销动作 + 关闭，6 秒自动消失，悬停/聚焦暂停
-  const toastEl = el('div', 'mem-panel__toast');
-  toastEl.setAttribute('role', 'status');
-  toastEl.setAttribute('aria-live', 'polite');
-  toastEl.hidden = true;
-
-  root.append(healthMount, seg, chips, searchForm, addForm, addErr, meta, listEl, moreBtn, toastEl);
+  root.append(healthMount, segMount, chips, searchForm, addForm, addErr, meta, listEl, moreBtn);
 
   // ---------- 数据 ----------
   function currentItems() {
@@ -188,18 +162,23 @@ export function mountMemoryPanel(root, props = {}) {
     state.activeItems = memory.list('active');
     state.candidateItems = memory.list('candidate');
     state.stats = memory.stats();
+    // 数据签名早退（R2）：条目/统计/语义状态全等时不重建列表与健康卡，
+    // update() 不再无条件全量销毁重建（编辑态与滚动位置都保住）。
+    const sig = JSON.stringify([
+      state.stats, embedState?.ready, embedState?.error || '',
+      state.activeItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits]),
+      state.candidateItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits]),
+    ]);
+    if (keepVisible && sig === lastDataSig) return;
+    lastDataSig = sig;
     if (!keepVisible) state.visible = PAGE;
     const docCount = state.activeItems.filter(isDoc).length;
     state.docCount = docCount;
     const lastUpdated = state.activeItems.reduce((m, i) => Math.max(m, i.updated || 0), 0) || null;
     health.update({ stats: state.stats, embed: embedState, docCount, lastUpdated });
     const cand = state.stats.candidate;
-    segBtns.badge.hidden = cand === 0;
-    segBtns.badge.textContent = cand > 99 ? '99+' : String(cand);
-    segBtns.candidate.setAttribute('aria-label', cand ? `待确认，${cand} 条` : '待确认');
-    chipBtns.personal.querySelector('.mem-panel__chip-count').textContent = state.activeItems.length - docCount;
-    chipBtns.doc.querySelector('.mem-panel__chip-count').textContent = docCount;
-    chipBtns.all.querySelector('.mem-panel__chip-count').textContent = state.activeItems.length;
+    syncSeg(cand);
+    syncChips();
     if (onCountsChange) {
       onCountsChange({
         memoryActive: state.stats.active,
@@ -244,37 +223,22 @@ export function mountMemoryPanel(root, props = {}) {
 
   function emptyState(kind) {
     const box = el('div', 'mem-panel__empty');
-    box.append(icon('brain'));
     const conf = {
       'no-memory': ['还没有记住什么', '在上面手动记一条，或去聊天里说「记住我喜欢…」。', '去记一条', () => addInput.focus()],
       'no-candidate': ['没有待确认的候选', '对话里学到和自动整理出的新记忆会先到这里，你确认后才生效。', null, null],
       'no-doc': ['没有文档参考', '导入的文档会单独放在这里，不和个人事实混排。', null, null],
       'no-result': [`没找到和「${state.query}」相关的记忆`, '换个说法试试，或清空搜索看全部。', '清空搜索', () => clearSearch()],
     }[kind];
-    box.append(el('h4', 'mem-panel__empty-title', conf[0]));
-    box.append(el('p', 'mem-panel__empty-sub', conf[1]));
-    if (conf[2]) {
-      const b = el('button', 'mem-panel__pill mem-panel__pill--ghost', conf[2]);
-      b.type = 'button';
-      b.addEventListener('click', conf[3], { signal });
-      box.append(b);
-    }
+    renderEmpty(box, {
+      icon: 'brain', title: conf[0], body: conf[1],
+      ctaLabel: conf[2] || '', onCta: conf[3] || undefined, compact: true,
+    });
     return box;
   }
 
   function renderList() {
-    // segmented / chips 选中态
-    for (const key of ['active', 'candidate']) {
-      const on = state.tab === key;
-      segBtns[key].classList.toggle('mem-panel__seg-btn--on', on);
-      segBtns[key].setAttribute('aria-selected', on ? 'true' : 'false');
-      segBtns[key].tabIndex = on ? 0 : -1;
-    }
-    for (const key of Object.keys(chipBtns)) {
-      const on = state.source === key;
-      chipBtns[key].classList.toggle('mem-panel__chip--on', on);
-      chipBtns[key].setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
+    syncSeg(state.stats?.candidate || 0);
+    syncChips();
     addForm.hidden = state.tab === 'candidate';
     chips.hidden = state.docCount === 0 || state.tab === 'candidate';
     searchBtn.disabled = state.searching;
@@ -286,24 +250,17 @@ export function mountMemoryPanel(root, props = {}) {
 
     if (state.searching) {
       meta.textContent = `正在手机本地找「${state.query}」…`;
-      for (let i = 0; i < 3; i++) {
-        const sk = el('div', 'mem-panel__skeleton');
-        sk.setAttribute('aria-hidden', 'true');
-        sk.append(el('i'), el('i'), el('i'));
-        listEl.append(sk);
-      }
+      renderSkeleton(listEl, { rows: 3, variant: 'card', label: '正在搜索记忆' });
       moreBtn.hidden = true;
       return;
     }
     if (state.searchError) {
       meta.textContent = '';
       const box = el('div', 'mem-panel__empty mem-panel__empty--error');
-      box.append(el('h4', 'mem-panel__empty-title', '搜索失败'));
-      box.append(el('p', 'mem-panel__empty-sub', state.searchError));
-      const retry = el('button', 'mem-panel__pill mem-panel__pill--ghost', '重试');
-      retry.type = 'button';
-      retry.addEventListener('click', () => runSearch(state.query), { signal });
-      box.append(retry);
+      renderError(box, {
+        title: '搜索失败', msg: state.searchError, compact: true,
+        onRetry: () => runSearch(state.query),
+      });
       listEl.append(box);
       moreBtn.hidden = true;
       return;
@@ -359,8 +316,7 @@ export function mountMemoryPanel(root, props = {}) {
     state.query = '';
     state.searchResults = null;
     state.searchError = '';
-    queryInput.value = '';
-    clearBtn.hidden = true;
+    searchField.setValue('');
   }
   function clearSearch() {
     clearSearchState();
@@ -368,7 +324,6 @@ export function mountMemoryPanel(root, props = {}) {
     renderList();
     queryInput.focus();
   }
-  clearBtn.addEventListener('click', clearSearch, { signal });
 
   async function runSearch(q) {
     const query = q.trim();
@@ -402,17 +357,6 @@ export function mountMemoryPanel(root, props = {}) {
     e.preventDefault();
     runSearch(queryInput.value);
   }, { signal });
-  queryInput.addEventListener('input', () => {
-    clearBtn.hidden = !queryInput.value;
-    clearTimeout(debounce);
-    const v = queryInput.value.trim();
-    if (!v) {
-      if (state.searchResults || state.searchError) { clearSearchState(); renderList(); }
-      return;
-    }
-    debounce = setTimeout(() => runSearch(v), 350);
-  }, { signal });
-
   addForm.addEventListener('submit', async e => {
     e.preventDefault();
     const text = stripMemoryPrefix(addInput.value);
@@ -485,38 +429,8 @@ export function mountMemoryPanel(root, props = {}) {
   }
 
   function showToast(msg, { actionLabel, onAction } = {}) {
-    if (typeof props.toast === 'function') {
-      props.toast(msg, { actionLabel, onAction, timeout: 6000 });
-      return;
-    }
-    clearTimeout(toastTimer);
-    toastEl.replaceChildren();
-    toastEl.append(el('span', 'mem-panel__toast-text', msg));
-    if (actionLabel && onAction) {
-      const b = el('button', 'mem-panel__toast-action', actionLabel);
-      b.type = 'button';
-      b.addEventListener('click', async () => { hideToast(); await onAction(); }, { signal });
-      toastEl.append(b);
-    }
-    const close = el('button', 'mem-panel__toast-close');
-    close.type = 'button';
-    close.setAttribute('aria-label', '关闭提示');
-    close.append(icon('x'));
-    close.addEventListener('click', hideToast, { signal });
-    toastEl.append(close);
-    toastEl.hidden = false;
-    requestAnimationFrame(() => toastEl.classList.add('mem-panel__toast--in'));
-    const arm = () => { toastTimer = setTimeout(hideToast, 6000); };
-    arm();
-    toastEl.onmouseenter = () => clearTimeout(toastTimer);
-    toastEl.onmouseleave = arm;
-    toastEl.onfocusin = () => clearTimeout(toastTimer);
-    toastEl.onfocusout = arm;
-  }
-  function hideToast() {
-    clearTimeout(toastTimer);
-    toastEl.classList.remove('mem-panel__toast--in');
-    toastEl.hidden = true;
+    const fn = typeof props.toast === 'function' ? props.toast : statesToast;
+    fn(msg, { actionLabel, onAction, timeout: 10000 }); // 忘掉撤销窗口 10s（R2）
   }
 
   refresh();
@@ -529,9 +443,11 @@ export function mountMemoryPanel(root, props = {}) {
     refresh: () => refresh({ keepVisible: true }),
     destroy() {
       ac.abort();
-      clearTimeout(toastTimer);
       clearTimeout(debounce);
       destroyItems();
+      seg.destroy();
+      searchField.destroy();
+      addField.destroy();
       health.destroy();
       root.replaceChildren();
       root.classList.remove('mem-panel');

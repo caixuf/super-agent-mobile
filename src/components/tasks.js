@@ -20,39 +20,23 @@
 // 主机返回防御式解析(数组或 {tasks:[...]}, title/name/status 容错),
 // 失败显式报错不吞; 颜色只引用 C01 token(见 tasks.css)。
 import { fetchHostTasks as defaultFetchHostTasks } from '../api.js';
+import { el as h, icon as primIcon } from './primitives.js';
+// 计数/到期/假种子公式唯一源在 src/app/counts.js（线 C 维护）：
+// 本组件只引用，不再双份实现（M1/M6）。
+import {
+  TASKS_KEY, dateKey, localTaskDueAt, isTaskOverdue, isLegacyTaskSeeds,
+  computeCounts as computeCountsShared,
+} from '../app/counts.js';
 
-const TKEY = 'sa_tasks_v1';
+const TKEY = TASKS_KEY;
 const HOST_TIMEOUT_MS = 10000;
 const HOST_RENDER_CAP = 20;
 
-// 旧版假种子(app.js 旧 renderTasks 的默认值)。仅当存量与它逐条完全一致
-// (顺序/时间/标题/备注/完成态)才清除, 用户改过任何一条都视为真数据保留。
-const LEGACY_SEEDS = [
-  { t: '10:00', b: '产品评审会', s: '会议室 A', done: true },
-  { t: '15:00', b: '客户沟通', s: '线上会议 · 提前10分钟提醒', done: false },
-  { t: '18:30', b: '健身打卡', s: '带水杯', done: false },
-];
-
-// 静态图标(无用户数据插值, currentColor 跟随 token)。sprite 里没有的
-// pencil/trash/clock/refresh/alert 在此内联, 不改 C02 维护的 index.html。
-const ICONS = {
-  cal: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Zm4 3.5a2.2 2.2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
-  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
-  pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 4.2a2.1 2.1 0 0 1 3 3L8 19l-4.2 1.2L5 16Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m14.5 6.5 3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.5h15M9.5 6V4.5A1.5 1.5 0 0 1 11 3h2a1.5 1.5 0 0 1 1.5 1.5V6m3 0-.8 13a2 2 0 0 1-2 1.9H9.3a2 2 0 0 1-2-1.9L6.5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 10.5v6M14 10.5v6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  alert: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.8 20h18.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 10v4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="17.4" r="1.1" fill="currentColor"/></svg>',
-  brain: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3.5 3.5 0 0 0-3.4 4.3A4 4 0 0 0 7 15.8V18a2 2 0 0 0 2 2h1V5.2A3.6 3.6 0 0 0 9 4Zm6 0a3.5 3.5 0 0 1 3.4 4.3A4 4 0 0 1 17 15.8V18a2 2 0 0 1-2 2h-1V5.2A3.6 3.6 0 0 1 15 4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
-  chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4Z" fill="currentColor"/></svg>',
-  x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
-};
+// M4 收敛：图标走 C14 primitives 单份（静态串无用户数据）。
+const ICON_ALIAS = { cal: 'calendar', chev: 'chevron-right', spark: 'sparkles', alert: 'alert-triangle' };
+const iconSvg = (name, size = 20) => primIcon(ICON_ALIAS[name] || name, { size });
 
 const pad = (n) => String(n).padStart(2, '0');
-const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const uid = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 // "HH:MM" -> 当日分钟数; 无效/无时间返回 null
@@ -68,15 +52,9 @@ const normTime = (t) => {
   return mins == null ? '--:--' : `${pad(Math.floor(mins / 60))}:${pad(mins % 60)}`;
 };
 
-// 任务的到期时刻(Date)或 null(无时间任务永不逾期)
-function dueAt(task) {
-  const mins = timeMinutes(task.t);
-  if (mins == null) return null;
-  const [y, mo, d] = String(task.date || dateKey(new Date())).split('-').map(Number);
-  if (!y || !mo || !d) return null;
-  return new Date(y, mo - 1, d, Math.floor(mins / 60), mins % 60);
-}
-const isOverdue = (task, now) => !task.done && dueAt(task) != null && dueAt(task) < now;
+// 到期/逾期走 counts.js 单源（无时间任务永不逾期，与秘书/角标同口径）。
+const dueAt = (task, now = new Date()) => localTaskDueAt(task, now);
+const isOverdue = (task, now) => isTaskOverdue(task, now);
 
 function relLabel(task, now) {
   if (task.done) return '已完成';
@@ -110,12 +88,6 @@ function parseAddInput(raw) {
   }
   if (/^\d{1,2}[:：]\d{2}\s*$/.test(v)) return { error: '只有时间没有标题，补上要做的事吧。' };
   return { t: '--:--', b: v };
-}
-
-function isExactLegacySeeds(list) {
-  return Array.isArray(list) && list.length === LEGACY_SEEDS.length
-    && list.every((x, i) => x && x.t === LEGACY_SEEDS[i].t && x.b === LEGACY_SEEDS[i].b
-      && (x.s || '') === LEGACY_SEEDS[i].s && !!x.done === LEGACY_SEEDS[i].done);
 }
 
 // 存量条目防御式归一化: 坏条目丢弃并计数(明示), 好条目补 id/date。
@@ -169,20 +141,17 @@ function normalizeHost(payload) {
   });
 }
 
-function h(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
 function iconSpan(name, cls) {
   const s = h('span', cls || 'tasks__ic');
-  s.innerHTML = ICONS[name]; // 静态图标串, 无用户数据
+  s.innerHTML = iconSvg(name); // primitives 静态图标串, 无用户数据
   s.setAttribute('aria-hidden', 'true');
   return s;
 }
 
+let tasksSeq = 0;
+
 export function mountTasks(el, props = {}) {
+  const idPrefix = `tasks-${++tasksSeq}`;
   if (!el) throw new Error('mountTasks: 缺少挂载点');
   const ac = new AbortController();
   const { signal } = ac;
@@ -192,6 +161,7 @@ export function mountTasks(el, props = {}) {
   let hostSeq = 0;
   let undoState = null; // {snapshot, timer}
   let feedbackTimer = null;
+  let hostTimer = null;
 
   const host = { status: 'idle', items: [], error: '', fetchedAt: null };
 
@@ -204,7 +174,7 @@ export function mountTasks(el, props = {}) {
     const raw = localStorage.getItem(TKEY);
     if (raw != null) {
       const parsed = JSON.parse(raw);
-      if (isExactLegacySeeds(parsed)) {
+      if (isLegacyTaskSeeds(parsed)) {
         tasks = [];
         notice = '已清除旧版示例待办（产品评审会等 3 条假数据），现在这张清单只属于你。';
         try { localStorage.setItem(TKEY, '[]'); } catch { /* 下方保存失败统一明示 */ }
@@ -228,45 +198,45 @@ export function mountTasks(el, props = {}) {
         <h2 class="tasks__title"></h2>
         <p class="tasks__date"></p>
       </div>
-      <span class="tasks__head-ic" aria-hidden="true">${ICONS.cal}</span>
+      <span class="tasks__head-ic" aria-hidden="true">${iconSvg('cal')}</span>
     </header>
     <div class="tasks__notice" role="status" hidden>
       <span class="tasks__notice-tx"></span>
-      <button type="button" class="tasks__notice-x" data-act="notice-x" aria-label="知道了，关闭说明">${ICONS.x}</button>
+      <button type="button" class="tasks__notice-x" data-act="notice-x" aria-label="知道了，关闭说明">${iconSvg('x')}</button>
     </div>
-    <section class="tasks__progress" aria-labelledby="tasks-progress-h">
+    <section class="tasks__progress" aria-labelledby="${idPrefix}-progress-h">
       <div class="tasks__ring-wrap">
         <svg class="tasks__ring" viewBox="0 0 72 72" role="progressbar"
-             aria-labelledby="tasks-progress-h" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+             aria-labelledby="${idPrefix}-progress-h" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <circle class="tasks__ring-track" cx="36" cy="36" r="30"></circle>
           <circle class="tasks__ring-bar" cx="36" cy="36" r="30"></circle>
         </svg>
         <span class="tasks__ring-pct" aria-hidden="true">–</span>
       </div>
       <div class="tasks__progress-tx">
-        <h3 id="tasks-progress-h" class="tasks__progress-h">今日进度</h3>
+        <h3 id="${idPrefix}-progress-h" class="tasks__progress-h">今日进度</h3>
         <p class="tasks__progress-main"></p>
         <p class="tasks__progress-sub"></p>
       </div>
     </section>
-    <section class="tasks__need" aria-labelledby="tasks-need-h">
+    <section class="tasks__need" aria-labelledby="${idPrefix}-need-h">
       <div class="tasks__sec-head">
-        <h3 id="tasks-need-h" class="tasks__sec-h"><span class="tasks__ic">${ICONS.bell}</span>需要你</h3>
+        <h3 id="${idPrefix}-need-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('bell')}</span>需要你</h3>
         <span class="tasks__badge" hidden></span>
       </div>
       <div class="tasks__need-body"></div>
     </section>
-    <section class="tasks__local" aria-labelledby="tasks-local-h">
+    <section class="tasks__local" aria-labelledby="${idPrefix}-local-h">
       <div class="tasks__sec-head">
-        <h3 id="tasks-local-h" class="tasks__sec-h"><span class="tasks__ic">${ICONS.check}</span>本地待办</h3>
+        <h3 id="${idPrefix}-local-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('check')}</span>本地待办</h3>
         <button type="button" class="tasks__text-btn" data-act="clear-done" hidden></button>
       </div>
       <div class="tasks__list-wrap"></div>
       <form class="tasks__add" novalidate>
-        <label class="tasks__sr" for="tasks-new">添加待办，可带时间，如 18:30 健身</label>
+        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带时间，如 18:30 健身</label>
         <span class="tasks__field">
-          <span class="tasks__ic" aria-hidden="true">${ICONS.plus}</span>
-          <input id="tasks-new" class="tasks__input" type="text" maxlength="120"
+          <span class="tasks__ic" aria-hidden="true">${iconSvg('plus')}</span>
+          <input id="${idPrefix}-new" class="tasks__input" type="text" maxlength="120"
                  placeholder="加一条待办，如：18:30 健身" autocomplete="off" enterkeyhint="done">
         </span>
         <button type="submit" class="tasks__add-btn">添加</button>
@@ -274,16 +244,16 @@ export function mountTasks(el, props = {}) {
       <p class="tasks__form-err" role="alert" hidden></p>
       <p class="tasks__feedback" role="status" aria-live="polite"></p>
     </section>
-    <section class="tasks__host" aria-labelledby="tasks-host-h" hidden>
+    <section class="tasks__host" aria-labelledby="${idPrefix}-host-h" hidden>
       <div class="tasks__sec-head">
-        <h3 id="tasks-host-h" class="tasks__sec-h"><span class="tasks__ic">${ICONS.spark}</span>主机任务</h3>
+        <h3 id="${idPrefix}-host-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('spark')}</span>主机任务</h3>
         <span class="tasks__src-tag">来源：已配置主机 · 只读</span>
-        <button type="button" class="tasks__icon-btn" data-act="host-refresh" aria-label="刷新主机任务">${ICONS.refresh}</button>
+        <button type="button" class="tasks__icon-btn" data-act="host-refresh" aria-label="刷新主机任务">${iconSvg('refresh')}</button>
       </div>
       <div class="tasks__host-body"></div>
     </section>
     <section class="tasks__save-note" aria-label="本地保存说明">
-      <span class="tasks__save-ic" aria-hidden="true">${ICONS.bell}</span>
+      <span class="tasks__save-ic" aria-hidden="true">${iconSvg('bell')}</span>
       <div class="tasks__save-tx">
         <b>本地保存</b>
         <small class="tasks__save-sub"></small>
@@ -322,12 +292,17 @@ export function mountTasks(el, props = {}) {
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   };
   function computeCounts(now = new Date()) {
-    const overdue = tasks.filter((t) => isOverdue(t, now)).length;
-    const done = tasks.filter((t) => t.done).length;
+    // 公式走 counts.js 唯一源；本组件只补 total/done 展示数。
+    const shared = computeCountsShared({
+      memoryCandidate: candidateCount(),
+      tasks: tasks.map((t) => ({ done: t.done, overdue: isOverdue(t, now) })),
+    });
     return {
-      tasksTotal: tasks.length, tasksDone: done,
-      tasksOpen: tasks.length - done, tasksOverdue: overdue,
-      needYou: candidateCount() + overdue,
+      tasksTotal: tasks.length,
+      tasksDone: tasks.filter((t) => t.done).length,
+      tasksOpen: shared.tasksOpen,
+      tasksOverdue: shared.tasksOverdue,
+      needYou: shared.needYou,
     };
   }
   function emitCounts() {
@@ -336,11 +311,15 @@ export function mountTasks(el, props = {}) {
     }
   }
   function announce(msg) { refs.live.textContent = msg; }
-  function feedback(msg) {
-    refs.feedback.textContent = msg;
+  function feedback(msg, { visible = true } = {}) {
+    // 添加成功只走读屏播报 + 新行高亮，不再行内绿字与 toast 双出（R2 P1-4）。
+    if (visible) {
+      refs.feedback.textContent = msg;
+      clearTimeout(feedbackTimer);
+      clearTimeout(hostTimer);
+      feedbackTimer = setTimeout(() => { refs.feedback.textContent = ''; }, 4000);
+    }
     announce(msg);
-    clearTimeout(feedbackTimer);
-    feedbackTimer = setTimeout(() => { refs.feedback.textContent = ''; }, 4000);
   }
 
   // 保存: 失败显式明示(不假成功), 返回是否落盘
@@ -443,7 +422,7 @@ export function mountTasks(el, props = {}) {
     box.dataset.id = t.id;
     box.setAttribute('aria-label', t.done ? `恢复未完成：${t.b}` : `标记完成：${t.b}`);
     const face = h('span', 'tasks__check-face');
-    face.innerHTML = ICONS.check;
+    face.innerHTML = iconSvg('check', 16);
     face.setAttribute('aria-hidden', 'true');
     checkLabel.append(box, face);
 
@@ -476,14 +455,14 @@ export function mountTasks(el, props = {}) {
     editBtn.dataset.id = t.id;
     editBtn.setAttribute('aria-label', `编辑：${t.b}`);
     editBtn.title = '编辑';
-    editBtn.innerHTML = ICONS.pencil;
+    editBtn.innerHTML = iconSvg('pencil', 18);
     const delBtn = h('button', 'tasks__icon-btn tasks__icon-btn--danger');
     delBtn.type = 'button';
     delBtn.dataset.act = 'delete';
     delBtn.dataset.id = t.id;
     delBtn.setAttribute('aria-label', `删除：${t.b}`);
     delBtn.title = '删除';
-    delBtn.innerHTML = ICONS.trash;
+    delBtn.innerHTML = iconSvg('trash', 18);
     ops.append(editBtn, delBtn);
 
     li.append(checkLabel, time, main, ops);
@@ -583,10 +562,10 @@ export function mountTasks(el, props = {}) {
       const input = refs.listWrap.querySelector('.tasks__edit input[name="title"]');
       if (input) { input.focus(); input.select(); }
     } else if (focusId) {
-      const row = refs.listWrap.querySelector(`[data-id="${CSS.escape(focusId)}"]`);
+      const row = refs.listWrap.querySelector(`[data-id="${String(focusId).replace(/["\\]/g, '')}"]`);
       if (row) {
         row.classList.add('is-new');
-        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
       }
     }
   }
@@ -688,10 +667,13 @@ export function mountTasks(el, props = {}) {
       ? current.fetchHostTasks : defaultFetchHostTasks;
     try {
       if (typeof fetcher !== 'function') throw new Error('主机任务接口未接入');
+      clearTimeout(hostTimer);
       const payload = await Promise.race([
         fetcher(),
-        new Promise((_, reject) => setTimeout(
-          () => reject(new Error(`主机响应超时（${HOST_TIMEOUT_MS / 1000} 秒）`)), HOST_TIMEOUT_MS)),
+        new Promise((_, reject) => {
+          hostTimer = setTimeout(
+            () => reject(new Error(`主机响应超时（${HOST_TIMEOUT_MS / 1000} 秒）`)), HOST_TIMEOUT_MS);
+        }),
       ]);
       if (destroyed || seq !== hostSeq) return; // 过期响应不覆盖新状态
       host.items = normalizeHost(payload);
@@ -702,6 +684,9 @@ export function mountTasks(el, props = {}) {
       host.status = 'error';
       host.items = [];
       host.error = String(e?.message || e || '未知错误').slice(0, 120);
+    } finally {
+      clearTimeout(hostTimer); // M16：成功/失败都清超时 timer，不留悬空回调
+      hostTimer = null;
     }
     renderHost();
   }
@@ -711,11 +696,11 @@ export function mountTasks(el, props = {}) {
     clearTimeout(undoState?.timer);
     undoState = {
       snapshot,
-      timer: setTimeout(() => { refs.undo.hidden = true; undoState = null; }, 6000),
+      timer: setTimeout(() => { refs.undo.hidden = true; undoState = null; }, 10000),
     };
     refs.undoTx.textContent = msg;
     refs.undo.hidden = false;
-    announce(`${msg}，6 秒内可撤销。`);
+    announce(`${msg}，10 秒内可撤销。`);
   }
 
   // ---- 动作 ----
@@ -754,7 +739,8 @@ export function mountTasks(el, props = {}) {
     if (saved) {
       feedback(isOverdue(task, new Date())
         ? `已添加「${task.b}」，但 ${task.t} 已经过了，标为逾期了。`
-        : `已添加 ${task.t === '--:--' ? '' : `${task.t} `}「${task.b}」`);
+        : `已添加 ${task.t === '--:--' ? '' : `${task.t} `}「${task.b}」`,
+      { visible: false });
     }
     refs.input.focus();
   }, { signal });
@@ -842,7 +828,7 @@ export function mountTasks(el, props = {}) {
       refs.notice.hidden = true;
     } else if (act === 'focus-add') {
       refs.input.focus();
-      refs.input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      refs.input.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     } else if (act === 'host-refresh') {
       refreshHost();
     } else if (act === 'goto-memory') {
@@ -870,7 +856,17 @@ export function mountTasks(el, props = {}) {
   return {
     update(nextProps = {}) {
       const wasConfigured = !!current.syncConfigured;
+      const prev = current;
       current = { ...current, ...nextProps };
+      // 浅比较早退：候选数/同步态/回调都没变就不全量重渲染（M3），
+      // 也避免编辑中被无关 update 打断（路由保护之外的第二道）。
+      const same = candidateCount() === (Number(prev.counts?.memoryCandidate) > 0
+          ? Math.floor(Number(prev.counts.memoryCandidate)) : 0)
+        && !!current.syncConfigured === wasConfigured
+        && current.onGoto === prev.onGoto
+        && current.onCountsChange === prev.onCountsChange
+        && current.fetchHostTasks === prev.fetchHostTasks;
+      if (same) return;
       renderAll();
       emitCounts();
       if (current.syncConfigured && !wasConfigured) refreshHost();
@@ -888,6 +884,7 @@ export function mountTasks(el, props = {}) {
       hostSeq += 1;
       clearInterval(tick);
       clearTimeout(feedbackTimer);
+      clearTimeout(hostTimer);
       clearTimeout(undoState?.timer);
       ac.abort();
       el.replaceChildren();

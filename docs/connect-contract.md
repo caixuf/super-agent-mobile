@@ -1,4 +1,12 @@
-# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21）
+# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订）
+
+> **v2 修订（评审 R2 后）**：① 1524 行单文件拆分（工厂 + `connect/` 九
+> 子模块，导出 API 不变，§8）；② 状态机显式转移表+守卫（§2）；③ 私密闸
+> fail-closed 三态（§4.1）；④ LAN http 真机 cleartext 明说口径强化（§1）；
+> ⑤ **后端零特供口径**（2026-12-21 16:07 用户拍板，§0.1）：super-agent
+> 后端不为 mobile 搞专用适配层，mobile 直接复用 Workbench 前端同一套 API，
+> 只补通用缺口且做成任何第三方客户端可用的通用能力。
+> 与后端契约 `docs/backend-modules-contract.md` §9.7/§9.9/§9.10 同版。
 
 > 用户拍板：「app 也可以连接 super agent 后端，就很好了」+「起码可以在家里用嘛，
 > 不行的话他自己买服务器」。连接从可选同步提升为一等功能，进双评审账
@@ -6,7 +14,9 @@
 > 双层产品口径见 `docs/capability-roadmap-muse-benchmark.md`：App 独立助理层
 > 开箱完整可用；连接自部署 super-agent 解锁重活。**断连诚实降级回独立助理
 > 模式，不设功能墙、不假装已连。**
-> 落点：`src/modules/connect.js` + `tests/connect.test.mjs` + 本文档。
+> 落点：`src/modules/connect.js`（工厂组装）+ `src/modules/connect/*.js`
+> （constants/state-machine/endpoint/pairing/guide/normalize/private-gate/
+> http/dispatch）+ `tests/connect.test.mjs` + 本文档。
 > 与 M7 sync 分工：M9 管连接/配对/派单/健康度，M7 只管记忆增量队列与合并；
 > M7 经 `configureSync({ connection: connect })` 消费 M9（形状见 §7）。
 
@@ -21,6 +31,105 @@
 | TLS 指纹校验 | WebView `fetch` 无证书 pinning API，客户端**不能**在 TLS 层验指纹。指纹的用法是带外一致性校验（§3）：二维码携带主机指纹，配对响应回显指纹，客户端本地比对后才存 token。残差明说：这防「连错主机/被引到另一台主机」，不防能实时转发真主机响应的中间人；公网形态靠 HTTPS 证书体系兜底 |
 | 飞书 session 鉴权 | 仅作次选：跨源 cookie 在 Capacitor WebView 大概率被第三方 cookie/CORS 策略拦，CSRF 头名 `X-CSRF-Token` 为假设（待主机侧确认）。App 主路径是 admin token / 配对长期 token |
 
+## 0.1 后端零特供原则（2026-12-21 16:07 用户口径）
+
+用户原话：「super agent 应该不用特别适配 mobile 吧，给前端的接口给
+mobile 用都一样」。落实为三条硬口径：
+
+1. **不搞 mobile 专用适配层**：super-agent 后端不新增 `/api/mobile/*`
+   之类特供路径、不为 mobile 分叉响应形状。mobile 与 Workbench 前端
+   调同一套 `/api/*` 端点、同一鉴权头形态；形状差异在 App 侧防御式
+   归一化（§4），不反向要求主机迁就。
+2. **只补通用缺口，且做成通用能力**：确有缺口时，提案一律表述为
+   「任何第三方客户端可用」（桌面伴侣、CLI、自动化脚本、mobile 同等
+   受益），不得写成 mobile 特供。当前通用缺口共四项：设备配对 token、
+   服务绑定与 Tailscale 可达、推送唤醒、记忆增量同步游标/墓碑端点。
+3. **未实现一律标「提案」**：App 侧对提案端点 404 必须明说并留队/
+   引导手动路径，绝不假成功（现有行为见下表「现状」列）。
+
+### 端点清单（mobile connect + M7 sync 实际调用盘点，2026-12-21 只读核代码）
+
+| 端点 | App 调用方 | 用途 | 分类 | 现状 | 鉴权 |
+|---|---|---|---|---|---|
+| `POST /api/chat/stream` | connect `dispatch()` | 派单/聊天，SSE 卡片进度 | 复用 Workbench 现有端点 | 已核实存在（家里实打 401 非 404） | admin token Bearer / 飞书 session(+CSRF)；配对 token 落地后同为 Bearer，不改端点 |
+| `GET /api/tasks` | connect `listTasks()`；`watchTask()` 轮询按 id 找单任务 | 任务列表/单任务进度（无单任务端点，轮询是 App 侧本地行为） | 复用 Workbench 现有端点 | 已核实存在（401 非 404） | 同上 |
+| `GET /api/tasks/pending` | connect `pendingTasks()`；`probe()` 探活计时 | 「需要你」列表；兼探活（不另设健康端点依赖） | 复用 Workbench 现有端点 | 已核实存在（401 非 404） | 同上 |
+| `GET /api/memories/recall?q=&limit=&depth=&scope=` | connect `recallHost()`；M7 旧签名 `fetchHostRecall()` | 主机记忆召回 | 复用 Workbench 现有端点 | 已核实存在（401 非 404） | 同上 |
+| `GET /api/memories/lifecycle` | **无调用方**（仅出现在 connect `constants.js` HOST_ENDPOINTS.verified 与 sync.js 已核实清单） | —（App 未用） | 复用候选，未调用 | 文档既有核实记录（main d028f337）；App 不依赖它，不得据此宣称已接通 | 同上（推定，未实打鉴权面） |
+| `POST /api/pair` | connect `pair()`（`auth:false`，一次性码交换，§3） | 第三方客户端配对换长期 token | **通用缺口提案**（任何第三方客户端可用，非 mobile 特供） | **提案，主机未实现**；App 遇 404 显式报错 `connect/endpoint-missing` 并引导手动填地址+token，不假成功 | 无长期凭据；一次性配对码本身即凭据（短时效/单次/限次，§3） |
+| `POST /api/memories/sync` | M7 sync `flushSync()/syncNow()` | 记忆增量同步：ops 上行 + remote items/tombstones 下行 | **通用缺口提案**（任何持有本地记忆库的客户端可用，非 mobile 特供） | **提案，主机未实现**；App 遇 404 队列留存+退避+错误明说「提案端点未实现」，不假成功 | Bearer（优先取 M9 connect 鉴权头）；401 停队 |
+| `GET /api/health` | **无调用方**（仅 connect `constants.js` HOST_ENDPOINTS.proposed 清单） | —（探活已复用 `/api/tasks/pending`） | 提案，未调用，非必需缺口 | **提案，主机未核实存在**；不列入四项通用缺口，若主机将来做也应是通用健康端点，App 不得先行依赖 | 未定（提案） |
+
+本地行为（不出站、无端点假设）：连接状态机/健康度/订阅、手动配置与
+解除配对（只删本地安全区配置，不通知主机——主机侧吊销见下）、部署
+引导与诊断文案、响应归一化、私密模式闸、断连降级。`watchTask` 轮询
+与自动重连退避也是本地行为，只是复用上表端点。
+
+### 通用缺口四项（现状与通用形态；未实现一律提案）
+
+**① 设备配对 token（提案，`POST /api/pair`，§3 协议细节）。**
+现状：主机只有 admin token / 飞书 session 两种鉴权，第三方客户端
+只能借用 admin token（权限过大、无法单独吊销）或手动填入。通用设计
+要点（只定口径，不冒充已落地实现）：
+
+- **一客户端一凭据**：每个第三方客户端（mobile、桌面伴侣、CLI…）
+  配对后拿到独立 token，主机侧可逐个列出（名称/平台/创建时间/最近
+  使用）并单独吊销，吊销不影响其他客户端与 Workbench 本身。
+- **作用域最小化**：配对 token 默认不等于 admin；作用域应可限定到
+  客户端实际需要的端点面（如 chat/tasks/memories 读写分开），
+  管理面（改配置、管其他凭据）默认不给。具体作用域词表由主机侧
+  定，App 不预设 mobile 专属作用域。
+- **过期与轮换**：token 应有过期时间（配对响应 `expires_at` 已在
+  提案形状内，§3；注意 App 侧当前未持久化/未使用该字段，属待补
+  闭环，不宣称已支持过期处理）；过期/吊销后主机回 401，App 走既有
+  `auth-failed` 明说重新配对，不静默重试。
+- **一次性码纪律**：配对码短时效（建议 ≤5 分钟）、单次使用、尝试
+  次数上限+限流（§3 已定客户端侧校验）；码与 token 都不进日志/URL。
+- **同头复用**：配对 token 与 admin token 同走 `Authorization: Bearer`，
+  现有 Workbench 端点零改动即可接受——这是「零特供」的关键，主机
+  只在鉴权层多认一种凭据，不为任何客户端开新路径。
+- 过渡期：手动填 admin token 保留为兜底（引导文案明说这是借用
+  管理员凭据），配对落地后引导默认走配对。
+
+**② 服务绑定与 Tailscale 可达（部署口径，非新端点）。**
+现状：家里 Workbench 绑 `127.0.0.1:8765`，手机直连不通是预期卡点
+（§0/§6）。口径：这是主机部署配置问题，不是 mobile 适配问题——
+任何局域网/tailnet 内的第三方客户端都面对同一绑定。解决二选一
+（通用，对所有客户端生效）：① 主机改绑 `0.0.0.0:8765`（或局域网
+IP）+ 防火墙放行，此时必须有鉴权（配对 token ① 优先，admin token
+兜底），不得裸奔；② `tailscale serve` 把 `127.0.0.1:8765` 映射为
+tailnet 内 https（推荐：不改绑、不暴露公网、自带证书顺带解决
+Android cleartext 拦截，§1）。App 侧只做形态分类+诊断引导，不要求
+主机为 mobile 单独开端口或单独绑定。
+
+**③ 推送唤醒（提案，未定端点名，App 侧零调用）。**
+现状：主机无推送/唤醒通道，App 靠轮询 `GET /api/tasks/pending` 与
+`watchTask` 轮询 `/api/tasks` 获知「需要你」/任务终态；App 在后台
+被系统冻结时及时性无保证，文案须明说，不假装实时。通用形态
+（提案）：主机提供与客户端类型无关的事件订阅——客户端注册一个
+唤醒通道（移动推送 token / WebPush / webhook 回调，均为传输层
+选择，不进业务协议），主机在「需要你」新增、任务终态等事件时只发
+**最小唤醒载荷**（事件类型+任务 id，不带内容），客户端被唤醒后
+回现有端点（`/api/tasks/pending`、`/api/tasks`）拉详情。订阅的
+注册/注销/过期应与配对凭据①绑定（吊销凭据即注销订阅）。在主机
+实现前 App 不预埋任何推送端点假设；实现后 mobile 与其他客户端
+同等接入，不做 mobile 专属事件格式。
+
+**④ 记忆增量同步游标/墓碑（提案，`POST /api/memories/sync`）。**
+现状：主机无记忆同步端点；App 侧 M7 已有离线队列+合并引擎，提案
+形状为请求 `{schema:1, device_id, ops:[{op_id,type:'upsert'|'forget',
+item?/tombstone,version,at}]}`、响应 `{accepted_op_ids,
+remote:{items,tombstones,edges,lamport}, server_lamport}`，404 时
+留队明说不假成功。通用形态要点：这是「任一持有本地记忆库的客户端
+与主机双向增量同步」的通用能力，墓碑（forget 传播、防复活）与
+version 裁决规则对所有客户端一致，不为 mobile 定制合并语义。
+**游标未闭环（明说）**：当前提案响应带 `server_lamport`，但 App
+请求体未回传游标（无 `since`/cursor 字段），即增量下行范围目前
+只能靠主机全量/自定窗口；提案增补方向是请求带上次游标、响应回
+新游标（字段名与语义由主机侧定），App 侧补齐前不得宣称「增量
+游标同步已通」。`device_id` 为客户端自报标识（区分同步来源），
+不应被主机当作 mobile 专属字段处理。
+
 ## 1. 部署三档与连接形态（引导按档分流）
 
 | 档位 | 形态 | 成本 | 连接方式 |
@@ -33,8 +142,8 @@
 
 | form | 判据 | tier | 安全规则 |
 |---|---|---|---|
-| `lan` | 私网 IPv4（10/8、172.16/12、192.168/16）、`.local` mDNS、单标签内网名、ULA/链路本地 IPv6 | 1 | http 允许+warning（同网段可嗅探；Android cleartext 仅放行 localhost，真机可能被原生层拦，推荐 https/Tailscale serve）；https 允许（自签证书会被 fetch 拒，诊断明说） |
-| `tailscale` | `*.ts.net`、CGNAT 100.64/10、Tailscale IPv6 `fd7a:115c:a1e0::/48` | 1 | https 推荐（serve 自带证书）；http 允许+warning（WireGuard 隧道内加密，但 cleartext 策略同上） |
+| `lan` | 私网 IPv4（10/8、172.16/12、192.168/16）、`.local` mDNS、单标签内网名、ULA/链路本地 IPv6 | 1 | http JS 层允许+warning 明说：同网段可嗅探 token 与内容，且 **Android 原生 cleartext 策略仅放行 localhost，局域网 http 在真机大概率被原生层直接拦截（浏览器能通不等于真机能通）**；解决路径：tailscale serve 的 https（推荐）/主机 HTTPS 反代/Tailscale 地址。与 M6 llm 本地端点 warning 同口径；https 允许（自签证书会被 fetch 拒，诊断明说） |
+| `tailscale` | `*.ts.net`、CGNAT 100.64/10、Tailscale IPv6 `fd7a:115c:a1e0::/48` | 1 | https 推荐（serve 自带证书）；http JS 层允许+warning 明说：WireGuard 隧道内加密，但 Android cleartext 仅放行 localhost，真机大概率被原生层直接拦截，解决路径 tailscale serve 的 https |
 | `domain` | 公网域名或公网 IP | 2 | **强制 https + 强 token（≥16 字符，配对下发与手动填入同口径）**；公网 IP 额外 warning（建议域名+正规证书）；http 一律拒绝 |
 | `loopback` | localhost/127/8/::1 | 1（开发） | 允许+强 warning：手机上填 127.0.0.1 指的是手机自己，不是家里主机（主机绑回环的卡点见 §6） |
 
@@ -68,11 +177,35 @@
 健康度 `health()`：`{state, mode, form, tier, base, host_name, host_version,
 latency_ms, last_ok_at, last_probe_at, last_error:{code,message,at}|null,
 consecutive_failures, next_retry_at, fingerprint_short, auth, has_token,
-storage_backend, warnings[]}`。`subscribe(fn)` 订阅状态/健康变更（快照副本，
-监听器异常不打断状态机）。配置代际（generation）守卫：配置变更后旧在途
-请求的结果不许回写状态（防竞态把新连接打回 offline）。
+storage_backend, warnings[], private_mode_paused, private_mode_unknown,
+private_gate_reason, rejected_transitions}`。`subscribe(fn)` 订阅状态/健康
+变更（快照副本，监听器异常不打断状态机）。配置代际（generation）守卫：
+配置变更后旧在途请求的结果不许回写状态（防竞态把新连接打回 offline）。
 
-## 3. 扫码配对协议（提案，主机侧待实现）
+**转移表（v2 显式声明，`CONNECT_TRANSITIONS` 导出，守卫强制）**：
+
+| from | 允许去向 | 说明 |
+|---|---|---|
+| `unpaired` | unpaired / pairing / connecting / offline | 扫码、手动配置探活、水合采纳未证实；**直达 connected/auth-failed 非法**（没配置不许宣称已连/鉴权失败） |
+| `pairing` | pairing / connecting / unpaired / offline / connected / auth-failed | 成功经 connecting 探活定状态；失败回配对前状态（旧配置不毁） |
+| `connecting` | connecting / connected / offline / auth-failed / pairing / unpaired | 探活定状态、重新配对、解除 |
+| `connected` | connected / connecting / offline / auth-failed / pairing / unpaired | 调用失败降级、401、改配置、重新配对、解除 |
+| `offline` | offline / connecting / connected / auth-failed / pairing / unpaired | 调用成功自愈可直达 connected |
+| `auth-failed` | auth-failed / connecting / offline / pairing / unpaired | 恢复必须经 connecting（probe/改配置/重新配对）；**迟到在途成功不许直写 connected** |
+
+同态自转移合法（重复确认同一状态）。非法转移处理：同步生命周期调用
+`setState` 抛 `connect/bad-transition` 明说且状态不变；异步在途回写
+（noteSuccess/noteFailure）拒绝转移、记 `last_error` 与
+`health.rejected_transitions` 计数并 emit，不掩盖请求本身的结果。
+`isLegalConnectTransition(from,to)` 导出供测试/装配层判定。
+
+## 3. 扫码配对协议（提案，主机侧待实现；通用第三方客户端配对，非 mobile 特供）
+
+本节协议是 §0.1 通用缺口①的客户端侧形状：任何第三方客户端都可扫码/
+输入一次性码换独立 token，`device:{id,name,platform,app_version}` 是
+客户端自报身份（字段应可扩展、非 mobile 必填集），主机不得据此为
+某一客户端类型开特供路径。扫码只是 mobile 的输入方式，协议本身与
+输入方式无关（手动输码、深链同等有效）。
 
 二维码 payload（规范编码 URI，JSON 等价编码同字段亦可解析）：
 
@@ -114,7 +247,7 @@ token 经安全区落盘 → 探活定状态（探活失败配置保留，状态
 与配对同校验同落盘；旧版 `sync_cfg`（M7/旧 api.js 配置）水合时若无 M9 配置则
 自动采纳为手动配置（不删旧键，M7 兼容），形态分类后校验不过则 warning 不采纳。
 
-## 4. 主机能力面（已核实端点）
+## 4. 主机能力面（复用 Workbench 已核实端点，零特供，见 §0.1 端点清单）
 
 ```js
 connect.dispatch({text|messages, conversationId?, model?, onEvent?, signal?,
@@ -148,13 +281,32 @@ connect.ready / connect.subscribe(fn) / connect.diagnose() / deploymentGuide()
 - `model` 未知时省略字段（不发 `null` 赌主机容错）；`conversation_id` 缺省生成
   并回传供续聊。messages 校验：非空、role 合法、content 字符串、总量上限。
 
+### 4.1 私密模式闸（fail-closed，v2）
+
+单一真相源 `llm_cfg.privateMode`（M6 落盘），与 M6/M7 同闸，失败方向为关：
+
+| 判定 | 条件 | dispatch/recallHost |
+|---|---|---|
+| `on` 确认开启 | 已水合、配置可解析、privateMode=true（或注入判定返回 true） | 拒绝，`gov/rejected` detail=`private-mode-paused` |
+| `off` 确认关闭 | 已水合、配置可解析（或确无配置）、privateMode≠true（或注入返回 false） | 放行 |
+| `unknown` 无法确认 | 未水合/水合失败/配置解析失败/形状非法/privateMode 非布尔/读抛错/注入判定抛错或返回非布尔 | **拒绝并明说原因**，`gov/rejected` detail=`private-mode-unknown`，绝不默认放行 |
+
+`health.private_mode_paused` 对 on/unknown 均为 true，另以
+`private_mode_unknown`+`private_gate_reason` 区分；`connection.privateMode`
+对 unknown 返回 true，M7 sync 同闸暂停（队列留存）。探活/任务列表为
+无内容读不在此闸；pair/configureManual 为用户显式配置动作不在此闸
+（token 只发用户当场确认的主机地址）。
+
 ## 5. 错误码（M9 增量，提议协调者并入 errors.js 冻结枚举）
 
 `connect/not-configured`、`connect/auth`、`connect/offline`、`connect/timeout`、
 `connect/server`、`connect/bad-response`、`connect/busy`、`connect/aborted`、
 `connect/stream-broken`（带 partial）、`connect/pairing-invalid`、
 `connect/pairing-expired`、`connect/pairing-rejected`、
-`connect/fingerprint-mismatch`、`connect/endpoint-missing`、`connect/weak-token`；
+`connect/fingerprint-mismatch`、`connect/endpoint-missing`、`connect/weak-token`、
+`connect/bad-transition`（状态机非法转移，v2 新增，现定义于
+`connect/constants.js`，提议协调者并入 errors.js 冻结表）；私密闸拒绝复用
+`gov/rejected`（detail=`private-mode-paused|private-mode-unknown`，§4.1）；
 端点不安全复用 `security/insecure-url`。错误 message 中文可读、过 M8 `redact`
 且精确抹除当前 token/配对码；`detail` 字段给机器可读细分
 （`refused|timeout|dns|tls|http-404|...`，供诊断分流）。
@@ -193,3 +345,26 @@ configureSync({ connection: connect })
 classifyHost）。工厂 `createConnect(deps)` 供测试注入
 （secureStore/fetchImpl/now/random/timers/autoProbe/autoReconnect）；
 单例 `connect` 为默认环境组装。无环：connect 不 import sync/memory/llm。
+
+## 8. 文件拆分（v2，R2 P1-11）
+
+原 `connect.js` 1524 行单文件（上帝模块、无转移表）拆为工厂组装 +
+九个职责子模块，**对外导出 API 不变**（仅新增 `CONNECT_TRANSITIONS`/
+`isLegalConnectTransition` 导出与 `CONNECT_ERR.BAD_TRANSITION` 码）：
+
+| 文件 | 职责 |
+|---|---|
+| `connect.js` | 工厂组装：状态/健康度/订阅、重连退避、探活、配置生命周期（手动/配对/解除/断开）、任务面、水合、公共面与单例 |
+| `connect/constants.js` | 错误码别名、主机端点清单、内部上限 |
+| `connect/state-machine.js` | 状态词表、显式转移表、转移守卫 |
+| `connect/endpoint.js` | 地址形态分类与端点校验（含 LAN http 明说） |
+| `connect/pairing.js` | 配对 payload 解析/编码、指纹归一化（纯函数） |
+| `connect/guide.js` | 部署三档引导、按形态诊断（纯函数） |
+| `connect/normalize.js` | 任务/召回防御式归一化（纯函数） |
+| `connect/private-gate.js` | 私密闸三态判定（fail-closed） |
+| `connect/http.js` | HTTP 基础层：鉴权头/超时取消/错误分类/GET 有界重试 |
+| `connect/dispatch.js` | SSE 派单：事件归一化、partial、idle/总超时 |
+
+子模块不持有连接状态：http/dispatch 经 ctx 回调工厂的
+noteSuccess/noteFailure（代际+转移表守卫在工厂内）。依赖无环：
+子模块只依赖 errors/security/constants 与彼此的纯函数层。

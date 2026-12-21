@@ -6,8 +6,11 @@
 //   需要行为的件（field 清除钮、segmented 键盘）用 mount* 工厂，返回 {update, destroy, ...}。
 // - 所有可点件触控热区 ≥44px（--tap），视觉尺寸可以更小，热区不缩水。
 // - 图标：lucide 风格线性 SVG（24 viewBox、stroke 2、round 端点），零 emoji。
-//   注册表自带路径数据，不依赖 index.html sprite 是否齐全；未注册名回退 sprite <use>，
-//   这样 C02 后续收敛符号表时调用方 API 不变。
+//   注册表是全 App 唯一图标真源（R2 M4：index.html sprite 已删，未注册名返回空串
+//   显式暴露，不再回退第二套系统）；el/iconEl/fmtBytes 亦为共享单实现，
+//   组件禁止私造同名工具。
+// - 字符串构建器全部走白名单（R2 M14）：variant/type/tone 枚举、size/strokeWidth
+//   数值钳制、className 逐 token 校验、id/data-action 字符集校验，属性尾巴拼不进去。
 
 /** HTML 转义：所有用户文本进 innerHTML 前必须过这里（或用 textContent）。 */
 export function esc(value) {
@@ -71,6 +74,23 @@ const PATHS = {
   smile: '<circle cx="12" cy="12" r="9.5"/><path d="M8.2 14.2a4.8 4.8 0 0 0 7.6 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-4.8-4.8L7 20.5"/>',
   'file-text': '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8.5 13h7M8.5 17h5"/>',
+  // R2 M4 收编：原 connect EXTRA_ICONS + settings 私造集的缺口图标，
+  // 收进注册表后调用方删本地表即可（connect 侧删除归其所有者线）。
+  key: '<circle cx="8" cy="15.5" r="4.5"/><path d="m11.2 12.3 8.3-8.3M16.5 7.5l3 3M13.8 10.2l2.2 2.2"/>',
+  qr: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="7.5" y="7.5" width="3.5" height="3.5" rx="0.8"/><rect x="13.5" y="7.5" width="3.5" height="3.5" rx="0.8"/><rect x="7.5" y="13.5" width="3.5" height="3.5" rx="0.8"/><path d="M13.5 13.5h3.5v3.5h-3.5z"/>',
+  server: '<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  cloud: '<path d="M7 18.5h10.5a4 4 0 0 0.8-7.9A5.5 5.5 0 0 0 7.6 8.7 4.2 4.2 0 0 0 7 18.5Z"/>',
+  smartphone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  link: '<path d="M10.5 13.5a4.2 4.2 0 0 0 6 0l3-3a4.24 4.24 0 1 0-6-6l-1.7 1.7"/><path d="M13.5 10.5a4.2 4.2 0 0 0-6 0l-3 3a4.24 4.24 0 1 0 6 6l1.7-1.7"/>',
+  zap: '<path d="M13 2.5 4.5 13.5H11L9.5 21.5 18 10.5h-6.5Z"/>',
+  monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
+  palette: '<circle cx="12" cy="12" r="8.5"/><circle cx="8.5" cy="10" r="1.1"/><circle cx="12" cy="7.5" r="1.1"/><circle cx="15.5" cy="10" r="1.1"/><path d="M12 20.5c4 0 8.5-2.6 8.5-6"/>',
+  sync: '<path d="M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.7-5.6"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/>',
+  hand: '<path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11m0-6.5v-1a1.5 1.5 0 0 1 3 0V11m0-6a1.5 1.5 0 0 1 3 0v7m0-4a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1.6A7 7 0 0 1 5 13.6V9.8a1.6 1.6 0 0 1 3-.6Z"/>',
+  mic: '<rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5"/>',
+  camera: '<path d="M4 8h3l2-2.5h6L17 8h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 8Z"/><circle cx="12" cy="13.5" r="3.5"/>',
+  pin: '<path d="M12 21.5S5 15.8 5 10a7 7 0 0 1 14 0c0 5.8-7 11.5-7 11.5Z"/><circle cx="12" cy="10" r="2.8"/>',
+  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>',
 };
 
 export const ICON_NAMES = Object.freeze(Object.keys(PATHS));
@@ -80,39 +100,77 @@ export const ICON_NAMES = Object.freeze(Object.keys(PATHS));
  * 默认 aria-hidden（装饰）；传 label 时 role=img + aria-label（独立表意时才用，
  * 按钮内图标不要传 label，按钮本身要有 aria-label 或可见文字）。
  */
-const ICON_ALIASES = { cal: 'calendar', chev: 'chevron-right', spark: 'sparkles', alert: 'alert-triangle' };
+const ICON_ALIASES = {
+  cal: 'calendar', chev: 'chevron-right', spark: 'sparkles', alert: 'alert-triangle',
+  eyeOff: 'eye-off', storage: 'database', db: 'database', down: 'arrow-down',
+};
+
+// ---- 白名单校验（R2 M14）：枚举外一律回退默认，数值钳制，class 逐 token 过滤 ----
+const CLASS_TOKEN = /^[a-zA-Z_][\w-]*$/;
+export function safeClass(className) {
+  return String(className || '').split(/\s+/).filter(t => CLASS_TOKEN.test(t)).join(' ');
+}
+const clampNum = (v, lo, hi, dflt) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+};
+const pickEnum = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
+const safeAttrToken = v => (/^[\w-]+$/.test(String(v || '')) ? String(v) : '');
 
 export function icon(name, { size = 20, className = '', label = '', strokeWidth = 2 } = {}) {
   name = String(name || '').replace(/^i-/, '');
   name = ICON_ALIASES[name] || name;
-  const cls = `prim-icon${className ? ` ${esc(className)}` : ''}`;
+  const body = PATHS[name];
+  if (!body) return ''; // 未注册显式为空，不回退 sprite（已删，R2 M4）
+  const px = clampNum(size, 8, 64, 20);
+  const sw = clampNum(strokeWidth, 1, 3, 2);
+  const extra = safeClass(className);
+  const cls = `prim-icon${extra ? ` ${extra}` : ''}`;
   const a11y = label
     ? `role="img" aria-label="${esc(label)}"`
     : 'aria-hidden="true" focusable="false"';
-  const body = PATHS[name];
-  if (body) {
-    return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" ${a11y}>${body}</svg>`;
-  }
-  // 未注册：回退 index.html sprite（#i-<name>），名字先过白名单防注入。
-  if (/^[a-z0-9-]+$/.test(name)) {
-    return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" ${a11y}><use href="#i-${name}"/></svg>`;
-  }
-  return '';
+  return `<svg class="${cls}" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" ${a11y}>${body}</svg>`;
+}
+
+/** DOM 版图标节点（组件拼 DOM 时用，与 icon() 同一注册表，不私造 svg）。 */
+export function iconEl(name, { size = 20, className = '', strokeWidth = 2 } = {}) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = icon(name, { size, className, strokeWidth });
+  return tpl.content.firstElementChild;
+}
+
+/** 共享 DOM 构建小工具（R2 M4：各组件 function el( 私造收敛到此）。 */
+export function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+/** 字节数人话格式（health/settings 共用一份）；无效/负数返回 null 由调用方决定文案。 */
+export function fmtBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return null;
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
 // ---------------------------------------------------------------- 按钮
 // variant: primary（主 CTA）/ soft（浅色填充）/ ghost（描边）/ pill（小胶囊）
 //          danger（破坏性实心）/ danger-soft / text（纯文字）/ icon（44×44 图标钮）
 // busy=true：显示 spinner、aria-busy、禁用重复点击（异步三态的 loading 态）。
+const BTN_VARIANTS = ['primary', 'soft', 'ghost', 'pill', 'danger', 'danger-soft', 'text', 'icon', 'icon-plain'];
 export function button({
   label = '', variant = 'primary', icon: iconName = '', iconRight = '',
   type = 'button', disabled = false, busy = false, block = false,
   ariaLabel = '', className = '', dataAction = '', id = '',
 } = {}) {
-  const isIcon = variant === 'icon';
+  variant = pickEnum(variant, BTN_VARIANTS, 'primary');
+  type = pickEnum(type, ['button', 'submit', 'reset'], 'button');
+  const isIcon = variant === 'icon' || variant === 'icon-plain';
   const classes = [
     'prim-btn', `prim-btn--${variant}`,
-    block ? 'prim-btn--block' : '', busy ? 'is-busy' : '', className,
+    block ? 'prim-btn--block' : '', busy ? 'is-busy' : '', safeClass(className),
   ].filter(Boolean).join(' ');
   const inner = [
     busy ? '<span class="prim-spinner" aria-hidden="true"></span>' : '',
@@ -120,11 +178,13 @@ export function button({
     label ? `<span class="prim-btn__label">${esc(label)}</span>` : '',
     !busy && iconRight ? icon(iconRight, { size: 18 }) : '',
   ].join('');
+  const safeId = safeAttrToken(id);
+  const safeAction = safeAttrToken(dataAction);
   const attrs = [
-    `type="${esc(type)}"`, `class="${esc(classes)}"`,
-    id ? `id="${esc(id)}"` : '',
+    `type="${type}"`, `class="${classes}"`,
+    safeId ? `id="${safeId}"` : '',
     ariaLabel ? `aria-label="${esc(ariaLabel)}"` : '',
-    dataAction ? `data-action="${esc(dataAction)}"` : '',
+    safeAction ? `data-action="${safeAction}"` : '',
     disabled || busy ? 'disabled' : '',
     busy ? 'aria-busy="true"' : '',
   ].filter(Boolean).join(' ');
@@ -133,82 +193,128 @@ export function button({
 
 /** 给已有 <button> 套基础件样式时用的类名串（避免各组件私造按钮样式）。 */
 export function btnClass(variant = 'primary', extra = '') {
-  return `prim-btn prim-btn--${variant}${extra ? ` ${extra}` : ''}`;
+  const v = pickEnum(variant, BTN_VARIANTS, 'primary');
+  const e = safeClass(extra);
+  return `prim-btn prim-btn--${v}${e ? ` ${e}` : ''}`;
 }
 
 // ---------------------------------------------------------------- 徽标 / 芯片
 // tone: accent / ok / warn / danger / neutral。徽标是纯展示，不可点、无热区要求；
 // 数字徽标给 tab/卡片角标用，count>99 显示 99+，count=0 默认不渲染（hidden 由调用方决定时传 force）。
+const TONES = ['accent', 'ok', 'warn', 'danger', 'neutral', 'solid', 'danger-solid'];
 export function badge({ text = '', count = null, tone = 'accent', dot = false, className = '' } = {}) {
-  const label = count != null ? (count > 99 ? '99+' : String(count)) : text;
-  if (count != null && count <= 0 && !dot) return '';
+  tone = pickEnum(tone, TONES, 'accent');
+  const n = count != null && Number.isFinite(Number(count)) ? Number(count) : null;
+  const label = n != null ? (n > 99 ? '99+' : String(Math.max(0, Math.floor(n)))) : text;
+  if (n != null && n <= 0 && !dot) return '';
   const body = dot ? '<span class="prim-badge__dot" aria-hidden="true"></span>' : esc(label);
-  return `<span class="prim-badge prim-badge--${esc(tone)}${dot ? ' prim-badge--dot' : ''}${className ? ` ${esc(className)}` : ''}">${body}</span>`;
+  const extra = safeClass(className);
+  return `<span class="prim-badge prim-badge--${tone}${dot ? ' prim-badge--dot' : ''}${extra ? ` ${extra}` : ''}">${body}</span>`;
 }
 
-/** chip：快捷提问/筛选等可点胶囊，热区 44px，selected 带对勾 + aria-pressed。 */
+/** chip：快捷提问/筛选等可点胶囊，热区 44px，selected 带对勾 + aria-pressed；
+ *  count 给筛选计数（记忆来源 chips 用），dataValue 供容器事件委托。 */
 export function chip({
   label = '', icon: iconName = '', selected = false, disabled = false,
-  ariaLabel = '', dataAction = '', className = '',
+  ariaLabel = '', dataAction = '', dataValue = '', count = null, className = '',
 } = {}) {
+  const extra = safeClass(className);
+  const safeAction = safeAttrToken(dataAction);
+  const safeValue = safeAttrToken(dataValue);
   const attrs = [
     'type="button"',
-    `class="prim-chip${selected ? ' is-selected' : ''}${className ? ` ${esc(className)}` : ''}"`,
+    `class="prim-chip${selected ? ' is-selected' : ''}${extra ? ` ${extra}` : ''}"`,
     `aria-pressed="${selected ? 'true' : 'false'}"`,
     ariaLabel ? `aria-label="${esc(ariaLabel)}"` : '',
-    dataAction ? `data-action="${esc(dataAction)}"` : '',
+    safeAction ? `data-action="${safeAction}"` : '',
+    safeValue ? `data-value="${safeValue}"` : '',
     disabled ? 'disabled' : '',
   ].filter(Boolean).join(' ');
-  return `<button ${attrs}>${selected ? icon('check', { size: 15 }) : iconName ? icon(iconName, { size: 16 }) : ''}<span>${esc(label)}</span></button>`;
+  const countHtml = count != null && Number.isFinite(Number(count))
+    ? `<i class="prim-chip__count">${Math.max(0, Math.floor(Number(count)))}</i>` : '';
+  return `<button ${attrs}>${selected ? icon('check', { size: 15 }) : iconName ? icon(iconName, { size: 16 }) : ''}<span>${esc(label)}</span>${countHtml}</button>`;
 }
 
 // ---------------------------------------------------------------- 卡片
 // bodyHtml 是调用方已转义/自有模板的 HTML（显式命名提醒不要塞未转义用户文本）。
 export function card({ title = '', sub = '', icon: iconName = '', tone = 'accent', bodyHtml = '', className = '' } = {}) {
+  tone = pickEnum(tone, TONES, 'accent');
+  const extra = safeClass(className);
   const head = (title || iconName)
-    ? `<div class="prim-card__head">${iconName ? `<span class="prim-card__ic prim-card__ic--${esc(tone)}">${icon(iconName, { size: 20 })}</span>` : ''}<div class="prim-card__titles">${title ? `<b>${esc(title)}</b>` : ''}${sub ? `<small>${esc(sub)}</small>` : ''}</div></div>`
+    ? `<div class="prim-card__head">${iconName ? `<span class="prim-card__ic prim-card__ic--${tone}">${icon(iconName, { size: 20 })}</span>` : ''}<div class="prim-card__titles">${title ? `<b>${esc(title)}</b>` : ''}${sub ? `<small>${esc(sub)}</small>` : ''}</div></div>`
     : '';
-  return `<section class="prim-card${className ? ` ${esc(className)}` : ''}">${head}${bodyHtml}</section>`;
+  return `<section class="prim-card${extra ? ` ${extra}` : ''}">${head}${bodyHtml}</section>`;
 }
 
 // ---------------------------------------------------------------- 输入字段
 // mountField(el, props)：标签 + 图标 + 输入 + 清除钮（44px 热区）+ hint/error。
-// props: {id,label,icon,type,placeholder,value,hint,error,clearable=true,
+// props: {id,label,ariaLabel,icon,type,placeholder,value,hint,error,clearable=true,
 //         autocomplete,inputMode,enterKeyHint,maxLength,disabled,readOnly,
+//         secret,secretLabel（BYOK 密钥字段：眼睛只看刚输入的值、10 秒自动
+//         重新掩码、失焦掩码、粘贴去首尾空格——settings 私造 field 收敛于此）,
 //         onInput(value), onClear(), onEnter()}
-// 返回 {update(patch), destroy(), getValue(), setValue(v), focus(), input}
+// 返回 {update(patch), destroy(), getValue(), setValue(v), focus(), input,
+//       hintEl, errEl, remask(), syncSecretBtns()}
 let fieldSeq = 0;
+const FIELD_TYPES = ['text', 'password', 'search', 'url', 'email', 'tel', 'number'];
 export function mountField(el, props = {}) {
   let p = { clearable: true, type: 'text', ...props };
-  const id = p.id || `prim-field-${++fieldSeq}`;
+  if (p.secret) p.type = 'password';
+  p.type = pickEnum(p.type, FIELD_TYPES, 'text');
+  const id = safeAttrToken(p.id) || `prim-field-${++fieldSeq}`;
   const hintId = `${id}-hint`;
   const errId = `${id}-err`;
+  const secretLabel = p.secretLabel || '密钥';
 
   el.innerHTML = `
     <div class="prim-field">
-      ${p.label ? `<label class="prim-field__label" for="${esc(id)}">${esc(p.label)}${p.required ? '<span class="prim-field__req" aria-hidden="true">*</span>' : ''}</label>` : ''}
+      ${p.label ? `<label class="prim-field__label" for="${id}">${esc(p.label)}${p.required ? '<span class="prim-field__req" aria-hidden="true">*</span>' : ''}</label>` : ''}
       <span class="prim-field__box">
         ${p.icon ? `<span class="prim-field__ic">${icon(p.icon, { size: 18 })}</span>` : ''}
-        <input class="prim-field__input" id="${esc(id)}" type="${esc(p.type)}"
+        <input class="prim-field__input${p.secret ? ' prim-field__input--secret' : ''}" id="${id}" type="${p.type}"
+          ${p.ariaLabel ? `aria-label="${esc(p.ariaLabel)}"` : ''}
           ${p.placeholder ? `placeholder="${esc(p.placeholder)}"` : ''}
-          ${p.autocomplete ? `autocomplete="${esc(p.autocomplete)}"` : 'autocomplete="off"'}
-          ${p.inputMode ? `inputmode="${esc(p.inputMode)}"` : ''}
-          ${p.enterKeyHint ? `enterkeyhint="${esc(p.enterKeyHint)}"` : ''}
-          ${p.maxLength ? `maxlength="${Number(p.maxLength)}"` : ''}
+          autocomplete="${esc(p.autocomplete || (p.secret ? 'new-password' : 'off'))}"
+          autocapitalize="none"
+          ${p.inputMode ? `inputmode="${esc(pickEnum(p.inputMode, ['text', 'url', 'email', 'tel', 'numeric', 'decimal', 'search'], 'text'))}"` : ''}
+          ${p.enterKeyHint ? `enterkeyhint="${esc(pickEnum(p.enterKeyHint, ['enter', 'done', 'go', 'next', 'previous', 'search', 'send'], 'enter'))}"` : ''}
+          ${p.maxLength ? `maxlength="${clampNum(p.maxLength, 1, 100000, 100000)}"` : ''}
           ${p.disabled ? 'disabled' : ''} ${p.readOnly ? 'readonly' : ''}
           spellcheck="false">
-        ${p.clearable ? `<button type="button" class="prim-field__clear" aria-label="清空输入" hidden>${icon('x', { size: 16 })}</button>` : ''}
+        ${p.clearable ? `<button type="button" class="prim-field__clear" aria-label="${p.secret ? `清空刚输入的${esc(secretLabel)}` : '清空输入'}" hidden>${icon('x', { size: 16 })}</button>` : ''}
+        ${p.secret ? `<button type="button" class="prim-field__eye" aria-pressed="false" aria-label="显示刚输入的${esc(secretLabel)}" disabled>${icon('eye', { size: 18 })}</button>` : ''}
       </span>
-      <p class="prim-field__hint" id="${esc(hintId)}" ${p.hint ? '' : 'hidden'}>${esc(p.hint || '')}</p>
-      <p class="prim-field__err" id="${esc(errId)}" role="alert" ${p.error ? '' : 'hidden'}>${p.error ? icon('alert-triangle', { size: 15 }) : ''}<span>${esc(p.error || '')}</span></p>
+      <p class="prim-field__hint" id="${hintId}" ${p.hint ? '' : 'hidden'}>${esc(p.hint || '')}</p>
+      <p class="prim-field__err" id="${errId}" role="alert" ${p.error ? '' : 'hidden'}>${p.error ? icon('alert-triangle', { size: 15 }) : ''}<span>${esc(p.error || '')}</span></p>
     </div>`;
 
   const input = el.querySelector('.prim-field__input');
   const clearBtn = el.querySelector('.prim-field__clear');
+  const eyeBtn = el.querySelector('.prim-field__eye');
   const hintEl = el.querySelector('.prim-field__hint');
   const errEl = el.querySelector('.prim-field__err');
   if (p.value != null) input.value = p.value;
+  let remaskTimer = null;
 
+  function remask() {
+    if (!p.secret) return;
+    input.type = 'password';
+    if (eyeBtn) {
+      eyeBtn.setAttribute('aria-pressed', 'false');
+      eyeBtn.setAttribute('aria-label', `显示刚输入的${secretLabel}`);
+      eyeBtn.replaceChildren(iconEl('eye', { size: 18 }));
+    }
+    clearTimeout(remaskTimer); remaskTimer = null;
+  }
+  function syncSecretBtns() {
+    if (!p.secret) return;
+    const has = input.value.length > 0;
+    if (eyeBtn) {
+      eyeBtn.disabled = !has;
+      eyeBtn.title = has ? '' : '已保存的不会回显，输入新值后才能查看';
+    }
+    if (!has) remask();
+  }
   function sync() {
     if (clearBtn) clearBtn.hidden = !(input.value && !input.disabled && !input.readOnly);
     const describedBy = [p.error ? errId : '', p.hint ? hintId : ''].filter(Boolean).join(' ');
@@ -216,29 +322,68 @@ export function mountField(el, props = {}) {
     else input.removeAttribute('aria-describedby');
     input.setAttribute('aria-invalid', p.error ? 'true' : 'false');
     el.querySelector('.prim-field').classList.toggle('is-error', Boolean(p.error));
+    syncSecretBtns();
   }
-  const onInput = () => { sync(); p.onInput?.(input.value); };
+  const onInput = () => {
+    // 输入即清错误（settings 旧 field 行为）：错误由校验时重新画上
+    if (p.error) { p = { ...p, error: '' }; errEl.hidden = true; }
+    sync(); p.onInput?.(input.value);
+  };
   const onKey = (e) => {
     if (e.key === 'Enter' && !e.isComposing) p.onEnter?.(input.value);
-    if (e.key === 'Escape' && input.value) { input.value = ''; sync(); p.onInput?.(''); }
+    if (e.key === 'Escape' && input.value && !p.secret) { input.value = ''; sync(); p.onInput?.(''); }
   };
   const onClear = () => {
     input.value = '';
+    remask();
     sync();
     input.focus();
     p.onClear?.();
     p.onInput?.('');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const onEye = () => {
+    if (!input.value) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    eyeBtn.setAttribute('aria-pressed', String(show));
+    eyeBtn.setAttribute('aria-label', `${show ? '隐藏' : '显示'}刚输入的${secretLabel}`);
+    eyeBtn.replaceChildren(iconEl(show ? 'eye-off' : 'eye', { size: 18 }));
+    clearTimeout(remaskTimer);
+    if (show) remaskTimer = setTimeout(remask, 10000);
+    else remask();
+  };
+  const onBlur = () => remask();
+  const onPaste = (e) => {
+    const text = e.clipboardData?.getData('text');
+    if (text && text !== text.trim()) {
+      e.preventDefault();
+      input.setRangeText(text.trim(), input.selectionStart ?? input.value.length,
+        input.selectionEnd ?? input.value.length, 'end');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   };
   input.addEventListener('input', onInput);
   input.addEventListener('keydown', onKey);
   clearBtn?.addEventListener('click', onClear);
+  if (p.secret) {
+    eyeBtn?.addEventListener('click', onEye);
+    input.addEventListener('blur', onBlur);
+    input.addEventListener('paste', onPaste);
+  }
   sync();
 
   return {
-    input,
+    input, hintEl, errEl, remask, syncSecretBtns,
     getValue: () => input.value,
     setValue(v) { input.value = v ?? ''; sync(); },
     focus() { input.focus(); },
+    setError(msg) {
+      p = { ...p, error: msg || '' };
+      errEl.hidden = !msg;
+      errEl.innerHTML = msg ? `${icon('alert-triangle', { size: 15 })}<span>${esc(msg)}</span>` : '';
+      sync();
+    },
     update(patch = {}) {
       const { value, error, hint, disabled, ...rest } = patch;
       p = { ...p, ...patch };
@@ -253,9 +398,13 @@ export function mountField(el, props = {}) {
       sync();
     },
     destroy() {
+      clearTimeout(remaskTimer);
       input.removeEventListener('input', onInput);
       input.removeEventListener('keydown', onKey);
+      input.removeEventListener('blur', onBlur);
+      input.removeEventListener('paste', onPaste);
       clearBtn?.removeEventListener('click', onClear);
+      eyeBtn?.removeEventListener('click', onEye);
       el.innerHTML = '';
     },
   };
@@ -270,6 +419,9 @@ export function mountSegmented(el, props = {}) {
   let value = p.value ?? p.options?.[0]?.value;
 
   function render() {
+    // update 重渲染不丢焦点（R2 M16）：焦点在本段内时记下 value，渲染后还回去
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusValue = active && el.contains(active) ? active.dataset?.value : undefined;
     const isTab = p.role === 'tab';
     el.innerHTML = `<div class="prim-seg" role="${isTab ? 'tablist' : 'radiogroup'}"${p.label ? ` aria-label="${esc(p.label)}"` : ''}>${
       (p.options || []).map((o) => {
@@ -277,7 +429,7 @@ export function mountSegmented(el, props = {}) {
         const stateAttr = isTab ? `aria-selected="${on}"` : `aria-checked="${on}"`;
         return `<button type="button" class="prim-seg__item${on ? ' is-on' : ''}" role="${isTab ? 'tab' : 'radio'}"
           ${stateAttr} tabindex="${on ? '0' : '-1'}" data-value="${esc(o.value)}" ${o.disabled ? 'disabled' : ''}>
-          <span class="prim-seg__label">${esc(o.label)}</span>${o.badge ? badge({ count: o.badge }) : ''}
+          <span class="prim-seg__label">${esc(o.label)}</span>${o.badge ? badge({ count: o.badge, tone: o.badgeTone || 'accent' }) : ''}
         </button>`;
       }).join('')
     }</div>`;
@@ -285,6 +437,7 @@ export function mountSegmented(el, props = {}) {
       btn.addEventListener('click', () => select(btn.dataset.value, { focus: false }));
       btn.addEventListener('keydown', onKey);
     });
+    if (focusValue !== undefined) focusItem(focusValue);
   }
   function select(next, { focus = true, emit = true } = {}) {
     if (next === value) { if (focus) focusItem(next); return; }
@@ -294,7 +447,9 @@ export function mountSegmented(el, props = {}) {
     if (emit) p.onChange?.(value);
   }
   function focusItem(v) {
-    el.querySelector(`.prim-seg__item[data-value="${CSS.escape(String(v))}"]`)?.focus();
+    const escValue = typeof CSS !== 'undefined' && CSS.escape
+      ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&');
+    el.querySelector(`.prim-seg__item[data-value="${escValue}"]`)?.focus();
   }
   function onKey(e) {
     const items = [...el.querySelectorAll('.prim-seg__item:not(:disabled)')];
@@ -321,5 +476,6 @@ export function mountSegmented(el, props = {}) {
 
 /** 独立 spinner（忙碌指示），label 给读屏；视觉旋转在 CSS，reduced-motion 下静止。 */
 export function spinner({ size = 18, label = '加载中' } = {}) {
-  return `<span class="prim-spinner" style="width:${size}px;height:${size}px" role="status" aria-label="${esc(label)}"></span>`;
+  const px = clampNum(size, 10, 48, 18);
+  return `<span class="prim-spinner" style="width:${px}px;height:${px}px" role="status" aria-label="${esc(label)}"></span>`;
 }

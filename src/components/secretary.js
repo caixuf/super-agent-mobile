@@ -41,50 +41,17 @@
 // 颜色只引用 C01 token(见 secretary.css), 无主题分支, 无 emoji 图标。
 
 // ------------------------------------------------------------------ 图标
-// lucide 风格线性图标(24 viewBox / stroke 2 / round 端点), 静态串无用户数据。
-const ICONS = {
-  spark: '<path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7Z"/><path d="M19 15.5l.8 2.2L22 18.5l-2.2.8L19 21.5l-.8-2.2L16 18.5l2.2-.8Z"/>',
-  cal: '<rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
-  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
-  hand: '<path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11m0-6.5v-1a1.5 1.5 0 0 1 3 0V11m0-6a1.5 1.5 0 0 1 3 0v7m0-4a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1.6A7 7 0 0 1 5 13.6V9.8a1.6 1.6 0 0 1 3-.6Z"/>',
-  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.8 1.1Z"/>',
-  pencil: '<path d="M16.9 3.6a2.7 2.7 0 1 1 3.8 3.8L8 20.1 3 21.5l1.4-5Z"/><path d="m14.5 6 3.5 3.5"/>',
-  mic: '<rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5"/>',
-  camera: '<path d="M4 8h3l2-2.5h6L17 8h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 8Z"/><circle cx="12" cy="13.5" r="3.5"/>',
-  pin: '<path d="M12 21.5S5 15.8 5 10a7 7 0 0 1 14 0c0 5.8-7 11.5-7 11.5Z"/><circle cx="12" cy="10" r="2.8"/>',
-  shield: '<path d="M12 21.5s8-3.4 8-9.8V5.2L12 2.5 4 5.2v6.5c0 6.4 8 9.8 8 9.8Z"/><path d="m9 11.8 2.2 2.2 4-4.2"/>',
-  check: '<path d="m4.5 12.5 5 5L19.5 7"/>',
-  clock: '<circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l3.8 2.2"/>',
-  chev: '<path d="m9 5 7 7-7 7"/>',
-  chevD: '<path d="m5 9 7 7 7-7"/>',
-  alert: '<path d="M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5M12 17.2h.01"/>',
-  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
-  wifiOff: '<path d="m2.5 2.5 19 19"/><path d="M8.6 16.4a6 6 0 0 1 6.8 0"/><path d="M5.5 12.8a10.5 10.5 0 0 1 3.2-2.2M13.2 10.2a10.5 10.5 0 0 1 5.3 2.6"/><path d="M2.5 9a15 15 0 0 1 5-3.2M10.7 5.1A15 15 0 0 1 21.5 9"/><path d="M12 19.8h.01"/>',
-  snooze: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z"/>',
-  brain: '<path d="M9.5 3.5A3.5 3.5 0 0 0 6 7c-1.7.6-2.5 2-2.5 3.5 0 1 .4 1.9 1 2.6V18a2.5 2.5 0 0 0 2.5 2.5h2.5v-17Z"/><path d="M14.5 3.5A3.5 3.5 0 0 1 18 7c1.7.6 2.5 2 2.5 3.5 0 1-.4 1.9-1 2.6V18a2.5 2.5 0 0 1-2.5 2.5h-2.5v-17Z"/>',
-  host: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+// M4 收敛：全部图标走 C14 primitives 单份注册表（含 hand/mic/camera/pin，
+// R2 集成收口已收编），本组件不私藏路径。
+import { el, iconEl } from './primitives.js';
+
+const ICON_ALIAS = {
+  spark: 'sparkles', cal: 'calendar', chev: 'chevron-right', chevD: 'chevron-down',
+  alert: 'alert-triangle', wifiOff: 'wifi-off', snooze: 'moon', host: 'server',
 };
 
 function icon(name, cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  if (cls) svg.setAttribute('class', cls);
-  svg.innerHTML = ICONS[name] || ''; // 静态路径, 无动态数据
-  return svg;
-}
-
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
+  return iconEl(ICON_ALIAS[name] || name, { size: 24, className: cls || '' });
 }
 
 // ------------------------------------------------------------------ 权限目录
@@ -95,6 +62,11 @@ export const PERMISSION_CATALOG = Object.freeze([
     key: 'notifications', icon: 'bell', name: '通知提醒',
     purpose: '到点的提醒和需要你确认的事，能第一时间喊你。',
     fallback: '不开也能用：提醒只在打开 App 时看得到，锁屏不会响。',
+  },
+  {
+    key: 'exact-alarm', icon: 'clock', name: '准时提醒',
+    purpose: '让提醒在你定的那一分钟准时响，不被系统省电推迟。',
+    fallback: '不开也能用：提醒可能迟到几分钟，打开 App 时看到的到期状态不受影响。',
   },
   {
     key: 'microphone', icon: 'mic', name: '麦克风',
@@ -112,9 +84,19 @@ export const PERMISSION_CATALOG = Object.freeze([
     fallback: '不开也能用：位置提醒不会触发，定时提醒照常。位置只在本机判断。',
   },
   {
+    key: 'location-background', icon: 'pin', name: '后台位置',
+    purpose: 'App 没打开时，到地方也能提醒你，比如到家提醒拿快递。',
+    fallback: '不开也能用：只有打开 App 时才检查位置，路过地点不会主动提醒。位置只在本机判断。',
+  },
+  {
     key: 'notification-access', icon: 'inbox', name: '通知摘要（通知使用权）',
     purpose: '把各 App 的通知在本机汇总成摘要，重要的先给你看。',
     fallback: '不开也能用：这里不显示通知摘要，其它功能不受影响。摘要只在本机生成。',
+  },
+  {
+    key: 'boot', icon: 'refresh', name: '开机恢复提醒',
+    purpose: '手机重启后，把已经设好的提醒重新挂上，不用你先打开 App。',
+    fallback: '不开也能用：重启后打开一次 App，提醒就会恢复。',
   },
 ]);
 
@@ -208,14 +190,21 @@ function normItems(list, now) {
       let status = ['pending', 'done', 'overdue', 'snoozed'].includes(x.status) ? x.status : 'pending';
       // 状态缺失时按真实时间推导逾期, 不信任过期快照里的 pending。
       if (status === 'pending' && at && at < now) status = 'overdue';
+      const detail = str(x.detail);
+      // 来源只上人话：内部英文 id（如本地待办的存储名）不上屏，
+      // 与 detail 重复时也不再叠一遍（R2 黑话第二波）。
+      const SOURCE_LABEL = { 'local-tasks': '今日待办' };
+      let source = SOURCE_LABEL[str(x.source)] || str(x.source);
+      if (/^[a-z][a-z0-9_-]*$/i.test(source)) source = '';
+      if (source && detail.includes(source)) source = '';
       return {
         id: str(x.id) || `item-${i}`,
         title: x.title,
         at,
         kind: ITEM_KIND[x.kind] ? x.kind : 'task',
         status,
-        detail: str(x.detail),
-        source: str(x.source),
+        detail,
+        source,
       };
     })
     // 未完成按时间在前(秘书先盯没办的), 已完成按时间沉底; 无时间殿后。
@@ -254,7 +243,12 @@ function normNotifications(n) {
 function normPermissions(list) {
   const byKey = new Map();
   if (Array.isArray(list)) {
-    for (const p of list) if (p && str(p.key)) byKey.set(p.key, p);
+    for (const p of list) {
+      if (!p || !str(p.key)) continue;
+      // 后端 id 与组件目录 key 的别名在入口收敛，不把内部名带上屏。
+      const key = p.key === 'notification-listener' ? 'notification-access' : p.key;
+      byKey.set(key, p);
+    }
   }
   // 目录内权限恒展示(引导职责); 目录外未知 key 原样追加, 不吞 M10 新权限。
   const out = PERMISSION_CATALOG.map((c) => {
@@ -269,7 +263,7 @@ function normPermissions(list) {
   });
   for (const p of byKey.values()) {
     out.push({
-      key: p.key, icon: 'shield', name: str(p.name) || p.key,
+      key: p.key, icon: 'shield', name: str(p.name) || '其它系统权限',
       purpose: str(p.purpose) || '用途由系统在申请时说明。',
       fallback: str(p.fallback) || '不开启时，相关功能会降级或停用，其它功能不受影响。',
       status: PERM_STATUS[p.status] ? p.status : 'prompt',
@@ -278,18 +272,28 @@ function normPermissions(list) {
   return out;
 }
 
+// 能力不可用原因只上人话：宿主传来的「原生语音/相机桥」类内部说法
+// 在入口翻译成「App 内可用」，不把实现词甩给用户（R2 黑话第二波）。
+function humanReason(reason) {
+  return String(reason || '')
+    .replace(/浏览器无原生(语音|相机)桥[，,、]?\s*/g, '')
+    .replace(/原生语音桥/g, 'App 内语音')
+    .replace(/原生相机桥/g, 'App 内相机')
+    .trim();
+}
+
 function normCapabilities(caps, permissions, hasCapture) {
   const perm = (k) => permissions.find((p) => p.key === k)?.status;
   const one = (kind, permKey, unavailableReason) => {
     const c = (caps && typeof caps === 'object' && caps[kind]) || {};
     if (!hasCapture) return { available: false, reason: '捕获入口未接入' };
-    if (c.available === false) return { available: false, reason: str(c.reason) || unavailableReason };
+    if (c.available === false) return { available: false, reason: humanReason(c.reason) || unavailableReason };
     const st = permKey ? perm(permKey) : 'granted';
     if (st === 'unavailable') return { available: false, reason: unavailableReason };
     return {
       available: true,
       permState: st, // granted / prompt / denied: 决定副文案, 点击仍上抛给 M10 走申请流
-      reason: str(c.reason),
+      reason: humanReason(c.reason),
     };
   };
   return {
@@ -345,8 +349,11 @@ export function normalizeSecretaryProps(props = {}) {
  * 纯函数, 供装配层/测试复用; 无数据时说清爽, 不编造事项。
  */
 export function deriveBriefing(p) {
-  const today = p.items.filter((i) => i.at && sameDay(i.at, p.now));
   const open = p.items.filter((i) => i.status !== 'done');
+  // 今日事项含无时间未完成待办（R2 P1-1 假零根治）：无时间待办就是
+  // 今天要盯的事，与首页今日待办、日程列表同一口径，不再报 0。
+  const todayOpen = open.filter((i) => !i.at || sameDay(i.at, p.now));
+  const untimed = open.filter((i) => !i.at);
   const overdue = open.filter((i) => i.status === 'overdue');
   const next = open.filter((i) => i.at && i.at >= p.now)
     .sort((a, b) => a.at - b.at)[0] || null;
@@ -354,16 +361,19 @@ export function deriveBriefing(p) {
   if (overdue.length) parts.push(`有 ${overdue.length} 件已经逾期，先处理它们`);
   if (p.needYou.length) parts.push(`${p.needYou.length} 件事等你拍板`);
   if (next) parts.push(`下一件是 ${hm(next.at)}「${next.title}」`);
+  if (untimed.length) parts.push(`还有 ${untimed.length} 件没定时间的待办，想起来就做`);
   if (p.notifications?.important) parts.push(`通知里有 ${p.notifications.important} 条重要的`);
   let headline;
   if (parts.length) headline = `${parts.join('；')}。`;
-  else if (today.length && today.every((i) => i.status === 'done')) headline = '今天的事都办完了，剩下的交给我盯着。';
+  else if (p.items.length && p.items.every((i) => i.status === 'done')) headline = '今天的事都办完了，剩下的交给我盯着。';
   else if (!p.items.length && !p.needYou.length) headline = '今天很清爽，暂时没有事项。有事随手记给我，我来盯着。';
+  else if (open.length) headline = `还有 ${open.length} 件未完成，我盯着，有变化第一时间告诉你。`;
   else headline = '暂时没有要紧事，我盯着，有变化第一时间告诉你。';
   return {
     headline,
     counts: {
-      today: today.filter((i) => i.status !== 'done').length,
+      today: todayOpen.length,
+      untimed: untimed.length,
       reminders: open.filter((i) => i.kind === 'reminder').length,
       needYou: p.needYou.length,
       overdue: overdue.length,
@@ -374,7 +384,23 @@ export function deriveBriefing(p) {
 }
 
 // ------------------------------------------------------------------ 组件
+// update 浅比较签名：归一化 props 的数据面（回调按引用另比、now 按分钟），
+// 同签名不全量重建（M3 组件内早退，不只靠路由签名挡）。
+function secretarySig(p) {
+  return JSON.stringify(p, (k, v) => {
+    if (typeof v === 'function') return undefined;
+    if (k === 'now' && v instanceof Date) return Math.floor(v.getTime() / 60000);
+    if (v instanceof Date) return v.getTime();
+    return v;
+  });
+}
+const CALLBACK_KEYS = ['onCapture', 'onBack', 'onItemToggle', 'onItemSnooze',
+  'onNeedYou', 'onGoto', 'onRequestPermission', 'onOpenSettings', 'onRetry'];
+
+let secretarySeq = 0;
+
 export function mountSecretary(root, props = {}) {
+  const uid = `sec-${++secretarySeq}`;
   if (!root) throw new Error('mountSecretary: 挂载点不存在');
   let rawProps = props;
   let p = normalizeSecretaryProps(props);
@@ -384,7 +410,7 @@ export function mountSecretary(root, props = {}) {
   const ui = {
     itemsExpanded: false,
     tlExpanded: false,
-    permExpanded: null, // null = 按「有未授则展开」自动
+    permExpanded: false, // 默认折叠只露已开启 x/8（R2 P1-3 首屏密度）
     busy: new Set(),
     notice: null, // {tone:'ok'|'danger'|'neutral', text}
     permOverride: new Map(), // 回调明确返回 status 时才覆盖, 不假装已授权
@@ -439,7 +465,7 @@ export function mountSecretary(root, props = {}) {
     top.append(titles);
     const pill = el('span', `sec-hero__pill${p.online ? '' : ' is-offline'}`);
     pill.append(el('i', 'sec-hero__dot'));
-    pill.append(el('span', '', p.online ? '在线盯着' : '离线中'));
+    pill.append(el('span', '', p.online ? '在线盯着' : '本地盯着'));
     top.append(pill);
     sec.append(top);
 
@@ -449,7 +475,7 @@ export function mountSecretary(root, props = {}) {
 
     // 四格真计数: 点按滚到对应区块(组件内真实行为, 非死按钮)。
     const stats = [
-      { key: 'items', label: '今日事项', value: String(brief.counts.today), sub: brief.counts.overdue ? `${brief.counts.overdue} 件逾期` : '未完成', warn: brief.counts.overdue > 0 },
+      { key: 'items', label: '今日事项', value: String(brief.counts.today), sub: brief.counts.overdue ? `${brief.counts.overdue} 件逾期` : brief.counts.untimed ? `${brief.counts.untimed} 件没定时间` : '未完成', warn: brief.counts.overdue > 0 },
       { key: 'items', label: '提醒待响', value: String(brief.counts.reminders), sub: '含日程提醒' },
       { key: 'need', label: '需要你', value: String(brief.counts.needYou), sub: brief.counts.needYou ? '等你拍板' : '暂无待确认', warn: brief.counts.needYou > 0 },
       {
@@ -476,50 +502,62 @@ export function mountSecretary(root, props = {}) {
     return sec;
   }
 
-  // ---- 快速捕获三键 ----
+  // ---- 快速捕获 ----
+  // 首屏密度（R2 P1-3）：不可用的捕获方式不占黄金位卡面，
+  // 合并成一行明说原因；可用的照常大卡。明说不假装、也不藏。
   function capture() {
     const sec = el('section', 'sec-sec');
     sec.setAttribute('aria-label', '快速捕获');
     sec.append(sectionHead('spark', '随手记给我', '想到什么就丢过来，剩下的我来整理跟进'));
-    const row = el('div', 'sec-capture');
     const tiles = [
       { kind: 'text', icon: 'pencil', label: '文字记事', ready: '打字记一件' },
       { kind: 'voice', icon: 'mic', label: '语音速记', ready: '说一句话就记', permName: '麦克风' },
       { kind: 'photo', icon: 'camera', label: '拍照记事', ready: '拍下来我记', permName: '相机' },
     ];
-    for (const t of tiles) {
-      const cap = p.capabilities[t.kind];
-      const busy = ui.busy.has(`capture-${t.kind}`);
-      const b = el('button', 'sec-capture__tile');
-      b.type = 'button';
-      b.dataset.action = 'capture';
-      b.dataset.kind = t.kind;
-      b.dataset.focusKey = `capture-${t.kind}`;
-      let sub;
-      if (!cap.available) {
-        b.disabled = true;
-        sub = cap.reason;
-      } else if (busy) {
-        b.disabled = true;
-        b.setAttribute('aria-busy', 'true');
-        sub = '正在打开…';
-      } else if (cap.permState === 'prompt') sub = `点开申请${t.permName}权限`;
-      else if (cap.permState === 'denied') sub = `${t.permName}已拒绝，点开去开启`;
-      else sub = t.ready;
-      b.setAttribute('aria-label', `${t.label}：${sub}`);
-      const ic = el('span', 'sec-capture__ic');
-      ic.append(icon(t.icon, 'sec-capture__svg'));
-      b.append(ic, el('span', 'sec-capture__label', t.label), el('span', 'sec-capture__sub', sub));
-      row.append(b);
+    const usable = tiles.filter((t) => p.capabilities[t.kind].available);
+    const unusable = tiles.filter((t) => !p.capabilities[t.kind].available);
+    if (usable.length) {
+      const row = el('div', `sec-capture${usable.length === 1 ? ' sec-capture--single' : ''}`);
+      for (const t of usable) {
+        const cap = p.capabilities[t.kind];
+        const busy = ui.busy.has(`capture-${t.kind}`);
+        const b = el('button', 'sec-capture__tile');
+        b.type = 'button';
+        b.dataset.action = 'capture';
+        b.dataset.kind = t.kind;
+        b.dataset.focusKey = `capture-${t.kind}`;
+        let sub;
+        if (busy) {
+          b.disabled = true;
+          b.setAttribute('aria-busy', 'true');
+          sub = '正在打开…';
+        } else if (cap.permState === 'prompt') sub = `点开申请${t.permName}权限`;
+        else if (cap.permState === 'denied') sub = `${t.permName}已拒绝，点开去开启`;
+        else sub = t.ready;
+        b.setAttribute('aria-label', `${t.label}：${sub}`);
+        const ic = el('span', 'sec-capture__ic');
+        ic.append(icon(t.icon, 'sec-capture__svg'));
+        b.append(ic, el('span', 'sec-capture__label', t.label), el('span', 'sec-capture__sub', sub));
+        row.append(b);
+      }
+      sec.append(row);
     }
-    sec.append(row);
+    if (unusable.length) {
+      const reasons = [...new Set(unusable.map((t) => p.capabilities[t.kind].reason).filter(Boolean))];
+      const note = el('p', 'sec-capture__note');
+      note.append(icon('info', 'sec-capture__note-ic'));
+      note.append(el('span', '',
+        `${unusable.map((t) => t.label).join('和')}${reasons.length ? `：${reasons.join('；')}` : '暂时用不了'}。`));
+      sec.append(note);
+    }
     return sec;
   }
 
   // ---- 需要你 ----
   function needYou() {
     const sec = el('section', 'sec-sec');
-    sec.id = 'sec-need';
+    sec.id = `${uid}-need`;
+    sec.dataset.sec = 'need';
     sec.setAttribute('aria-label', '需要你');
     const badge = p.needYou.length ? chip(`${p.needYou.length} 件`, 'warn') : chip('已清零', 'ok');
     sec.append(sectionHead('hand', '需要你', '只有你能拍板的事，我都攒在这里', badge));
@@ -567,7 +605,8 @@ export function mountSecretary(root, props = {}) {
   // ---- 提醒与日程 ----
   function items() {
     const sec = el('section', 'sec-sec');
-    sec.id = 'sec-items';
+    sec.id = `${uid}-items`;
+    sec.dataset.sec = 'items';
     sec.setAttribute('aria-label', '提醒与日程');
     const open = p.items.filter((i) => i.status !== 'done').length;
     sec.append(sectionHead('cal', '提醒与日程',
@@ -648,7 +687,8 @@ export function mountSecretary(root, props = {}) {
   // ---- 通知摘要 ----
   function notifications() {
     const sec = el('section', 'sec-sec');
-    sec.id = 'sec-notif';
+    sec.id = `${uid}-notif`;
+    sec.dataset.sec = 'notif';
     sec.setAttribute('aria-label', '通知摘要');
     const n = p.notifications;
     const access = p.permissions.find((x) => x.key === 'notification-access');
@@ -699,17 +739,18 @@ export function mountSecretary(root, props = {}) {
   // ---- 权限引导 ----
   function permissions() {
     const sec = el('section', 'sec-sec');
-    sec.id = 'sec-perm';
+    sec.id = `${uid}-perm`;
+    sec.dataset.sec = 'perm';
     sec.setAttribute('aria-label', '权限');
     const granted = p.permissions.filter((x) => permStatus(x) === 'granted').length;
     const pending = p.permissions.length - granted;
-    const expanded = ui.permExpanded ?? pending > 0;
+    const expanded = ui.permExpanded;
     const toggle = el('button', 'sec-more sec-more--inline');
     toggle.type = 'button';
     toggle.dataset.action = 'toggle-perm';
     toggle.dataset.focusKey = 'toggle-perm';
     toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-    toggle.append(el('span', '', expanded ? '收起' : '查看'));
+    toggle.append(el('span', '', expanded ? '收起' : '展开'));
     toggle.append(icon('chevD', `sec-more__chev${expanded ? ' is-up' : ''}`));
     sec.append(sectionHead('shield', '权限，逐项说清',
       pending ? `已开启 ${granted}/${p.permissions.length}，剩下的不用全开，按需来` : '需要的都开好了，随时可在系统设置里关',
@@ -854,14 +895,6 @@ export function mountSecretary(root, props = {}) {
       return;
     }
 
-    if (!p.online) {
-      const off = el('div', 'sec-offline');
-      off.setAttribute('role', 'status');
-      off.append(icon('wifiOff', 'sec-offline__ic'));
-      off.append(el('p', '', '现在离线：本地事项、提醒和捕获照常；通知摘要与主机跟进等有网再更新。'));
-      root.append(off);
-    }
-
     if (ui.notice) {
       const note = el('div', `sec-notice sec-notice--${ui.notice.tone}`);
       note.setAttribute('role', ui.notice.tone === 'danger' ? 'alert' : 'status');
@@ -903,7 +936,7 @@ export function mountSecretary(root, props = {}) {
     root.append(el('p', 'sec-foot', '事项、记忆与通知摘要都只存在这台手机里；连上自部署主机后，也只在你自己的机器间流动。'));
 
     if (focusKey) {
-      const next = root.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
+      const next = root.querySelector(`[data-focus-key="${focusKey.replace(/["\\]/g, '')}"]`);
       if (next && !next.disabled) next.focus({ preventScroll: true });
     }
   }
@@ -940,8 +973,8 @@ export function mountSecretary(root, props = {}) {
         else location.hash = 'me';
         break;
       case 'goto-section': {
-        const dest = root.querySelector(`#sec-${target}`);
-        dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const dest = root.querySelector(`[data-sec="${target}"]`);
+        dest?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
         break;
       }
       case 'capture':
@@ -1003,12 +1036,10 @@ export function mountSecretary(root, props = {}) {
       }
       case 'toggle-items': ui.itemsExpanded = !ui.itemsExpanded; render(); break;
       case 'toggle-tl': ui.tlExpanded = !ui.tlExpanded; render(); break;
-      case 'toggle-perm': {
-        const pending = p.permissions.some((x) => permStatus(x) !== 'granted');
-        ui.permExpanded = !(ui.permExpanded ?? pending);
+      case 'toggle-perm':
+        ui.permExpanded = !ui.permExpanded;
         render();
         break;
-      }
       case 'dismiss-notice': ui.notice = null; render(); break;
       case 'retry': p.onRetry?.(); break;
       default: break;
@@ -1021,10 +1052,15 @@ export function mountSecretary(root, props = {}) {
   return {
     update(nextProps = {}) {
       if (destroyed) return;
+      const prev = p;
       rawProps = { ...rawProps, ...nextProps };
       // 快照更新后权限以 M10 为准, 清掉旧覆盖, 避免状态说谎。
+      const hadOverride = ui.permOverride.size > 0;
       if (nextProps.snapshot || nextProps.permissions) ui.permOverride.clear();
       p = normalizeSecretaryProps(rawProps);
+      const sameData = secretarySig(p) === secretarySig(prev);
+      const sameCallbacks = CALLBACK_KEYS.every((k) => p[k] === prev[k]);
+      if (sameData && sameCallbacks && !hadOverride) return; // 浅比较早退
       render();
     },
     destroy() {

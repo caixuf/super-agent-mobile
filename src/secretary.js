@@ -12,6 +12,9 @@ const kv = {
   get: (k) => storage.get(k),
   set: (k, v) => storage.set(k, v),
   remove: (k) => storage.remove(k),
+  // 读不到 vs 确为空（R2 P0-2）：storage fail-closed 时 get 返回 null 但
+  // slotError 在场，secretary load 据此 loadFailed 禁写不覆盖原文。
+  slotError: (k) => (typeof storage._slotError === 'function' ? storage._slotError(k) : null),
 };
 
 export const secretary = createSecretary({
@@ -27,10 +30,32 @@ export const secretary = createSecretary({
   },
 });
 
-// 水合：等 M1 原生缓存就绪再 load，损坏显式抛错进 lastError 不静默空库
+/**
+ * 原生捕获 drain 接线（R2 P0-3）：分享/小组件/通知/围栏捕获只进不出是
+ * 死信箱——启动 secretaryReady 后与回前台时由 app 层调用本函数 drain
+ * 并刷新计数。失败显式抛（调用方明说），不假装已处理。
+ */
+export async function drainSecretary() {
+  const r = await secretary.drainNative();
+  await storage.flush();
+  return r;
+}
+
+// 水合：等 M1 原生缓存就绪再 load，损坏显式抛错进 lastError 不静默空库；
+// load+tick 后立即 drain 一次原生捕获（P0-3），drain 失败明说不吞、
+// 不阻断秘书本体可用（捕获留在原生保险箱，下次回前台重试）。
 export const secretaryReady = storage.ready
   .then(() => secretary.load())
   .then(() => secretary.tick())
+  .then(async (tickResult) => {
+    try {
+      const drain = await drainSecretary();
+      return { tick: tickResult, drain };
+    } catch (e) {
+      console.error('[secretary] 启动 drain 原生捕获失败（捕获保留待重试）', e);
+      return { tick: tickResult, drain: null, drainError: String(e?.message || e) };
+    }
+  })
   .catch((e) => {
     console.error('[secretary] load 失败', e);
     return null;

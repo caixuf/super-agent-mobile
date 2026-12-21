@@ -140,7 +140,20 @@ body {
   border-top-color: currentColor;
   animation: prim-spin 720ms linear infinite;
 }
+/* 共享 keyframes 单份（R2 M4）：组件 CSS 只引用、不再私造同义动画。
+   prim-spin 旋转 / prim-pulse 呼吸 / prim-shimmer 骨架扫光（background-position）
+   / prim-shimmer-x 骨架横移 / prim-pop-in 弹入。 */
 @keyframes prim-spin { to { transform: rotate(360deg); } }
+@keyframes prim-pulse { 50% { opacity: 0.3; } }
+@keyframes prim-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+@keyframes prim-shimmer-x { to { transform: translateX(100%); } }
+@keyframes prim-pop-in {
+  from { opacity: 0; transform: translateY(0.9rem) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
 
 /* ------------------------------------------------------------ 徽标 */
 .prim-badge {
@@ -162,6 +175,7 @@ body {
 .prim-badge--warn { color: var(--prim-warn-on-tint); background: var(--prim-warn-tint); }
 .prim-badge--danger { color: var(--prim-danger-on-tint); background: var(--prim-danger-tint); }
 .prim-badge--solid { color: var(--badge-text, var(--on-accent)); background: var(--badge-bg, var(--accent)); }
+.prim-badge--danger-solid { color: var(--on-danger, var(--on-accent)); background: var(--danger); }
 .prim-badge--neutral { color: var(--muted); background: var(--surface-2); }
 .prim-badge--dot { min-width: 0.55rem; width: 0.55rem; height: 0.55rem; padding: 0; }
 .prim-badge__dot {
@@ -205,6 +219,14 @@ body {
   font-weight: 650;
 }
 .prim-chip:disabled { cursor: not-allowed; opacity: 0.48; }
+.prim-chip__count {
+  font-style: normal;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.prim-chip.is-selected .prim-chip__count { color: inherit; }
 
 /* ------------------------------------------------------------ 卡片 */
 .prim-card {
@@ -332,6 +354,32 @@ body {
 }
 .prim-field__err .prim-icon { margin-top: 0.12rem; }
 .prim-field__hint[hidden], .prim-field__err[hidden], .prim-field__clear[hidden] { display: none; }
+.prim-field__input--secret {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  letter-spacing: 0.04em;
+}
+.prim-field__eye {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  margin-right: -0.2rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.prim-field__eye[aria-pressed="true"] { color: var(--prim-accent-text); }
+.prim-field__eye:disabled { opacity: 0.35; cursor: not-allowed; }
+.prim-field__eye:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: -2px;
+}
 
 /* ------------------------------------------------------------ 分段选择 */
 .prim-seg {

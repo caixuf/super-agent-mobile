@@ -1,4 +1,9 @@
-# super-agent-mobile 前端组件契约（冻结版 v1，2026-12-21）
+# super-agent-mobile 前端组件契约（冻结版 v2，2026-12-21 R2 修订）
+
+> **v2 修订（评审 R2 后）**：新增 §8 三条工程口径——共享层单份、主题单
+> 写权、uid id（固定 id 禁令）。三条均为目标口径，R2 实测均未达标，
+> 条内标注「实现中」与证据计数；标注消失须以 grep 审计+DOM 测试为准，
+> 不假称已落地。
 
 > 组织方式：前端拆组件、后端拆模块，全速并行。本文件是前端并行派单的唯一契约：
 > 组件边界、文件落点、props/事件、后端接口面、AB 截图验收、双席 9.5 评分维度。
@@ -285,3 +290,45 @@ warmupEmbed()                                     // app.js 装配时调用一�
 - 波次 1（并行）：C03 / C04+C05+C06（聊天三件套同人或紧耦合派单）/ C07+C08+C09（记忆三件套）/ C10 / C11 / C12 / C13。
 - 每线交付：代码 + 本组件 AB 截图集 + 差距表 + 残差清单；评审双席独立打分，<9.5 回炉，协调者统一提交 git。
 - 文件冲突面：`index.html`/`app.js`/`style.css` 仅 C02 动；`styles/tokens.css` 仅 C01 动；其余组件文件互不重叠，可真并行。
+
+## 8. R2 修订口径（v2 新增，目标口径；「实现中」= 尚未达标）
+
+### 8.1 共享层单份（C12 states / C14 primitives / C13 motion）
+
+- 图标、`el()` 构建器、segmented、field、toast、confirm、keyframes
+  **全仓单实现**：图标只走 C14 `icon()`（或 index sprite，二选一删另一套，
+  不许双系统续命）；DOM 构建只走共享 `el()`；segmented/field 只走 C14；
+  toast/confirm 只走 C12（组件内私造兜底删除，harness 直挂场景也走单份）；
+  动画只引用 C13 `m-*` 类名，组件 CSS 不自写 `@keyframes`（确需新动画
+  进 motion.css 再引用）。
+- 验收口径（grep 审计，数字入报告）：组件私造图标集 = 0、`function el(`
+  定义 = 1（共享层）、组件 `@keyframes` = 0、primitives/states 消费者
+  覆盖全部组件；共享层死代码（如未被调用的 offline banner、双份 sprite）
+  要么接线要么删除，不留假共享。
+- 状态：**实现中**。R2 工程席实测：壳层已接单份（toast/confirm/composer
+  集成态单份为真进步），但 primitives 消费者仅 3/14、私造图标集仍 8 处、
+  `function el(` 仍 7 个组件、组件 `@keyframes` 仍 21 个。收敛完成前
+  不得宣称「共享层单份」已成立。
+
+### 8.2 主题单写权
+
+- `body[data-theme]`、`<meta name=theme-color>`、主题持久化、store.theme
+  **只有一个写者**：装配层 `applyTheme`（C02）。settings 等组件只经
+  `onThemeChange(key)` 回调请求切换，**禁止直写** `document.body.dataset.theme`
+  或自存主题键；update 路径与用户操作路径走同一写入口（meta/storage/store
+  三处永远一致，不许一条路径只写 body）。
+- 验收口径：grep `dataset.theme` 写点 = 1（装配层）；DOM 测试验 settings
+  切换后 body/meta/storage/store 四处一致（只验 props 注入回调不算数）。
+- 状态：**实现中**。R2 实测 settings 仍直写 body、update 路径不更新
+  meta/storage，写权双头。
+
+### 8.3 uid id（固定 id 禁令）
+
+- 组件渲染的 DOM id **禁止固定字符串**：一律经共享 `uid(prefix)` 生成
+  实例唯一 id（`aria-labelledby`/`for`/label 关联同步用同一 uid），
+  双挂载/同屏多实例不撞 id。确需稳定锚点（如路由跳转目标）用
+  `data-*` 属性或 class，不占用 id 命名空间。
+- 验收口径：grep 组件内固定 `id=`/`id:` 字符串 = 0（白名单须逐条声明
+  理由）；DOM 测试双挂载同一组件断言 id 全集无重复、label 关联正确。
+- 状态：**实现中**。R2 实测 memory-panel `mem-panel-query/new`、tasks
+  `tasks-new/tasks-*-h`、secretary `sec-*` 等固定 id 原样，双挂载仍撞。

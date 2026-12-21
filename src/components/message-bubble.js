@@ -4,12 +4,13 @@
 // update({text,status,footnote,avatarSrc,at}) 供流式增量：只改 textContent，不重建 DOM。
 // 用户文本一律走 textContent，禁止拼 innerHTML（契约 §2.3）。
 
-const ICON_COPY =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-const ICON_RETRY =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_BRAIN =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3.5 3.5 0 0 0-3.4 4.3A4 4 0 0 0 7 15.8V18a2 2 0 0 0 2 2h1V5.2A3.6 3.6 0 0 0 9 4Zm6 0a3.5 3.5 0 0 1 3.4 4.3A4 4 0 0 1 17 15.8V18a2 2 0 0 1-2 2h-1V5.2A3.6 3.6 0 0 1 15 4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>';
+// M4 收敛：图标走 C14 primitives 单份。
+import { icon as primIcon } from './primitives.js';
+
+const ICON_COPY = primIcon('copy', { size: 14 });
+const ICON_RETRY = primIcon('refresh', { size: 14 });
+const ICON_BRAIN = primIcon('brain', { size: 14 });
+const ICON_USER = primIcon('user', { size: 18 });
 
 function fmtTime(at) {
   if (!at) return '';
@@ -40,10 +41,18 @@ export function mountMessageBubble(el, props = {}) {
   el.setAttribute('role', 'article');
   el.setAttribute('aria-label', state.role === 'user' ? '我发送的消息' : '助理回复');
 
-  // 头像（仅助理）：主题切换由 C04 经 update({avatarSrc}) 刷新，修旧版头像不更新缺陷。
+  // 头像：助理用主题图（C04 经 update({avatarSrc}) 刷新），
+  // 用户侧用渐变圆 + 人形图标（R2 P2：用户气泡不再裸奔）。
   let avatarWrap = null;
   let avatarImg = null;
   let avatarFallback = null;
+  if (state.role === 'user') {
+    avatarWrap = document.createElement('span');
+    avatarWrap.className = 'message-bubble__avatar message-bubble__avatar--user';
+    avatarWrap.setAttribute('aria-hidden', 'true');
+    avatarWrap.innerHTML = ICON_USER;
+    el.append(avatarWrap);
+  }
   if (state.role === 'assistant') {
     avatarWrap = document.createElement('span');
     avatarWrap.className = 'message-bubble__avatar';
@@ -138,7 +147,10 @@ export function mountMessageBubble(el, props = {}) {
   footnoteEl.className = 'message-bubble__footnote';
   footnoteEl.addEventListener('click', () => { if (onFootnote) onFootnote(); });
 
-  meta.append(timeEl, copyBtn, retryBtn, footnoteEl);
+  const ops = document.createElement('span');
+  ops.className = 'message-bubble__ops';
+  ops.append(timeEl, copyBtn);
+  meta.append(ops, retryBtn, footnoteEl);
   col.append(bubble, meta);
   el.append(col);
 
@@ -190,6 +202,21 @@ export function mountMessageBubble(el, props = {}) {
     meta.hidden = timeEl.hidden && copyBtn.hidden && retryBtn.hidden && footnoteEl.hidden;
   }
 
+  // 复制+时间默认收起减 clutter（R2 P2）：悬停/聚焦由 CSS 显现，
+  // 触屏长按气泡切换显现；重试/脚注是真状态，恒可见不藏。
+  let pressTimer = 0;
+  const clearPress = () => { clearTimeout(pressTimer); pressTimer = 0; };
+  bubble.addEventListener('pointerdown', () => {
+    clearPress();
+    pressTimer = setTimeout(() => {
+      el.classList.toggle('is-meta-open');
+      pressTimer = 0;
+    }, 450);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
+    bubble.addEventListener(ev, clearPress);
+  }
+
   render();
 
   return {
@@ -209,6 +236,7 @@ export function mountMessageBubble(el, props = {}) {
     destroy() {
       destroyed = true;
       clearTimeout(copyTimer);
+      clearTimeout(pressTimer);
       el.replaceChildren();
       el.classList.remove('message-bubble', `message-bubble--${state.role}`);
       el.removeAttribute('role');

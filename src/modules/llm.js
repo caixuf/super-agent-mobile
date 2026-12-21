@@ -5,10 +5,10 @@
 // 发给模型的只有当次对话 + 调用方拼好的召回片段（组装归门面/前端）。
 //
 // 依赖（契约 §5 依赖图，无环）：errors（SaError/ERR）、security（secureStore/
-// redact/validateEndpoint）。并行线未落地时本模块以等价的本地兜底独立运行，
-// 兜底状态在 llm.dependencyFallback / llm.storageBackend 明说，绝不假装
-// 已进 Keystore：浏览器兜底后端叫 'localstorage-plain'，无 localStorage 时
-// 'memory-test'。契约模块在场后自动改走契约接口，本文件签名不变。
+// redact/validateEndpoint/classifyHost）静态 import 单一真相源（R2 P1：
+// 动态兜底双真相源已拆——明文存 key 的兜底存储/错误表/脱敏全部移出
+// 生产代码，模块缺失就显式加载失败，不降级假装）。
+// llm.dependencyFallback 恒 []（兼容旧读法），后端诚实分级看 storageBackend。
 //
 // 产品隐私原则（用户 2026-12-21 15:14，进安全席账）：
 //   - App 层不加额外内容审查/说教层：本模块对 messages 与模型回复逐字透传，
@@ -39,134 +39,20 @@
 //   idle 超时（无字节到达）与总超时分离：慢速滴流能重置 idle，但逃不过总超时。
 
 const LEGACY_KEY = 'sa_llm_v1'; // 旧版明文配置（迁移源，迁移后抹除）
-// secureStore 内的配置键：与 M8 SECURE_KEYS.LLM_CFG 对齐（其水合 knownKeys
-// 与旧明文自动迁移都认这个键，换名会导致重启后读不到已保存配置）。
-let SECURE_KEY = 'llm_cfg';
 
-// ---------------------------------------------------------------- 依赖装载
-// 只在「模块不存在」时兜底；模块在场但导出不符合契约、或自身抛错，一律
-// 原样抛出——兜底不能掩盖并行线的真 bug。
-const dependencyFallback = [];
+import { SaError, ERR } from './errors.js';
+import {
+  secureStore, SECURE_KEYS, redact as redactFn,
+  validateEndpoint as validateEndpointFn, classifyHost,
+} from './security.js';
 
-class FallbackSaError extends Error {
-  constructor(code, message, { retryable = false, cause, partial } = {}) {
-    super(message);
-    this.name = 'SaError';
-    this.code = code;
-    this.retryable = retryable;
-    if (cause !== undefined) this.cause = cause;
-    if (partial !== undefined) this.partial = partial;
-  }
-}
-// 与契约 §3 冻结枚举逐字一致（errors.js 落地后以其为准，此处仅兜底）。
-const FALLBACK_ERR = Object.freeze({
-  STORAGE_CORRUPT: 'storage/corrupt', STORAGE_QUOTA: 'storage/quota',
-  STORAGE_UNAVAILABLE: 'storage/unavailable', MIGRATION_FAILED: 'storage/migration-failed',
-  IMPORT_INVALID: 'storage/import-invalid',
-  EMBED_LOAD_FAILED: 'embed/load-failed', EMBED_INFER_FAILED: 'embed/infer-failed',
-  LLM_NOT_CONFIGURED: 'llm/not-configured', LLM_AUTH: 'llm/auth',
-  LLM_RATE_LIMIT: 'llm/rate-limit', LLM_SERVER: 'llm/server',
-  LLM_NETWORK: 'llm/network', LLM_TIMEOUT: 'llm/timeout', LLM_ABORTED: 'llm/aborted',
-  LLM_BAD_RESPONSE: 'llm/bad-response', LLM_STREAM_BROKEN: 'llm/stream-broken',
-  SYNC_NOT_CONFIGURED: 'sync/not-configured', SYNC_AUTH: 'sync/auth',
-  SYNC_OFFLINE: 'sync/offline', SYNC_CONFLICT: 'sync/conflict', SYNC_SERVER: 'sync/server',
-  GOV_REJECTED: 'gov/rejected', SEC_INSECURE_URL: 'security/insecure-url',
-});
-
-function isModuleMissing(e) {
-  return e?.code === 'ERR_MODULE_NOT_FOUND'
-    || /failed to fetch dynamically imported module|error loading dynamically imported module/i
-      .test(String(e?.message || ''));
-}
-
-let SaError = FallbackSaError;
-let ERR = FALLBACK_ERR;
-try {
-  const m = await import('./errors.js');
-  if (typeof m.SaError !== 'function' || !m.ERR || typeof m.ERR !== 'object') {
-    throw new Error('errors.js 未按契约导出 SaError/ERR');
-  }
-  SaError = m.SaError;
-  ERR = Object.freeze({ ...FALLBACK_ERR, ...m.ERR });
-} catch (e) {
-  if (!isModuleMissing(e)) throw e;
-  dependencyFallback.push('errors');
-}
-
-// --- security 兜底（M8 落地后整段让位） ---
-const memStore = new Map();
-const fallbackSecureStore = {
-  get backend() { return globalThis.localStorage ? 'localstorage-plain' : 'memory-test'; },
-  ready: Promise.resolve(),
-  get(k) {
-    try {
-      const ls = globalThis.localStorage;
-      return ls ? ls.getItem(k) : (memStore.get(k) ?? null);
-    } catch { return memStore.get(k) ?? null; }
-  },
-  async set(k, v) {
-    const ls = globalThis.localStorage;
-    if (ls) ls.setItem(k, String(v)); else memStore.set(k, String(v));
-  },
-  async remove(k) {
-    const ls = globalThis.localStorage;
-    if (ls) ls.removeItem(k); else memStore.delete(k);
-  },
-};
-
-function fallbackRedact(text) {
-  return String(text ?? '')
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-•••')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1•••')
-    .replace(/((?:api[_-]?key|apikey|token|secret|password)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1•••');
-}
+// secureStore 内的配置键：与 M8 SECURE_KEYS.LLM_CFG 同一真相源（其水合
+// knownKeys 与旧明文自动迁移都认这个键，换名会导致重启后读不到已保存配置）。
+const SECURE_KEY = SECURE_KEYS.LLM_CFG;
+const dependencyFallback = []; // 兜底已拆，恒空；保留 getter 兼容旧读法
 
 function isPrivateHost(host) {
-  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h === '::1' || h.endsWith('.local')) return true;
-  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
-}
-
-function fallbackValidateEndpoint(url) {
-  let u;
-  try { u = new URL(String(url || '')); } catch {
-    return { ok: false, warnings: ['地址不是合法 URL'], scheme: null, normalized: null };
-  }
-  const scheme = u.protocol.replace(/:$/, '');
-  // normalized 剥 userinfo/query/fragment，凭据不留在 base 里被日志带走
-  const normalized = `${scheme}://${u.host}${u.pathname.replace(/\/+$/, '')}`;
-  if (u.protocol === 'https:') return { ok: true, warnings: [], scheme, normalized };
-  if (u.protocol === 'http:' && isPrivateHost(u.hostname)) {
-    return {
-      ok: true, scheme, normalized,
-      warnings: ['http 明文端点（仅限本机/局域网），key 在局域网内明文传输'],
-    };
-  }
-  if (u.protocol === 'http:') {
-    return { ok: false, scheme, normalized: null, warnings: ['公网 http 明文端点会泄露 key，请改用 https'] };
-  }
-  return { ok: false, scheme, normalized: null, warnings: [`不支持的协议 ${u.protocol}，请用 https`] };
-}
-
-let secureStore = fallbackSecureStore;
-let redactFn = fallbackRedact;
-let validateEndpointFn = fallbackValidateEndpoint;
-try {
-  const m = await import('./security.js');
-  if (!m.secureStore || typeof m.secureStore.get !== 'function'
-    || typeof m.secureStore.set !== 'function' || typeof m.secureStore.remove !== 'function') {
-    throw new Error('security.js 未按契约导出 secureStore{get,set,remove}');
-  }
-  secureStore = m.secureStore;
-  if (typeof m.SECURE_KEYS?.LLM_CFG === 'string') SECURE_KEY = m.SECURE_KEYS.LLM_CFG;
-  if (typeof m.redact === 'function') redactFn = m.redact;
-  if (typeof m.validateEndpoint === 'function') validateEndpointFn = m.validateEndpoint;
-} catch (e) {
-  if (!isModuleMissing(e)) throw e;
-  dependencyFallback.push('security');
+  return ['loopback', 'private', 'link-local'].includes(classifyHost(host));
 }
 
 // ---------------------------------------------------------------- 配置状态
@@ -175,6 +61,11 @@ try {
 let cache = {};
 let lastError = null;
 let generation = 0; // save/clear 自增，水合不得覆盖更新的用户操作
+// 私密闸确证态（R2 P1 fail-closed）：水合完成或本会话 save/clear 后才确证；
+// 配置损坏/安全区读失败置 gateUnknown——暂停记忆写入、拒绝出站，不默认放行。
+let hydrated = false;
+let gateUnknown = false;
+let gateUnknownReason = null;
 
 function stripEndpointSuffix(url) {
   // 用户常把完整 endpoint 粘进来，剥掉后缀避免 /chat/completions/chat/completions
@@ -208,6 +99,10 @@ function normalizeCfg(input, base = {}) {
 // privateMode 无 localBase：base 置空，configured=false，runChat 显式拒绝
 // 发送（与 dataFlowManifest「无本地模型时拒绝发送」同一口径）。
 function effectiveCfg() {
+  if (gateUnknown) {
+    return { base: '', model: '', key: '', privateMode: !!cache.privateMode,
+      local: false, gateUnknown: true };
+  }
   const local = !!(cache.privateMode && cache.localBase);
   return {
     base: cache.privateMode ? (cache.localBase || '') : (cache.base || ''),
@@ -242,17 +137,30 @@ let secureRawPromise = null;
 try {
   const r = secureStore.get(SECURE_KEY);
   if (typeof r === 'string' && r) {
-    try { cache = normalizeCfg(JSON.parse(r)); } catch { /* 损坏由水合显式报错 */ }
+    try { cache = normalizeCfg(JSON.parse(r)); } catch {
+      gateUnknown = true;
+      gateUnknownReason = '已保存的模型配置损坏，无法确证私密模式状态';
+    }
   } else if (r && typeof r.then === 'function') {
     secureRawPromise = r;
     secureRawPromise.catch(() => {}); // 水合会再 await 并处理，这里只防 unhandled
   }
-} catch { /* 同步读失败由水合显式报错 */ }
+} catch {
+  gateUnknown = true;
+  gateUnknownReason = '读取模型配置失败，无法确证私密模式状态';
+}
 
 // 落盘串行队列：save/clear/迁移的 secureStore 写按序执行，防竞态互相覆盖。
 let persistQueue = Promise.resolve();
 function enqueuePersist(fn) {
-  const run = persistQueue.then(fn, fn);
+  const gen = generation;
+  const guarded = async () => {
+    // 清痕/新配置已 bump 代际：旧落盘作废，防 pending 把已清 key 写回（P0-1）。
+    // save 后紧跟 save 时旧写跳过无妨（新写覆盖）；clear 的 remove 是新代际照跑。
+    if (gen !== generation) return;
+    return fn();
+  };
+  const run = persistQueue.then(guarded, guarded);
   persistQueue = run.catch(() => {});
   return run;
 }
@@ -262,7 +170,7 @@ function redactText(text) {
   for (const key of [cache.key, cache.localKey]) {
     if (key && key.length >= 4) s = s.split(key).join('•••'); // 精确 key 先抹，格式再怪也不漏
   }
-  try { return String(redactFn(s)); } catch { return fallbackRedact(s); }
+  try { return String(redactFn(s)); } catch { return '•••'; } // 脱敏失败宁可全掩，不回退弱兜底
 }
 
 function sanitizeCause(cause) {
@@ -298,7 +206,9 @@ function validateEndpointSafe(url) {
       normalized: typeof v?.normalized === 'string' ? v.normalized : null,
     };
   } catch {
-    return fallbackValidateEndpoint(url);
+    // 校验器抛错 = 无法确证端点安全，fail-closed 拒绝（不回退弱校验放行）
+    return { ok: false, warnings: ['端点校验失败，已拒绝（无法确证安全性）'],
+      scheme: null, hostClass: null, normalized: null };
   }
 }
 
@@ -341,9 +251,14 @@ async function hydrate() {
         eraseLegacy(); // 迁移成功后才抹除明文
       });
     }
+    hydrated = true;
   } catch (e) {
     // ready 永不 reject（前端 await 它不该炸），失败进 lastError 明说；
-    // 旧明文保留，用户配置不丢，下次启动再迁。
+    // 旧明文保留，用户配置不丢，下次启动再迁。私密闸 unknown fail-closed：
+    // 读不到配置时不默认放行出站/记忆写入（P1）。
+    gateUnknown = true;
+    gateUnknownReason = '模型配置安全存储不可用，无法确证私密模式状态';
+    hydrated = true;
     lastError = makeError(ERR.STORAGE_UNAVAILABLE,
       `模型配置安全存储不可用（${e?.message || e}），旧配置未删除`, { cause: e });
   }
@@ -367,8 +282,14 @@ export const llm = {
     return !!(eff.base && eff.model && (eff.key || isLocalEndpoint(eff.base)));
   },
   get privateMode() { return !!cache.privateMode; },
-  // 暂停记忆写入信号：门面/抽取层写记忆前必须查它（私密模式不落记忆）
-  get memoryWritePaused() { return !!cache.privateMode; },
+  // 私密闸未知（配置损坏/读失败/未水合且无种子）：fail-closed 明说（P1）
+  get privateModeUnknown() { return gateUnknown || !hydrated; },
+  get privateModeUnknownReason() {
+    return gateUnknown ? gateUnknownReason
+      : !hydrated ? '模型配置尚未水合完成，无法确证私密模式状态' : null;
+  },
+  // 暂停记忆写入信号：私密模式或闸未知/未水合时不落记忆（fail-closed）
+  get memoryWritePaused() { return !!cache.privateMode || gateUnknown || !hydrated; },
   onPrivateModeChange(cb) {
     if (typeof cb !== 'function') throw new TypeError('onPrivateModeChange 需要函数');
     privateModeListeners.add(cb);
@@ -380,6 +301,19 @@ export const llm = {
   get endpointWarnings() {
     const eff = effectiveCfg();
     const warnings = eff.base ? validateEndpointSafe(eff.base).warnings : [];
+    // LAN http 真机 cleartext 明说（P1）：Android networkSecurityConfig 只
+    // 放行 localhost，局域网 http 端点（远程 base 或私密 localBase）在真机
+    // 会被系统拦截——JS 层放行不等于真机能通，提前说清不假装可用。
+    for (const [label, url] of [['模型端点', cache.base], ['私密模式本地端点', cache.localBase]]) {
+      if (!url) continue;
+      const v = validateEndpointSafe(url);
+      if (v.scheme === 'http' && v.hostClass && v.hostClass !== 'loopback') {
+        warnings.push(`${label}是局域网明文 http：Android 真机 cleartext 只放行 localhost，此端点在真机将被系统拦截（连不上）；请改 https、Tailscale serve https，或把模型服务跑在本机 localhost`);
+      }
+    }
+    if (gateUnknown) {
+      warnings.push(`私密模式状态无法确证（${gateUnknownReason}）：已暂停记忆写入并拒绝出站（fail-closed）；请在设置里重新保存模型配置`);
+    }
     if (cache.privateMode && !cache.localBase) {
       warnings.push('私密模式已开但未设置本地模型端点：聊天将被拒绝发送（不走远程），记忆写入已暂停；请设置本地端点或关掉私密模式');
     }
@@ -421,6 +355,7 @@ export const llm = {
     }
     cache = next;
     generation += 1;
+    hydrated = true; gateUnknown = false; gateUnknownReason = null; // 用户重存=确证态恢复
     lastError = null;
     const snapshot = { ...next };
     try {
@@ -439,6 +374,7 @@ export const llm = {
   async clear() {
     cache = {};
     generation += 1;
+    hydrated = true; gateUnknown = false; gateUnknownReason = null;
     lastError = null;
     try {
       await enqueuePersist(async () => {
@@ -464,11 +400,27 @@ export const llm = {
     if (was !== !!cache.privateMode) notifyPrivateMode();
     await pending;
   },
+
+  // scope=all 清后内存失效（装配层调用，P0-1）：cfg 缓存清、代际 bump 使
+  // 排队落盘失效、安全区键排队删除（覆盖 pending 旧写）。不走 save 语义。
+  async _invalidateAfterClear() {
+    const was = !!cache.privateMode;
+    cache = {};
+    generation += 1;
+    hydrated = true; gateUnknown = false; gateUnknownReason = null;
+    lastError = null;
+    if (was) notifyPrivateMode();
+    await enqueuePersist(async () => {
+      await secureStore.remove(SECURE_KEY);
+      eraseLegacy();
+    }).catch(() => {}); // 删除失败由清痕后端复扫兜底明说，此处不吞报告
+    return { invalidated: true, generation };
+  },
 };
 
 // 门面/抽取层便捷查询：私密模式下禁止把对话写入记忆（规则/LLM 抽取都停）
 export function isMemoryWritePaused() {
-  return !!cache.privateMode;
+  return !!cache.privateMode || gateUnknown || !hydrated;
 }
 
 // ---------------------------------------------------------------- 错误分类
@@ -669,8 +621,13 @@ function validateOptions(options) {
   const o = {
     timeoutMs: 60000, idleTimeoutMs: 30000, retries: 2,
     baseRetryDelayMs: 500, maxRetryDelayMs: 30000,
+    // 流式累计上限（P1）：正文字符 + 原始字节双帽，防恶意/失控端点灌爆内存
+    maxResponseChars: 1_000_000, maxResponseBytes: 8 * 1024 * 1024,
     ...options,
   };
+  for (const k of ['maxResponseChars', 'maxResponseBytes']) {
+    if (!(o[k] > 0) && o[k] !== Infinity) throw new TypeError(`${k} 必须为正数`);
+  }
   for (const k of ['timeoutMs', 'idleTimeoutMs']) {
     if (!(o[k] > 0) && o[k] !== Infinity) throw new TypeError(`${k} 必须为正数`);
   }
@@ -701,7 +658,7 @@ async function readErrorDetail(res) {
   }
 }
 
-async function consumeStream(res, state, emit, resetIdle) {
+async function consumeStream(res, state, emit, resetIdle, limits = {}) {
   let sawDone = false;
   const parser = new SseParser((data, eventType) => {
     const trimmed = data.trim();
@@ -726,7 +683,14 @@ async function consumeStream(res, state, emit, resetIdle) {
   });
 
   const decoder = new TextDecoder();
+  let rawBytes = 0;
   const feed = (chunk) => {
+    rawBytes += typeof chunk === 'string' ? chunk.length : (chunk?.byteLength ?? chunk?.length ?? 0);
+    if (rawBytes > (limits.maxResponseBytes ?? Infinity)) {
+      throw makeError(ERR.LLM_BAD_RESPONSE,
+        `模型流式响应超过累计大小上限（${limits.maxResponseBytes} 字节），已中断并保留已生成内容`,
+        { retryable: false });
+    }
     resetIdle();
     const text = typeof chunk === 'string'
       ? chunk
@@ -765,8 +729,12 @@ async function consumeStream(res, state, emit, resetIdle) {
   return state.full;
 }
 
-async function consumeJson(res, resetIdle) {
+async function consumeJson(res, resetIdle, limits = {}) {
   const text = typeof res.text === 'function' ? await res.text() : '';
+  if (text.length > (limits.maxResponseBytes ?? Infinity)) {
+    throw makeError(ERR.LLM_BAD_RESPONSE,
+      `模型响应超过累计大小上限（${limits.maxResponseBytes} 字节），已拒绝`, { retryable: false });
+  }
   resetIdle();
   let json;
   try { json = JSON.parse(text); } catch (e) {
@@ -777,6 +745,10 @@ async function consumeJson(res, resetIdle) {
     || deltaTextOf(json);
   if (!content) {
     throw makeError(ERR.LLM_BAD_RESPONSE, '模型返回了空回复', { retryable: true });
+  }
+  if (content.length > (limits.maxResponseChars ?? Infinity)) {
+    throw makeError(ERR.LLM_BAD_RESPONSE,
+      `模型回复超过累计大小上限（${limits.maxResponseChars} 字符），已拒绝`, { retryable: false });
   }
   return content;
 }
@@ -820,9 +792,16 @@ function normalizeAttemptError(e, { abortKind, state, externalSignal }) {
     return e;
   }
 
-  // fetch/reader 的裸异常：断网、DNS、连接重置、半截流都落这里
+  // fetch/reader 的裸异常：断网、DNS、连接重置、半截流都落这里。
+  // 局域网 http 端点在真机被 cleartext 拦截时 fetch 只报 TypeError，
+  // 明说这个可能，不让用户对着「检查网络」干瞪眼（P1）。
+  const effBase = effectiveCfg().base;
+  const v = effBase ? validateEndpointSafe(effBase) : null;
+  const cleartextHint = v?.scheme === 'http' && v.hostClass && v.hostClass !== 'loopback'
+    ? '；该端点是局域网明文 http，Android 真机 cleartext 只放行 localhost，很可能已被系统拦截，请改 https/Tailscale 或本机 localhost'
+    : '';
   const networkErr = makeError(ERR.LLM_NETWORK,
-    `连不上模型 API（${e?.message || e}），检查网络与接口地址`,
+    `连不上模型 API（${e?.message || e}），检查网络与接口地址${cleartextHint}`,
     { retryable: true, cause: e });
   if (hasPartial) {
     return makeError(ERR.LLM_STREAM_BROKEN,
@@ -847,6 +826,13 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
   const fetchImpl = opts.fetchImpl || ((...args) => globalThis.fetch(...args));
   const now = typeof opts.now === 'function' ? opts.now : Date.now;
   const random = typeof opts.random === 'function' ? opts.random : Math.random;
+  if (!hydrated) await ready; // 未水合不抢跑出站：等确证私密状态（P1 fail-closed）
+  if (gateUnknown) {
+    const err = makeError(ERR.GOV_REJECTED,
+      `私密模式状态无法确证（${gateUnknownReason}）：已拒绝发送（fail-closed，不默认放行）；请在「我的 → 模型 API」重新保存配置`);
+    lastError = err;
+    throw err;
+  }
   const sleepImpl = typeof opts.sleep === 'function'
     ? opts.sleep
     : (ms) => new Promise((resolve) => {
@@ -854,6 +840,13 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
       t.unref?.();
     });
 
+  if (!hydrated) await ready; // 未水合不抢跑出站：等确证私密状态（P1 fail-closed）
+  if (gateUnknown) {
+    const err = makeError(ERR.GOV_REJECTED,
+      `私密模式状态无法确证（${gateUnknownReason}）：已拒绝发送（fail-closed，不默认放行）；请在「我的 → 模型 API」重新保存配置`);
+    lastError = err;
+    throw err;
+  }
   if (cache.privateMode && !cache.localBase) {
     const err = makeError(ERR.GOV_REJECTED,
       '私密模式已开启但未设置本地模型端点：已拒绝发送（不走远程模型 API）；请设置本地端点或关掉私密模式');
@@ -891,6 +884,11 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
 
   const state = { full: '', deltaCount: 0 };
   const emit = (text) => {
+    if (state.full.length + text.length > opts.maxResponseChars) {
+      throw makeError(ERR.LLM_BAD_RESPONSE,
+        `模型流式回复超过累计大小上限（${opts.maxResponseChars} 字符），已中断并保留已生成内容`,
+        { retryable: false });
+    }
     state.full += text;
     state.deltaCount += 1;
     if (onDelta) {
@@ -981,8 +979,8 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
           throw classifyHttpError(res.status, res.headers, detail, now());
         }
         const full = stream
-          ? await consumeStream(res, state, emit, resetIdle)
-          : await consumeJson(res, resetIdle);
+          ? await consumeStream(res, state, emit, resetIdle, opts)
+          : await consumeJson(res, resetIdle, opts);
         lastError = null;
         return full;
       } catch (e) {

@@ -59,9 +59,15 @@
   position: absolute; right: 0; bottom: 0; z-index: 1;
   width: 48%; height: 100%;
   object-fit: cover; object-position: 50% 16%;
-  /* 左缘渐隐融入 hero 底色, 人物右出血贴设计稿; 预留尺寸防 CLS */
-  -webkit-mask-image: linear-gradient(to right, transparent 0, black 30%);
-  mask-image: linear-gradient(to right, transparent 0, black 30%);
+  /* 左缘+下缘渐隐融入 hero 底色, 人物右出血贴设计稿; 预留尺寸防 CLS */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, black 30%),
+    linear-gradient(to top, transparent 0, black 18%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, black 30%),
+    linear-gradient(to top, transparent 0, black 18%);
+  mask-composite: intersect;
   user-select: none; pointer-events: none;
 }
 .home--nova .home-hero__img {
@@ -71,8 +77,20 @@
   height: calc(100% + 2rem);
   object-position: 50% 46%;
   mix-blend-mode: screen;
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, black 36%, transparent 68%);
-  mask-image: radial-gradient(circle at 50% 50%, black 36%, transparent 68%);
+  /* 边缘羽化消矩形接缝（R2 P1-5）：径向 + 左/下线性三层取交集，
+     图的四条边都融进深空底，不再露裁切矩形。 */
+  -webkit-mask-image:
+    radial-gradient(ellipse 68% 64% at 52% 46%, black 26%, transparent 66%),
+    linear-gradient(to right, transparent 0, black 26%),
+    linear-gradient(to top, transparent 0, black 24%),
+    linear-gradient(to bottom, transparent 0, black 16%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(ellipse 68% 64% at 52% 46%, black 26%, transparent 66%),
+    linear-gradient(to right, transparent 0, black 26%),
+    linear-gradient(to top, transparent 0, black 24%),
+    linear-gradient(to bottom, transparent 0, black 16%);
+  mask-composite: intersect;
 }
 /* Nova 还原债(R1 §6): 设计稿是无边界深空, 不是带卡框的深色版小桃。
    去边框/阴影/卡面底, 只留星云光晕 + 星点, 与页面底色融为一体。 */
@@ -92,6 +110,15 @@
     radial-gradient(1.5px 1.5px at 64% 84%, color-mix(in srgb, var(--text) 45%, transparent), transparent 100%),
     radial-gradient(2px 2px at 90% 68%, color-mix(in srgb, var(--text) 55%, transparent), transparent 100%),
     radial-gradient(1.5px 1.5px at 30% 78%, color-mix(in srgb, var(--text) 40%, transparent), transparent 100%);
+  /* glow 自身四边羽化：不羽化时渐变在盒边缘硬切，露矩形接缝（截图实测） */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  mask-composite: intersect;
 }
 .home--nova .home-hero__name-wrap { white-space: nowrap; }
 .home-hero__heart { display: none; }
@@ -174,17 +201,6 @@
   line-height: 1.6;
 }
 
-/* ---------- 离线条 ---------- */
-.home-offline {
-  margin: var(--space-4, 1rem) 0 0;
-  padding: .7rem .9rem;
-  border-radius: var(--radius-m, 1rem);
-  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--border));
-  background: color-mix(in srgb, var(--warn) 13%, var(--surface));
-  font-size: var(--fs-s, .875rem);
-  line-height: 1.55;
-}
-
 /* ---------- chips ---------- */
 .home-chips {
   display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem);
@@ -236,15 +252,35 @@
   margin-top: var(--space-3, .75rem);
 }
 .home-card {
+  position: relative; overflow: hidden;
   display: flex; flex-direction: column; align-items: stretch; gap: .3rem;
   min-height: 6.15rem;
   padding: .8rem .9rem;
   text-align: left;
   border-radius: var(--radius-l, 1.375rem);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+  /* 图文密度（R2 P1-5）：角落光晕 + 顶部细光带，卡面不再是平白板；
+     全部由 token 派生，双主题自动适配，Nova 下光晕更明显。 */
+  background:
+    radial-gradient(7rem 4.5rem at 112% -24%, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 70%),
+    radial-gradient(5rem 3.5rem at -12% 118%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+    var(--surface);
   box-shadow: var(--shadow);
   transition: transform 160ms ease, border-color 160ms ease;
+}
+.home-card::before {
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), transparent 88%);
+  opacity: .75;
+}
+.home-card--warn::before { background: linear-gradient(90deg, var(--warn), transparent 88%); }
+.home-card--ok::before { background: linear-gradient(90deg, var(--ok), transparent 88%); }
+.home--nova .home-card {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  background:
+    radial-gradient(7rem 4.5rem at 112% -24%, color-mix(in srgb, var(--accent-2) 42%, transparent), transparent 70%),
+    radial-gradient(5rem 3.5rem at -12% 118%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%),
+    var(--surface);
 }
 .home-card:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); }
 .home-card:active { transform: scale(.98); }
@@ -254,8 +290,12 @@
   display: inline-flex; align-items: center; justify-content: center;
   width: 2.25rem; height: 2.25rem; flex: 0 0 auto;
   border-radius: .8rem;
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
-  color: var(--accent);
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent) 30%, var(--surface)),
+    color-mix(in srgb, var(--accent-2) 22%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  color: var(--accent-text, var(--accent));
+  box-shadow: var(--shadow-s);
 }
 .home-card--warn .home-card__ic {
   background: color-mix(in srgb, var(--warn) 10%, var(--surface));
@@ -380,14 +420,37 @@
 /* ---------- 小屏 ---------- */
 @media (max-width: 380px) {
   .home { padding-left: var(--space-3, .75rem); padding-right: var(--space-3, .75rem); }
-  .home-hero { min-height: 11rem; }
-  .home-hero__text { max-width: 64%; padding: 1rem 0 1rem 1rem; }
-  .home-hero__title { font-size: 1.5rem; }
+  .home-hero { min-height: 10rem; }
+  .home-hero__text { max-width: 64%; padding: .9rem 0 .9rem 1rem; }
+  .home-hero__title { font-size: 1.45rem; }
   .home-hero__img { width: 44%; }
   .home--nova .home-hero__img { width: 54%; }
-  .home-card { padding: .75rem .8rem; min-height: 6.15rem; }
+  .home-card { padding: .75rem .8rem; min-height: 5.9rem; }
   .home-card__value strong { font-size: 1.5rem; }
-  .home-skel__hero { min-height: 11rem; }
+  .home-skel__hero { min-height: 10rem; }
+}
+
+/* 360×640 小屏首屏（R2 P2）：压缩 hero/气泡/间距，让四宫格第一行
+   露进首屏；热区不缩（chips 仍 44px），只收视觉密度。 */
+@media (max-width: 380px) and (max-height: 700px) {
+  .home { padding-top: var(--space-2, .5rem); }
+  .home-hero { min-height: 7.6rem; }
+  .home-hero__text { padding: .6rem 0 .6rem .9rem; }
+  .home-hero__title { font-size: 1.22rem; line-height: 1.2; }
+  .home-hero__sub { margin-top: .25rem; font-size: .76rem; line-height: 1.4; }
+  .home-hero__date { margin-top: .4rem; padding: .18rem .5rem; font-size: .7rem; }
+  .home-bubble-row { margin-top: var(--space-2, .5rem); }
+  .home-bubble__avatar { width: 1.9rem; height: 1.9rem; }
+  .home-bubble { padding: .45rem .7rem; font-size: .88rem; line-height: 1.45; }
+  .home-chips { margin-top: var(--space-2, .5rem); }
+  .home-grid { margin-top: var(--space-2, .5rem); }
+  .home-card { min-height: 4.9rem; padding: .55rem .7rem; gap: .12rem; }
+  .home-card__ic { width: 1.65rem; height: 1.65rem; border-radius: .55rem; }
+  .home-card__svg { width: 1.05rem; height: 1.05rem; }
+  .home-card__value { margin-top: 0; }
+  .home-card__value strong { font-size: 1.22rem; }
+  .home-card__sub { font-size: .7rem; line-height: 1.35; }
+  .home-skel__hero { min-height: 7.6rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

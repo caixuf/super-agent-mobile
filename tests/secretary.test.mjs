@@ -463,3 +463,97 @@ test('对抗: drain 落盘失败不 ack，原生捕获保留', async () => {
   kv.set = () => Promise.reject(new Error('disk full'));
   await assert.rejects(() => s.drainNative(T0), /落盘失败/);
 });
+
+// ---------------------------------------------------------------- R2 修复线 B
+test('R2 P0-2: load 读不到（slotError）与确为空区分，loadFailed 禁写不覆盖', async () => {
+  // 确为空：get null 且无 slotError -> loaded 空状态可写
+  const empty = mk(); await empty.load();
+  assert.equal(empty.stats().loaded, true);
+  // 读不到：get null 但 slotError 在场（storage fail-closed）-> 禁写
+  const kv = memKv();
+  kv.slotError = (k) => (k === STORE_KEY ? new Error('storage/unavailable fail-closed') : null);
+  const s = createSecretary({ kv, idGen, now: () => T0 });
+  await assert.rejects(() => s.load(), (e) => e.code === SECRETARY_ERR.STORE_CORRUPT);
+  assert.equal(s.stats().loaded, false);
+  assert.throws(() => s.createReminder({ title: 'x', rule: { type: 'once', at: T0 + HOUR } }),
+    (e) => e.code === SECRETARY_ERR.STORE_CORRUPT);
+  assert.equal(kv.map.has(STORE_KEY), false, '未拿空状态覆盖原文');
+});
+
+test('R2 P0-2: syncNativeAlarms/tickTasks/nativeAlarmPlan 未 load 显式拒绝', async () => {
+  let scheduled = null;
+  const native = { scheduleReminders: async (plan) => { scheduled = plan; return { scheduled: 0 }; } };
+  const s = mk({ native });
+  await assert.rejects(() => s.syncNativeAlarms(), /尚未 load/);
+  assert.equal(scheduled, null, '未 load 时 plan=[] 不得下发原生清闹钟');
+  assert.throws(() => s.tickTasks(T0), /尚未 load/);
+  assert.throws(() => s.nativeAlarmPlan(), /尚未 load/);
+  await s.load();
+  const res = await s.syncNativeAlarms();
+  assert.equal(res.planned, 0);
+  assert.deepEqual(s.tickTasks(T0), []);
+});
+
+test('R2 P0-2: schema migrate 预留——v0 补齐升 v1，未来版本隔离禁写', async () => {
+  const kv = memKv();
+  kv.map.set(STORE_KEY, JSON.stringify({ reminders: [], tasks: [] })); // v0 无 schema
+  const s = createSecretary({ kv, idGen, now: () => T0 });
+  await s.load();
+  assert.equal(s.stats().loaded, true);
+  assert.equal(s._state().schema, 1);
+  const kv2 = memKv();
+  const future = JSON.stringify({ schema: 99, reminders: [] });
+  kv2.map.set(STORE_KEY, future);
+  const s2 = createSecretary({ kv: kv2, idGen, now: () => T0 });
+  await assert.rejects(() => s2.load(), (e) => e.code === SECRETARY_ERR.STORE_CORRUPT);
+  assert.equal(kv2.map.get(STORE_KEY), future, '未来版本原文未覆盖');
+  assert.equal(kv2.map.get(STORE_QUARANTINE_KEY), future, '已隔离');
+  assert.throws(() => s2.captureText({ text: 'x' }), (e) => e.code === SECRETARY_ERR.STORE_CORRUPT);
+});
+
+test('R2 P0-1: resetAfterClear 后 flush 不写回旧秘书数据', async () => {
+  const kv = memKv();
+  const s = createSecretary({ kv, idGen, now: () => T0 });
+  await s.load();
+  s.createReminder({ title: '清前提醒', rule: { type: 'once', at: T0 + HOUR } }, T0);
+  s.captureText({ text: '清前捕获' }, T0);
+  // 不等 persist 落盘直接 reset（排队旧写应被代际作废）
+  await s.resetAfterClear();
+  await s.flush();
+  assert.equal(kv.map.has(STORE_KEY), false, 'flush 未把旧 state 写回');
+  assert.equal(s.listReminders().length, 0);
+  assert.equal(s.stats().loaded, true, '清后空状态可用');
+  // 清后新写照常（新代际）
+  s.captureText({ text: '清后新捕获' }, T0);
+  await s.flush();
+  assert.ok(kv.map.get(STORE_KEY).includes('清后新捕获'));
+  assert.ok(!kv.map.get(STORE_KEY).includes('清前捕获'));
+});
+
+test('R2 N4: notificationSummary.updatedAt 取数据真源时间非构造时间', async () => {
+  const s = mk(); await s.load();
+  assert.equal(s.notificationSummary().updatedAt, null, '无数据为 null 不编造');
+  s.ingestNotifications([
+    { packageName: 'com.a', appLabel: 'A', postedAt: T0 - HOUR },
+    { packageName: 'com.b', appLabel: 'B', postedAt: T0 - 5 * MIN },
+  ], T0);
+  assert.equal(s.notificationSummary().updatedAt, T0 - 5 * MIN);
+  assert.equal(s.notificationSummary().updatedAt, s.notificationSummary().updatedAt, '两次构造签名稳定');
+});
+
+test('R2 P2: drain 图片分享 note 截断（不灌爆保险箱/记忆）', async () => {
+  const sunk = [];
+  const native = {
+    drainCaptures: async () => ({ captures: [{
+      nativeId: 'img1', kind: 'image', uri: 'file:///tmp/a.jpg', mime: 'image/jpeg',
+      source: 'share', text: '长'.repeat(9000),
+    }], notifications: [] }),
+    ackCaptures: async () => {},
+  };
+  const s = mk({ native, memorySink: async (e) => { sunk.push(e); return { id: 'm' }; } });
+  await s.load();
+  const r = await s.drainNative(T0);
+  assert.equal(r.captures, 1);
+  assert.ok(s.listAttachments()[0].note.length <= 4000, 'note 已截断');
+  assert.ok(sunk[0].text.length <= 4000, '入记忆文本已截断');
+});

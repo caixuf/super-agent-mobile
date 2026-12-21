@@ -221,3 +221,149 @@ test('setLocalTaskDone 找不到/坏数据显式 false', () => {
   assert.equal(setLocalTaskDone(storageOf({ sa_tasks_v1: '坏' }), 'local-task:x', true), false);
   assert.deepEqual(localTaskItems([]), []);
 });
+
+// ---------------------------------------------------------------- R2 修复线 B
+const { createAssembly } = await import('../src/app/assembly.js');
+
+function assemblyCtx(overrides = {}) {
+  const store = createStore({
+    route: 'me', theme: 'xiaotao', online: true, llmConfigured: true, modelName: 'm',
+    embed: { ready: false, error: null }, syncConfigured: true,
+    connectState: 'connected', hostPending: 0, chatBusy: false,
+    counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
+  });
+  return {
+    store, getShell: () => ({ navigate: () => {}, setScreenState: () => {}, showError: () => {} }),
+    memory: { stats: () => ({ active: 0, candidate: 0 }), flush: async () => {},
+      governNow: () => ({ expired: 0 }), _invalidateAfterClear: async () => {} },
+    extractByRules: () => [], embedState: { ready: false, error: null },
+    llm: { configured: true, cfg: { model: 'm' }, privateMode: false,
+      _invalidateAfterClear: async () => {} },
+    chatStreamRaw: async () => '',
+    sync: { configured: true, clear: async () => {} },
+    connect: { state: 'unpaired', unpair: async () => {}, health: () => ({ state: 'unpaired' }) },
+    secretary: { tick: () => {}, drainNative: async () => ({ mode: 'no-native', captures: 0, notifications: 0, actions: [] }),
+      flush: async () => {}, resetAfterClear: async () => {}, permissionStatus: async () => [] },
+    parseCaptureIntent: () => null, applyTheme: () => {},
+    ...overrides,
+  };
+}
+
+test('R2 N1: props onClearTraces 透传 {scope,confirm} 不丢弃', async () => {
+  const seen = [];
+  const propsFor = createProps(fakeCtx({ clearTraces: (opts) => { seen.push(opts); return { verified: true }; } }));
+  await propsFor('me').onClearTraces({ scope: 'all', confirm: true });
+  await propsFor('me').onClearTraces({ scope: 'session' });
+  assert.deepEqual(seen, [{ scope: 'all', confirm: true }, { scope: 'session' }]);
+});
+
+test('R2 P0-1: assembly scope=all 真接后端+全内存态失效+flush 复扫', async () => {
+  const order = [];
+  const backendCalls = [];
+  let backendRound = 0;
+  const ctx = assemblyCtx({
+    clearTracesBackend: async (opts) => {
+      backendCalls.push(opts); backendRound += 1;
+      return { scope: 'all', verified: true, failed: [],
+        cleared: backendRound === 1 ? ['sa_mem_v2', 'native:sa_secretary_v1'] : [] };
+    },
+    connect: { state: 'connected', health: () => ({ state: 'connected' }),
+      unpair: async () => { order.push('connect'); } },
+    sync: { configured: true, clear: async ({ dropQueue }) => {
+      order.push(`sync:${dropQueue}`); } },
+    memory: { stats: () => ({ active: 0, candidate: 0 }),
+      flush: async () => { order.push('memory.flush'); },
+      governNow: () => ({}),
+      _invalidateAfterClear: async () => { order.push('memory'); } },
+    llm: { configured: true, cfg: { model: 'm' }, privateMode: false,
+      _invalidateAfterClear: async () => { order.push('llm'); } },
+    secretary: { tick: () => {}, flush: async () => { order.push('secretary.flush'); },
+      resetAfterClear: async () => { order.push('secretary'); },
+      drainNative: async () => ({}), permissionStatus: async () => [] },
+  });
+  const assembly = createAssembly(ctx);
+  const r = await assembly.clearTraces({ scope: 'all', confirm: true });
+  assert.equal(r.verified, true, JSON.stringify(r.failed));
+  assert.deepEqual(backendCalls, [{ scope: 'all', confirm: true }, { scope: 'all', confirm: true }],
+    '后端全清 + flush 后复扫各一次，scope/confirm 透传');
+  for (const name of ['connect', 'sync:true', 'memory', 'llm', 'secretary', 'secureStore']) {
+    assert.ok(r.invalidated.includes(name.split(':')[0]), `${name} 已失效: ${r.invalidated}`);
+  }
+  assert.ok(order.indexOf('memory') < order.indexOf('memory.flush'), '失效在 flush 前');
+  assert.equal(r.restartRequired, false);
+});
+
+test('R2 P0-1 对抗: 清后 flush 写回被复扫检出，verified=false 不假报', async () => {
+  let round = 0;
+  const ctx = assemblyCtx({
+    clearTracesBackend: async () => {
+      round += 1;
+      // 第二遍复扫又清出 sa_mem_v2 = flush 把旧库写回了
+      return { scope: 'all', verified: true, failed: [], cleared: ['sa_mem_v2'] };
+    },
+  });
+  const assembly = createAssembly(ctx);
+  const r = await assembly.clearTraces({ scope: 'all', confirm: true });
+  assert.equal(r.verified, false);
+  assert.ok(r.failed.some((f) => f.key === 'writeback-after-clear'));
+});
+
+test('R2 P0-1: session 走后端 session 口径；all 无 confirm 后端拒绝不失效', async () => {
+  const calls = [];
+  let invalidated = false;
+  const ctx = assemblyCtx({
+    clearTracesBackend: async (opts) => {
+      calls.push(opts);
+      if (opts.scope === 'all' && opts.confirm !== true) {
+        const e = new Error('须 confirm:true'); e.code = 'gov/rejected'; throw e;
+      }
+      return { scope: opts.scope, verified: true, failed: [], cleared: ['sa_chat_v1'] };
+    },
+    memory: { stats: () => ({ active: 0, candidate: 0 }), flush: async () => {},
+      governNow: () => ({}), _invalidateAfterClear: async () => { invalidated = true; } },
+  });
+  const assembly = createAssembly(ctx);
+  const r = await assembly.clearTraces({ scope: 'session' });
+  assert.equal(r.verified, true);
+  assert.deepEqual(calls[0], { scope: 'session' });
+  await assert.rejects(() => assembly.clearTraces({ scope: 'all' }),
+    (e) => e.code === 'gov/rejected');
+  assert.equal(invalidated, false, '未确认时一字不失效不删');
+});
+
+test('R2 P0-3: drain 接线真链路 + govern 周期触发（6h）', async () => {
+  let drainCalls = 0; let governCalls = 0; let now = 1_000_000;
+  const ctx = assemblyCtx({
+    nowFn: () => now,
+    drainSecretary: async () => { drainCalls += 1;
+      return { mode: 'native', captures: 2, notifications: 1, actions: [] }; },
+    memory: { stats: () => ({ active: 0, candidate: 0 }), flush: async () => {},
+      governNow: () => { governCalls += 1; return { expired: 1 }; },
+      _invalidateAfterClear: async () => {} },
+  });
+  const assembly = createAssembly(ctx);
+  const r = await assembly.drainSecretaryNow();
+  assert.equal(drainCalls, 1);
+  assert.equal(r.captures, 2);
+  assert.equal(assembly.maybeGovernNow(), null, '未到 6h 不跑');
+  now += 6 * 3600 * 1000 + 1;
+  const g = assembly.maybeGovernNow();
+  assert.equal(governCalls, 1);
+  assert.equal(g.expired, 1);
+  assert.equal(assembly.maybeGovernNow(), null, '跑完重置周期');
+  await assembly.onForeground();
+  assert.equal(drainCalls, 2, '回前台 drain');
+});
+
+test('R2 N4: secretaryProps notifications.updatedAt 取真源时间不恒脏', () => {
+  const ctx = fakeCtx({
+    secretary: {
+      stats: () => ({ nativeBridge: true }),
+      listReminders: () => [], listTasks: () => [], needsYou: () => [],
+      notificationSummary: () => ({ total: 3, highlights: [{}], byApp: [], updatedAt: 12345 }),
+    },
+  });
+  const propsFor = createProps(ctx);
+  assert.equal(propsFor('secretary').snapshot.notifications.updatedAt, 12345);
+  assert.equal(propsFor('secretary').snapshot.notifications.updatedAt, 12345, '签名稳定');
+});

@@ -91,7 +91,21 @@ public final class SecretaryVault {
             if (cached != null) {
                 for (File f : cached) if (f.isFile() && f.delete()) removed++;
             }
+            // 删 Keystore 密钥（P2）：文件删了密钥还留着，密文残差仍可解；
+            // 密钥一并删，残差彻底不可解。下次 save 自动生成新密钥。
+            boolean keyDeleted = true;
+            if (isEncrypted()) {
+                try {
+                    KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                    ks.load(null);
+                    if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS);
+                    keyDeleted = !ks.containsAlias(KEY_ALIAS);
+                } catch (Exception e) {
+                    keyDeleted = false;
+                }
+            }
             int remaining = 0;
+            if (!keyDeleted) remaining++;
             if (vault.exists()) remaining++;
             if (tmp.exists()) remaining++;
             File[] attsAfter = attachmentDir(ctx).listFiles();
@@ -121,10 +135,7 @@ public final class SecretaryVault {
                 if (raw.length <= GCM_IV_BYTES) throw new IllegalStateException("secretary vault corrupt: too short");
                 byte[] iv = new byte[GCM_IV_BYTES];
                 System.arraycopy(raw, 0, iv, 0, GCM_IV_BYTES);
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
-                json = new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
-                        StandardCharsets.UTF_8);
+                json = decryptVault(raw, iv);
             } else {
                 json = new String(raw, StandardCharsets.UTF_8);
             }
@@ -145,6 +156,7 @@ public final class SecretaryVault {
             if (isEncrypted()) {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+                cipher.updateAAD(AAD); // AAD 绑定用途（P2），密文不能挪作他用
                 byte[] iv = cipher.getIV();
                 byte[] ct = cipher.doFinal(plain);
                 out = new byte[iv.length + ct.length];
@@ -162,6 +174,24 @@ public final class SecretaryVault {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
+        }
+    }
+
+    private static final byte[] AAD = "secretary_vault_v1".getBytes(StandardCharsets.UTF_8);
+
+    /** AAD 解密；旧版无 AAD 密文回退解密（下次 save 自动重写为 AAD 版，不丢数据）。 */
+    private static String decryptVault(byte[] raw, byte[] iv) throws Exception {
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.updateAAD(AAD);
+            return new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
+                    StandardCharsets.UTF_8);
+        } catch (Exception aadFail) {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            return new String(cipher.doFinal(raw, GCM_IV_BYTES, raw.length - GCM_IV_BYTES),
+                    StandardCharsets.UTF_8);
         }
     }
 

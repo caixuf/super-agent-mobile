@@ -34,6 +34,33 @@ const KEY_V1_BACKUP = 'sa_mem_v1_backup';
 const KEY_DEVICE = 'sa_device_id';
 const KNOWN_KEYS = [KEY_MAIN, KEY_BAK, KEY_V1, KEY_V1_BACKUP, KEY_DEVICE];
 const DEBOUNCE_MS = 300;
+// Lamport 防毒化单一口径（M7 sync / M4 governance 引用此处，不再各写一份）：
+// 远端/导入 version 须 ≤ 本地时钟 + LAMPORT_MAX_SKEW 且 ≤ LAMPORT_ABSOLUTE_MAX。
+// 相对窗防单条毒化，绝对上限防贴窗棘轮无限推进（棘轮到顶即饱和并显式拒绝新毒条）。
+export const LAMPORT_MAX_SKEW = 1_000_000;
+export const LAMPORT_ABSOLUTE_MAX = 100_000_000;
+export const MAX_ID_CHARS = 128;
+export const MAX_VEC_DIM = 4096;
+/** 入境 version 上限：相对窗与绝对上限取小。 */
+export function lamportEntryCap(localLamport) {
+  const cur = Number.isFinite(localLamport) ? Math.max(0, Math.floor(localLamport)) : 0;
+  return Math.min(cur + LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX);
+}
+/**
+ * int8 量化 vec 形态校验（dim/d 一致性）：d 必须是 dim 字节的规范 base64
+ * （长度 4*ceil(dim/3)、padding 与 dim%3 对齐），否则整 vec 丢弃待懒重嵌，
+ * 防超长 d 存储 DoS 与 dim 谎报。合法返回清洗后对象，非法返回 null。
+ */
+export function sanitizeVecShape(vec) {
+  if (!vec || typeof vec !== 'object' || Array.isArray(vec)) return null;
+  if (typeof vec.model !== 'string' || !vec.model || vec.q !== 'i8') return null;
+  if (!Number.isInteger(vec.dim) || vec.dim <= 0 || vec.dim > MAX_VEC_DIM) return null;
+  if (typeof vec.d !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(vec.d)) return null;
+  if (vec.d.length !== 4 * Math.ceil(vec.dim / 3)) return null;
+  const pad = vec.dim % 3 === 1 ? '==' : vec.dim % 3 === 2 ? '=' : '';
+  if (pad ? !vec.d.endsWith(pad) : vec.d.includes('=')) return null;
+  return { model: vec.model.slice(0, 64), dim: vec.dim, q: 'i8', d: vec.d };
+}
 const MAX_PENDING_MS = 2000;
 
 // ---------------- 基础工具 ----------------
@@ -83,7 +110,7 @@ function bytesToBase64(bytes) {
  * 余弦对正标量缩放不变，M2 dequantizeVec 口径即使差一个常数因子也不影响排序。
  */
 function quantizeVecArray(vec) {
-  if (!Array.isArray(vec) || vec.length === 0) return null;
+  if (!Array.isArray(vec) || vec.length === 0 || vec.length > MAX_VEC_DIM) return null;
   const bytes = new Uint8Array(vec.length);
   for (let i = 0; i < vec.length; i++) {
     const x = Number(vec[i]);
@@ -162,7 +189,8 @@ export function parseEnvelope(raw, now = Date.now()) {
     throw new SaError(ERR.STORAGE_CORRUPT, '信封结构非法（schema/数组字段）');
   }
   if (typeof db.device_id !== 'string' || !db.device_id) db.device_id = newDeviceId(now);
-  if (!Number.isFinite(db.lamport)) db.lamport = 0;
+  db.lamport = Number.isFinite(db.lamport)
+    ? Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(db.lamport))) : 0;
   if (!db.meta || typeof db.meta !== 'object') {
     db.meta = { created_at: now, migrated_from: null, last_govern_at: null };
   }
@@ -227,6 +255,9 @@ export function createStorage(env = {}) {
   let lastError = null;
   let nativeDbBytes = null;
   let downgradedFromNative = false; // B线降级段：原生不可用降明文时 stats 明说
+  // 写闸（评审 E3）：双槽损坏且原文未能隔离时置位，saveDb 一律显式拒绝，
+  // 绝不让空库覆盖原生主槽本体。隔离成功后清除（原文在 quarantine 可对账）。
+  let writeBlock = null; // {reason} | null
 
   const noteError = (err) => { lastError = `${err.code}: ${err.message}`; };
 
@@ -315,6 +346,15 @@ export function createStorage(env = {}) {
     _hydrated: () => hydrated,
     _slotError: (key) => slotErrors.get(key) || null,
     _noteError: noteError,
+    _writeBlock: () => writeBlock,
+    _setWriteBlock: (reason) => { writeBlock = reason ? { reason } : null; },
+    // 内部强制写：仅供 bak 恢复修复主槽 / quarantine 隔离原文等已确认有
+    // 完好副本或隔离目的的路径，绕过 slotError 写闸；外部调用方不得用。
+    _setForce(key, value) {
+      if (backend === 'sqlite-aesgcm-keystore') return queueNative(key, value);
+      writeSync(key, value);
+      return null;
+    },
 
     /** 同步读缓存。原生后端水合完成前未知键返回 null——调用方应先 await ready。 */
     get(key) {
@@ -351,6 +391,18 @@ export function createStorage(env = {}) {
      * 原生后端防抖合并后落盘，promise 在真正落盘后 resolve、失败 reject 且条目保留待重试。
      */
     set(key, value) {
+      // 写闸：该键水合时解密/读取失败（原文读不到）时拒绝覆盖——空状态
+      // 写回会毁掉原生本体（记忆库/秘书状态同型，评审 E3）。删除（remove）
+      // 是清痕补救路径，不拦；恢复/隔离走内部 _setForce。
+      if (slotErrors.has(key)) {
+        const err = new SaError(ERR.STORAGE_CORRUPT,
+          `拒绝覆盖读不到的存储键 ${key}（${slotErrors.get(key).message}）：原文可能仍在原生层，`
+          + '请重启重试或经清痕流程处理，绝不以空状态覆盖');
+        noteError(err);
+        const p = Promise.reject(err);
+        p.catch(() => {});
+        return p;
+      }
       if (typeof value !== 'string') {
         const p = Promise.reject(new SaError(ERR.IMPORT_INVALID, `storage.set 值必须是 string（key=${key}）`));
         p.catch(() => {});
@@ -369,6 +421,10 @@ export function createStorage(env = {}) {
 
     // saveDb 内部用：同步后端同步抛错（供 quota 重试逻辑），原生后端入队返回 promise
     _setOrThrow(key, value) {
+      if (slotErrors.has(key)) {
+        throw new SaError(ERR.STORAGE_CORRUPT,
+          `拒绝覆盖读不到的存储键 ${key}（${slotErrors.get(key).message}）：先 loadDb 恢复/隔离，绝不以空状态覆盖原生本体`);
+      }
       if (backend === 'sqlite-aesgcm-keystore') return queueNative(key, value);
       writeSync(key, value);
       return null;
@@ -389,6 +445,7 @@ export function createStorage(env = {}) {
         keys: cache.size,
         last_error: lastError,
         pending: pending.size,
+        ...(writeBlock ? { write_blocked: writeBlock.reason } : {}),
         ...(downgradedFromNative ? { degraded_from_native: true,
           warning: '原生安全存储不可用，已降级明文后端；原生恢复时明文数据将回迁加密区并抹除' } : {}),
         ...(nativeDbBytes !== null ? { native_db_bytes: nativeDbBytes } : {}),
@@ -513,11 +570,15 @@ function detectEnv() {
 /** 默认单例（自动探测原生插件 / localStorage / 内存）。 */
 export const storage = createStorage(detectEnv());
 
-function getOrCreateDeviceId(store, now) {
+// persist=false 时只生成内存 id 不落盘：库状态未确认（损坏/解密失败）时
+// 写 device_id 会覆盖原生原值（评审 E3），确认空库/迁移成功后才许写。
+function getOrCreateDeviceId(store, now, { persist = true } = {}) {
   let id = store.get(KEY_DEVICE);
   if (!id) {
     id = newDeviceId(now);
-    void store.set(KEY_DEVICE, id).catch(() => {});
+    if (persist && !store._slotError(KEY_DEVICE)) {
+      void store.set(KEY_DEVICE, id).catch(() => {});
+    }
   }
   return id;
 }
@@ -533,9 +594,10 @@ const SOURCE_MAP = {
 };
 // confidence 按 source 标定（契约 M4 上限表；迁移不通胀）
 const CONF_BY_SOURCE = {
-  manual: 0.95, 'undo-restore': 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
+  manual: 0.95, 'undo-restore': 0.95, 'chat-rule': 0.85, test: 0.50, import: 0.70,
   'llm-extract': 0.60, dream: 0.60, sync: 0.60,
 };
+const KNOWN_SOURCES = new Set(Object.keys(CONF_BY_SOURCE));
 const KINDS = new Set(['fact', 'preference', 'relation', 'state', 'rule']);
 const STATUSES = new Set(['candidate', 'active', 'superseded', 'expired']);
 
@@ -548,15 +610,28 @@ function dayStr(ts) {
 function migrateItem(raw, deviceId, now) {
   const text0 = typeof raw?.text === 'string' ? raw.text : '';
   if (!text0.trim()) return null;
-  const flags = [];
   let text = text0;
-  if (text.length > STORAGE_LIMITS.maxTextChars) {
-    text = text.slice(0, STORAGE_LIMITS.maxTextChars);
-    flags.push('truncated');
-  }
-  const id = typeof raw.id === 'string' && raw.id
+  const truncated = text.length > STORAGE_LIMITS.maxTextChars;
+  if (truncated) text = text.slice(0, STORAGE_LIMITS.maxTextChars);
+  const id = typeof raw.id === 'string' && raw.id && raw.id.length <= MAX_ID_CHARS
     ? raw.id : 'm' + cyrb53(text + (raw.created || now)).slice(0, 10);
-  const source = SOURCE_MAP[raw.source] || (typeof raw.source === 'string' ? raw.source : 'import');
+  // 迁移套导入清洗口径（评审 E6）：flags 入境重算、不可信来源强制
+  // candidate、secret/harmful/state 降级、undo-restore 不按 trusted 保真；
+  // 与备份导入唯一差别：v1 是本机旧数据，manual 干净条目保留 verified。
+  const mapped = SOURCE_MAP[raw.source];
+  const source = mapped || (KNOWN_SOURCES.has(raw.source) ? raw.source : 'unknown');
+  const trusted = source === 'manual' || source === 'chat-rule';
+  const flags = scanImportedFlags(text, source, trusted);
+  if (truncated) flags.push('truncated');
+  let status = STATUSES.has(raw.status) ? raw.status : 'candidate';
+  if (!trusted && status === 'active') status = 'candidate';
+  if (flags.some((f) => ['secret-like', 'harmful-suspect', 'state-fragment'].includes(f))
+      && status === 'active') status = 'candidate';
+  let cap = CONF_BY_SOURCE[source] ?? 0.50;
+  if (source === 'undo-restore') cap = Math.min(cap, 0.60);
+  if (flags.includes('secret-like') || flags.includes('absolute-rule')
+      || flags.includes('harmful-suspect')) cap = Math.min(cap, 0.5);
+  if (flags.includes('state-fragment')) cap = Math.min(cap, 0.6);
   const created = Number.isFinite(raw.created) ? raw.created : now;
   const updated = Number.isFinite(raw.updated) ? raw.updated : created;
   return {
@@ -564,9 +639,9 @@ function migrateItem(raw, deviceId, now) {
     text,
     kind: KINDS.has(raw.kind) ? raw.kind : 'fact',
     source,
-    status: STATUSES.has(raw.status) ? raw.status : 'candidate',
-    confidence: CONF_BY_SOURCE[source] ?? 0.50,
-    verified: source === 'manual',
+    status,
+    confidence: cap,
+    verified: source === 'manual' && status === 'active' && !flags.includes('secret-like'),
     cluster: null,
     created,
     updated,
@@ -576,9 +651,11 @@ function migrateItem(raw, deviceId, now) {
     superseded_by: null,
     conflict_with: [],
     evidence: 1,
-    evidence_sources: [SOURCE_MAP[raw.source] || source],
+    evidence_sources: [source],
     evidence_days: [dayStr(created)],
-    hits: Number.isFinite(raw.hits) ? raw.hits : 0,
+    // 佐证记账种子：迁移入境只记自身来源，via=migrate 不作 trusted 背书
+    evidence_ledger: [{ source, day: dayStr(created), via: 'migrate' }],
+    hits: Number.isFinite(raw.hits) ? Math.max(0, Math.floor(raw.hits)) : 0,
     last_recalled: null,
     vec: quantizeVecArray(raw.vec),
     flags,
@@ -694,7 +771,7 @@ export function loadDb(opts = {}) {
     const detail = main.error ? `main: ${main.error.code} ${main.error.message}` : 'main missing';
     store._noteError(new SaError(ERR.STORAGE_CORRUPT, `主存储槽损坏，已从备份槽恢复（${detail}）`));
     pushAudit(bak.db, 'storage-recover-backup', null, detail, now);
-    void store.set(KEY_MAIN, bak.raw).catch(() => {}); // 修复主槽，失败已记 last_error
+    void Promise.resolve(store._setForce(KEY_MAIN, bak.raw)).catch(() => {}); // 修复主槽（bak 为完好副本，绕写闸），失败已记 last_error
     return bak.db;
   }
 
@@ -732,16 +809,44 @@ export function loadDb(opts = {}) {
     return db;
   }
 
-  // 全新安装 vs 双槽全坏：后者显式 error + 隔离损坏原文，绝不静默空库
-  const db = emptyDb(getOrCreateDeviceId(store, now), now);
+  // 全新安装 vs 双槽全坏：后者显式 error + 隔离损坏原文，绝不静默空库。
+  // 写闸（评审 E3）：原文隔离成功（双槽 raw 均已入 quarantine）才允许
+  // 后续 saveDb 写新库；解密失败拿不到原文时置 writeBlock，saveDb 与
+  // 一切写操作显式拒绝，绝不让空库覆盖原生主槽本体。
   const corruptRaw = main.raw ?? bak.raw;
   const slotErr = main.error || bak.error;
-  if (corruptRaw !== null || slotErr) {
+  const confirmedEmpty = corruptRaw === null && !slotErr;
+  const db = emptyDb(getOrCreateDeviceId(store, now, { persist: confirmedEmpty }), now);
+  if (!confirmedEmpty) {
     const msg = slotErr ? `${slotErr.code}: ${slotErr.message}` : 'storage/corrupt: 双槽均不可读';
     db.meta.load_error = msg;
-    store._noteError(new SaError(ERR.STORAGE_CORRUPT, `存储损坏且无可用备份，已隔离原文并以空库启动：${msg}`));
-    pushAudit(db, 'storage-corrupt-empty', null, msg, now);
-    if (corruptRaw !== null) void store.set(KEY_QUARANTINE, corruptRaw).catch(() => {});
+    let quarantined = corruptRaw !== null;
+    // 双槽原文分别隔离（主槽 quarantine、备槽 quarantine_bak），不互相覆盖
+    for (const [key, raw] of [[KEY_QUARANTINE, main.raw], [`${KEY_QUARANTINE}_bak`, bak.raw]]) {
+      if (raw === null) continue;
+      try {
+        const r = store._setForce(key, raw);
+        if (r && typeof r.catch === 'function') {
+          r.catch((e) => store._noteError(new SaError(ERR.STORAGE_CORRUPT,
+            `损坏原文隔离落盘失败（${key}）：${e.message}`)));
+        }
+      } catch (e) {
+        quarantined = false;
+        store._noteError(new SaError(ERR.STORAGE_CORRUPT,
+          `损坏原文隔离失败（${key}），写闸保持关闭：${e.message}`));
+      }
+    }
+    if (quarantined) {
+      db.meta.quarantined = true;
+      store._setWriteBlock(null);
+    } else {
+      store._setWriteBlock(msg);
+    }
+    store._noteError(new SaError(ERR.STORAGE_CORRUPT,
+      quarantined
+        ? `存储损坏且无可用备份，原文已隔离（quarantine）并以空库启动：${msg}`
+        : `存储损坏且原文读不到（解密失败），已关闭写闸防空库覆盖原生本体：${msg}`));
+    pushAudit(db, 'storage-corrupt-empty', null, `${msg} quarantined=${quarantined}`, now);
   }
   return db;
 }
@@ -808,6 +913,20 @@ export function saveDb(db, opts = {}) {
   if (store.backend === 'sqlite-aesgcm-keystore' && !store._hydrated()) {
     throw new SaError(ERR.STORAGE_UNAVAILABLE,
       '原生安全存储水合未完成，拒绝写库以防覆盖真数据', { retryable: true });
+  }
+  // 写闸（评审 E3）：load_error 且原文未隔离时拒绝一切写库（fail-closed
+  // 到写路径）；隔离成功（meta.quarantined）后才允许以新库覆盖，原文
+  // 在 quarantine 保留对账。store 级 writeBlock 同样拦（防换 db 对象绕过）。
+  const block = typeof store._writeBlock === 'function' ? store._writeBlock() : null;
+  if (block || (db.meta?.load_error && !db.meta?.quarantined)) {
+    throw new SaError(ERR.STORAGE_CORRUPT,
+      `存储损坏未隔离，拒绝写库防空库覆盖原生本体（${block?.reason || db.meta.load_error}）：`
+      + '请重启重试，或经清痕/恢复流程处理后再写');
+  }
+  if (db.meta?.load_error && db.meta?.quarantined) {
+    db.meta.recovered_load_error = db.meta.load_error;
+    delete db.meta.load_error;
+    delete db.meta.quarantined;
   }
   if (db.audit.length > limits.auditCap) db.audit.splice(0, db.audit.length - limits.auditCap);
 
@@ -899,8 +1018,13 @@ const CONF_CAP = {
   manual: 0.95, 'undo-restore': 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
   'llm-extract': 0.60, dream: 0.60, sync: 0.60,
 };
-// 只有 manual/chat-rule/undo-restore 的 active 恢复保留；其余（含未知来源/test）一律 candidate
-const TRUSTED_IMPORT_SOURCES = new Set(['manual', 'chat-rule', 'undo-restore']);
+// 状态保真口径（评审 P0-3，明说）：只有 manual/chat-rule 的 active 随
+// 备份恢复保留（跨设备保真靠 source 本身，文件被攻陷=失守，属既定信任
+// 边界）；但 verified 永不随入境——远端/文件自报 verified 不作数，本机
+// 面板确认（approve/correct）才 verified。undo-restore 是本机用户意志
+// 枚举，入境一律不可信：强制 candidate + verified=false + conf≤0.6，
+// 且不删本机墓碑（见 importBackup merge 墓碑防复活对 undo-restore 特判）。
+const TRUSTED_IMPORT_SOURCES = new Set(['manual', 'chat-rule']);
 // flags 入境重算（不信文件自报）：secret 判据走 M8，absolute/injection/state
 // 与 M4 governance.harmfulScan 同口径镜像（M1 不依赖 M4，见 prune hook 纪律）。
 const IMPORT_ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
@@ -921,13 +1045,18 @@ function scanImportedFlags(text, source, trusted) {
  * 备份文件旅行，评审 P0-2/E2）。manual active 亦须过 secret 复扫，命中降
  * candidate。hash 重算不信任文件。非法条目返回 null。
  */
-function sanitizeImportedItem(raw, now) {
-  if (!raw || typeof raw.id !== 'string' || !raw.id
+// 返回清洗后 item；非法返回 null；version 超入境上限返回 {__overCap:true}
+// 哨兵供 importBackup 单独计数明说（拒绝而非钳制，防毒条目混入裁决）。
+function sanitizeImportedItem(raw, now, versionCap = LAMPORT_ABSOLUTE_MAX) {
+  if (!raw || typeof raw.id !== 'string' || !raw.id || raw.id.length > MAX_ID_CHARS
       || typeof raw.text !== 'string' || !raw.text.trim()) return null;
+  const version = Math.max(0, Math.floor(Number.isFinite(raw.version) ? raw.version : 0));
+  if (version > versionCap) return { __overCap: true };
   let text = raw.text;
   const truncated = text.length > STORAGE_LIMITS.maxTextChars;
   if (truncated) text = text.slice(0, STORAGE_LIMITS.maxTextChars);
-  const source = SOURCE_MAP[raw.source] || (typeof raw.source === 'string' ? raw.source : 'import');
+  const mapped = SOURCE_MAP[raw.source];
+  const source = mapped || (KNOWN_SOURCES.has(raw.source) ? raw.source : 'unknown');
   const trusted = TRUSTED_IMPORT_SOURCES.has(source);
   const flags = scanImportedFlags(text, source, trusted);
   if (truncated) flags.push('truncated');
@@ -937,15 +1066,12 @@ function sanitizeImportedItem(raw, now) {
   if (flags.some((f) => ['secret-like', 'harmful-suspect', 'state-fragment'].includes(f))
       && status === 'active') status = 'candidate';
   let cap = CONF_CAP[source] ?? 0.50;
+  if (source === 'undo-restore') cap = Math.min(cap, 0.60); // 入境不可信，见上口径
   if (flags.includes('secret-like') || flags.includes('absolute-rule')
       || flags.includes('harmful-suspect')) cap = Math.min(cap, 0.5);
   if (flags.includes('state-fragment')) cap = Math.min(cap, 0.6);
   const created = Number.isFinite(raw.created) ? raw.created : now;
-  const vec = raw.vec && typeof raw.vec === 'object'
-    && typeof raw.vec.model === 'string' && Number.isInteger(raw.vec.dim) && raw.vec.dim > 0
-    && raw.vec.q === 'i8' && typeof raw.vec.d === 'string'
-    && /^[A-Za-z0-9+/=]+$/.test(raw.vec.d)
-    ? { model: raw.vec.model, dim: raw.vec.dim, q: 'i8', d: raw.vec.d } : null;
+  const vec = sanitizeVecShape(raw.vec); // dim/d 一致性校验，非法丢弃待懒重嵌
   const num = (v, dflt) => (Number.isFinite(v) ? v : dflt);
   return {
     id: raw.id,
@@ -954,21 +1080,24 @@ function sanitizeImportedItem(raw, now) {
     source,
     status,
     confidence: Math.min(cap, Math.max(0, num(raw.confidence, cap))),
-    verified: source === 'manual' && raw.verified === true && status === 'active'
-      && !flags.includes('secret-like'),
-    cluster: typeof raw.cluster === 'string' ? raw.cluster : null,
+    verified: false, // verified 不随入境，本机确认才 verified（见上口径）
+    cluster: typeof raw.cluster === 'string' ? raw.cluster.slice(0, 128) : null,
     created,
     updated: num(raw.updated, created),
     valid_from: num(raw.valid_from, created),
     valid_until: Number.isFinite(raw.valid_until) ? raw.valid_until : null,
-    supersedes: typeof raw.supersedes === 'string' ? raw.supersedes : null,
-    superseded_by: typeof raw.superseded_by === 'string' ? raw.superseded_by : null,
+    supersedes: typeof raw.supersedes === 'string' && raw.supersedes.length <= MAX_ID_CHARS
+      ? raw.supersedes : null,
+    superseded_by: typeof raw.superseded_by === 'string' && raw.superseded_by.length <= MAX_ID_CHARS
+      ? raw.superseded_by : null,
     conflict_with: Array.isArray(raw.conflict_with)
-      ? raw.conflict_with.filter((x) => typeof x === 'string').slice(0, 16) : [],
-    // 佐证入境归一：自报 evidence/evidence_days/evidence_sources 全不采信
+      ? raw.conflict_with.filter((x) => typeof x === 'string' && x.length <= MAX_ID_CHARS).slice(0, 16) : [],
+    // 佐证入境归一：自报 evidence/evidence_days/evidence_sources/ledger
+    // 全不采信，只记自身来源一条记账（via=import 不作 trusted 背书）
     evidence: 1,
-    evidence_sources: [CONF_CAP[source] !== undefined ? source : 'unknown'],
+    evidence_sources: [source],
     evidence_days: [dayStr(now)],
+    evidence_ledger: [{ source, day: dayStr(now), via: 'import' }],
     hits: Math.max(0, Math.floor(num(raw.hits, 0))),
     last_recalled: Number.isFinite(raw.last_recalled) ? raw.last_recalled : null,
     vec,
@@ -978,22 +1107,24 @@ function sanitizeImportedItem(raw, now) {
         .slice(-STORAGE_LIMITS.historyCap)
         .map((h) => ({ text: h.text.slice(0, STORAGE_LIMITS.maxTextChars), at: num(h.at, now), by: String(h.by ?? 'import') }))
       : [],
-    version: Math.max(0, Math.floor(num(raw.version, 0))),
-    origin: typeof raw.origin === 'string' ? raw.origin : 'import',
+    version,
+    origin: typeof raw.origin === 'string' && raw.origin ? raw.origin.slice(0, 64) : 'import',
     hash: itemHash(text, raw.id),
   };
 }
 
-function sanitizeImportedTombstone(raw, now) {
-  if (!raw || typeof raw.id !== 'string' || !raw.id) return null;
+function sanitizeImportedTombstone(raw, now, versionCap = LAMPORT_ABSOLUTE_MAX) {
+  if (!raw || typeof raw.id !== 'string' || !raw.id || raw.id.length > MAX_ID_CHARS) return null;
+  const version = Math.max(0, Math.floor(Number.isFinite(raw.version) ? raw.version : 0));
+  if (version > versionCap) return { __overCap: true };
   return {
     id: raw.id,
     hash: typeof raw.hash === 'string' && raw.hash
-      ? raw.hash
+      ? raw.hash.slice(0, 64)
       : (typeof raw.text === 'string' ? itemHash(raw.text, raw.id) : cyrb53(raw.id)),
     at: Number.isFinite(raw.at) ? raw.at : now,
-    version: Math.max(0, Math.floor(Number.isFinite(raw.version) ? raw.version : 0)),
-    origin: typeof raw.origin === 'string' ? raw.origin : 'import',
+    version,
+    origin: typeof raw.origin === 'string' && raw.origin ? raw.origin.slice(0, 64) : 'import',
     ...(typeof raw.thash === 'string' && /^[0-9a-f]{8,64}$/.test(raw.thash)
       ? { thash: raw.thash } : {}),
     // 明文 text 永不落盘
@@ -1027,7 +1158,8 @@ function parseBackup(str) {
  * mode='replace'：整库替换（保留本机 device_id 防身份克隆，条目仍过清洗/钳制）。
  * mode='merge'：按 id 合并——墓碑先行（version≥item 时删条目且防复活），
  *   同 id 比 version、再比 updated，本地胜出计 skipped；added 含新增与被更新版本替换数。
- * @returns {{added: number, skipped: number, tombstoned: number}}
+ * @returns {{added: number, skipped: number, tombstoned: number, rejected: number}}
+ *   rejected = version 超入境上限（本地时钟+1e6 / 绝对 1e8）被拒绝的条目+墓碑数。
  */
 export function importBackup(str, opts = {}) {
   const store = opts.store || storage;
@@ -1037,13 +1169,23 @@ export function importBackup(str, opts = {}) {
     throw new SaError(ERR.IMPORT_INVALID, `未知导入模式：${mode}`);
   }
   const incoming = parseBackup(str);
-  const inItems = incoming.items.map((i) => sanitizeImportedItem(i, now)).filter(Boolean);
-  const inTombs = incoming.tombstones.map((t) => sanitizeImportedTombstone(t, now)).filter(Boolean);
-  const invalidCount = (incoming.items.length - inItems.length)
-    + (incoming.tombstones.length - inTombs.length);
+  // 入境 version 上限与 sync 同口径：以本地时钟为基准的相对窗 + 绝对上限
+  // （评审 P0-2 变体：导入 version=999,999,999 不得把 db.lamport 拖入毒化区）。
+  // 先 load 本地再清洗；load 损坏未隔离时 saveDb 写闸会显式拒绝，不覆盖本体。
+  const local0 = loadDb({ store, now });
+  const versionCap = lamportEntryCap(local0.lamport);
+  let rejected = 0; // version 超上限拒绝计数（明说，不静默钳制混入）
+  const cleanList = (list, fn) => list.map(fn).filter((x) => {
+    if (x && x.__overCap) { rejected++; return false; }
+    return !!x;
+  });
+  const inItems = cleanList(incoming.items, (i) => sanitizeImportedItem(i, now, versionCap));
+  const inTombs = cleanList(incoming.tombstones, (t) => sanitizeImportedTombstone(t, now, versionCap));
+  const invalidCount = incoming.items.length + incoming.tombstones.length
+    - inItems.length - inTombs.length - rejected;
 
   if (mode === 'replace') {
-    const local = loadDb({ store, now });
+    const local = local0;
     const tombIds = new Set(inTombs.map((t) => t.id));
     const items = inItems.filter((i) => !tombIds.has(i.id));
     const db = emptyDb(local.device_id, now);
@@ -1057,13 +1199,13 @@ export function importBackup(str, opts = {}) {
       ...items.map((i) => i.version), ...inTombs.map((t) => t.version), 0);
     db.meta = { created_at: local.meta?.created_at ?? now, migrated_from: 'import-replace', last_govern_at: null };
     pushAudit(db, 'import-replace', null,
-      `items=${items.length} tombstones=${inTombs.length} invalid=${invalidCount}`, now);
+      `items=${items.length} tombstones=${inTombs.length} invalid=${invalidCount} rejected_over_cap=${rejected}`, now);
     saveDb(db, { store, now });
-    return { added: items.length, skipped: invalidCount, tombstoned: inTombs.length };
+    return { added: items.length, skipped: invalidCount, tombstoned: inTombs.length, rejected };
   }
 
   // merge
-  const db = loadDb({ store, now });
+  const db = local0;
   let added = 0, skipped = invalidCount, tombstoned = 0;
   const tombById = new Map(db.tombstones.map((t) => [t.id, t]));
   const itemById = new Map(db.items.map((i) => [i.id, i]));
@@ -1079,6 +1221,9 @@ export function importBackup(str, opts = {}) {
   }
   for (const item of inItems) {
     const tomb = tombById.get(item.id);
+    // undo-restore 入境不可信：撞墓碑一律不复活、不删墓碑（哪怕 version 更高，
+    // 评审 E2）；本机用户真要恢复走本机 admit/面板，不经备份文件冒充意志。
+    if (tomb && item.source === 'undo-restore') { skipped++; continue; }
     if (tomb && tomb.version >= item.version) { skipped++; continue; } // 墓碑防复活
     const local = itemById.get(item.id);
     if (!local) { itemById.set(item.id, item); added++; continue; }
@@ -1111,7 +1256,7 @@ export function importBackup(str, opts = {}) {
   db.lamport = Math.max(db.lamport || 0,
     ...db.items.map((i) => i.version), ...db.tombstones.map((t) => t.version), 0);
   pushAudit(db, 'import-merge', null,
-    `added=${added} skipped=${skipped} tombstoned=${tombstoned}`, now);
+    `added=${added} skipped=${skipped} tombstoned=${tombstoned} rejected_over_cap=${rejected}`, now);
   saveDb(db, { store, now });
-  return { added, skipped, tombstoned };
+  return { added, skipped, tombstoned, rejected };
 }

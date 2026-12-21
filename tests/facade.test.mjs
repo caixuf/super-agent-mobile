@@ -20,7 +20,9 @@ test('errors 并码：connect/secretary/extraction 进冻结枚举且模块别�
   assert.equal(ERR.CONNECT_FINGERPRINT_MISMATCH, CONNECT_ERR.FINGERPRINT_MISMATCH);
   assert.equal(ERR.SECRETARY_STORE_CORRUPT, SECRETARY_ERR.STORE_CORRUPT);
   assert.equal(ERR.EXTRACTION_FAILED, 'extraction/failed');
-  assert.equal(Object.keys(ERR).filter(k => k.startsWith('CONNECT_')).length, 15);
+  assert.equal(ERR.CONNECT_BAD_TRANSITION, 'connect/bad-transition'); // R2 并入冻结表
+  assert.equal(ERR.CONNECT_BAD_TRANSITION, CONNECT_ERR.BAD_TRANSITION);
+  assert.equal(Object.keys(ERR).filter(k => k.startsWith('CONNECT_')).length, 16);
   assert.equal(Object.keys(ERR).filter(k => k.startsWith('SECRETARY_')).length, 12);
 });
 
@@ -69,13 +71,14 @@ test('对抗 E1: remote llm 自报 evidence>=3/多佐证日/conf0.7 不豁免', 
   assert.deepEqual(d.items[0].evidence_sources, ['llm-extract']);
 });
 
-test('sync 跨设备保真只靠 source：manual active/verified 保留', () => {
+test('sync 跨设备保真只靠 source：manual active/conf 保留，verified 不随入境', () => {
   const d = emptyDb();
   mergeRemote(d, {
     items: [item({ source: 'manual', confidence: 0.95, verified: true })],
   }, 1_700_000_000_000);
   assert.equal(d.items[0].status, 'active');
-  assert.equal(d.items[0].verified, true);
+  // R2 口径：verified 是本机记账背书，远端自报不随入境（status/conf 保真不变）
+  assert.equal(d.items[0].verified, false);
   assert.equal(d.items[0].confidence, 0.95);
 });
 
@@ -230,4 +233,43 @@ test('组装 P0-5: governNow 变更入队；syncNow 未连接停队留存、私�
   } finally {
     await llm.setPrivateMode(false);
   }
+});
+
+test('R2 P1 门面 TOCTOU: add/correct 嵌入期间开私密模式不写', async () => {
+  await memory.ready;
+  const target = await memory.add('TOCTOU 目标事实', { source: '手动' });
+  assert.ok(target);
+  // correct 嵌入 await 期间同步开私密：复检应拦下，原文不变
+  const correcting = memory.correct(target.id, 'TOCTOU 改后事实');
+  const privating = llm.setPrivateMode(true);
+  assert.equal(await correcting, false, '私密开启后 correct 不写');
+  await privating;
+  assert.ok(memory.list('active').some(i => i.id === target.id && i.text.includes('目标事实')));
+  // add 同理
+  await llm.setPrivateMode(false);
+  const adding = memory.add('TOCTOU 私密期间事实', { source: '手动' });
+  const privating2 = llm.setPrivateMode(true);
+  assert.equal(await adding, null, '私密开启后 add 不写');
+  await privating2;
+  await llm.setPrivateMode(false);
+  assert.ok(!memory.list('active').some(i => i.text.includes('私密期间')));
+  assert.equal(memory.forget(target.id), true);
+});
+
+test('R2 P0-1 门面失效: _invalidateAfterClear 后 stats/flush 不写回，清后可重建', async () => {
+  await memory.ready;
+  const it = await memory.add('清痕前门面事实', { source: '手动' });
+  assert.ok(it);
+  await memory._invalidateAfterClear();
+  assert.equal(memory.stats().active, 0);
+  assert.equal(memory.stats().cleared, true);
+  assert.deepEqual(memory.list('active'), []);
+  await memory.flush();
+  assert.equal(memory.stats().active, 0, 'flush 未写回');
+  assert.deepEqual(memory.recall ? await memory.recall('清痕前') : [], []);
+  // 首次真实写入解除清后态，新库不含旧事实
+  const fresh = await memory.add('清痕后新事实', { source: '手动' });
+  assert.ok(fresh);
+  assert.ok(!memory.list('active').some(i => i.text.includes('清痕前门面')));
+  assert.equal(memory.forget(fresh.id), true);
 });

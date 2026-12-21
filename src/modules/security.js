@@ -413,6 +413,9 @@ export function createSecureStore(env = {}) {
 
   const cache = new Map();
   const queues = new Map();   // key -> Promise 链（按键串行，防原生乱序覆盖）
+  // 清痕代际（R2 P0-1）：scope=all 开始即 bump，清痕前排队的写在执行时
+  // 发现代际已变一律跳过+显式拒绝，防 pending 队列把已清凭据写回。
+  let writeGeneration = 0;
   // 默认水合键：M6 llm_cfg、M8 sync_cfg、M7 sa_sync_token_v1/sa_sync_queue_v1
   // （M7 以 await secureStore.get 读 token/队列，未水合会误读 null，故登记在此；
   // 键名请协调者冻结，新增凭据键须同步登记或调用方先 hydrate()）。
@@ -448,9 +451,18 @@ export function createSecureStore(env = {}) {
     if (backend === 'localstorage-plain') ls.removeItem(PLAIN_PREFIX + k);
   }
 
-  function enqueue(k, op) {
+  function enqueue(k, op, onStale) {
+    const gen = writeGeneration;
+    const guarded = async () => {
+      if (gen !== writeGeneration) {
+        try { onStale?.(); } catch { /* 回滚失败不掩盖作废原因 */ }
+        throw new SaError(ERR.GOV_REJECTED,
+          `安全区写入已作废（${k}）：清痕已发生，旧写入不许写回；请重新保存`);
+      }
+      return op();
+    };
     const prev = queues.get(k) ?? Promise.resolve();
-    const run = prev.then(op, op); // 前一笔失败不堵后一笔，但顺序不变
+    const run = prev.then(guarded, guarded); // 前一笔失败不堵后一笔，但顺序不变
     queues.set(k, run);
     const settle = () => { if (queues.get(k) === run) queues.delete(k); };
     run.then(settle, settle);
@@ -501,6 +513,8 @@ export function createSecureStore(env = {}) {
           state.last_error = redactError(e);
           throw e;
         }
+      }, () => { // 清痕作废：乐观缓存一并回滚，不留幻影值
+        if (cache.get(k) === v) { if (had) cache.set(k, prevValue); else cache.delete(k); }
       });
     },
 
@@ -518,7 +532,7 @@ export function createSecureStore(env = {}) {
           state.last_error = redactError(e);
           throw e;
         }
-      });
+      }); // stale 不回滚：清痕已清缓存，恢复旧值等于内存写回
     },
 
     async flush() {
@@ -544,6 +558,15 @@ export function createSecureStore(env = {}) {
     migrateLegacyCredentials,
     wipeLegacyPlaintext,
     clearTraces,
+
+    // scope=all 清后内存失效（装配层调用）：缓存全清 + 代际 bump 使一切
+    // 在途/排队旧写失效。knownKeys 登记表保留（键名不是数据）。
+    _invalidateAfterClear() {
+      writeGeneration += 1;
+      cache.clear();
+      state.last_error = null;
+      return { invalidated: true, generation: writeGeneration };
+    },
   };
 
   async function hydrateKeys(keys) {
@@ -679,6 +702,11 @@ export function createSecureStore(env = {}) {
       throw new SaError(ERR.GOV_REJECTED, 'clearTraces scope=all 将删除本机全部记忆与凭据，须 confirm:true 显式确认');
     }
     await store.flush().catch(() => {}); // 先落盘待写，避免清完又被队列写回
+    if (scope === 'all') {
+      // flush 期间新排队的写（旧代际）执行时被守卫拒绝；清后新写是新代际照常。
+      writeGeneration += 1;
+      cache.clear();
+    }
     const report = {
       scope, at: Date.now(), cleared: [], already_absent: [], failed: [],
       verified: false,
@@ -758,6 +786,30 @@ export function createSecureStore(env = {}) {
         }
       }
       for (const k of [...knownKeys]) cache.delete(k);
+      // ②b 原生 clearAllData（P2）：删 Keystore 密钥 + WAL checkpoint/VACUUM，
+      // 密文残差连密钥一起没。旧原生无此方法时明说 skipped 不假装已删密钥。
+      if (typeof plugin.clearAllData === 'function') {
+        try {
+          const r = await plugin.clearAllData();
+          if (r?.verified === true && Number(r?.remaining ?? 0) === 0) {
+            report.cleared.push('native:secure-store-keystore-key', 'native:secure-store-wal');
+            report.native_secure_store = {
+              key_deleted: r.keyDeleted === true, remaining: 0,
+            };
+          } else {
+            failItem('native:secure-store-clearall',
+              `原生 SecureStore clearAllData 未证实清净（verified=${r?.verified} remaining=${r?.remaining}）`);
+          }
+        } catch (err) {
+          report.failed.push({
+            key: 'native:secure-store-clearall',
+            error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, '原生 SecureStore 密钥/WAL 清理失败')),
+          });
+        }
+      } else {
+        report.skipped.push('native-secure-store-clearall-unavailable');
+        report.residual.push('原生 SecureStore 无 clearAllData（旧版）：Keystore 密钥与 WAL 残差未删，密文行已删但密钥保留');
+      }
     } else {
       // session，或 all 但无原生插件（明文/内存后端）：安全区已知键层
       const secureTargets = [...knownKeys].filter((k) =>
@@ -1033,29 +1085,64 @@ export function dataFlowManifest({ llmBase = null, syncBase = null, privateMode:
  * 私密模式单一真相源：llm_cfg.privateMode（M6 llm.save/setPrivateMode 落盘，
  * 安全区乐观缓存同步可见）。本模块不再自持开关状态（删双轨，评审 E4）；
  * M6 发送、M7 sync flush、M9 connect dispatch 出站前统一查此闸。
- * store 可注入（测试/工厂实例）；读不到/解析失败按未开启处理——配置损坏
- * 由 M6 水合显式报错，此处不另造状态。
+ *
+ * 失败方向 fail-closed（R2 P1，评审 E4）：只有「确证未开启」才放行——
+ * 配置已水合且无 llm_cfg、或解析成功且 privateMode!==true。解析失败 /
+ * 未水合且无缓存 / store.get 抛错 / store 缺失一律 unknown：按私密已开启
+ * 处理（拒绝出站并明说原因），绝不默认放行。配置损坏由 M6 水合显式报错，
+ * 用户重新保存配置后闸自动恢复确证态。
+ * store 可注入（测试/工厂实例）；注入的 fake store 若无 state.hydrated
+ * 字段且无缓存，同样按 unknown 处理（调用方须先水合或注入确证态）。
  */
-export function isPrivateModeEnabled(store = secureStore) {
+export function privateModeGateState(store = secureStore) {
   try {
-    const raw = store?.get?.(SECURE_KEYS.LLM_CFG);
-    if (!raw || typeof raw !== 'string') return false;
-    return JSON.parse(raw)?.privateMode === true;
-  } catch { return false; }
+    if (!store || typeof store.get !== 'function') {
+      return { state: 'unknown', reason: '安全区不可用，无法确证私密模式状态' };
+    }
+    const raw = store.get(SECURE_KEYS.LLM_CFG);
+    if (raw == null || raw === '') {
+      const hydrated = store.state?.hydrated === true
+        || (typeof store.stats === 'function' && store.stats()?.hydrated === true);
+      return hydrated
+        ? { state: 'off', reason: '已水合且无模型配置，私密模式未开启' }
+        : { state: 'unknown', reason: '模型配置尚未水合完成，无法确证私密模式状态' };
+    }
+    if (typeof raw !== 'string') {
+      return { state: 'unknown', reason: '模型配置形态异常，无法确证私密模式状态' };
+    }
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch {
+      return { state: 'unknown', reason: '模型配置损坏（解析失败），无法确证私密模式状态' };
+    }
+    return parsed?.privateMode === true
+      ? { state: 'on', reason: '私密模式已开启' }
+      : { state: 'off', reason: '私密模式未开启' };
+  } catch {
+    return { state: 'unknown', reason: '读取模型配置失败，无法确证私密模式状态' };
+  }
+}
+
+/** true = 私密已开启或状态未知（fail-closed）；false 仅确证未开启。 */
+export function isPrivateModeEnabled(store = secureStore) {
+  return privateModeGateState(store).state !== 'off';
 }
 
 /**
- * 私密模式远程流量闸：开启时 chat/sync/dispatch 一律拒绝（拒绝而非静默
- * 降级发送）。flowId: 'chat-to-model' | 'sync-to-host' | 'dispatch-to-host'。
- * 本地流量（memory-db 等）不受影响。拒绝抛 SaError(gov/rejected)。
+ * 私密模式远程流量闸：开启或未知时 chat/sync/dispatch 一律拒绝（拒绝而非
+ * 静默降级发送，未知时明说原因）。flowId: 'chat-to-model' | 'sync-to-host'
+ * | 'dispatch-to-host'。本地流量（memory-db 等）不受影响。
+ * 拒绝抛 SaError(gov/rejected)。
  */
 export function assertRemoteAllowed(flowId, store = secureStore) {
-  if (!isPrivateModeEnabled(store)) return { allowed: true, flowId };
-  if (['chat-to-model', 'sync-to-host', 'dispatch-to-host'].includes(flowId)) {
-    throw new SaError(ERR.GOV_REJECTED,
-      '私密模式已开启：远程流量暂停（聊天只走本地端点，同步/派单不发出）；关掉私密模式再试');
+  if (!['chat-to-model', 'sync-to-host', 'dispatch-to-host'].includes(flowId)) {
+    return { allowed: true, flowId };
   }
-  return { allowed: true, flowId };
+  const gate = privateModeGateState(store);
+  if (gate.state === 'off') return { allowed: true, flowId };
+  throw new SaError(ERR.GOV_REJECTED,
+    gate.state === 'on'
+      ? '私密模式已开启：远程流量暂停（聊天只走本地端点，同步/派单不发出）；关掉私密模式再试'
+      : `私密模式状态无法确证（${gate.reason}）：已拒绝出站（fail-closed，不默认放行）；请等配置水合完成或在设置里重新保存模型配置`);
 }
 
 /**

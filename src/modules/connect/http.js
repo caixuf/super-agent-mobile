@@ -1,0 +1,194 @@
+// M9 connect 子模块：HTTP 基础层（鉴权头/超时取消/错误分类/JSON 读取/
+// GET 有界重试）。拆分自 connect.js（R2 P1-11）；状态回写经 ctx 回调
+// noteSuccess/noteFailure（代际守卫在工厂内），本层不持有连接状态。
+// token 永不进错误信息：makeError/scrub 由工厂注入（secrets 精确抹除）。
+
+import { CONNECT_ERR, JSON_CAP, isObj } from './constants.js';
+
+/**
+ * ctx: {getCfg(), getGeneration(), fetchImpl, now, sleep, setTimer, clearTimer,
+ *       makeError, scrub, noteSuccess, noteFailure}
+ */
+export function createHttpClient(ctx) {
+  const { fetchImpl, now, sleep, setTimer, clearTimer, makeError, scrub } = ctx;
+  const cfgOf = () => ctx.getCfg();
+
+  // ---- 鉴权头 ----
+  function authHeaders() {
+    if (!cfgOf()) return {};
+    if (cfgOf().auth === 'feishu-session') {
+      return cfgOf().csrf_token ? { 'X-CSRF-Token': cfgOf().csrf_token } : {};
+    }
+    return cfgOf().token ? { Authorization: `Bearer ${cfgOf().token}` } : {};
+  }
+  function fetchInit(extra = {}) {
+    const init = { ...extra, headers: { ...(extra.headers || {}) } };
+    if (cfgOf()?.auth === 'feishu-session') init.credentials = 'include';
+    return init;
+  }
+
+  // ---- HTTP 基础：超时/取消/错误分类（token 永不进错误信息）----
+  function networkDetail(err) {
+    const code = err?.cause?.code || err?.code || '';
+    const msg = `${code} ${err?.cause?.message || err?.message || ''}`;
+    if (/ECONNREFUSED/.test(msg)) return 'refused';
+    if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)) return 'dns';
+    if (/CERT|TLS|SSL|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(msg)) return 'tls';
+    if (/ECONNRESET|EPIPE|socket/i.test(msg)) return 'reset';
+    return 'network';
+  }
+  function parseRetryAfterMs(headers) {
+    try {
+      const ra = headers?.get ? headers.get('retry-after') : headers?.['retry-after'];
+      if (ra == null) return undefined;
+      const secs = Number(ra);
+      if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+      const t = Date.parse(ra);
+      if (Number.isFinite(t)) return Math.max(0, t - now());
+    } catch { /* 忽略 */ }
+    return undefined;
+  }
+  function classifyHttp(status, headers, context) {
+    const retryAfterMs = parseRetryAfterMs(headers);
+    if (status === 401 || status === 403) {
+      return makeError(CONNECT_ERR.AUTH,
+        `主机鉴权失败（${status}）：token 错误/已轮换或配对被撤销，请重新配对或更新 token`,
+        { detail: `http-${status}`, status });
+    }
+    if (status === 404) {
+      if (context === 'pair') {
+        return makeError(CONNECT_ERR.ENDPOINT_MISSING,
+          '主机未实现扫码配对端点（POST /api/pair 404，提案契约待主机实现）：默认应走配对下发的连接密码；主机未实现配对时只能手动填地址+连接密码兜底——若借用主机管理员凭据（admin token），它权限远超配对密码，泄露等于交出主机管理权，只在本机可信网络临时用、用后轮换',
+          { detail: 'pair-endpoint-missing', status });
+      }
+      return makeError(CONNECT_ERR.BAD_RESPONSE,
+        '主机无此接口（404）：地址可能填错（路径/端口），或主机版本太旧',
+        { detail: 'endpoint-not-found', status });
+    }
+    if (status === 410 && context === 'pair') {
+      return makeError(CONNECT_ERR.PAIRING_EXPIRED, '配对码已过期，请在主机侧重新生成二维码', { detail: 'http-410', status });
+    }
+    if (status === 429) {
+      return makeError(context === 'pair' ? CONNECT_ERR.PAIRING_REJECTED : CONNECT_ERR.SERVER,
+        '主机限流（429），请稍后再试', { retryable: true, detail: 'http-429', status, retryAfterMs });
+    }
+    if (status >= 500) {
+      return makeError(CONNECT_ERR.SERVER, `主机错误（${status}），已降级独立助理模式`,
+        { retryable: true, detail: `http-${status}`, status, retryAfterMs });
+    }
+    return makeError(CONNECT_ERR.BAD_RESPONSE, `主机返回 ${status}`,
+      { detail: `http-${status}`, status });
+  }
+
+  /**
+   * 发请求并返回 {res, latencyMs}；非 2xx 抛分类错误（尝试读主机 error 文案，脱敏截断）。
+   * 调用方负责 noteSuccess/noteFailure 与读 body（流式派单走 dispatch 自有路径）。
+   */
+  async function rawRequest(path, {
+    method = 'GET', body, timeoutMs = 10_000, signal, context = 'api',
+    auth = true, headers = {}, baseOverride = null,
+  } = {}) {
+    const base = baseOverride || cfgOf()?.base;
+    if (!base) throw makeError(CONNECT_ERR.NOT_CONFIGURED, '尚未连接主机（独立助理模式）');
+    const ctl = new AbortController();
+    let timedOut = false;
+    const timer = timeoutMs > 0 ? setTimer(() => { timedOut = true; ctl.abort(); }, timeoutMs) : null;
+    const onAbort = () => ctl.abort();
+    if (signal) {
+      if (signal.aborted) ctl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const started = now();
+    let res;
+    try {
+      res = await fetchImpl(`${base}${path}`, fetchInit({
+        method,
+        headers: {
+          ...(auth ? authHeaders() : {}),
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...headers,
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: ctl.signal,
+      }));
+    } catch (e) {
+      if (signal?.aborted) throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { cause: e, detail: 'aborted' });
+      if (timedOut) {
+        throw makeError(CONNECT_ERR.TIMEOUT, `连接主机超时（${timeoutMs}ms），已降级独立助理模式`,
+          { retryable: true, cause: e, detail: 'timeout' });
+      }
+      const detail = networkDetail(e);
+      throw makeError(CONNECT_ERR.OFFLINE,
+        '连接主机失败（主机离线/休眠或网络不通），已降级独立助理模式',
+        { retryable: true, cause: e, detail });
+    } finally {
+      if (timer !== null) clearTimer(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+    const latency = now() - started;
+    if (!res.ok) {
+      let hostMsg = '';
+      try {
+        const text = await res.text();
+        if (text && text.length <= JSON_CAP) {
+          try {
+            const j = JSON.parse(text);
+            hostMsg = String(j?.error?.message || j?.error || j?.message || '').slice(0, 200);
+          } catch { hostMsg = text.slice(0, 200); }
+        }
+      } catch { /* 错误体读不到不掩盖状态码分类 */ }
+      const err = classifyHttp(res.status, res.headers, context);
+      if (hostMsg) err.message = scrub(`${err.message}（主机：${hostMsg}）`);
+      throw err;
+    }
+    return { res, latencyMs: latency };
+  }
+
+  async function readJson(res) {
+    let text;
+    try { text = await res.text(); } catch (e) {
+      throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应读取失败', { cause: e, detail: 'read-failed' });
+    }
+    if (text.length > JSON_CAP) {
+      throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应过大，已拒绝解析', { detail: 'oversize' });
+    }
+    if (!text.trim()) return null;
+    try { return JSON.parse(text); } catch (e) {
+      throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应不是合法 JSON（地址可能指向了别的服务）',
+        { cause: e, detail: 'bad-json' });
+    }
+  }
+  function versionOf(res, body) {
+    try {
+      const h = res.headers?.get?.('x-super-agent-version');
+      if (h) return h;
+    } catch { /* noop */ }
+    if (isObj(body) && typeof body.version === 'string') return body.version;
+    if (isObj(body?.host) && typeof body.host.version === 'string') return body.host.version;
+    return null;
+  }
+
+  /** GET JSON（幂等重试有界；auth/4xx 不重试）。成功/最终失败回写状态。 */
+  async function getJson(path, { timeoutMs = 10_000, signal, retries = 1 } = {}) {
+    const gen = ctx.getGeneration();
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const { res, latencyMs: lat } = await rawRequest(path, { timeoutMs, signal });
+        const body = await readJson(res);
+        ctx.noteSuccess(gen, { latency: lat, version: versionOf(res, body) });
+        return body;
+      } catch (e) {
+        lastErr = e;
+        if (e.code === CONNECT_ERR.ABORTED) throw e; // 用户取消不改状态
+        if (!e.retryable || attempt === retries) break;
+        await sleep(Math.min(e.retryAfterMs ?? 300 * (attempt + 1), 5000));
+        if (signal?.aborted) throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { detail: 'aborted' });
+      }
+    }
+    ctx.noteFailure(gen, lastErr);
+    throw lastErr;
+  }
+
+  return { authHeaders, fetchInit, networkDetail, classifyHttp, rawRequest, readJson, versionOf, getJson };
+}

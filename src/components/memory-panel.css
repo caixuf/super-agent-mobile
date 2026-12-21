@@ -13,82 +13,24 @@
   clip: rect(0 0 0 0); white-space: nowrap;
 }
 
-/* segmented：已记住 / 待确认 */
-.mem-panel__seg {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 3px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 14px; padding: 3px;
-}
-.mem-panel__seg-btn {
-  min-height: var(--tap); height: 42px; border: 0; border-radius: 11px; cursor: pointer;
-  background: transparent; color: var(--muted);
-  font-size: var(--fs-s); font-weight: 600;
-  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
-  transition: background 180ms ease, color 180ms ease;
-}
-.mem-panel__seg-btn--on {
-  background: var(--surface); color: var(--text);
-  box-shadow: var(--shadow);
-}
-.mem-panel__badge {
-  font-style: normal; font-size: var(--fs-xs); font-weight: 800; line-height: 1.5;
-  min-width: 20px; padding: 0 6px; border-radius: 99px; text-align: center;
-  color: var(--on-accent); background: var(--danger);
-  font-variant-numeric: tabular-nums;
-}
+/* segmented：C14 prim-seg 单份，只收圆角贴合面板 */
+.mem-panel__seg .prim-seg { border-radius: 14px; padding: 3px; gap: 3px; }
+.mem-panel__seg .prim-seg__item { border-radius: 11px; }
 
-/* 来源分层 chips：文档不混排 */
+/* 来源分层 chips：C14 prim-chip 单份 */
 .mem-panel__chips { display: flex; gap: var(--space-2); overflow-x: auto; scrollbar-width: none; }
 .mem-panel__chips[hidden] { display: none; }
-.mem-panel__chip {
-  flex: none; min-height: var(--tap); padding: 0 var(--space-4);
-  display: inline-flex; align-items: center; gap: var(--space-2);
-  border: 1px solid var(--border); border-radius: 99px; cursor: pointer;
-  background: var(--surface); color: var(--muted);
-  font-size: var(--fs-s); font-weight: 600;
-  transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
-}
-.mem-panel__chip--on {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-}
-.mem-panel__chip-count {
-  font-style: normal; font-size: var(--fs-xs); font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
+.mem-panel__chips .prim-chip { flex: none; }
 
-/* 搜索 / 添加 field 行 */
+/* 搜索 / 添加 field 行：C14 prim-field 单份，高度/圆角与 pill 对齐 */
 .mem-panel__field-row { display: flex; gap: var(--space-2); align-items: stretch; }
 .mem-panel__field-row[hidden] { display: none; }
-.mem-panel__field {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2);
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 14px; padding: 0 var(--space-2) 0 var(--space-4);
-  height: 48px; min-height: 48px;
-  transition: border-color 180ms ease;
+.mem-panel__field-mount { flex: 1; min-width: 0; display: grid; }
+.mem-panel .prim-field__box {
+  height: 48px; min-height: 48px; border-width: 1px; border-radius: 14px;
+  background: var(--surface);
 }
-.mem-panel__field:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
-}
-.mem-panel__field > svg {
-  width: 18px; height: 18px; flex: none; color: var(--muted);
-}
-.mem-panel__field input {
-  flex: 1; min-width: 0; border: 0; outline: 0; background: none;
-  font-size: var(--fs-m); color: var(--text); font-family: inherit;
-  min-height: var(--tap);
-}
-.mem-panel__field input::placeholder { color: var(--muted); }
-.mem-panel__field input::-webkit-search-cancel-button { display: none; }
-.mem-panel__clear {
-  flex: none; width: var(--tap); height: var(--tap);
-  border: 0; border-radius: 50%; cursor: pointer;
-  background: var(--surface-2); color: var(--muted);
-  display: grid; place-items: center;
-}
-.mem-panel__clear svg { width: 15px; height: 15px; }
+.mem-panel .prim-field__input::-webkit-search-cancel-button { display: none; }
 /* R1 P1: 原 padding 20px+两字文案撑成 67px 巨型正圆, 全 App 最塑料一处。
    改常规按钮比例: 高 48、最小宽 76、圆角 14, 与输入框同高对齐。 */
 .mem-panel__pill {
@@ -123,81 +65,18 @@
 }
 .mem-panel__more[hidden] { display: none; }
 
-/* 空态 / 错误态 */
+/* 空态 / 错误态：C12 states 单份渲染，面板只给容器底 */
 .mem-panel__empty {
-  display: grid; justify-items: center; gap: var(--space-2);
-  text-align: center; padding: var(--space-6) var(--space-4);
   background: var(--surface); border: 1px dashed var(--border);
   border-radius: var(--radius-l);
 }
-.mem-panel__empty > svg { width: 34px; height: 34px; color: var(--accent); opacity: 0.75; }
-.mem-panel__empty-title { font-size: var(--fs-m); font-weight: 700; color: var(--text); }
-.mem-panel__empty-sub { font-size: var(--fs-s); line-height: 1.6; color: var(--muted); max-width: 30ch; }
 .mem-panel__empty--error { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
-.mem-panel__empty .mem-panel__pill { margin-top: var(--space-2); }
 
-/* 搜索骨架 */
-.mem-panel__skeleton {
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius-l); padding: var(--space-4);
-  display: grid; gap: var(--space-2);
-}
-.mem-panel__skeleton i {
-  display: block; height: 14px; border-radius: 99px;
-  background: linear-gradient(90deg,
-    var(--surface-2) 25%,
-    color-mix(in srgb, var(--accent) 14%, var(--surface-2)) 50%,
-    var(--surface-2) 75%);
-  background-size: 200% 100%;
-  animation: mem-panel-shimmer 1.2s ease-in-out infinite;
-}
-.mem-panel__skeleton i:first-child { width: 38%; }
-.mem-panel__skeleton i:nth-child(2) { width: 92%; }
-.mem-panel__skeleton i:nth-child(3) { width: 64%; }
-@keyframes mem-panel-shimmer {
-  from { background-position: 120% 0; }
-  to { background-position: -80% 0; }
-}
-
-/* 撤销 toast：悬在 tabbar 上方（C12 注入时不用此样式） */
-.mem-panel__toast {
-  position: fixed; left: 50%; z-index: 40;
-  bottom: calc(var(--safe-b, 0px) + 152px); /* 让开壳的 composer+tabbar；C12 toast 注入后归 C12 */
-  transform: translate(-50%, 12px); opacity: 0;
-  width: min(398px, calc(100vw - 32px));
-  display: flex; align-items: center; gap: var(--space-2);
-  background: var(--text); color: var(--bg);
-  border-radius: var(--radius-l); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
-  box-shadow: var(--shadow);
-  transition: transform 220ms ease, opacity 220ms ease;
-}
-.mem-panel__toast[hidden] { display: none; }
-.mem-panel__toast--in { transform: translate(-50%, 0); opacity: 1; }
-.mem-panel__toast-text { flex: 1; font-size: var(--fs-s); line-height: 1.45; }
-.mem-panel__toast-action {
-  flex: none; min-height: var(--tap); padding: 0 var(--space-4);
-  border: 0; border-radius: 99px; cursor: pointer;
-  font-size: var(--fs-s); font-weight: 800;
-  color: var(--on-accent);
-  background: linear-gradient(120deg, var(--accent-2), var(--accent));
-}
-.mem-panel__toast-close {
-  flex: none; width: var(--tap); height: var(--tap);
-  border: 0; border-radius: 50%; cursor: pointer;
-  background: transparent; color: inherit;
-  display: grid; place-items: center; opacity: 0.75;
-}
-.mem-panel__toast-close svg { width: 15px; height: 15px; }
-
-.mem-panel button:focus-visible,
-.mem-panel__field:focus-within {
+.mem-panel button:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
-.mem-panel__field:focus-within { outline-offset: 0; }
 
 @media (prefers-reduced-motion: reduce) {
-  .mem-panel__seg-btn, .mem-panel__chip, .mem-panel__pill,
-  .mem-panel__field, .mem-panel__toast { transition: none; }
-  .mem-panel__skeleton i { animation: none; }
+  .mem-panel__pill { transition: none; }
   .mem-panel__pill:active { transform: none; }
 }

@@ -47,6 +47,8 @@ class Node {
   }
   get children() { return this.childNodes.filter(n => n.nodeType === 1); }
   get firstChild() { return this.childNodes[0] || null; }
+  get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+  get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
   get firstElementChild() { return this.children[0] || null; }
   get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
   get isConnected() {
@@ -121,6 +123,15 @@ class Node {
     this.replaceChildren();
     if (value != null && value !== '') this.append(docRef.createTextNode(String(value)));
   }
+  matches(sel) { return this.nodeType === 1 && matchesChain(this, sel); }
+  closest(sel) {
+    let node = this;
+    while (node && node.nodeType === 1) {
+      if (matchesChain(node, sel)) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   querySelectorAll(sel) {
     const parts = sel.split(',').map(s => s.trim()).filter(Boolean);
@@ -138,7 +149,10 @@ class Node {
 }
 
 function matchesSimple(el, simple) {
-  // 支持 tag / #id / .class / [attr] / [attr="v"] 的组合
+  // 支持 tag / #id / .class / [attr] / [attr="v"] / :not(:disabled) / :disabled
+  if (simple.includes(':not(:disabled)') && el.disabled) return false;
+  if (/(^|[^\w-]):disabled/.test(simple.replace(':not(:disabled)', '')) && !el.disabled) return false;
+  simple = simple.replace(/:not\(:disabled\)/g, '').replace(/:disabled/g, '');
   const tokens = simple.match(/([#.]?[\w-]+|\[[^\]]+\])/g) || [];
   return tokens.every(tok => {
     if (tok.startsWith('#')) return el.id === tok.slice(1);

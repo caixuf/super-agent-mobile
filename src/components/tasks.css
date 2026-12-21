@@ -191,11 +191,24 @@ button.tasks__need-row:active { transform: scale(0.985); }
 /* ---------- 本地待办列表 ---------- */
 .tasks__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .tasks__item {
+  position: relative; overflow: hidden;
   display: flex; align-items: center; gap: var(--space-2);
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-  border: 1px solid var(--border); border-radius: var(--radius-m);
-  background: var(--surface); box-shadow: var(--shadow-s);
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--border));
+  border-radius: var(--radius-m);
+  /* 卡面密度（R2 P1-5）：左侧光带 + 角落光晕，Nova/小桃同 token 派生 */
+  background:
+    radial-gradient(6rem 3.5rem at 108% -30%, color-mix(in srgb, var(--accent-2) 20%, transparent), transparent 70%),
+    var(--surface);
+  box-shadow: var(--shadow-s);
 }
+.tasks__item::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 3px;
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  opacity: .8;
+}
+.tasks__item.is-done::before { background: var(--ok); opacity: .55; }
+.tasks__item.is-overdue::before { background: var(--danger); opacity: 1; }
 .tasks__item.is-overdue {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
   background: linear-gradient(90deg, var(--danger-soft), var(--surface) 55%);
@@ -230,6 +243,8 @@ button.tasks__need-row:active { transform: scale(0.985); }
 }
 .tasks__time {
   flex: none; width: 3.25rem; text-align: center;
+  padding: var(--space-1) 0; border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   font-family: var(--font-num); font-size: var(--fs-m);
   font-weight: var(--fw-bold); color: var(--accent-text);
   font-variant-numeric: tabular-nums;
@@ -320,7 +335,11 @@ button.tasks__need-row:active { transform: scale(0.985); }
   flex: 1; min-width: 0; border: 0; outline: 0; background: none;
   font: inherit; font-size: var(--fs-m); color: var(--text);
   min-height: var(--tap);
+  /* placeholder 首字不贴 + 图标（R2 P1-4 被遮） */
+  padding: 0 0 0 var(--space-1);
 }
+/* 聚焦单描边：只留 field 的 focus-within 环，输入框自身不再叠 outline */
+.tasks__input:focus-visible, .tasks__edit-input:focus-visible { outline: none; }
 .tasks__input::placeholder { color: var(--placeholder); }
 .tasks__add-btn {
   flex: none; min-height: var(--tap); padding: 0 var(--space-5);

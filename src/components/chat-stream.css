@@ -230,22 +230,11 @@
 .chat-stream__stop:active {
   transform: translateX(-50%) scale(0.95);
 }
+.chat-stream__stop:disabled { opacity: .65; cursor: default; }
+.chat-stream__stop[hidden] { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-stream__down { animation: none; }
   .chat-stream__guide-cta,
   .chat-stream__chip { transition: none; }
-}
-
-/* 离线是真状态提醒，用 warn 语义色；未填 key 是引导，用 accent 柔色（上） */
-.chat-stream__guide-card[data-kind="offline"] {
-  background: var(--warn-soft, color-mix(in srgb, var(--warn) 10%, var(--surface)));
-  border-color: color-mix(in srgb, var(--warn) 38%, var(--border));
-}
-.chat-stream__guide-card[data-kind="offline"] .chat-stream__guide-icon {
-  background: color-mix(in srgb, var(--warn) 22%, var(--surface));
-  color: var(--on-warn-soft, var(--text));
-}
-.chat-stream__guide-card[data-kind="offline"] .chat-stream__guide-text b {
-  color: var(--on-warn-soft, var(--text));
 }

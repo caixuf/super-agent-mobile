@@ -34,6 +34,12 @@
 //   fetchHostTasks/fetchHostRecall 按旧签名保留，是否迁 M9 派单面待裁定。
 
 import { SaError as BaseSaError, ERR } from './errors.js';
+import { isSecretLike as securityIsSecretLike } from './security.js'; // M8 secret 判据单一真相源
+import {
+  cyrb53, itemHash, sanitizeVecShape,
+  LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX, lamportEntryCap,
+} from './storage.js'; // cyrb53/Lamport 口径单一来源（M1）
+export { cyrb53, itemHash, LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX };
 
 export { ERR };
 export const SaError = BaseSaError;
@@ -70,33 +76,12 @@ const TEXT_CAP = 2000;
 const AUDIT_CAP = 200;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 60000;
-// Lamport 防毒化：远端 version 超出本地时钟 + 此窗口一律拒绝入境（评审 P1-8）。
-// 本地每变更 +1，2000 条上限下 1e6 窗口足够容纳长期离线增量。
-export const LAMPORT_MAX_SKEW = 1_000_000;
+// Lamport 防毒化口径在 M1 storage 单一定义并在此 re-export：相对窗
+// LAMPORT_MAX_SKEW 防单条毒化，LAMPORT_ABSOLUTE_MAX 防贴窗棘轮无限推进。
 
 // ---------- 工具 ----------
 
-// cyrb53（非密码学，完整性/墓碑比对用，明说）。口径与契约 §2 及 M1 storage /
-// M4 governance 完全一致：itemHash(text, id) = cyrb53(text + id)，14 位 hex。
-// 不静态 import storage.js（其模块加载带后端探测副作用），算法复制并由测试交叉验证。
-export function cyrb53(str, seed = 0) {
-  let h1 = 0xdeadbeef ^ seed;
-  let h2 = 0x41c6ce57 ^ seed;
-  const s = String(str);
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  const n = 4294967296 * (2097151 & h2) + (h1 >>> 0);
-  return n.toString(16).padStart(14, '0');
-}
-export function itemHash(text, id) {
-  return cyrb53(String(text) + String(id));
-}
-
+// cyrb53/itemHash 单一来源 M1 storage（文件头 import 并 re-export），不再持副本。
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 const clamp01 = (v) => Math.min(1, Math.max(0, num(v, 0)));
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -153,6 +138,12 @@ let authBlocked = false; // 401 停队标记，持久化，save/clear 才解除
 let warnings = [];
 let readyPromise = Promise.resolve();
 let flushingPromise = null; // 并发 flush 合并为同一轮，防重复发送
+// 水合竞态（评审 P1）：ready 前 enqueue 的 op 先进 preQueue 缓冲，水合
+// 读回持久化队列后重放合并（coalesce 口径一致），hydrate 永不覆盖期间
+// 入队；flush/save/clear 在 ready 前排队等水合完成再执行。
+let hydrated = false;
+let preQueue = [];
+let hydrateGen = 0;
 
 export const syncState = {
   last_error: null, // SyncError|null，可观测不静默
@@ -201,7 +192,12 @@ function connectionGateError() {
   try {
     priv = typeof deps?.isPrivateMode === 'function' ? !!deps.isPrivateMode()
       : deps?.connection?.privateMode === true;
-  } catch { priv = false; }
+  } catch (e) {
+    // 私密闸读失败 fail-closed（评审 E4）：拒绝出站并明说，绝不默认放行
+    return new SyncError(ERR.GOV_REJECTED,
+      `私密模式状态读取失败，同步已暂停防误出站（队列留存）：${e?.message || e}`,
+      { detail: 'private-mode-unknown' });
+  }
   if (priv) {
     return new SyncError(ERR.GOV_REJECTED,
       '私密模式已开启：同步已暂停，队列留存未发出；关掉私密模式后自动续发',
@@ -301,10 +297,34 @@ export function configureSync(injected = {}) {
     connection: injected.connection || null, // M9 connect 注入；null = 独立降级
     isPrivateMode: injected.isPrivateMode || null, // 私密闸注入（缺省经 connection.privateMode）
   };
-  readyPromise = hydrate().catch((e) => {
-    syncState.last_error = e instanceof BaseSaError ? e
-      : new SyncError(ERR.SYNC_OFFLINE, '同步配置水合失败', { cause: e, detail: 'hydrate-failed' });
-  });
+  const gen = ++hydrateGen;
+  hydrated = false;
+  readyPromise = (async () => {
+    try {
+      await hydrate();
+    } catch (e) {
+      syncState.last_error = e instanceof BaseSaError ? e
+        : new SyncError(ERR.SYNC_OFFLINE, '同步配置水合失败', { cause: e, detail: 'hydrate-failed' });
+    }
+    if (gen !== hydrateGen) return; // 已被新一轮 configure 取代，缓冲由新轮重放
+    const buffered = preQueue;
+    preQueue = [];
+    hydrated = true;
+    if (buffered.length) {
+      let q = queue;
+      for (const entry of buffered) {
+        try { q = applyEntry(q, entry).next; } catch (e) {
+          syncState.last_error = e; // 队列满等显式记账，不静默丢
+        }
+      }
+      if (q !== queue) {
+        try { commitQueue(q); } catch (e) {
+          queue = q; // 落盘失败保留内存队列，错误已明说（commitQueue 抛错）
+          syncState.last_error = e;
+        }
+      }
+    }
+  })();
   return readyPromise;
 }
 configureSync(); // 默认后端立即水合（localStorage 同步读，缓存即刻可用）
@@ -326,10 +346,11 @@ export const sync = {
     return deps.secureStore ? (deps.secureStore.backend || 'secure-store') : deps.storage.backend;
   },
   get ready() { return readyPromise; },
-  get queueLength() { return queue.length; },
+  get queueLength() { return queue.length + preQueue.length; },
 
   // 同步更新缓存（前端不 await 也能立刻读到），异步落盘；返回 Promise 供需要确认者 await。
   save(cfg = {}) {
+    if (!hydrated) return readyPromise.then(() => sync.save(cfg)); // 水合后执行，防 hydrate 覆盖
     if (deps.connection) warnings = ['connection-owned-by-m9-save-is-compat-only'];
     const base = typeof cfg.base === 'string' ? cfg.base.trim().replace(/\/$/, '') : '';
     if (base) {
@@ -369,6 +390,7 @@ export const sync = {
 
   // 清配置不丢队列（已排队 op 是用户数据）；dropQueue 须显式传。
   clear({ dropQueue = false } = {}) {
+    if (!hydrated) return readyPromise.then(() => sync.clear({ dropQueue }));
     cfgCache = {};
     authBlocked = false; attempts = 0; nextRetryAt = 0;
     if (dropQueue) queue = [];
@@ -476,14 +498,14 @@ export async function fetchHostRecall(q, opts = {}) {
 // ---------- 离线队列 ----------
 
 function sanitizeTombstone(t) {
-  if (!isObj(t) || typeof t.id !== 'string' || !t.id) return null;
+  if (!isObj(t) || typeof t.id !== 'string' || !t.id || t.id.length > 128) return null;
   const version = Math.floor(num(t.version, -1));
   if (version < 0) return null;
   // 墓碑禁止存明文 text（旧版病灶）：只留 id+hash+thash+version+origin+at。
   // thash=纯文本 hash（M4 governance forget 同形）：集成裁决保留它跨设备传播，
   // 否则被忘内容换新 id 再蒸馏回来时本机墓碑文本防线（admit tombstoned-text）失效。
   const tomb = {
-    id: t.id.slice(0, 128),
+    id: t.id,
     hash: typeof t.hash === 'string' ? t.hash.slice(0, 64) : '',
     at: Math.max(0, num(t.at, nowMs())),
     version,
@@ -498,9 +520,13 @@ const STATUSES = new Set(['candidate', 'active', 'superseded', 'expired']);
 const KNOWN_FLAGS = new Set(['secret-like', 'absolute-rule', 'state-fragment', 'truncated', 'harmful-suspect']);
 const SOURCE_MAP = { '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract', '撤销恢复': 'undo-restore', 'sync-remote-dream': 'dream' };
 // 信任标定（与 M4 表同口径，跨设备不许放大）：source → {cap, forceCandidate}
+// 状态保真口径（评审 P0-3，明说）：manual/chat-rule 远端 active 保留
+// （跨设备保真靠 source 本身），但 verified 永不随入境——自报 verified
+// 不作数，本机面板确认才 verified。undo-restore 是本机用户意志枚举，
+// 远端自报一律不可信：强制 candidate + conf≤0.6 + 不删墓碑（merge 特判）。
 const TRUST = {
   manual: { cap: 0.95, forceCandidate: false },
-  'undo-restore': { cap: 0.95, forceCandidate: false },
+  'undo-restore': { cap: 0.60, forceCandidate: true },
   'chat-rule': { cap: 0.85, forceCandidate: false },
   import: { cap: 0.70, forceCandidate: true },
   'llm-extract': { cap: 0.60, forceCandidate: true },
@@ -508,19 +534,52 @@ const TRUST = {
   sync: { cap: 0.60, forceCandidate: true },
   test: { cap: 0.50, forceCandidate: true },
 };
-const SECRET_RE = /(-----BEGIN [A-Z]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b|\b[sr]k_(?:live|test)_[A-Za-z0-9]{12,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bglpat-[A-Za-z0-9_-]{16,}\b|\bhf_[A-Za-z0-9]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\b(?:bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}|(?:x-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token|密码|口令|密钥|私钥|令牌)\s*(?:是|为|[:：=])\s*[^\s，。；;]{4,})/i;
 const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
 const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
 const STATE_RE = /(\bPID\s*[:：]?\s*\d+|进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+|当前(?:模型|版本|进程|运行|使用的?模型)|正在运行|版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+|\bv\d+\.\d+(?:\.\d+)?\b)/i;
 
 function isSecretLike(text) {
-  return deps?.isSecretLike ? !!deps.isSecretLike(text) : SECRET_RE.test(text);
+  if (securityIsSecretLike(text)) return true; // M8 单一真相源
+  if (deps?.isSecretLike) {
+    try { return !!deps.isSecretLike(text); } catch (e) {
+      syncState.last_error = new SyncError(ERR.GOV_REJECTED,
+        `注入的 secret 判据异常，入境条目按 secret-like 降级：${e?.message || e}`,
+        { detail: 'secret-check-failed' });
+      return true; // fail-closed：判据坏了宁可降级不放行
+    }
+  }
+  return false;
 }
 
 function evidenceSourcesLocal(raw, source) {
   const list = Array.isArray(raw.evidence_sources)
     ? [...new Set(raw.evidence_sources.filter((x) => typeof x === 'string' && TRUST[x]))] : [];
   return list.length ? list : [source];
+}
+const dayStr = (ts) => {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+const LEDGER_VIAS = new Set(['admit', 'approve', 'correct', 'merge', 'import', 'sync', 'migrate', 'legacy']);
+// 本机出站保真记账：只保留形态合法的 ledger 条目；无 ledger 的存量条目
+// 按自身来源种子 legacy（接收端入境仍会重种子 via=sync，不构成背书）。
+function evidenceLedgerLocal(raw, source, now) {
+  const out = [];
+  const seen = new Set();
+  if (Array.isArray(raw.evidence_ledger)) {
+    for (const e of raw.evidence_ledger) {
+      if (!e || typeof e !== 'object' || !TRUST[e.source] && e.source !== 'unknown') continue;
+      if (!LEDGER_VIAS.has(e.via) || !/^\d{4}-\d{2}-\d{2}$/.test(e.day || '')) continue;
+      const key = `${e.source}|${e.via}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ source: e.source, day: e.day, via: e.via });
+      if (out.length >= 16) break;
+    }
+  }
+  if (!out.length) out.push({ source, day: dayStr(now), via: 'legacy' });
+  return out;
 }
 
 /**
@@ -529,13 +588,20 @@ function evidenceSourcesLocal(raw, source) {
 * verified=false+evidence≤1，无转正形状豁免——verified/evidence 是远端
 * 自报字段，形状合规≠来源可信，评审 P0-3/E1）、flags 入境重算、
 * hash 本地重算不信远端、vec 形态不合规直接丢弃（门面懒重嵌）。
-* 跨设备保真只靠 source 本身：manual/chat-rule 可保留 active。
-* opts.local=true 仅供本机入队（自有 db 已治理数据出站保真，接收端仍按
-* 上述口径钳制）；远端入境路径永不传 local。
+* 跨设备保真只靠 source 本身：manual/chat-rule 可保留 active，但
+* verified 永不随入境；undo-restore 远端自报一律 candidate。
+* 本函数无「免钳制开关」：本机入队保真走不导出的 sanitizeLocalItem，
+* 外部调用方传任何 opts 都按远端口径钳制（评审脚枪拆除）。
 * 不合法（无 id/text/version）返回 null，由调用方计 skipped。
 */
-export function sanitizeRemoteItem(raw, now = nowMs(), opts = {}) {
-  const local = opts?.local === true;
+export function sanitizeRemoteItem(raw, now = nowMs()) {
+  return sanitizeItem(raw, now, false);
+}
+// 本机入队专用（不导出）：自有 db 已治理数据出站保真，接收端入境再钳制。
+function sanitizeLocalItem(raw, now = nowMs()) {
+  return sanitizeItem(raw, now, true);
+}
+function sanitizeItem(raw, now, local) {
   if (!isObj(raw)) return null;
   if (typeof raw.id !== 'string' || !raw.id || raw.id.length > 128) return null;
   if (raw.id.includes('#sync-conflict-')) return null; // 影子 id 为本地保留命名空间，远端不许伪造
@@ -557,7 +623,7 @@ export function sanitizeRemoteItem(raw, now = nowMs(), opts = {}) {
   // 无转正形状豁免：forceCandidate 来源远端 active 一律打回 candidate，
   // verified 只认 manual 本身；conf 钳来源 cap（dream/llm ≤0.6）。
   let confidence = Math.min(clamp01(raw.confidence), local ? 0.95 : trust.cap);
-  let verified = raw.verified === true && (local || source === 'manual');
+  let verified = local && raw.verified === true; // verified 不随入境，本机确认才 verified
   if (!local && trust.forceCandidate && status === 'active') status = 'candidate';
   if (status === 'candidate') verified = false;
 
@@ -584,13 +650,9 @@ export function sanitizeRemoteItem(raw, now = nowMs(), opts = {}) {
     status = 'expired';
   }
 
-  let vec = null;
-  if (isObj(raw.vec) && typeof raw.vec.model === 'string' && raw.vec.q === 'i8'
-    && Number.isInteger(raw.vec.dim) && raw.vec.dim > 0 && raw.vec.dim <= 4096
-    && typeof raw.vec.d === 'string' && raw.vec.d.length <= 8192
-    && /^[A-Za-z0-9+/=]+$/.test(raw.vec.d)) {
-    vec = { model: raw.vec.model.slice(0, 64), dim: raw.vec.dim, q: 'i8', d: raw.vec.d };
-  } // 旧版数组 vec / 形态不合规 → null，不混存，靠门面懒重嵌
+  // vec dim/d 一致性校验（M1 单一口径）：旧版数组 vec / 形态不合规 → null，
+  // 不混存，靠门面懒重嵌；超长 d 存储 DoS 在此挡掉。
+  const vec = sanitizeVecShape(raw.vec);
 
   return {
     id: raw.id,
@@ -609,8 +671,9 @@ export function sanitizeRemoteItem(raw, now = nowMs(), opts = {}) {
     superseded_by: typeof raw.superseded_by === 'string' ? raw.superseded_by.slice(0, 128) : null,
     conflict_with: Array.isArray(raw.conflict_with)
       ? [...new Set(raw.conflict_with.filter((x) => typeof x === 'string' && x !== raw.id))].slice(0, 20) : [],
-    // 佐证入境钳制：远端 evidence≤1、佐证日≤1、来源只记条目自身来源，
-    // 转正资格只能在本机以独立来源重新积累；本机出站保真原清单。
+    // 佐证入境钳制：远端 evidence=1、佐证日≤1、记账只种子自身来源
+    // via=sync（trusted 自报不构成背书，转正资格只能在本机重新积累）；
+    // 本机出站保真原记账清单。
     evidence: local ? evidenceSourcesLocal(raw, source).length : 1,
     evidence_sources: local ? evidenceSourcesLocal(raw, source) : [source],
     evidence_days: local
@@ -618,6 +681,9 @@ export function sanitizeRemoteItem(raw, now = nowMs(), opts = {}) {
         ? [...new Set(raw.evidence_days.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].slice(0, 366) : [])
       : (Array.isArray(raw.evidence_days)
         ? [...new Set(raw.evidence_days.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(-1) : []),
+    evidence_ledger: local
+      ? evidenceLedgerLocal(raw, source, now)
+      : [{ source, day: dayStr(now), via: 'sync' }],
     hits: Math.max(0, Math.floor(num(raw.hits))),
     last_recalled: raw.last_recalled == null ? null : Math.max(0, num(raw.last_recalled)) || null,
     vec,
@@ -648,7 +714,7 @@ function buildEntry(op) {
   if (op.type === 'upsert') {
     // 本地 item 同样过净化白名单（防把 vec 数组/超长文本塞进队列文件）；
     // 本机治理结论（active/verified/佐证清单）出站保真，接收端入境再钳制。
-    const item = sanitizeRemoteItem(op.item, at, { local: true }); // 本机已治理数据出站保真
+    const item = sanitizeLocalItem(op.item, at); // 本机已治理数据出站保真（内部函数，不导出）
     if (!item) throw new SyncError(ERR.SYNC_CONFLICT, 'enqueueOp: upsert item 不合法（缺 id/text/version）', { detail: 'invalid-op' });
     const version = op.version == null ? item.version : Math.floor(num(op.version, -1));
     if (version < 0) throw new SyncError(ERR.SYNC_CONFLICT, 'enqueueOp: version 不合法', { detail: 'invalid-op' });
@@ -691,7 +757,13 @@ function applyEntry(q, entry) {
 }
 
 export function enqueueOp(op) {
-  const { next, result } = applyEntry(queue, buildEntry(op));
+  const entry = buildEntry(op); // 校验先行，非法 op 水合前也显式抛错
+  if (!hydrated) {
+    const { next, result } = applyEntry(preQueue, entry);
+    preQueue = next;
+    return { ...result, buffered: true }; // 水合完成后重放进持久化队列
+  }
+  const { next, result } = applyEntry(queue, entry);
   if (next !== queue) commitQueue(next);
   return result;
 }
@@ -706,6 +778,18 @@ export function enqueueOps(ops) {
     throw new SyncError(ERR.SYNC_CONFLICT, 'enqueueOps: 参数必须是数组', { detail: 'invalid-op' });
   }
   const entries = ops.map(buildEntry); // 整批校验先行，原子性
+  if (!hydrated) {
+    let q = preQueue;
+    let queued = 0, coalesced = 0;
+    for (const entry of entries) {
+      const r = applyEntry(q, entry);
+      q = r.next;
+      if (r.result.queued) queued += 1;
+      if (r.result.coalesced) coalesced += 1;
+    }
+    preQueue = q;
+    return { queued, coalesced, queueLength: queue.length + preQueue.length, buffered: true };
+  }
   let q = queue;
   let queued = 0, coalesced = 0;
   for (const entry of entries) {
@@ -751,6 +835,7 @@ export function flushSync(opts = {}) {
   return flushingPromise;
 }
 async function flushSyncInner({ force = false, timeoutMs = 10000, signal, allowEmpty = false } = {}) {
+  await readyPromise; // 水合完成（含缓冲重放）前不发请求、不读半成品队列
   if (queue.length === 0 && !allowEmpty) return { sent: 0, remaining: 0, error: null };
   const gate = connectionGateError();
   if (gate) {
@@ -820,18 +905,20 @@ async function flushSyncInner({ force = false, timeoutMs = 10000, signal, allowE
 // ---------- Lamport 时钟 ----------
 
 export function tickLamport(db) {
-  db.lamport = Math.max(0, Math.floor(num(db.lamport))) + 1;
+  // 到绝对上限饱和不回绕（棘轮到顶后时钟停住，裁决退化 tie-break，明说）
+  db.lamport = Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(num(db.lamport))) + 1);
   return db.lamport;
 }
 export function observeLamport(db, version) {
   const v = Math.floor(num(version, 0));
-  const cur = Math.max(0, Math.floor(num(db.lamport)));
-  // 防毒化：超出本地时钟 + LAMPORT_MAX_SKEW 的远端时钟不采信（单条伪造
-  // version=999,999,999 不得把本地时钟拖进毒化区，评审 P1-8）
-  if (v > cur && v <= cur + LAMPORT_MAX_SKEW) db.lamport = v;
+  const cur = Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(num(db.lamport))));
+  db.lamport = cur;
+  // 防毒化：超出本地时钟 + LAMPORT_MAX_SKEW 或绝对上限的远端时钟不采信
+  // （单条伪造 version=999,999,999 不拖走时钟；贴窗棘轮到绝对上限为止）
+  if (v > cur && v <= lamportEntryCap(cur)) db.lamport = v;
   return db.lamport;
 }
-const lamportCap = (db) => Math.max(0, Math.floor(num(db.lamport))) + LAMPORT_MAX_SKEW;
+const lamportCap = (db) => lamportEntryCap(db.lamport);
 
 // 裁决比较：version 高胜 → updated 晚胜 → origin 字典序大者胜（确定性，与到达顺序无关）
 export function compareVersionTuple(a, b) {
@@ -878,7 +965,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
   if (payload.tombstones !== undefined && !Array.isArray(payload.tombstones)) {
     throw new SyncError(ERR.SYNC_CONFLICT, 'mergeRemote: payload.tombstones 必须是数组', { detail: 'invalid-payload' });
   }
-  db.lamport = Math.max(0, Math.floor(num(db.lamport)));
+  db.lamport = Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(num(db.lamport))));
   const versionCap = lamportCap(db); // 本轮入境上限以合并前本地时钟为准
   observeLamport(db, payload.lamport);
   observeLamport(db, payload.server_lamport);
@@ -962,6 +1049,14 @@ export function mergeRemote(db, payload, now = nowMs()) {
 
   for (const remote of remotes) {
     const tomb = tombById.get(remote.id);
+    if (tomb && remote.source === 'undo-restore') {
+      // undo-restore 是本机用户意志枚举：远端自报撞墓碑一律不复活、
+      // 不删墓碑（哪怕 version 更高，评审 E2）；无墓碑时也只是 candidate。
+      counts.skipped += 1;
+      audit(db, now, 'sync-undo-restore-blocked', remote.id,
+        `item v${remote.version} vs tomb v${tomb.version}，远端 undo-restore 不删墓碑`);
+      continue;
+    }
     if (tomb && tomb.version >= remote.version) {
       counts.skipped += 1; // 墓碑防复活：低/同 version upsert 直接拒
       audit(db, now, 'sync-revival-blocked', remote.id, `item v${remote.version} <= tomb v${tomb.version}`);
@@ -993,6 +1088,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
         ...remote, id: sid, status: 'candidate', source: 'sync',
         confidence: Math.min(remote.confidence, 0.6), verified: false,
         evidence: 1, evidence_sources: ['sync'],
+        evidence_ledger: [{ source: 'sync', day: dayStr(now), via: 'sync' }],
         conflict_with: [local.id], hash: itemHash(remote.text, sid),
       };
       if (existing) {
@@ -1018,6 +1114,10 @@ export function mergeRemote(db, payload, now = nowMs()) {
       evidence: localSources.length,
       evidence_sources: localSources,
       evidence_days: [...(local.evidence_days || [])].slice(0, 366),
+      // 本机记账背书保留：远端自报 ledger 不覆盖本地（防伪造 trusted 佐证）
+      evidence_ledger: Array.isArray(local.evidence_ledger) && local.evidence_ledger.length
+        ? local.evidence_ledger.map((e) => ({ ...e }))
+        : remote.evidence_ledger,
       conflict_with: [...new Set([...(local.conflict_with || []), ...remote.conflict_with])]
         .filter((x) => x !== remote.id),
     };

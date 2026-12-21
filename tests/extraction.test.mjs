@@ -321,3 +321,14 @@ test('resetExtractionState 清零计数与错误', async () => {
   assert.equal(extractionState.failures, 0);
   assert.deepEqual(extractionState.dropped_total, { dup: 0, too_long: 0, secret: 0, trivial: 0, over_limit: 0 });
 });
+
+test('对抗 R2: secret 判据与 M8 对齐（AIza/glpat/hf/npm/stripe 全丢）', () => {
+  for (const t of [
+    'google 密钥 AIza' + 'A'.repeat(35),
+    'gitlab glpat-' + 'a'.repeat(20),
+    'hf_' + 'a'.repeat(24),
+    'npm_' + 'a'.repeat(24),
+    'sk_live_' + 'a'.repeat(16),
+  ]) assert.equal(looksSecretLike(t), true, t);
+  assert.equal(looksSecretLike('用户经常忘记密码'), false);
+});

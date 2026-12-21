@@ -11,7 +11,7 @@ import {
   secureStore, createSecureStore, redact, redactValue, redactError, stripSecrets,
   isSecretLike, findSecretKinds, validateEndpoint, assertEndpoint, classifyHost,
   SECURE_KEYS, LEGACY_PLAINTEXT, SaError, ERR,
-  dataFlowManifest, isPrivateModeEnabled, assertRemoteAllowed, sanitizeOutboundMessages,
+  dataFlowManifest, isPrivateModeEnabled, privateModeGateState, assertRemoteAllowed, sanitizeOutboundMessages,
   SESSION_LOCAL_KEYS, ALL_LOCAL_KEYS, NATIVE_ALL_KEYS,
 } from '../src/modules/security.js';
 import { SaError as BaseSaError } from '../src/modules/errors.js';
@@ -477,9 +477,74 @@ test('私密闸单一真相源: 读 llm_cfg.privateMode，远程流量拒绝而�
     assert.throws(() => assertRemoteAllowed(flow, s), (e) => e.code === ERR.GOV_REJECTED, flow);
   }
   assert.equal(assertRemoteAllowed('memory-db', s).allowed, true, '本地流量不受影响');
-  // 损坏配置不另造状态（M6 水合显式报错），闸按未开启
+  // 损坏配置 fail-closed（R2 P1）：unknown 按私密开启拒绝出站，不默认放行
   await s.set(SECURE_KEYS.LLM_CFG, '{broken');
-  assert.equal(isPrivateModeEnabled(s), false);
+  assert.equal(privateModeGateState(s).state, 'unknown');
+  assert.equal(isPrivateModeEnabled(s), true, '解析失败不得默认放行');
+  assert.throws(() => assertRemoteAllowed('sync-to-host', s),
+    (e) => e.code === ERR.GOV_REJECTED && /fail-closed/.test(e.message));
+  assert.equal(assertRemoteAllowed('memory-db', s).allowed, true, '本地流量仍不受影响');
+});
+
+test('私密闸 fail-closed 三态: 未水合/get 抛错/store 缺失一律 unknown 拒绝', async () => {
+  // 未水合且无缓存（fake store 无 hydrated 确证）
+  const unhydrated = { get: () => null };
+  assert.equal(privateModeGateState(unhydrated).state, 'unknown');
+  assert.equal(isPrivateModeEnabled(unhydrated), true);
+  // get 抛错
+  const throwing = { get: () => { throw new Error('keystore down'); } };
+  assert.equal(privateModeGateState(throwing).state, 'unknown');
+  assert.throws(() => assertRemoteAllowed('dispatch-to-host', throwing),
+    (e) => e.code === ERR.GOV_REJECTED);
+  // store 缺失
+  assert.equal(privateModeGateState(null).state, 'unknown');
+  // 确证未开启才放行：已水合无配置 / 解析成功 privateMode=false
+  const ls = new FakeLocalStorage({});
+  const s = createSecureStore({ plugin: null, localStorage: ls, autoMigrate: false });
+  await s.ready;
+  assert.equal(privateModeGateState(s).state, 'off');
+  await s.set(SECURE_KEYS.LLM_CFG, JSON.stringify({ privateMode: false }));
+  assert.equal(privateModeGateState(s).state, 'off');
+  assert.equal(assertRemoteAllowed('chat-to-model', s).allowed, true);
+});
+
+test('clearTraces all 对抗: 清前排队的 pending 写不写回（代际守卫）', async () => {
+  const ls = new FakeLocalStorage({ sa_mem_v2: 'db' });
+  const plugin = new FakePlugin({ 'sec:llm_cfg': '{"key":"old"}', sa_mem_v2: 'native-db' });
+  plugin.withKeys = true;
+  plugin.setDelayMs = 30; // 慢写：set 排队未落盘时清痕
+  const secretaryPlugin = { clearAllData: async () => ({
+    verified: true, vaultCleared: true, attachmentsRemoved: 0, remaining: 0 }) };
+  const s = createSecureStore({ plugin, localStorage: ls, native: true, autoMigrate: false, secretaryPlugin });
+  await s.ready;
+  const pendingWrite = s.set(SECURE_KEYS.LLM_CFG, '{"key":"stale-writeback"}');
+  pendingWrite.catch(() => {}); // 清痕 flush 会等它落盘后删除，或代际作废—— either 不许残留
+  const r = await s.clearTraces({ scope: 'all', confirm: true });
+  assert.equal(r.verified, true, JSON.stringify(r.failed));
+  await s.flush().catch(() => {});
+  assert.equal(plugin.map.size, 0, 'pending 写未写回原生层');
+  assert.equal(s.get(SECURE_KEYS.LLM_CFG), null, '缓存无幻影值');
+});
+
+test('clearTraces all: 原生 clearAllData 删密钥/WAL 被调用且计入验证', async () => {
+  const plugin = new FakePlugin({ sa_mem_v2: 'db', 'sec:llm_cfg': '{}' });
+  plugin.withKeys = true;
+  let clearAllCalls = 0;
+  plugin.clearAllData = async () => {
+    clearAllCalls += 1;
+    plugin.map.clear();
+    return { verified: true, keyDeleted: true, remaining: 0 };
+  };
+  const secretaryPlugin = { clearAllData: async () => ({
+    verified: true, vaultCleared: true, attachmentsRemoved: 0, remaining: 0 }) };
+  const s = createSecureStore({ plugin, localStorage: new FakeLocalStorage({}),
+    native: true, autoMigrate: false, secretaryPlugin });
+  await s.ready;
+  const r = await s.clearTraces({ scope: 'all', confirm: true });
+  assert.equal(clearAllCalls, 1);
+  assert.equal(r.verified, true, JSON.stringify(r.failed));
+  assert.ok(r.cleared.includes('native:secure-store-keystore-key'));
+  assert.equal(r.native_secure_store.key_deleted, true);
 });
 
 test('sanitizeOutboundMessages: harmful-suspect 不进 system 注入，其余逐字透传', () => {

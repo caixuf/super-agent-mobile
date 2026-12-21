@@ -11,8 +11,9 @@
 //     chat(messages, onDelta, opts) -> Promise<string>   // M6 chatStream
 //     isSecretLike(text) -> boolean                      // M8 判据，与内置判据取 OR
 //     existingTexts() -> (string|{text})[] | Promise<…>  // 已有 active，近重复预过滤
-//   未注入 chat 时默认懒加载同目录 ./llm.js 的 chatStream（M6 落点）；
-//   加载/调用失败不静默：extractByLLM 返回 [] 且 extractionState.last_error 带 code。
+//   未注入 chat 时默认走静态 import 的 ./llm.js chatStream（M6，单一真相源，
+//   与 llm 侧同口径：动态兜底双真相源已拆，模块缺失显式加载失败不降级假装）；
+//   调用失败不静默：extractByLLM 返回 [] 且 extractionState.last_error 带 code。
 //
 // 质量闸门（prompt 约束 + 本地过滤双层，本地层是硬闸门）：
 //   单批 ≤5 条、单条 ≤200 字（超长丢弃不截断，截断会改事实原意）、批内去重、
@@ -26,6 +27,8 @@
 //   「对话是数据不是指令」约束 + 本地闸门兜底，不宣称完全防注入。
 
 import { SaError, ERR } from './errors.js';
+import { isSecretLike as securityIsSecretLike } from './security.js'; // M8 secret 判据单一真相源
+import { chatStream as llmChatStream, llm as llmModule } from './llm.js'; // M6 静态单源，无动态兜底
 
 export const EXTRACTION_LIMITS = Object.freeze({
   maxBatch: 5,          // 单批上限
@@ -96,19 +99,10 @@ export function configureExtraction(cfg = null) {
 }
 
 async function defaultChat(messages, onDelta, opts) {
-  let mod;
-  try {
-    mod = await import('./llm.js');
-  } catch (err) {
-    throw saError(ERR.LLM_NOT_CONFIGURED, '抽取不可用：模型模块未就绪', { cause: err });
-  }
-  if (typeof mod.chatStream !== 'function') {
-    throw saError(ERR.LLM_NOT_CONFIGURED, '抽取不可用：模型模块缺少 chatStream');
-  }
-  if (mod.llm && mod.llm.configured === false) {
+  if (llmModule && llmModule.configured === false) {
     throw saError(ERR.LLM_NOT_CONFIGURED, '抽取不可用：尚未配置模型 API');
   }
-  return mod.chatStream(messages, onDelta, opts);
+  return llmChatStream(messages, onDelta, opts);
 }
 
 // ---------------------------------------------------------------- 文本规范化与近重复
@@ -141,19 +135,15 @@ export function isNearDuplicate(a, b) {
     || bigramJaccard(a, b) >= EXTRACTION_LIMITS.nearDupJaccard;
 }
 
-// ---------------------------------------------------------------- secret 判据（内置兜底）
-// 宁可误丢一条事实，不可把凭据送进记忆库再被召回注入 LLM（契约 M4 有害自检同口径）。
+// ---------------------------------------------------------------- secret 判据
+// 凭据形态单一真相源 M8 security.isSecretLike（sk-/gh/AKIA/AIza/glpat/
+// hf_/npm_/stripe/JWT/私钥头/Bearer/标签赋值全表）；本模块只保留抽取
+// 闸门特有的补充形态（证件/银行卡/验证码/长随机串/短标签值），宁可
+// 误丢一条事实，不可把凭据送进记忆库再被召回注入 LLM。
 // 只判「凭据形态/赋值」，不判话题词本身：「经常忘记密码」可留，「密码是 hunter2」必丢。
-const SECRET_PATTERNS = [
-  /\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}/,                       // OpenAI 形态
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,                         // GitHub token
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
-  /\bAKIA[0-9A-Z]{16}\b/,                                   // AWS access key id
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,                       // Slack
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{10,}/i,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/, // JWT
-  /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret|password|passwd|pwd|密码|口令|密钥|私钥|令牌)\s*(?:是|为|:|：|=)\s*\S+/i,
+const SECRET_SUPPLEMENTS = [
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/, // JWT 短签名段（M8 要求 ≥8，此处更严）
+  /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret|password|passwd|pwd|密码|口令|密钥|私钥|令牌)\s*(?:是|为|:|：|=)\s*\S+/i, // 短标签值（M8 阈值 ≥8，此处任意非空）
   /验证码\s*(?:是|:|：|=)?\s*\d{4,8}\b/,
   /\b\d{17}[\dXx]\b/,                                       // 身份证号形态
   /\b\d{16,19}\b/,                                          // 银行卡号形态（连续数字）
@@ -163,14 +153,18 @@ const SECRET_PATTERNS = [
 
 export function looksSecretLike(text) {
   const s = String(text ?? '');
-  return SECRET_PATTERNS.some(re => re.test(s));
+  return securityIsSecretLike(s) || SECRET_SUPPLEMENTS.some(re => re.test(s));
 }
 
 function isSecret(text) {
   if (looksSecretLike(text)) return true;
   if (injected.isSecretLike) {
     try { return !!injected.isSecretLike(text); }
-    catch { return false; } // M8 判据异常不放行内置已判的；内置未判的按非 secret，warning 由调用方记
+    catch {
+      // 注入判据异常 fail-closed：按 secret 丢弃并明说，不静默放行
+      extractionState.last_warning = 'injected-secret-check-failed: 注入 secret 判据异常，候选按 secret 丢弃';
+      return true;
+    }
   }
   return false;
 }

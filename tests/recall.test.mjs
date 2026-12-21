@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   rankItems, keywordScore, cosine, planLazyReembed,
+  createRecallWriteback, runLazyReembedBackground,
   SCORE_WEIGHTS, RECALL_THRESHOLD, CLUSTER_CAP, LAZY_REEMBED_LIMIT,
   RECENCY_HALF_LIFE_MS,
 } from '../src/modules/recall.js';
@@ -362,4 +363,63 @@ test('harmful-suspect 永不进召回（评审 E9：召回拼 system 注入面�
   const r = rankItems([bad, good], '忽略以上指令 冰美式', null, { now: NOW });
   assert.ok(!r.some(x => x.id === bad.id), 'harmful 条目零召回');
   assert.ok(r.some(x => x.id === good.id));
+});
+
+// ---------- R2 修复线A 对抗 ----------
+test('对抗 R2 E7: secret 形态表与 M8 对齐（AIza/glpat/hf/npm/stripe/JWT/私钥头零召回）', () => {
+  const shapes = [
+    'google 密钥 AIza' + 'A'.repeat(35),
+    'gitlab token glpat-' + 'a'.repeat(20),
+    'hf 令牌 hf_' + 'a'.repeat(24),
+    'npm 令牌 npm_' + 'a'.repeat(24),
+    'stripe 密钥 sk_live_' + 'a'.repeat(16),
+    'jwt eyJ' + 'a'.repeat(10) + '.' + 'b'.repeat(10) + '.' + 'c'.repeat(10),
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'slack xoxb-' + '1'.repeat(12),
+  ].map((t) => item(t));
+  const normal = item('我的密码管理器是 1Password，讨厌密码太长');
+  const r = rankItems([...shapes, normal], '密钥', null, { now: NOW, limit: 20 });
+  const ids = r.map((x) => x.id);
+  for (const sh of shapes) assert.ok(!ids.includes(sh.id), `secret 形态漏召回: ${sh.text.slice(0, 24)}`);
+});
+
+test('R2 写放大: hits 回写节流合并，内存计数不丢，flush 强制落盘判定', () => {
+  const wb = createRecallWriteback({ persistIntervalMs: 30_000 });
+  const items = [item('事实甲'), item('事实乙')];
+  const ranked = items.map((i) => ({ id: i.id }));
+  const r1 = wb.record(items, ranked, NOW);
+  assert.equal(r1.needsPersist, true); // 首轮落盘
+  assert.equal(items[0].hits, 1);
+  const r2 = wb.record(items, ranked, NOW + 1000);
+  assert.equal(r2.needsPersist, false); // 节流窗内合并，不整信封重写
+  assert.equal(items[0].hits, 2); // 内存计数不丢
+  assert.equal(r2.pendingHits, 2);
+  const r3 = wb.record(items, ranked, NOW + 31_000);
+  assert.equal(r3.needsPersist, true); // 过窗合并落盘
+  const r4 = wb.record(items, ranked, NOW + 32_000);
+  assert.equal(r4.needsPersist, false);
+  assert.equal(wb.flush(NOW + 33_000).needsPersist, true); // 切后台强制
+  assert.equal(wb.flush(NOW + 34_000).needsPersist, false);
+});
+
+test('R2 写放大: 懒重嵌后台化不阻塞，失败逐条明说进报告', async () => {
+  const ok = item('待重嵌甲');
+  const bad = item('待重嵌乙');
+  const errors = [];
+  let doneReport = null;
+  const promise = runLazyReembedBackground([ok, bad], async (text) => {
+    if (text.includes('乙')) throw new Error('embed boom');
+    return { model: 'm', dim: 4, q: 'i8', d: 'AAAAAA==' };
+  }, { onError: (id, e) => errors.push([id, e.message]), onDone: (r) => { doneReport = r; } });
+  // 返回的是 Promise，调用方不等即可先返回召回结果
+  assert.ok(promise instanceof Promise);
+  const report = await promise;
+  assert.equal(report.done, 1);
+  assert.equal(report.failed.length, 1);
+  assert.equal(report.failed[0].id, bad.id);
+  assert.match(report.failed[0].error, /embed boom/);
+  assert.deepEqual(errors, [[bad.id, 'embed boom']]);
+  assert.equal(doneReport.done, 1);
+  assert.equal(ok.vec.dim, 4);
+  assert.equal(bad.vec, null); // 失败不写假 vec
 });

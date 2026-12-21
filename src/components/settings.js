@@ -1,4 +1,4 @@
-// C11 设置 / BYOK / 主机同步 / 主题选择。
+// C11 设置 / 用自己的模型 API / 主机同步 / 主题选择。
 // 契约: docs/frontend-components-contract.md §3 C11、§2.3 组件形态、§4 后端接口面。
 //
 // 安全口径(本组件的硬线):
@@ -26,6 +26,9 @@
 import { llm as defaultLlm } from '../llm.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
+// 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
+import { el, iconEl, fmtBytes, mountField } from './primitives.js';
+import { mountInlineConfirm } from './states.js';
 
 const THEMES = {
   xiaotao: {
@@ -39,56 +42,6 @@ const THEMES = {
     thumb: 'nova-hero-crop.jpg', cta: '和 Nova 说晚安',
   },
 };
-
-const ICONS = {
-  key: '<circle cx="8" cy="15" r="4.5"/><path d="m11.2 11.8 8.3-8.3M16 7l3 3M13.5 9.5l2.5 2.5"/>',
-  sync: '<path d="M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.7-5.6"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/>',
-  palette: '<circle cx="12" cy="12" r="8.5"/><circle cx="8.5" cy="10" r="1.1"/><circle cx="12" cy="7.5" r="1.1"/><circle cx="15.5" cy="10" r="1.1"/><path d="M12 20.5c4 0 8.5-2.6 8.5-6"/>',
-  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
-  eyeOff: '<path d="M4 4l16 16"/><path d="M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-3.3 3.7M6 8.4A16.8 16.8 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.6"/>',
-  check: '<path d="m4.5 12.5 5 5 10-11"/>',
-  x: '<path d="m6 6 12 12M18 6 6 18"/>',
-  alert: '<path d="M12 4 2.8 20h18.4Z"/><path d="M12 10v4.5M12 17.4v.1"/>',
-  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/>',
-  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5"/>',
-  lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
-  brain: '<path d="M9 4a3.5 3.5 0 0 0-3.4 4.3A4 4 0 0 0 7 15.8V18a2 2 0 0 0 2 2h1V5.2A3.6 3.6 0 0 0 9 4Zm6 0a3.5 3.5 0 0 1 3.4 4.3A4 4 0 0 1 17 15.8V18a2 2 0 0 1-2 2h-1V5.2A3.6 3.6 0 0 1 15 4Z"/>',
-  cal: '<rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
-  storage: '<ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13"/><path d="M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/>',
-  chev: '<path d="m9 5 7 7-7 7"/>',
-  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>',
-  spark: '<path d="M12 3l1.9 5.6 5.6 1.4-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4Z"/><path d="M19 15.5l.8 2.2 2.2.8-2.2.8L19 21.5l-.8-2.2-2.2-.8 2.2-.8Z"/>',
-  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
-  shield: '<path d="M12 3.5 5 6v5.5c0 4.6 3 7.6 7 9 4-1.4 7-4.4 7-9V6Z"/><path d="m9 11.8 2.2 2.2L15.5 9.5"/>',
-  send: '<path d="M12 19V5m0 0-6 6m6-6 6 6"/>',
-  home: '<path d="M4 11.5 12 4l8 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20Z"/>',
-  trash: '<path d="M4.5 6.5h15M9.5 6V4.5A1.5 1.5 0 0 1 11 3h2a1.5 1.5 0 0 1 1.5 1.5V6M6.5 6.5l1 13A1.5 1.5 0 0 0 9 21h6a1.5 1.5 0 0 0 1.5-1.5l1-13"/>',
-};
-
-function icon(name, cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  svg.setAttribute('class', cls ? `settings__icon ${cls}` : 'settings__icon');
-  // 静态图标路径, 不含任何动态/用户数据。
-  svg.innerHTML = ICONS[name] || '';
-  return svg;
-}
-
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
-}
-
-function fmtBytes(n) {
-  if (!Number.isFinite(n) || n < 0) return '—';
-  if (n < 1024) return `${Math.round(n)} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(2)} MB`;
-}
 
 function hostOf(base) {
   try { return new URL(base).host; } catch { return ''; }
@@ -136,12 +89,12 @@ function validateSecret(raw, { label, hasSaved, required }) {
 
 // 连接测试错误分类: 每类都给「发生了什么 + 下一步怎么办」, 不回显响应体。
 function classifyHttp(status, kind) {
-  const secretName = kind === 'llm' ? 'API Key' : 'admin token';
+  const secretName = kind === 'llm' ? 'API Key' : '连接密码';
   if (status === 401 || status === 403) {
     return { kind: 'auth', title: `${secretName} 被拒绝了（${status}）`,
       detail: kind === 'llm'
         ? '地址通了，但对方不认这个 Key：检查有没有粘全、是否已过期或被禁用。'
-        : '主机通了，但 token 不对：核对主机上的 admin token，或确认主机是否允许无鉴权访问。' };
+        : '主机通了，但连接密码不对：核对主机给你的连接密码，或确认主机是否允许无鉴权访问。' };
   }
   if (status === 404) {
     return { kind: 'notfound', title: '地址下没有这个接口（404）',
@@ -191,9 +144,7 @@ export function mountSettings(root, props) {
   const heroText = el('div', 'settings__hero-text');
   const heroName = el('h2', 'settings__hero-name');
   const heroNameTx = el('span', null, '');
-  const pro = el('span', 'settings__pro', 'PRO');
-  pro.title = '装饰角标';
-  heroName.append(heroNameTx, pro);
+  heroName.append(heroNameTx); // 无真实含义的 PRO 装饰角标已删（R2 黑话清零）
   const heroSub = el('p', 'settings__hero-sub');
   const heroPills = el('div', 'settings__hero-pills');
   const pillLlm = el('span', 'settings__pill');
@@ -214,7 +165,7 @@ export function mountSettings(root, props) {
     const card = el('section', 'settings__card');
     const head = el('div', 'settings__card-head');
     const chip = el('span', 'settings__card-chip');
-    chip.append(icon(iconName));
+    chip.append(iconEl(iconName, { className: 'settings__icon' }));
     const titleEl = el('h3', 'settings__card-title', title);
     const badge = el('span', 'settings__badge');
     badge.setAttribute('role', 'status');
@@ -236,7 +187,7 @@ export function mountSettings(root, props) {
   function setStatus(box, { kind, title, detail }) {
     box.hidden = false;
     box.dataset.kind = kind;
-    const ic = icon(STATUS_ICON[kind] || 'info', 'settings__status-icon');
+    const ic = iconEl(STATUS_ICON[kind] || 'info', { className: 'settings__icon settings__status-icon' });
     if (kind === 'busy') ic.classList.add('settings__spin');
     const tx = el('div', 'settings__status-tx');
     tx.append(el('b', null, title));
@@ -244,98 +195,20 @@ export function mountSettings(root, props) {
     box.replaceChildren(ic, tx);
   }
 
-  // ---------- 表单字段 ----------
+  // ---------- 表单字段：C14 mountField 单份（含 secret 眼睛/掩码/粘贴去空格） ----------
+  const fieldHandles = [];
   function makeField({ id, label, hint, secret, placeholder, inputMode, secretLabel }) {
     const wrap = el('div', 'settings__field');
-    const labelEl = el('label', 'settings__label', label);
-    labelEl.htmlFor = id;
-    const box = el('span', 'settings__input-box');
-    const input = el('input', 'settings__input');
-    input.id = id;
-    input.type = secret ? 'password' : 'text';
-    if (inputMode) input.inputMode = inputMode;
-    input.placeholder = placeholder || '';
-    input.autocomplete = secret ? 'new-password' : 'off';
-    input.autocapitalize = 'none';
-    input.spellcheck = false;
-    if (secret) input.classList.add('settings__input--secret');
-    box.append(input);
-
-    const hintEl = el('p', 'settings__hint', hint || '');
-    hintEl.id = `${id}-hint`;
-    const errEl = el('p', 'settings__error');
-    errEl.id = `${id}-err`;
-    errEl.hidden = true;
-    input.setAttribute('aria-describedby', `${hintEl.id} ${errEl.id}`);
-
-    let eyeBtn = null; let clearBtn = null; let remaskTimer = null;
-    const remask = () => {
-      if (!secret) return;
-      input.type = 'password';
-      if (eyeBtn) {
-        eyeBtn.setAttribute('aria-pressed', 'false');
-        eyeBtn.setAttribute('aria-label', `显示刚输入的${secretLabel}`);
-        eyeBtn.replaceChildren(icon('eye'));
-      }
-      if (remaskTimer) { clearTimeout(remaskTimer); timers.delete(remaskTimer); remaskTimer = null; }
+    const handle = mountField(wrap, {
+      id, label, hint, secret, secretLabel, placeholder, inputMode,
+    });
+    fieldHandles.push(handle);
+    return {
+      wrap, input: handle.input, hintEl: handle.hintEl,
+      setError: msg => handle.setError(msg),
+      remask: () => handle.remask(),
+      syncSecretBtns: () => handle.syncSecretBtns(),
     };
-    if (secret) {
-      clearBtn = el('button', 'settings__icon-btn');
-      clearBtn.type = 'button';
-      clearBtn.setAttribute('aria-label', `清空刚输入的${secretLabel}`);
-      clearBtn.append(icon('x'));
-      clearBtn.hidden = true;
-      clearBtn.addEventListener('click', () => {
-        input.value = ''; remask(); syncSecretBtns();
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.focus();
-      }, { signal });
-      eyeBtn = el('button', 'settings__icon-btn');
-      eyeBtn.type = 'button';
-      eyeBtn.setAttribute('aria-pressed', 'false');
-      eyeBtn.setAttribute('aria-label', `显示刚输入的${secretLabel}`);
-      eyeBtn.append(icon('eye'));
-      eyeBtn.addEventListener('click', () => {
-        if (!input.value) return;
-        const show = input.type === 'password';
-        input.type = show ? 'text' : 'password';
-        eyeBtn.setAttribute('aria-pressed', String(show));
-        eyeBtn.setAttribute('aria-label', `${show ? '隐藏' : '显示'}刚输入的${secretLabel}`);
-        eyeBtn.replaceChildren(icon(show ? 'eyeOff' : 'eye'));
-        if (show) remaskTimer = later(remask, 10000);
-        else remask();
-      }, { signal });
-      box.append(clearBtn, eyeBtn);
-      input.addEventListener('blur', remask, { signal });
-      input.addEventListener('paste', (e) => {
-        const text = e.clipboardData?.getData('text');
-        if (text && text !== text.trim()) {
-          e.preventDefault();
-          input.setRangeText(text.trim(), input.selectionStart ?? input.value.length,
-            input.selectionEnd ?? input.value.length, 'end');
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-      }, { signal });
-    }
-    function syncSecretBtns() {
-      if (!secret) return;
-      const has = input.value.length > 0;
-      clearBtn.hidden = !has;
-      eyeBtn.disabled = !has;
-      eyeBtn.title = has ? '' : '已保存的不会回显，输入新值后才能查看';
-      if (!has) remask();
-    }
-    input.addEventListener('input', () => { syncSecretBtns(); setError(''); }, { signal });
-    syncSecretBtns();
-
-    function setError(msg) {
-      errEl.textContent = msg || '';
-      errEl.hidden = !msg;
-      input.setAttribute('aria-invalid', msg ? 'true' : 'false');
-      wrap.dataset.invalid = msg ? 'true' : 'false';
-    }
-    wrap.append(labelEl, box, hintEl, errEl);
-    return { wrap, input, hintEl, setError, remask, syncSecretBtns };
   }
 
   function makeButtons({ saveLabel, testLabel, clearLabel }) {
@@ -344,21 +217,21 @@ export function mountSettings(root, props) {
     saveBtn.type = 'button';
     const testBtn = el('button', 'settings__btn settings__btn--ghost');
     testBtn.type = 'button';
-    testBtn.append(icon('refresh'), document.createTextNode(testLabel));
+    testBtn.append(iconEl('refresh', { className: 'settings__icon' }), document.createTextNode(testLabel));
     const clearBtn = el('button', 'settings__btn settings__btn--danger-ghost', clearLabel);
     clearBtn.type = 'button';
     row.append(saveBtn, testBtn, clearBtn);
-    const confirm = el('div', 'settings__confirm');
-    confirm.hidden = true;
-    const confirmTx = el('p', 'settings__confirm-tx');
-    const confirmYes = el('button', 'settings__btn settings__btn--danger', '确认清除');
-    confirmYes.type = 'button';
-    const confirmNo = el('button', 'settings__btn settings__btn--ghost', '取消');
-    confirmNo.type = 'button';
-    const confirmRow = el('div', 'settings__btn-row');
-    confirmRow.append(confirmYes, confirmNo);
-    confirm.append(confirmTx, confirmRow);
-    return { row, saveBtn, testBtn, clearBtn, confirm, confirmTx, confirmYes, confirmNo };
+    // 卡内确认条：C12 mountInlineConfirm 单份（原私造 confirm 结构已删）
+    const confirm = el('div');
+    const confirmHandle = mountInlineConfirm(confirm, {
+      className: 'settings__confirm', okLabel: '确认清除', cancelLabel: '取消', danger: true,
+    });
+    return {
+      row, saveBtn, testBtn, clearBtn, confirm,
+      confirmTx: confirmHandle.tx,
+      confirmYes: confirmHandle.okBtn,
+      confirmNo: confirmHandle.cancelBtn,
+    };
   }
 
   // ---------- 主题选择 ----------
@@ -385,7 +258,7 @@ export function mountSettings(root, props) {
     const tx = el('span', 'settings__theme-tx');
     tx.append(el('b', null, t.label), el('small', null, t.desc));
     const check = el('span', 'settings__theme-check');
-    check.append(icon('check'));
+    check.append(iconEl('check', { className: 'settings__icon' }));
     btn.append(img, tx, check);
     btn.addEventListener('click', () => applyTheme(key, true), { signal });
     themeBtns[key] = btn;
@@ -411,7 +284,7 @@ export function mountSettings(root, props) {
 
   const cta = el('button', 'settings__cta');
   cta.type = 'button';
-  cta.append(icon('moon'), el('span', 'settings__cta-tx'));
+  cta.append(iconEl('moon', { className: 'settings__icon' }), el('span', 'settings__cta-tx'));
   cta.addEventListener('click', () => {
     if (typeof p.onGoodnight === 'function') p.onGoodnight();
     else if (typeof p.onGoto === 'function') p.onGoto('chat');
@@ -420,8 +293,9 @@ export function mountSettings(root, props) {
   function applyTheme(key, fromUser) {
     theme = key === 'nova' ? 'nova' : 'xiaotao';
     const t = THEMES[theme];
-    // 即时生效: 先落 body[data-theme](C01 token 随之重定义), 再通知壳层同步 store。
-    document.body.dataset.theme = theme;
+    // 主题单写权（R2 M7）：settings 只同步本屏 UI，用户切换经 onThemeChange
+    // 回调装配层统一落 body[data-theme]+meta+持久化+store；update 路径同理
+    // 不直写 DOM，避免 meta/storage 与 body 不一致的双头写。
     heroImg.src = assetsBase + t.hero;
     heroNameTx.textContent = t.name;
     heroSub.textContent = t.sub;
@@ -438,7 +312,7 @@ export function mountSettings(root, props) {
 
   // ---------- 模型 API 卡 ----------
   const llmCard = makeCard({
-    iconName: 'key', title: '模型 API（BYOK）',
+    iconName: 'key', title: '用自己的模型 API',
     desc: '填你自己的模型 API 就能真聊真记；记忆库本体不出手机，发给模型的只有当次对话与本地找到的相关记忆。',
   });
   const llmBase = makeField({
@@ -471,7 +345,7 @@ export function mountSettings(root, props) {
     hint: '家里主机的 Workbench 地址，局域网 / Tailscale 都行。',
   });
   const syncToken = makeField({
-    id: `${uid}-sync-token`, label: 'admin token（只存本机，可选）', secret: true, secretLabel: 'token',
+    id: `${uid}-sync-token`, label: '连接密码（主机给你的，只存本机，可选）', secret: true, secretLabel: '连接密码',
     placeholder: '留空则不带鉴权',
     hint: '主机开了鉴权才需要填；只存这台手机。',
   });
@@ -509,7 +383,7 @@ export function mountSettings(root, props) {
   function flowRow(iconName, where, what) {
     const row = el('div', 'settings__flow-row');
     const chip = el('span', 'settings__flow-chip');
-    chip.append(icon(iconName));
+    chip.append(iconEl(iconName, { className: 'settings__icon' }));
     const tx = el('div', 'settings__flow-tx');
     const whatEl = el('span', null, what);
     tx.append(el('b', null, where), whatEl);
@@ -519,7 +393,7 @@ export function mountSettings(root, props) {
   const flowModel = flowRow('send', '发给模型 API',
     '聊天时：当次对话 + 本地找到的相关记忆，地址就是上面你填的那个。');
   const flowLocal = flowRow('lock', '只留本地',
-    '记忆库本体、附件、API Key / token，只存这台手机。');
+    '记忆库本体、附件、API Key / 连接密码，只存这台手机。');
   const flowHost = flowRow('home', '连主机时',
     '任务与同步数据只在你自己的设备之间流动。');
   const flowList = el('div', 'settings__flow');
@@ -542,10 +416,10 @@ export function mountSettings(root, props) {
   tracesBtns.testBtn.remove();
   tracesBtns.clearBtn.remove();
   tracesBtns.saveBtn.className = 'settings__btn settings__btn--ghost settings__btn--traces';
-  tracesBtns.saveBtn.replaceChildren(icon('trash'), document.createTextNode('清除对话痕迹'));
+  tracesBtns.saveBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除对话痕迹'));
   const tracesAllBtn = el('button', 'settings__btn settings__btn--danger-ghost settings__btn--traces');
   tracesAllBtn.type = 'button';
-  tracesAllBtn.replaceChildren(icon('trash'), document.createTextNode('清除全部本机数据'));
+  tracesAllBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除全部本机数据'));
   tracesBtns.row.append(tracesAllBtn);
   privacyCard.card.append(flowList, privateRow, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
 
@@ -607,7 +481,7 @@ export function mountSettings(root, props) {
   }, { signal });
   tracesAllBtn.addEventListener('click', () => {
     tracesScope = 'all';
-    tracesBtns.confirmTx.textContent = '清除全部本机数据：记忆库、秘书数据、附件、API Key / token、连接配置全部删除且不可恢复。确定吗？';
+    tracesBtns.confirmTx.textContent = '清除全部本机数据：记忆库、秘书数据、附件、API Key / 连接密码、连接配置全部删除且不可恢复。确定吗？';
     tracesBtns.confirm.hidden = false;
     tracesBtns.confirmNo.focus();
   }, { signal });
@@ -631,9 +505,13 @@ export function mountSettings(root, props) {
         // 账实不符不假报清净：明列没清掉的项
         setStatus(privacyCard.status, { kind: 'error', title: '没完全清掉',
           detail: `以下没清掉：${r.failed.map((f) => f.key).join('、') || '未知项'}。其余已清，稍后重试或重启 App 再清。` });
-      } else if (r && Number.isFinite(r.removed)) {
+      } else if (scope !== 'all' && r && Number.isFinite(r.removed)) {
+        // removed 只是对话条数（session 口径）；scope=all 绝不以此报 ok（P0-1）
         setStatus(privacyCard.status, { kind: 'ok', title: '痕迹已清',
           detail: `已清除 ${r.removed} 条对话记录，记忆库未动。` });
+      } else if (scope === 'all' && r && Number.isFinite(r.removed)) {
+        setStatus(privacyCard.status, { kind: 'error', title: '没完全清掉',
+          detail: '清痕只返回了对话条数、没有全清验证报告，全部本机数据未证实清除；请重试或重启 App 再清。' });
       } else {
         setStatus(privacyCard.status, { kind: 'error', title: '清痕结果未证实',
           detail: '清痕没有返回验证报告，不敢说已清净；请重试。' });
@@ -654,11 +532,11 @@ export function mountSettings(root, props) {
     const btn = el('button', 'settings__menu-row');
     btn.type = 'button';
     const chip = el('span', 'settings__card-chip');
-    chip.append(icon(iconName));
+    chip.append(iconEl(iconName, { className: 'settings__icon' }));
     const tx = el('span', 'settings__menu-tx');
     const sub = el('small');
     tx.append(el('b', null, title), sub);
-    const chev = icon('chev', 'settings__chev');
+    const chev = iconEl('chev', { className: 'settings__icon settings__chev' });
     btn.append(chip, tx, chev);
     return { btn, sub, chev };
   }
@@ -691,7 +569,11 @@ export function mountSettings(root, props) {
     else location.hash = route;
   }
 
+  let lastMenuSig = '';
   function renderMenu() {
+    const sig = JSON.stringify([p.counts, p.storage, syncStateRef?.configured, storageTotal()]);
+    if (sig === lastMenuSig) return; // 浅比较早退：计数/占用不变不重画菜单
+    lastMenuSig = sig;
     const c = p.counts;
     if (c && Number.isFinite(c.memoryActive)) {
       menuMem.sub.textContent = `已记住 ${c.memoryActive} 条`
@@ -733,12 +615,12 @@ export function mountSettings(root, props) {
     return storageParts().reduce((s, x) => s + x.bytes, 0);
   }
   function renderStorageSub() {
-    menuStorage.sub.textContent = `约 ${fmtBytes(storageTotal())} · 记忆与对话都存在这台手机`;
+    menuStorage.sub.textContent = `约 ${fmtBytes(storageTotal()) ?? '—'} · 记忆与对话都存在这台手机`;
   }
   function renderStorage() {
     const rows = storageParts().map(({ label, bytes }) => {
       const row = el('div', 'settings__storage-row');
-      row.append(el('span', null, label), el('b', null, `约 ${fmtBytes(bytes)}`));
+      row.append(el('span', null, label), el('b', null, `约 ${fmtBytes(bytes) ?? '—'}`));
       return row;
     });
     const note = el('p', 'settings__hint', '按本机存储长度估算；模型与同步的 Key 也只在这里，不出手机。');
@@ -881,7 +763,7 @@ export function mountSettings(root, props) {
         if (modelErr) errors.push(fields.model);
       }
       const secret = validateSecret(fields.secret.input.value, {
-        label: isLlm ? 'API Key' : 'token',
+        label: isLlm ? 'API Key' : '连接密码',
         hasSaved: state.snapshot.hasSecret,
         required: isLlm,
       });
@@ -1128,6 +1010,7 @@ export function mountSettings(root, props) {
       syncState.inflight?.abort();
       for (const id of timers) clearTimeout(id);
       timers.clear();
+      for (const f of fieldHandles) f.destroy();
       ac.abort();
       root.replaceChildren();
       root.classList.remove('settings');

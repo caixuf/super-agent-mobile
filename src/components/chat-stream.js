@@ -4,7 +4,7 @@
 //          deps? }  // deps 为测试缝/可选增强注入，缺省用冻结后端签名（§4）
 // 方法: send(text) -> Promise<boolean> / clear() / update(nextProps) / destroy() / isBusy()
 //
-// 发送编排：本地指令 → 规则抽取落盘 → 召回注入 → 流式 → 模型抽取进候选。
+// 发送编排：本地指令 → 规则抽取落盘 → 相关记忆注入 → 流式 → 模型抽取进候选。
 // 后端可选增强降级：chatStream 三参（AbortSignal）未落地前不显示停止钮、
 // 不假装可取消（契约 §4）；SaError.code/partial 在场时用，不在场按文案兜底。
 // 持久化：localStorage sa_chat_v1，上限 100 条含时间戳；杀进程恢复，
@@ -14,17 +14,15 @@ import { memory as defaultMemory, extractByRules as defaultExtractByRules } from
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
+import { icon as primIcon } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
 const MAX_MESSAGES = 100;
 const MAX_INPUT = 2000;
 
-const ICON_DOWN =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v13m0 0 6-6m-6 6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_KEY =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m11.2 11.8 8.3-8.3M17 6l3 3M14.5 8.5l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-const ICON_OFFLINE =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16M9.9 5.2A10.5 10.5 0 0 1 21 9.5M5.6 8.6A10.5 10.5 0 0 0 3 9.5M8.5 12.6a5.5 5.5 0 0 1 7.9-.4M5.9 15.5a5.5 5.5 0 0 1 3-2M12 20h.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+// M4 收敛：图标走 C14 primitives 单份。
+const ICON_DOWN = primIcon('arrow-down', { size: 20 });
+const ICON_KEY = primIcon('key', { size: 20 });
 
 const THEME_META = {
   xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行。' },
@@ -81,8 +79,12 @@ export function mountChatStream(el, props = {}) {
     chatStream: props.deps?.chatStream || defaultChatStream,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
   };
-  // 可选增强探测：三参签名才支持 AbortSignal 取消（后端 M6 契约）。
-  const abortSupported = typeof deps.chatStream === 'function' && deps.chatStream.length >= 3;
+  // 取消能力探测：冻结契约 chatStream(messages,onDelta,{signal}) 支持
+  // AbortSignal；默认实现因默认参数 length 为 1，不能只看 arity——
+  // 未注入 deps 时默认可取消，注入的自定义实现须三参才算支持，
+  // 两参实现不显示停止钮、不假装可取消（R2 P2 停止真可用）。
+  const abortSupported = typeof deps.chatStream === 'function'
+    && (!props.deps?.chatStream || deps.chatStream.length >= 3);
 
   const state = {
     theme: props.theme === 'nova' ? 'nova' : 'xiaotao',
@@ -200,18 +202,8 @@ export function mountChatStream(el, props = {}) {
         onCta: onNeedSettings,
       });
     }
-    if (!state.online) {
-      cards.push({
-        kind: 'offline',
-        icon: ICON_OFFLINE,
-        title: '当前离线',
-        body: state.llmConfigured
-          ? '聊天需要联网；本地记忆记 / 查照常可用，联网后可点重试。'
-          : '本地记忆记 / 查照常可用；接模型聊天需要联网。',
-        cta: '',
-        onCta: null,
-      });
-    }
+    // 离线提示只留壳层 modeBar 一处（R2 P1-4），聊天屏不再叠横幅；
+    // 离线发送的诚实回执仍在消息流里明说。
     guide.hidden = cards.length === 0;
     for (const card of cards) {
       const row = document.createElement('div');
@@ -364,11 +356,15 @@ export function mountChatStream(el, props = {}) {
     scrollToBottom(true);
   });
   stopBtn.addEventListener('click', () => {
-    if (abortCtl) abortCtl.abort();
+    if (!abortCtl || stopBtn.disabled) return;
+    stopBtn.disabled = true;
+    stopBtn.textContent = '停止中…';
+    abortCtl.abort();
   });
 
   function setBusy(next) {
     busy = next;
+    if (!busy) { stopBtn.disabled = false; stopBtn.textContent = '停止生成'; }
     stopBtn.hidden = !(busy && abortSupported);
     if (onBusyChange) onBusyChange(busy);
   }
@@ -380,7 +376,7 @@ export function mountChatStream(el, props = {}) {
     return m;
   }
 
-  // 本地召回直答（未填 key / 离线时）：诚实标注来源，不冒充模型回答。
+  // 本地记忆直答（未填 key / 离线时）：诚实标注来源，不冒充模型回答。
   async function localRecallAnswer(text) {
     try {
       const hits = await deps.memory.recall(text, 5);
@@ -434,7 +430,7 @@ export function mountChatStream(el, props = {}) {
       && (deps.memory.writePaused === true || deps.memory.stats?.().write_paused === true);
     if (!alive()) return;
 
-    // 3) 未填 key：回执 / 本地召回直答 / 引导，状态明说
+    // 3) 未填 key：回执 / 本地记忆直答 / 引导，状态明说
     if (!state.llmConfigured) {
       if (writePaused) {
         assistantReply('私密模式开着，这条我没有往记忆里存。关掉私密模式（我的 → 数据与私密）再跟我说一次，我就记下来。', {
@@ -458,7 +454,7 @@ export function mountChatStream(el, props = {}) {
       return;
     }
 
-    // 4) 离线：规则已落盘；能本地召回直答就直答，否则 error 气泡可重试
+    // 4) 离线：规则已落盘；能本地记忆直答就直答，否则 error 气泡可重试
     if (!state.online) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
@@ -475,7 +471,7 @@ export function mountChatStream(el, props = {}) {
       return;
     }
 
-    // 5) 召回注入 + 流式
+    // 5) 相关记忆注入 + 流式
     let recalled = [];
     try {
       // harmful-suspect 不进 system 注入（评审 E9 纵深：recall 层已排除，

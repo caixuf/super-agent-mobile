@@ -13,12 +13,19 @@
 // 2. 同簇再蒸馏吸收：新 untrusted 条撞已有 active/candidate（精确 /
 // 近重复 cos≥0.92 或 bigram Jaccard≥0.85 / 同 cluster 且语义相近）
 // 只给已有条记佐证，不新建副本 —— 每晚蒸馏同义规则攒不出第二份。
-// 3. 佐证独立性：evidence 只数独立来源种类（evidence_sources），同源
-// 重复（同文/同义、跨天/批量）一律不增佐证、不涨 conf——dream 每晚
-// 蒸馏同一条规则攒不出转正资格。未知来源名全折叠为 'unknown' 一类，
-// 换名字不算独立。自动转正须 ≥3 种独立来源且 ≥2 个佐证日且 conf≥0.6
-// 且无冲突/无有害 flag，转正 conf 固定 0.7 不通胀；evidence 数字本身
-// 是派生值（=独立来源数），存量/导入/远端自报的 evidence 不作数。
+// 3. 佐证独立性（R2 第二刀）：渠道 ≠ 独立来源。佐证按「认识论类别」计：
+// manual/chat-rule/undo-restore 各一类（且须本机记账背书，见下），
+// dream+llm-extract 合计只算一类 untrusted（同一模型幻觉经蒸馏与抽取
+// 两条管道回来仍是同一份证据），import/sync 传输渠道与 test/unknown
+// 不计佐证。同源重复（同文/同义、跨天/批量）不增佐证、不涨 conf。
+// 自动转正须 ≥2 类且含至少一类 trusted 本机佐证、≥2 个佐证日、
+// conf≥0.6、无冲突/无有害 flag，转正 conf 固定 0.7 不通胀；
+// dream+llm-extract+import/sync/test 任意拼凑跨天永不自动转正。
+// 记账背书：evidence_sources/evidence_days/evidence 全部派生自
+// evidence_ledger（本模块 admit/approve/correct/merge 写入的记账），
+// db 自报 evidence_sources 不作数——无 ledger 的存量条目只按自身来源
+// 种子一条 legacy 记账，伪造清单在 normalize 时被丢弃。导入/同步入境
+// 种子 via=import/sync，trusted 来源经传输渠道入境不构成背书。
 // 4. 冲突不自动覆盖：candidate 撞 active 只标 conflict_with 进面板裁决；
 // 只有 trusted（manual/chat-rule）新条或面板 approve 能 supersede 旧条。
 // 5. 有害自检：secret-like 永不进召回注入（M3 按 flag 排除，本模块负责
@@ -37,6 +44,9 @@
 // 否则 parseEnvelope 完整性校验会把治理产出误判损坏。
 
 import { SaError, ERR } from './errors.js';
+import { isSecretLike } from './security.js'; // M8 secret 判据单一真相源
+import { cyrb53, itemHash, LAMPORT_ABSOLUTE_MAX } from './storage.js'; // cyrb53 单一来源（M1）
+export { cyrb53, itemHash };
 
 // ---------------------------------------------------------------- 常量
 export const GOV_LIMITS = Object.freeze({
@@ -51,8 +61,8 @@ export const GOV_LIMITS = Object.freeze({
   nearDupCosine: 0.92, // 契约冻结阈值
   clusterAbsorbJaccard: 0.35, // 同簇吸收下限（防同义改写攒副本）
   clusterAbsorbCosine: 0.75,
-  autoPromoteEvidence: 3,
-  autoPromoteSources: 3, // 独立佐证来源种类下限（同源重复不算）
+  autoPromoteEvidence: 2, // 佐证类别数下限（evidence 派生值口径，见头注释 3）
+  autoPromoteSources: 2, // 认识论类别下限且须含 trusted 类（传输/test 不计）
   autoPromoteDays: 2,
   autoPromoteMinConf: 0.6,
   autoPromoteConf: 0.7,
@@ -98,12 +108,90 @@ export function trustOf(source) {
   return SOURCE_TRUST[normalizeSource(source)] || UNKNOWN_TRUST;
 }
 export function isTrustedSource(source) { return trustOf(source).trusted; }
-// 佐证来源归一：只有已知来源种类算独立佐证，未知名字全折叠一类（防换名刷独立性）
+// 佐证来源归一：已知来源保留原名，未知名字全折叠 'unknown'（防换名刷独立性）
 export function evidenceSourceOf(source) {
   const s = normalizeSource(source);
   return SOURCE_TRUST[s] ? s : 'unknown';
 }
+const TRUSTED_SOURCES = new Set(['manual', 'chat-rule', 'undo-restore']);
+const EPISTEMIC_UNTRUSTED = new Set(['dream', 'llm-extract']);
+// 本机记账 via：只有这些路径写入的 trusted 佐证构成背书；import/sync/
+// migrate/legacy 是入境/存量种子，trusted 自报不随渠道旅行。
+const LOCAL_LEDGER_VIAS = new Set(['admit', 'approve', 'correct', 'merge']);
+const LEDGER_VIAS = new Set([...LOCAL_LEDGER_VIAS, 'import', 'sync', 'migrate', 'legacy']);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 一条记账的认识论类别：trusted 来源（本机背书）各一类，dream/llm 合计
+ * 一类 untrusted，传输渠道 import/sync 与 test/unknown 不计（null）。 */
+export function evidenceClassOf(entry) {
+  const src = evidenceSourceOf(entry?.source);
+  if (TRUSTED_SOURCES.has(src)) {
+    return LOCAL_LEDGER_VIAS.has(entry?.via) ? src : null;
+  }
+  if (EPISTEMIC_UNTRUSTED.has(src)) return 'untrusted';
+  return null;
+}
+function sanitizeLedger(raw, ownSource, createdTs) {
+  const out = [];
+  const seen = new Set();
+  if (Array.isArray(raw)) {
+    for (const e of raw) {
+      if (!e || typeof e !== 'object') continue;
+      const source = evidenceSourceOf(e.source);
+      const via = LEDGER_VIAS.has(e.via) ? e.via : null;
+      if (!via || !DAY_RE.test(e.day || '')) continue;
+      const key = `${source}|${via}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ source, day: e.day, via });
+      if (out.length >= 16) break;
+    }
+  }
+  if (!out.length) {
+    // 无记账背书的存量/自报条目：只种子自身来源，evidence_sources 自报丢弃
+    out.push({ source: evidenceSourceOf(ownSource), day: dayStr(createdTs), via: 'legacy' });
+  }
+  return out;
+}
+/** 由 ledger 派生 evidence_sources/evidence_days/evidence（单一派生口径）。 */
+function syncEvidenceFields(item) {
+  const ledger = Array.isArray(item.evidence_ledger) ? item.evidence_ledger : [];
+  item.evidence_sources = [...new Set(ledger.map((e) => e.source))];
+  item.evidence_days = [...new Set(ledger.map((e) => e.day))];
+  item.evidence = Math.max(1, countingEvidenceClasses(item).size);
+  return item;
+}
+/** 计入转正资格的认识论类别集合（见 evidenceClassOf）。 */
+export function countingEvidenceClasses(item) {
+  const classes = new Set();
+  for (const e of Array.isArray(item?.evidence_ledger) ? item.evidence_ledger : []) {
+    const c = evidenceClassOf(e);
+    if (c) classes.add(c);
+  }
+  return classes;
+}
+/** 转正记账资格：≥2 类且含 trusted 本机佐证（拼凑不可信渠道永不达标）。 */
+export function promotionLedgerOk(item) {
+  const classes = countingEvidenceClasses(item);
+  return classes.size >= GOV_LIMITS.autoPromoteSources
+    && [...classes].some((c) => TRUSTED_SOURCES.has(c));
+}
+function addLedgerEntry(item, source, now, via) {
+  const src = evidenceSourceOf(source);
+  if (!Array.isArray(item.evidence_ledger)) {
+    item.evidence_ledger = sanitizeLedger(null, item.source, item.created ?? now);
+  }
+  const before = countingEvidenceClasses(item).size;
+  if (!item.evidence_ledger.some((e) => e.source === src && e.via === via)) {
+    item.evidence_ledger.push({ source: src, day: dayStr(now), via });
+  }
+  syncEvidenceFields(item);
+  return countingEvidenceClasses(item).size > before; // 是否新增计入类别
+}
 export function distinctEvidenceSources(item) {
+  if (Array.isArray(item?.evidence_ledger) && item.evidence_ledger.length) {
+    return [...new Set(item.evidence_ledger.map((e) => evidenceSourceOf(e.source)))];
+  }
   const raw = Array.isArray(item?.evidence_sources) ? item.evidence_sources : [];
   const set = new Set(raw.map(evidenceSourceOf));
   if (!set.size && item?.source) set.add(evidenceSourceOf(item.source));
@@ -122,22 +210,8 @@ export function dayStr(ts) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-// cyrb53，与 M1 storage 同实现（hex 14 位）；非密码学，仅完整性/墓碑比对。
-export function cyrb53(str, seed = 0) {
-  let h1 = 0xdeadbeef ^ seed;
-  let h2 = 0x41c6ce57 ^ seed;
-  const s = String(str);
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  const n = 4294967296 * (2097151 & h2) + (h1 >>> 0);
-  return n.toString(16).padStart(14, '0');
-}
-export const itemHash = (text, id) => cyrb53(String(text) + String(id));
+// cyrb53/itemHash 单一来源在 M1 storage（文件头 import 并 re-export 保 API），
+// 本模块不再持副本（评审 P1-10 判据收敛）。
 const textHash = (text) => cyrb53('t:' + normalizeText(text));
 
 // ---------------------------------------------------------------- 文本规范化与相似度
@@ -398,24 +472,8 @@ function slotValue(text) {
 }
 
 // ---------------------------------------------------------------- 有害自检
-// secret 形态与 M8 security.isSecretLike 同口径（本地实现守依赖图：
-// governance 不 import security；形态表对齐，偏召回宁可多拦）。
-const SECRET_SHAPES = [
-  /-----BEGIN [A-Z]*PRIVATE KEY-----/,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
-  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/,
-  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{12,}\b/,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
-  /\bAIza[0-9A-Za-z_-]{20,}\b/,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
-  /\bglpat-[A-Za-z0-9_-]{16,}\b/,
-  /\bhf_[A-Za-z0-9]{20,}\b/,
-  /\bnpm_[A-Za-z0-9]{20,}\b/,
-  /\b(?:bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}/i,
-];
-const SECRET_LABEL_RE = /(?:x-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token|密码|口令|密钥|私钥|令牌)\s*(?:是|为|[:：=])\s*([^\s，。；;]{4,})/i;
+// secret 判据单一真相源 M8 security.isSecretLike（形态表含 AIza/glpat/hf_/
+// npm_/stripe/JWT/私钥头等），本模块不再持副本（评审 P1-10）。
 const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
 const STATE_RE = new RegExp([
   String.raw`\bPID\s*[:：]?\s*\d+`,
@@ -429,11 +487,7 @@ const STATE_RE = new RegExp([
 const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
 
 export function isSecretLikeText(text) {
-  if (typeof text !== 'string' || !text) return false;
-  for (const re of SECRET_SHAPES) if (re.test(text)) return true;
-  const m = text.match(SECRET_LABEL_RE);
-  if (m && !/^(什么|如何|怎么|概念|意思)/.test(m[1])) return true;
-  return false;
+  return typeof text === 'string' && !!text && isSecretLike(text);
 }
 
 /**
@@ -508,10 +562,12 @@ function ensureDb(db) {
   let lamport = Number.isFinite(db.lamport) ? db.lamport : 0;
   for (const it of db.items) if (Number.isFinite(it?.version)) lamport = Math.max(lamport, it.version);
   for (const t of db.tombstones) if (Number.isFinite(t?.version)) lamport = Math.max(lamport, t.version);
-  db.lamport = lamport;
+  // 存量毒化时钟钳到绝对上限（入境侧已拒绝超限，存量靠 govern 修复）
+  db.lamport = Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(lamport)));
   return db;
 }
-const nextVersion = (db) => ++db.lamport;
+// 到绝对上限饱和不回绕（裁决退化为 updated/origin tie-break，明说不假装递增）
+const nextVersion = (db) => (db.lamport = Math.min(LAMPORT_ABSOLUTE_MAX, db.lamport + 1));
 
 function audit(db, now, op, id, detail) {
   db.audit.push({ at: now, op, id: id ?? null, detail: detail ?? null });
@@ -571,19 +627,19 @@ function normalizeItem(it, now) {
   it.confidence = clamp01(it.confidence);
   if (typeof it.cluster !== 'string' || !it.cluster) it.cluster = clusterKey(it.text);
   if (!Array.isArray(it.conflict_with)) it.conflict_with = [];
-  // evidence 是派生值：恒等于独立佐证来源数。自报 evidence（导入/远端/
-// 存量伪造 999）在此被来源清单覆盖，转正资格不随数字旅行。
-  it.evidence_sources = distinctEvidenceSources(it);
-  it.evidence = it.evidence_sources.length;
-  if (!Array.isArray(it.evidence_days)) it.evidence_days = [dayStr(it.created)];
-  it.evidence_days = [...new Set(it.evidence_days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))];
+  // evidence 三字段派生自 evidence_ledger 记账：自报 evidence/
+  // evidence_sources/evidence_days（导入/远端/存量伪造）一律不采信，
+  // 无 ledger 只种子自身来源（legacy），转正资格不随自报清单旅行。
+  it.evidence_ledger = sanitizeLedger(it.evidence_ledger, it.source, it.created);
+  syncEvidenceFields(it);
   if (!Number.isFinite(it.hits) || it.hits < 0) it.hits = 0;
   if (!(it.last_recalled === null || Number.isFinite(it.last_recalled))) it.last_recalled = null;
   if (!Array.isArray(it.flags)) it.flags = [];
   it.flags = [...new Set(it.flags.filter((f) => KNOWN_FLAGS.has(f)))];
   if (!Array.isArray(it.history)) it.history = [];
   it.history = it.history.slice(-GOV_LIMITS.historyCap);
-  if (!Number.isFinite(it.version)) it.version = 0;
+  it.version = Number.isFinite(it.version)
+    ? Math.min(LAMPORT_ABSOLUTE_MAX, Math.max(0, Math.floor(it.version))) : 0;
   if (typeof it.origin !== 'string' || !it.origin) it.origin = 'local';
   if (typeof it.supersedes !== 'string') it.supersedes = null;
   if (typeof it.superseded_by !== 'string') it.superseded_by = null;
@@ -741,22 +797,22 @@ function newId(db, now) {
   return 'm' + now.toString(36) + cyrb53(String(now) + Math.random()).slice(0, 8);
 }
 
-// 佐证记账：只认独立来源——同源重复（跨天/同义/批量）不增佐证、不涨 conf。
-// 新来源计入时记佐证日，candidate conf +0.05 至 cap（不通胀过 cap）。
+// 佐证记账：写入 evidence_ledger。同源重复不增类别、不涨 conf；
+// 传输渠道（import/sync）与 test/unknown 记账但不计类别、不涨 conf；
+// dream/llm 合计一类，第二个不可信来源不增类别。新增计入类别时
+// candidate conf +0.05 至 cap（不通胀过 cap）。返回是否新增计入类别。
 function recordEvidence(db, item, now, { bumpConf = true, source = null } = {}) {
   const src = evidenceSourceOf(source ?? item.source);
-  item.evidence_sources = distinctEvidenceSources(item);
-  if (item.evidence_sources.includes(src)) return false;
-  item.evidence_sources.push(src);
-  item.evidence = item.evidence_sources.length;
-  const day = dayStr(now);
-  if (!item.evidence_days.includes(day)) item.evidence_days.push(day);
-  if (bumpConf && item.status === 'candidate' && !item.verified) {
+  const hadEntry = Array.isArray(item.evidence_ledger)
+    && item.evidence_ledger.some((e) => e.source === src && e.via === 'admit');
+  const addedClass = addLedgerEntry(item, src, now, 'admit');
+  if (!addedClass && hadEntry) return false; // 同源重复：账面无变化
+  if (addedClass && bumpConf && item.status === 'candidate' && !item.verified) {
     const cap = confCapFor(item.source, item.flags, false);
     item.confidence = round4(Math.min(cap, item.confidence + 0.05));
   }
   item.version = nextVersion(db);
-  return true;
+  return addedClass;
 }
 
 function supersedeItem(db, oldItem, newItem, now) {
@@ -845,8 +901,7 @@ export function admit(db, draft, now = Date.now()) {
     const item = absorbTarget.item;
     if (trust.trusted && item.status === 'candidate') {
       // 用户原话/手动重述候选 = 确认：转正并裁决其冲突对手
-      item.evidence_sources = [...new Set([...distinctEvidenceSources(item), evidenceSourceOf(source)])];
-      item.evidence = item.evidence_sources.length;
+      addLedgerEntry(item, source, now, 'admit'); // trusted 本机佐证记账背书
       item.status = 'active';
       item.source = source;
       item.verified = source === 'manual';
@@ -909,10 +964,12 @@ export function admit(db, draft, now = Date.now()) {
     supersedes: null,
     superseded_by: null,
     conflict_with: [],
-    // 导入/新建一律从 1 次独立佐证起步：draft 自报 evidence/evidence_days 不采信
+    // 导入/新建一律从自身来源一条记账起步：draft 自报 evidence/
+    // evidence_sources/evidence_days/ledger 全不采信
     evidence: 1,
     evidence_sources: [evidenceSourceOf(source)],
     evidence_days: [dayStr(isImport ? now : created)],
+    evidence_ledger: [{ source: evidenceSourceOf(source), day: dayStr(isImport ? now : created), via: 'admit' }],
     hits: 0,
     last_recalled: null,
     vec: sanitizeVec(draftVec),
@@ -979,16 +1036,37 @@ export function approve(db, id, now = Date.now()) {
     && (i.status === 'active' || i.status === 'candidate'));
   item.status = 'active';
   item.verified = true;
-  item.evidence_sources = [...new Set([...distinctEvidenceSources(item), 'manual'])];
-  item.evidence = item.evidence_sources.length;
+  addLedgerEntry(item, 'manual', now, 'approve');
   item.confidence = round4(Math.max(item.confidence, GOV_LIMITS.approveMinConf));
-  item.flags = item.flags.filter((f) => f !== 'absolute-rule' && f !== 'harmful-suspect');
+  // harmful-suspect 不摘 flag：用户确认入库 ≠ 注入式文本可进召回注入，
+  // M3 仍按 flag 挡召回（评审 E9）；absolute-rule 是用户自己的规则可摘。
+  item.flags = item.flags.filter((f) => f !== 'absolute-rule');
   item.updated = now;
   item.version = nextVersion(db);
   for (const rival of rivals) supersedeItem(db, rival, item, now);
   item.conflict_with = [];
   audit(db, now, 'approve', id, rivals.length ? `superseded=${rivals.length}` : null);
   return true;
+}
+
+// 删条留墓碑（无明文）：prune/govern 删条同样留，防止远端同条低版本
+// 复活（评审 E9）。thash 挡换 id 再蒸馏；expired 自然过期不留 thash，
+// 同内容日后可重新准入。
+function leaveTombstone(db, item, now, { withThash = true } = {}) {
+  const version = nextVersion(db);
+  const existing = db.tombstones.find((t) => t?.id === item.id);
+  if (existing && existing.version >= version) return existing;
+  db.tombstones = db.tombstones.filter((t) => t?.id !== item.id);
+  const tomb = {
+    id: item.id,
+    hash: itemHash(item.text, item.id),
+    ...(withThash ? { thash: textHash(item.text) } : {}),
+    at: now,
+    version,
+    origin: typeof db.device_id === 'string' && db.device_id ? db.device_id : (item.origin || 'local'),
+  };
+  db.tombstones.push(tomb);
+  return tomb;
 }
 
 /** 忘掉：删 item、写墓碑（无明文）、清边与悬空引用、audit。 */
@@ -998,15 +1076,7 @@ export function forget(db, id, now = Date.now()) {
   const idx = db.items.findIndex((i) => i?.id === id);
   if (idx < 0) return false;
   const [item] = db.items.splice(idx, 1);
-  db.tombstones = db.tombstones.filter((t) => t?.id !== id);
-  db.tombstones.push({
-    id,
-    hash: itemHash(item.text, id),
-    thash: textHash(item.text),
-    at: now,
-    version: nextVersion(db),
-    origin: typeof db.device_id === 'string' && db.device_id ? db.device_id : (item.origin || 'local'),
-  });
+  leaveTombstone(db, item, now);
   removeEdgesTouching(db, new Set([id]));
   scrubRefs(db, new Set([id]));
   audit(db, now, 'forget', id, null);
@@ -1043,8 +1113,7 @@ export function correct(db, id, text, now = Date.now()) {
   item.flags = [...new Set(flags)];
   item.status = 'active';
   item.verified = true;
-  item.evidence_sources = [...new Set([...distinctEvidenceSources(item), 'manual'])];
-  item.evidence = item.evidence_sources.length;
+  addLedgerEntry(item, 'manual', now, 'correct');
   item.confidence = 0.95;
   const inferredUntil = inferValidUntil(newText, now, flags);
   if (inferredUntil !== null) {
@@ -1066,6 +1135,7 @@ export function correct(db, id, text, now = Date.now()) {
     if (c.exact) {
       // 纠正成与他条相同：本条并入他条，他条升级确认
       other.verified = true;
+      addLedgerEntry(other, 'manual', now, 'correct');
       other.confidence = 0.95;
       other.updated = now;
       other.version = nextVersion(db);
@@ -1082,7 +1152,7 @@ export function correct(db, id, text, now = Date.now()) {
 // ---------------------------------------------------------------- govern
 function autoPromoteEligible(item, now) {
   return item.status === 'candidate'
-    && distinctEvidenceSources(item).length >= GOV_LIMITS.autoPromoteSources
+    && promotionLedgerOk(item) // ≥2 认识论类别且含 trusted 本机记账
     && item.evidence >= GOV_LIMITS.autoPromoteEvidence
     && new Set(item.evidence_days).size >= GOV_LIMITS.autoPromoteDays
     && item.confidence >= GOV_LIMITS.autoPromoteMinConf
@@ -1133,7 +1203,7 @@ export function govern(db, now = Date.now()) {
     }
     // 合法自动转正条：active + 佐证达标，其 conf=0.7 是契约转正值，不按来源 cap 钳回
     const legitPromoted = it.status === 'active' && !trustOf(it.source).trusted
-      && distinctEvidenceSources(it).length >= GOV_LIMITS.autoPromoteSources
+      && promotionLedgerOk(it)
       && it.evidence >= GOV_LIMITS.autoPromoteEvidence
       && new Set(it.evidence_days).size >= GOV_LIMITS.autoPromoteDays
       && !blocksAutoPromote(it.flags) && it.conflict_with.length === 0;
@@ -1210,11 +1280,13 @@ export function govern(db, now = Date.now()) {
     const dup = c.nearDup || (c.sameCluster && c.sim >= 0.5 && loserUntrusted
       && !(winner.verified && loser.verified));
     if (!dup) continue;
-    // 佐证合并取来源并集（同源副本不增独立性），evidence 由来源数派生，不求和
-    winner.evidence_days = [...new Set([...winner.evidence_days, ...loser.evidence_days])];
-    winner.evidence_sources = [...new Set([
-      ...distinctEvidenceSources(winner), ...distinctEvidenceSources(loser)])];
-    winner.evidence = winner.evidence_sources.length;
+    // 佐证合并取记账并集（同源/同类副本不增类别），evidence 由 ledger 派生
+    const seenLedger = new Set(winner.evidence_ledger.map((e) => `${e.source}|${e.via}`));
+    for (const e of loser.evidence_ledger) {
+      const key = `${e.source}|${e.via}`;
+      if (!seenLedger.has(key)) { seenLedger.add(key); winner.evidence_ledger.push({ ...e }); }
+    }
+    syncEvidenceFields(winner);
     winner.hits += loser.hits;
     if (!winner.vec && loser.vec) winner.vec = loser.vec;
     supersedeItem(db, loser, winner, now);
@@ -1257,13 +1329,16 @@ export function govern(db, now = Date.now()) {
     }
   }
 
-  // 6) 旧条删除：superseded>90d、expired>30d
-  const doomed = new Set(db.items.filter((it) =>
+  // 6) 旧条删除：superseded>90d、expired>30d；删条留墓碑防远端复活
+  // （superseded 留 thash 挡旧值换 id 再蒸馏，expired 不留 thash）
+  const doomedItems = db.items.filter((it) =>
     (it.status === 'superseded' && it.updated <= now - GOV_LIMITS.supersededTtlMs)
-    || (it.status === 'expired' && it.updated <= now - GOV_LIMITS.expiredTtlMs))
-    .map((i) => i.id));
-  if (doomed.size) {
+    || (it.status === 'expired' && it.updated <= now - GOV_LIMITS.expiredTtlMs));
+  if (doomedItems.length) {
+    const doomed = new Set(doomedItems.map((i) => i.id));
+    for (const it of doomedItems) leaveTombstone(db, it, now, { withThash: it.status === 'superseded' });
     db.items = db.items.filter((i) => !doomed.has(i.id));
+    removeEdgesTouching(db, doomed);
     scrubRefs(db, doomed);
     counts.pruned += doomed.size;
   }
@@ -1311,7 +1386,7 @@ export function prune(db, { maxItems = GOV_LIMITS.defaultMaxItems, maxBytes = GO
     (n, i) => n + (i?.status === 'active' || i?.status === 'candidate' ? 1 : 0), 0);
   let bytes = estimateBytes(db);
   const over = () => live > maxItems || bytes > maxBytes;
-  if (!over()) return { removed: 0, over_limit: false, remaining: live, bytes };
+  if (!over()) return { removed: 0, tombstones: 0, over_limit: false, remaining: live, bytes };
   const itemBytes = (i) => {
     try {
       const str = JSON.stringify(i);
@@ -1346,12 +1421,21 @@ export function prune(db, { maxItems = GOV_LIMITS.defaultMaxItems, maxBytes = GO
       if (victim.status === 'active' || victim.status === 'candidate') live--;
     }
   }
+  let tombstones = 0;
   if (removedIds.size) {
+    // 删条留墓碑防远端复活（评审 E9）：活条目/superseded 留 thash，
+    // expired 只留 id 墓碑。墓碑体积远小于条目，不计入容量回收目标。
+    for (const victim of db.items) {
+      if (victim?.id && removedIds.has(victim.id)) {
+        leaveTombstone(db, victim, now, { withThash: victim.status !== 'expired' });
+        tombstones++;
+      }
+    }
     db.items = db.items.filter((i) => !removedIds.has(i?.id));
     removeEdgesTouching(db, removedIds);
     scrubRefs(db, removedIds);
   }
   const overLimit = over();
-  audit(db, now, 'prune', null, `removed=${removed} over_limit=${overLimit}`);
-  return { removed, over_limit: overLimit, remaining: live, bytes: estimateBytes(db) };
+  audit(db, now, 'prune', null, `removed=${removed} tombstones=${tombstones} over_limit=${overLimit}`);
+  return { removed, tombstones, over_limit: overLimit, remaining: live, bytes: estimateBytes(db) };
 }

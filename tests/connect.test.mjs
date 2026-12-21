@@ -12,7 +12,10 @@ import {
   createConnect, classifyEndpointForm, validateConnectEndpoint,
   parsePairingPayload, encodePairingPayload, deploymentGuide,
   diagnoseConnection, normalizeTask, CONNECT_ERR,
+  CONNECT_STATES, CONNECT_TRANSITIONS, isLegalConnectTransition,
 } from '../src/modules/connect.js';
+import { assertConnectTransition } from '../src/modules/connect/state-machine.js';
+import * as connectModule from '../src/modules/connect.js';
 
 const FP = 'a'.repeat(64);
 const TOKEN = 'test-long-token-0123456789abcdef';
@@ -415,7 +418,7 @@ test('派单 SSE：delta+卡片进度归一化、请求字段、Idempotency-Key'
     assert.equal(r.text, '已派单，子代理在跑');
     assert.equal(r.cards.length, 1);
     assert.equal(r.cards[0].status, 'done');
-    assert.ok(r.conversation_id.startsWith('mobile-'));
+    assert.ok(r.conversation_id.startsWith('client-')); // R2 线 F：通用 client 前缀，不绑 mobile
     assert.deepEqual(events.map((e) => e.kind), ['delta', 'card', 'delta', 'card']);
     const req = requests.find((x) => x.path === '/api/chat/stream');
     assert.deepEqual(Object.keys(req.body).sort(), ['conversation_id', 'messages', 'model']);
@@ -678,4 +681,186 @@ test('对抗: dispatch harmful-suspect 不进 system 出站', async () => {
     ] });
     assert.equal(r.text, '好');
   });
+});
+
+// ---------------------------------------------------------------- 评审 R2 对抗（线 E）
+
+test('R2 转移表：词表完备、非法转移显式拒绝、关键合法路径在表内', () => {
+  assert.deepEqual(Object.keys(CONNECT_TRANSITIONS).sort(), [...CONNECT_STATES].sort(),
+    '每个状态都有转移表条目');
+  for (const [from, tos] of Object.entries(CONNECT_TRANSITIONS)) {
+    assert.ok(tos.length > 0, `${from} 有出边`);
+    for (const to of tos) assert.ok(CONNECT_STATES.includes(to), `${from}→${to} 目标在词表内`);
+    assert.ok(tos.includes(from), `${from} 自转移合法（重复确认同一状态）`);
+  }
+  // 非法：没配置不许宣称已连/鉴权失败；auth-failed 恢复必须经 connecting
+  for (const [from, to] of [
+    ['unpaired', 'connected'], ['unpaired', 'auth-failed'],
+    ['auth-failed', 'connected'],
+  ]) {
+    assert.equal(isLegalConnectTransition(from, to), false, `${from}→${to} 非法`);
+    assert.throws(() => assertConnectTransition(from, to),
+      (e) => e.code === 'connect/bad-transition' && e.message.includes(`${from} → ${to}`));
+  }
+  assert.throws(() => assertConnectTransition('connected', 'bogus-state'),
+    (e) => e.code === 'connect/bad-transition');
+  // 合法关键路径：配对/探活/自愈/降级/恢复/解除
+  for (const [from, to] of [
+    ['unpaired', 'pairing'], ['pairing', 'connecting'], ['connecting', 'connected'],
+    ['connected', 'offline'], ['offline', 'connected'], ['connected', 'auth-failed'],
+    ['auth-failed', 'connecting'], ['pairing', 'connected'], // 配对失败回配对前状态
+    ['connected', 'unpaired'], ['unpaired', 'offline'], // 水合采纳未证实
+  ]) {
+    assert.equal(isLegalConnectTransition(from, to), true, `${from}→${to} 合法`);
+  }
+});
+
+test('R2 非法转移行为级：迟到成功撞 auth-failed 不写回 connected，拒绝计数明说', async () => {
+  let resolveTasks;
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/api/tasks/pending')) {
+      return new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+    }
+    return new Promise((resolve) => {
+      resolveTasks = () => resolve(new Response(JSON.stringify({ tasks: [] }), { status: 200 }));
+    });
+  };
+  const c = makeConnect({ fetchImpl });
+  await c.ready;
+  await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+  assert.equal(c.state, 'connected');
+  const listP = c.listTasks({ retries: 0 });
+  c.onAuthFailure(); // 同步通道先报 401
+  assert.equal(c.state, 'auth-failed');
+  resolveTasks(); // 迟到的在途成功
+  const r = await listP; // 请求结果不被掩盖
+  assert.equal(r.count, 0);
+  assert.equal(c.state, 'auth-failed', 'auth-failed 不被迟到成功直写 connected');
+  assert.ok(c.health().rejected_transitions >= 1, '非法转移拒绝计数明说');
+  assert.equal(c.health().last_error.code, 'connect/bad-transition');
+  // unpaired 时 onAuthFailure 不许跳 auth-failed
+  const c2 = makeConnect();
+  await c2.ready;
+  c2.onAuthFailure();
+  assert.equal(c2.state, 'unpaired');
+});
+
+test('R2 导出 API 不变（原导出全在）+ 转移表新增导出', () => {
+  for (const name of [
+    'CONNECT_ERR', 'CONNECT_STATES', 'STATE_LABELS', 'HOST_ENDPOINTS',
+    'PAIRING_PROTOCOL', 'classifyEndpointForm', 'validateConnectEndpoint',
+    'normalizeFingerprint', 'parsePairingPayload', 'encodePairingPayload',
+    'deploymentGuide', 'diagnoseConnection', 'normalizeTask',
+    'normalizeRecallItem', 'createConnect', 'connect',
+    'CONNECT_TRANSITIONS', 'isLegalConnectTransition',
+  ]) {
+    assert.ok(name in connectModule, `导出 ${name} 在`);
+  }
+});
+
+// 私密闸 fail-closed：三态（on 拒绝 / off 放行 / unknown 拒绝明说）
+function gateFetch(counter) {
+  return async (url) => {
+    counter.n += 1;
+    if (url.endsWith('/api/tasks/pending')) {
+      return new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+    }
+    if (url.includes('/api/memories/recall')) {
+      return new Response(JSON.stringify({ items: [{ id: 'm1', text: 'x' }] }), { status: 200 });
+    }
+    return new Response('data: {"delta":"好"}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+}
+async function configuredWith(deps) {
+  const counter = { n: 0 };
+  const c = makeConnect({ fetchImpl: gateFetch(counter), ...deps });
+  return { c, counter };
+}
+
+test('R2 私密闸 unknown：llm_cfg 解析失败拒绝出站（dispatch+recall 同闸）', async () => {
+  const store = fakeSecureStore({ llm_cfg: '{broken-json' });
+  const { c, counter } = await configuredWith({ secureStore: store });
+  await c.ready;
+  await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+  assert.equal(c.state, 'connected', '探活为无内容读，不受私密闸影响');
+  const before = counter.n;
+  await assert.rejects(c.dispatch({ text: '派活' }),
+    (e) => e.code === 'gov/rejected' && e.detail === 'private-mode-unknown'
+      && /fail-closed/.test(e.message) && /解析失败/.test(e.message));
+  await assert.rejects(c.recallHost('查记忆'),
+    (e) => e.code === 'gov/rejected' && e.detail === 'private-mode-unknown');
+  assert.equal(counter.n, before, 'unknown 零出站请求');
+  const h = c.health();
+  assert.equal(h.private_mode_paused, true);
+  assert.equal(h.private_mode_unknown, true);
+  assert.equal(h.private_gate_reason, 'parse-failed');
+  assert.equal(c.privateMode, true, 'sync 经 connection.privateMode 同闸暂停');
+});
+
+test('R2 私密闸 unknown：未水合/水合失败/读抛错/形状非法/注入异常全拒绝', async () => {
+  const cases = [
+    ['未水合', { secureStore: { ...fakeSecureStore(), ready: new Promise(() => {}) } }, 'not-hydrated'],
+    ['水合失败', { secureStore: { ...fakeSecureStore(), ready: Promise.reject(new Error('native down')) } }, 'hydration-failed'],
+    ['注入抛错', { isPrivateMode: () => { throw new Error('boom'); } }, 'injected-threw'],
+    ['注入非布尔', { isPrivateMode: () => 'yes' }, 'injected-non-boolean'],
+    ['privateMode 非布尔', { secureStore: fakeSecureStore({ llm_cfg: JSON.stringify({ privateMode: 'true' }) }) }, 'shape-invalid'],
+    ['llm_cfg 非对象', { secureStore: fakeSecureStore({ llm_cfg: '"private"' }) }, 'shape-invalid'],
+  ];
+  for (const [label, deps, reason] of cases) {
+    const { c, counter } = await configuredWith(deps);
+    // 未水合用例 c.ready 永不 resolve，不等它；其余等水合定格
+    if (label !== '未水合') await c.ready;
+    await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+    const before = counter.n;
+    await assert.rejects(c.dispatch({ text: '派活' }),
+      (e) => e.detail === 'private-mode-unknown', `${label} 拒绝出站`);
+    await assert.rejects(c.recallHost('查记忆'),
+      (e) => e.detail === 'private-mode-unknown', `${label} recall 同闸`);
+    assert.equal(counter.n, before, `${label} 零出站`);
+    assert.equal(c.health().private_gate_reason, reason, `${label} 原因明说`);
+    assert.equal(c.privateMode, true, `${label} sync 同闸`);
+  }
+  // 读抛错：secureStore.get 对 llm_cfg 抛错
+  const store = fakeSecureStore();
+  const origGet = store.get;
+  store.get = (k) => { if (k === 'llm_cfg') throw new Error('kv read fail'); return origGet(k); };
+  const { c, counter } = await configuredWith({ secureStore: store });
+  await c.ready;
+  await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+  const before = counter.n;
+  await assert.rejects(c.dispatch({ text: '派活' }),
+    (e) => e.detail === 'private-mode-unknown');
+  assert.equal(counter.n, before);
+  assert.equal(c.health().private_gate_reason, 'read-failed');
+});
+
+test('R2 私密闸 off 确认关闭放行：llm_cfg privateMode=false / 无配置', async () => {
+  for (const preset of [{ llm_cfg: JSON.stringify({ privateMode: false }) }, {}]) {
+    const { c } = await configuredWith({ secureStore: fakeSecureStore(preset) });
+    await c.ready;
+    await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+    const r = await c.dispatch({ text: '派活' });
+    assert.equal(r.text, '好');
+    const recall = await c.recallHost('查记忆');
+    assert.equal(recall.count, 1);
+    assert.equal(c.health().private_mode_paused, false);
+    assert.equal(c.health().private_mode_unknown, false);
+    assert.equal(c.privateMode, false);
+  }
+});
+
+test('R2 LAN http 明说：真机 cleartext 拦截 + HTTPS/Tailscale 解决路径', () => {
+  const lan = validateConnectEndpoint('http://192.168.1.10:8765', { token: TOKEN });
+  assert.equal(lan.ok, true, 'JS 层放行但必须 warning 明说');
+  assert.ok(lan.warnings.some((w) => /cleartext/.test(w) && /真机大概率被原生层直接拦截/.test(w)
+    && /tailscale serve/.test(w) && /HTTPS/.test(w)), `lan warning: ${lan.warnings}`);
+  const ts = validateConnectEndpoint('http://100.101.102.103:8765', { token: TOKEN });
+  assert.ok(ts.warnings.some((w) => /cleartext/.test(w) && /真机大概率被原生层直接拦截/.test(w)
+    && /tailscale serve/.test(w)), `tailscale warning: ${ts.warnings}`);
+  const guide = deploymentGuide();
+  assert.ok(guide.tiers[0].steps.some((s) => /cleartext/.test(s) && /tailscale serve/.test(s)),
+    '部署引导一档明说 cleartext 拦截与解决路径');
+  const diag = diagnoseConnection({ form: 'lan', state: 'offline' });
+  assert.ok(diag.steps.some((s) => /cleartext/.test(s) && /tailscale serve/.test(s)));
 });

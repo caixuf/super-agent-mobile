@@ -3,7 +3,12 @@
 // - 隐藏屏只标脏，切入时才 update（不为看不见的屏全量重渲染）；
 // - 可见屏正在编辑（焦点在输入控件内）时延后 update，失焦/切屏再 flush，
 //   保护 memory/tasks/settings/connect 的编辑态与草稿不被冲掉；
-// - props 数据签名不变时跳过 update（回调引用由装配层稳定化，签名只比数据）。
+// - props 数据签名不变时跳过 update（回调引用由装配层稳定化，签名只比数据）；
+// - 切入屏无条件签名比对（R2 N2）：派生快照（秘书/首页/连接）不在 store deps
+//   里，数据真源变了而 store 没变时，flushRoute 也能把新快照送进去，签名
+//   去重保证没变时零 update，成本只是一次 propsFor；
+// - focusout flush 防 click 竞态（R2 N3）：relatedTarget 仍在屏内（用户正点
+//   屏内按钮）时延到下一帧再 flush，click 先落到原按钮上不被重渲染吞掉。
 // 本模块不碰 DOM：isEditing 由装配层注入，纯逻辑可单测。
 
 function signature(props) {
@@ -54,13 +59,24 @@ export function createUpdateRouter({ getRoute, isEditing = () => false, schedule
       }
       if (visibleDirty && !queued) { queued = true; raf(flushVisible); }
     },
-    /** 切入某屏 / 编辑失焦时补 update；force 用于数据真源变化（主机/权限刷新）。 */
-    flushRoute(route, { force = false } = {}) {
+    /**
+     * 切入某屏 / 编辑失焦时补 update；force 用于数据真源变化（主机/权限刷新）。
+     * N2：不再以 dirty 为门——切入即签名比对，派生快照变化也能更新；
+     * 签名未变 deliver 内部跳过，重复 flush 零成本。
+     * N3：传 relatedTarget + screenEl 且焦点仍落屏内时，延一帧 flush，
+     * 让 click 先完成（装配层 onFocusOut 透传 e.relatedTarget 与屏元素）。
+     */
+    flushRoute(route, { force = false, relatedTarget = null, screenEl = null } = {}) {
       const entry = entries.get(route);
       if (!entry) return false;
-      if (force) entry.dirty = true;
-      if (!entry.dirty) return false;
-      if (route === getRoute() && isEditing(route) && !force) return false;
+      if (route === getRoute() && isEditing(route) && !force) {
+        entry.dirty = true; // 编辑中延后，失焦/切屏再补
+        return false;
+      }
+      if (!force && relatedTarget && screenEl?.contains?.(relatedTarget)) {
+        raf(() => { if (entries.get(route) === entry) deliver(route, entry); });
+        return false;
+      }
       return deliver(route, entry);
     },
     isDirty(route) { return !!entries.get(route)?.dirty; },

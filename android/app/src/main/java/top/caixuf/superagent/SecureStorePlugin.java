@@ -89,7 +89,7 @@ public class SecureStorePlugin extends Plugin {
             if (stored == null) {
                 ret.put("value", JSONObject.NULL);
             } else {
-                ret.put("value", decrypt(stored));
+                ret.put("value", decrypt(key, stored));
             }
             call.resolve(ret);
         });
@@ -107,7 +107,7 @@ public class SecureStorePlugin extends Plugin {
         run(call, () -> {
             ContentValues cv = new ContentValues();
             cv.put("k", key);
-            cv.put("v", encrypt(value));
+            cv.put("v", encrypt(key, value));
             cv.put("updated", System.currentTimeMillis());
             db().insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
             call.resolve();
@@ -147,6 +147,39 @@ public class SecureStorePlugin extends Plugin {
             }
             JSObject ret = new JSObject();
             ret.put("keys", arr);
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * 清痕 scope=all 原生收尾（P2）：删全部行 + WAL checkpoint(TRUNCATE) +
+     * VACUUM 回收页 + 删 Keystore 密钥，复扫计数。JS clearTraces 在逐键
+     * 删除验证后调用；verified 只在 remaining==0 时 true。
+     * 删密钥后下次 set 自动生成新密钥（新装语义）。
+     */
+    @PluginMethod
+    public void clearAllData(PluginCall call) {
+        run(call, () -> {
+            SQLiteDatabase database = db();
+            database.delete("kv", null, null);
+            try (Cursor c = database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
+                if (c.moveToFirst()) { /* checkpoint 结果读掉即完成 */ }
+            }
+            database.execSQL("VACUUM");
+            boolean keyDeleted = true;
+            try {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS);
+                keyDeleted = !ks.containsAlias(KEY_ALIAS);
+            } catch (Exception e) {
+                keyDeleted = false;
+            }
+            long remaining = countKeys() + (keyDeleted ? 0 : 1);
+            JSObject ret = new JSObject();
+            ret.put("verified", remaining == 0);
+            ret.put("keyDeleted", keyDeleted);
+            ret.put("remaining", remaining);
             call.resolve(ret);
         });
     }
@@ -229,9 +262,12 @@ public class SecureStorePlugin extends Plugin {
         return gen.generateKey();
     }
 
-    private String encrypt(String plaintext) throws Exception {
+    private String encrypt(String key, String plaintext) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, secretKey());
+        // AAD 绑定键名（P2）：密文行间调换（把 llm_cfg 密文挪到 sync_cfg）
+        // 解密即失败，不设防的旧版靠回退迁移（见 decrypt）。
+        cipher.updateAAD(key.getBytes(StandardCharsets.UTF_8));
         byte[] iv = cipher.getIV();
         byte[] ct = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
         byte[] out = new byte[iv.length + ct.length];
@@ -240,7 +276,7 @@ public class SecureStorePlugin extends Plugin {
         return Base64.encodeToString(out, Base64.NO_WRAP);
     }
 
-    private String decrypt(String stored) throws Exception {
+    private String decrypt(String key, String stored) throws Exception {
         byte[] raw;
         try {
             raw = Base64.decode(stored, Base64.NO_WRAP);
@@ -254,14 +290,32 @@ public class SecureStorePlugin extends Plugin {
         byte[] ct = new byte[raw.length - GCM_IV_BYTES];
         System.arraycopy(raw, 0, iv, 0, GCM_IV_BYTES);
         System.arraycopy(raw, GCM_IV_BYTES, ct, 0, ct.length);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
         try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.updateAAD(key.getBytes(StandardCharsets.UTF_8));
             return new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            // AEAD 校验失败：密钥失效或密文损坏。错误码明说，不返回空串。
-            throw new StoreException(ERR_CORRUPT,
-                    "AES-GCM decrypt failed (key invalidated or data corrupt)", e);
+        } catch (Exception aadFail) {
+            // 旧版无 AAD 密文回退解密并就地重写为 AAD 版（升级不丢数据）；
+            // 回退也失败才是密钥失效/密文损坏，错误码明说不返回空串。
+            try {
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, secretKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+                String plain = new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
+                try {
+                    ContentValues cv = new ContentValues();
+                    cv.put("k", key);
+                    cv.put("v", encrypt(key, plain));
+                    cv.put("updated", System.currentTimeMillis());
+                    db().insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                } catch (Exception ignored) {
+                    // 重写失败不阻断读取，下次 set 自然写 AAD 版
+                }
+                return plain;
+            } catch (Exception e) {
+                throw new StoreException(ERR_CORRUPT,
+                        "AES-GCM decrypt failed (key invalidated or data corrupt)", e);
+            }
         }
     }
 

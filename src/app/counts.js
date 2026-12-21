@@ -7,14 +7,17 @@ export const TASKS_KEY = 'sa_tasks_v1';
 
 // 旧版假种子：与 tasks 组件迁移规则一致，逐条完全一致才视为假数据，
 // 否则秘书/角标会把三条假待办当真事项（假数与假零同罪）。
-const LEGACY_SEEDS = [
+/** 旧版假种子唯一真源（tasks 组件应 import 本表，勿再私造一份）。 */
+export const LEGACY_TASK_SEEDS = [
   { t: '10:00', b: '产品评审会', s: '会议室 A', done: true },
   { t: '15:00', b: '客户沟通', s: '线上会议 · 提前10分钟提醒', done: false },
   { t: '18:30', b: '健身打卡', s: '带水杯', done: false },
 ];
-const isLegacySeeds = list => Array.isArray(list) && list.length === LEGACY_SEEDS.length
-  && list.every((x, i) => x && x.t === LEGACY_SEEDS[i].t && x.b === LEGACY_SEEDS[i].b
-    && (x.s || '') === LEGACY_SEEDS[i].s && !!x.done === LEGACY_SEEDS[i].done);
+/** 假种子判定唯一实现（tasks 迁移规则与此一致，改口径只改这里）。 */
+export const isLegacyTaskSeeds = list => Array.isArray(list) && list.length === LEGACY_TASK_SEEDS.length
+  && list.every((x, i) => x && x.t === LEGACY_TASK_SEEDS[i].t && x.b === LEGACY_TASK_SEEDS[i].b
+    && (x.s || '') === LEGACY_TASK_SEEDS[i].s && !!x.done === LEGACY_TASK_SEEDS[i].done);
+const isLegacySeeds = isLegacyTaskSeeds;
 
 const pad = n => String(n).padStart(2, '0');
 export const dateKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -25,7 +28,8 @@ function timeMinutes(t) {
   return (+m[1]) * 60 + (+m[2]);
 }
 
-// 与 tasks 组件 dueAt 同语义：date 缺失按今天，--:--/无时间永不逾期。
+// 到期时刻唯一实现（tasks 组件 dueAt 应 import 本函数）：
+// date 缺失按今天，--:--/无时间永不逾期。
 export function localTaskDueAt(task, now = new Date()) {
   const mins = timeMinutes(task?.t);
   if (mins == null) return null;
@@ -94,3 +98,11 @@ export function computeCounts({ memoryActive = 0, memoryCandidate = 0, tasks = [
     needYou: (memoryCandidate || 0) + tasksOverdue,
   };
 }
+
+/** tasks 组件 dueAt 的统一别名出口（线 D 改引用时用此名，公式同 localTaskDueAt）。 */
+export const taskDueAt = localTaskDueAt;
+/** 逾期判定唯一公式：未完成且到期时刻已过。 */
+export const isTaskOverdue = (task, now = new Date()) => {
+  const due = localTaskDueAt(task, now);
+  return !task?.done && due != null && due < now;
+};

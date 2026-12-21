@@ -84,20 +84,27 @@ public class ShareCaptureActivity extends Activity {
             if (uris.size() > SecretaryVault.MAX_SHARE_IMAGES) {
                 return "没记上：一次最多分享 " + SecretaryVault.MAX_SHARE_IMAGES + " 张图片";
             }
-            // 先查总量再复制：附件目录已达上限直接拒绝，不落一字节
-            if (SecretaryVault.attachmentTotalBytes(this) >= SecretaryVault.MAX_ATTACHMENT_TOTAL_BYTES) {
+            // 附件总量按批后总量判定（P2）：存量 + 本批不得超上限，复制时
+            // cap 同时受单批与总量剩余约束，199MB 存量再进 50MB 一批会被拒
+            long existingBytes = SecretaryVault.attachmentTotalBytes(this);
+            if (existingBytes >= SecretaryVault.MAX_ATTACHMENT_TOTAL_BYTES) {
                 return "没记上：附件空间已满，请先清理旧附件";
             }
-            String note = intent.getStringExtra(Intent.EXTRA_TEXT);
+            String rawNote = intent.getStringExtra(Intent.EXTRA_TEXT);
+            // 图片分享 note 截断 4000 对齐文本分享（P2），防保险箱被灌大
+            String note = rawNote == null ? ""
+                    : rawNote.length() > 4000 ? rawNote.substring(0, 4000) : rawNote;
             List<File> copied = new ArrayList<>();
             long batchBytes = 0;
             for (Uri uri : uris) {
-                File dst = copyImage(uri, SecretaryVault.MAX_SHARE_BATCH_BYTES - batchBytes);
+                long cap = Math.min(SecretaryVault.MAX_SHARE_BATCH_BYTES - batchBytes,
+                        SecretaryVault.MAX_ATTACHMENT_TOTAL_BYTES - existingBytes - batchBytes);
+                File dst = cap > 0 ? copyImage(uri, cap) : null;
                 if (dst == null) {
                     for (File f : copied) { //noinspection ResultOfMethodCallIgnored
                         f.delete();
                     }
-                    return "没记上：图片太大（单图上限 20MB、单批上限 50MB）";
+                    return "没记上：图片太大或附件空间不足（单图上限 20MB、单批上限 50MB、附件总量上限 200MB）";
                 }
                 batchBytes += dst.length();
                 copied.add(dst);
@@ -112,7 +119,7 @@ public class ShareCaptureActivity extends Activity {
                     c.put("kind", "image");
                     c.put("uri", "file://" + dst.getAbsolutePath());
                     c.put("mime", type);
-                    c.put("text", note == null ? "" : note);
+                    c.put("text", note);
                     c.put("source", "share");
                     c.put("created", System.currentTimeMillis());
                     captures.put(c);

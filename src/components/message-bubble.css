@@ -35,6 +35,13 @@
   object-fit: cover;
   display: block;
 }
+.message-bubble__avatar--user {
+  background: var(--grad-accent, var(--accent));
+  color: var(--on-accent);
+  border-color: transparent;
+  box-shadow: var(--shadow-s);
+}
+.message-bubble__avatar--user svg { width: 18px; height: 18px; }
 .message-bubble__avatar-fallback {
   font-size: var(--fs-s, 0.8125rem);
   font-weight: 700;
@@ -136,10 +143,30 @@
   flex-wrap: wrap;
   gap: 2px var(--space-1, 4px);
   padding: 0 2px;
-  /* 操作钮热区实高 44px(R1 P1: 复制钮 25px/脚注 29px 不达标,
-     ::after 扩区量测不到也容易被相邻元素盖住, 改为真实布局高度) */
-  min-height: var(--tap, 44px);
   margin-top: -6px;
+}
+/* 复制+时间默认收起（R2 P2 减 clutter）：悬停/键盘聚焦/长按显现。
+   显现时热区实高仍 44px；重试/脚注不在 ops 内，恒可见。 */
+.message-bubble__ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px var(--space-1, 4px);
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: max-height var(--dur-2, 220ms) var(--ease-out, ease),
+    opacity var(--dur-1, 160ms) ease;
+}
+.message-bubble:hover .message-bubble__ops,
+.message-bubble:focus-within .message-bubble__ops,
+.message-bubble.is-meta-open .message-bubble__ops {
+  max-height: var(--tap, 44px);
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-bubble__ops { transition: none; }
 }
 .message-bubble--user .message-bubble__meta {
   flex-direction: row-reverse;

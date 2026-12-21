@@ -5,7 +5,7 @@
 //
 // 部署三档（引导/配置/诊断文案全部按档位分流）：
 // 一档 home 家里电脑/NAS/迷你主机，零新增成本；局域网直连，出门 Tailscale。
-// 二档 cloud 自购云服务器常开，月租量级明说；域名 + HTTPS + 强 token。
+// 二档 cloud 自购云服务器常开，月租量级明说；域名 + HTTPS + 强连接密码。
 // 三档 app 只用 App，零部署；独立助理层完整可用，随时升级一/二档。
 // 连接配置支持局域网 / Tailscale / 域名三种地址形态（addressKind）。
 //
@@ -41,24 +41,8 @@
 
 import { esc, icon, badge, spinner } from './primitives.js';
 
-// C14 图标注册表暂缺的连接域图标（建议 C14 收编后删本地表）：
-// qr / server / cloud / smartphone / link / zap / monitor / key。
-const EXTRA_ICONS = {
-  qr: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="7.5" y="7.5" width="3.5" height="3.5" rx="0.8"/><rect x="13.5" y="7.5" width="3.5" height="3.5" rx="0.8"/><rect x="7.5" y="13.5" width="3.5" height="3.5" rx="0.8"/><path d="M13.5 13.5h3.5v3.5h-3.5z"/>',
-  server:
-    '<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
-  cloud: '<path d="M7 18.5h10.5a4 4 0 0 0.8-7.9A5.5 5.5 0 0 0 7.6 8.7 4.2 4.2 0 0 0 7 18.5Z"/>',
-  smartphone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
-  link: '<path d="M10.5 13.5a4.2 4.2 0 0 0 6 0l3-3a4.24 4.24 0 1 0-6-6l-1.7 1.7"/><path d="M13.5 10.5a4.2 4.2 0 0 0-6 0l-3 3a4.24 4.24 0 1 0 6 6l1.7-1.7"/>',
-  zap: '<path d="M13 2.5 4.5 13.5H11L9.5 21.5 18 10.5h-6.5Z"/>',
-  monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
-  key: '<circle cx="8" cy="15.5" r="4.5"/><path d="m11.2 12.3 8.3-8.3M16.5 7.5l3 3M13.8 10.2l2.2 2.2"/>',
-};
-
+// M4 收敛：连接域图标已收编进 C14 primitives 注册表，本地表删除。
 function xicon(name, size = 20) {
-  if (EXTRA_ICONS[name]) {
-    return `<svg class="prim-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${EXTRA_ICONS[name]}</svg>`;
-  }
   return icon(name, { size });
 }
 
@@ -81,7 +65,7 @@ export const TIERS = [
     cost: '几十元/月起',
     costDetail: '轻量云月租量级，按配置流量浮动',
     fit: '要 24 小时常开、家里无常开设备',
-    connect: '域名 + HTTPS + 强 token',
+    connect: '域名 + HTTPS + 强连接密码',
     kinds: ['domain'],
   },
   {
@@ -110,7 +94,7 @@ export const ADDRESS_KINDS = {
   domain: {
     label: '域名',
     placeholder: 'https://agent.example.com',
-    hint: '云服务器用域名 + HTTPS；公网只走加密连接，token 必须够强。',
+    hint: '云服务器用域名 + HTTPS；公网只走加密连接，连接密码必须够强。',
   },
 };
 
@@ -146,13 +130,13 @@ function guideSteps(tier, commands) {
       {
         key: 'install',
         title: '在服务器上跑一键脚本',
-        body: 'SSH 登录服务器后粘贴运行。脚本会装好 super-agent、签好 HTTPS 证书、生成强 token，并显示可复制的配对内容。token 只在服务器和这台手机里，别发到聊天软件。',
+        body: 'SSH 登录服务器后粘贴运行。脚本会装好 super-agent、签好 HTTPS 证书、生成强连接密码，并显示可复制的配对内容。连接密码只在服务器和这台手机里，别发到聊天软件。',
         command: commands.cloud,
       },
       {
         key: 'pair',
         title: '粘贴配对内容配对',
-        body: '把服务器终端里配对二维码的完整内容复制下来，粘到下方「粘贴配对内容」里，地址与主机指纹会一起核对，对不上当场拦下。也可以直接手动填地址和 token。',
+        body: '把服务器终端里配对二维码的完整内容复制下来，粘到下方「粘贴配对内容」里，地址与主机指纹会一起核对，对不上当场拦下。也可以直接手动填地址和连接密码。',
       },
       {
         key: 'health',
@@ -181,7 +165,7 @@ function guideSteps(tier, commands) {
     {
       key: 'pair',
       title: '配对这台手机',
-      body: '把主机屏幕上配对二维码的完整内容复制下来，粘到下方配对框里，地址、token 和主机指纹一次核对。也可以直接手动填地址和 token，不用等扫码。',
+      body: '把主机屏幕上配对二维码的完整内容复制下来，粘到下方配对框里，地址、连接密码和主机指纹一次核对。也可以直接手动填地址和连接密码，不用等扫码。',
     },
     {
       key: 'health',
@@ -195,11 +179,11 @@ function guideSteps(tier, commands) {
 function diagnosticsFor(kind, status) {
   if (status === 'auth-failed') {
     return [
-      'token 可能被主机轮换过：在主机配对页重新生成配对内容，或把新 token 填到下面',
-      '确认填的是 admin token，不是模型 API Key',
+      '连接密码可能被主机换过：在主机配对页重新生成配对内容，或把新连接密码填到下面',
+      '确认填的是主机给你的连接密码，不是模型 API 的 key',
       kind === 'domain'
-        ? '域名档强制鉴权：服务器重装后 token 会变，旧的作废'
-        : '主机若关了鉴权，清空 token 也能连——但只建议在自家局域网',
+        ? '域名档强制鉴权：服务器重装后连接密码会变，旧的作废'
+        : '主机若关了鉴权，清空连接密码也能连——但只建议在自家局域网',
     ];
   }
   if (kind === 'tailscale') {
@@ -276,7 +260,7 @@ export function validateConfig({ tier, address, addressKind, token, tokenSaved }
   // 裸域名（没写 scheme）按 https 归一化；显式写 http 才拒绝（明文裸奔）。
   const explicitScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(String(address ?? '').trim());
   if (url && kind === 'domain' && url.protocol !== 'https:' && explicitScheme) {
-    errors.address = '域名走公网必须用 https，明文会把 token 暴露在路上';
+    errors.address = '域名走公网必须用 https，明文会把连接密码暴露在路上';
   }
   if (tier === 'cloud' && kind && kind !== 'domain') {
     errors.address = '二档云服务器要用域名 + HTTPS，局域网 / Tailscale 地址填一档';
@@ -287,14 +271,14 @@ export function validateConfig({ tier, address, addressKind, token, tokenSaved }
 
   const tokenText = String(token ?? '').trim();
   if (tier === 'cloud' && !tokenText && !tokenSaved) {
-    errors.token = '云服务器强制鉴权：填一键脚本生成的强 token';
+    errors.token = '云服务器强制鉴权：填一键脚本生成的强连接密码';
   } else if (tokenText && tokenText.length < 16) {
     if (tier === 'cloud' || kind === 'domain')
-      errors.token = '公网 token 太短，至少 16 位，建议直接用脚本生成的';
-    else warnings.push('token 偏短，自家局域网问题不大，出门远程前建议换长的');
+      errors.token = '公网连接密码太短，至少 16 位，建议直接用脚本生成的';
+    else warnings.push('连接密码偏短，自家局域网问题不大，出门远程前建议换长的');
   }
   if (!tokenText && !tokenSaved && tier === 'home') {
-    warnings.push('没填 token：主机若开了鉴权会连不上，配对内容里一般会带上');
+    warnings.push('没填连接密码：主机若开了鉴权会连不上，配对内容里一般会带上');
   }
 
   let normalized = null;
@@ -349,7 +333,7 @@ const CONNECT_PHASES = [
   {
     key: 'auth',
     label: '鉴权',
-    hint: { lan: '核对 token', tailscale: '核对 token', domain: '核对强 token' },
+    hint: { lan: '核对连接密码', tailscale: '核对连接密码', domain: '核对强连接密码' },
   },
   {
     key: 'health',
@@ -363,6 +347,37 @@ const CONNECT_PHASES = [
 ];
 
 const DISPATCH_EXAMPLES = ['把这个仓库的 CI 修绿', '整理桌面文件并汇报', '查一下明天的日程冲突'];
+
+/**
+ * 配对内容预检（R2 P2）：区分「格式不对」与「协议版本不支持」。
+ * 乱填 sa-pair://garbage 是格式问题，不再误报成版本不支持；
+ * 只有明确 v<数字> 且非 v1 才报版本。返回 null = 形态可交给后端核对。
+ */
+export function pairCodeProblem(raw) {
+  const code = String(raw ?? '').trim();
+  if (!code) return '先把主机显示的配对内容整段粘进来';
+  if (code.startsWith('{')) {
+    let fields;
+    try { fields = JSON.parse(code); } catch {
+      return '配对内容格式不对：这段 JSON 解析不了，核对一下是不是整段复制全了';
+    }
+    const v = Number(fields?.v ?? fields?.version ?? 1);
+    if (v !== 1) return `配对协议版本不支持：v${fields?.v ?? fields?.version}，请升级 App 或主机后再配对`;
+    return null;
+  }
+  const m = /^sa-pair:\/\/([^/?#]+)/i.exec(code);
+  if (!m) {
+    return '配对内容格式不对：应是主机显示的 sa-pair://v1?… 整段内容，或改用下面的手动填写';
+  }
+  const ver = m[1].toLowerCase();
+  if (/^v\d+$/.test(ver) && ver !== 'v1') {
+    return `配对协议版本不支持：${ver}，请升级 App 或主机后再配对`;
+  }
+  if (ver !== 'v1') {
+    return '配对内容格式不对：版本段应是 v1，核对一下是不是整段复制全了，或改用下面的手动填写';
+  }
+  return null;
+}
 
 let uidSeq = 0;
 
@@ -419,7 +434,7 @@ export function mountConnect(el, props = {}) {
     const parts = [renderHeader(st)];
     if (st === 'degraded') parts.push(renderDegradedBanner());
     if (st === 'auth-failed') parts.push(renderAuthBanner());
-    if (p.online === false && st !== 'unconfigured') parts.push(renderOfflineNote());
+    // 离线提示只留壳层 modeBar 一处（R2 P1-4），连接屏不再叠横幅。
     if (st === 'unconfigured') parts.push(renderUnconfigured());
     else if (st === 'connecting') parts.push(renderConnecting());
     else parts.push(renderConnectedLike(st));
@@ -465,10 +480,6 @@ export function mountConnect(el, props = {}) {
     </header>`;
   }
 
-  function renderOfflineNote() {
-    return `<p class="connect__offline">${xicon('wifi-off', 16)}<span>手机现在没网：本地记忆、聊天记录和待办照常，主机相关功能等有网再说。</span></p>`;
-  }
-
   // ---------------------------------------------------------- 未配置：三档分流
   function renderUnconfigured() {
     const tier = ui.tier;
@@ -512,16 +523,16 @@ export function mountConnect(el, props = {}) {
       </div>
     </section>
     ${tier === 'app' ? renderAppOnly() : renderGuide(tier) + renderPairing(tier)}
-    <p class="connect__privacy">${xicon('lock', 14)}<span>记忆库默认不出手机；token 只存这台手机，配对指纹对不上会当场拦下。连接是增强，不是使用前提。</span></p>`;
+    <p class="connect__privacy">${xicon('lock', 14)}<span>记忆库默认不出手机；连接密码只存这台手机，配对指纹对不上会当场拦下。连接是增强，不是使用前提。</span></p>`;
   }
 
   function renderAppOnly() {
     return `<section class="connect__card connect__app-only" aria-label="只用 App">
       <h3 class="connect__card-title">${xicon('heart', 18)}现在这样就很好</h3>
-      <p class="connect__card-body">独立助理层完整可用：本地记忆引擎、BYOK 聊天、待办与提醒、轻工具都在手机上，飞行模式也不耽误。等你想让它干重活了，再回来选一档或二档，记忆会加密同步过去，不用从头来。</p>
+      <p class="connect__card-body">独立助理层完整可用：本地记忆引擎、用自己的模型 API 聊天、待办与提醒、轻工具都在手机上，飞行模式也不耽误。等你想让它干重活了，再回来选一档或二档，记忆会加密同步过去，不用从头来。</p>
       <ul class="connect__check-list">
         <li>${xicon('check', 15)}记得住、查得准、能纠错，记忆不出手机</li>
-        <li>${xicon('check', 15)}聊天带本地召回，人格与主题照常</li>
+        <li>${xicon('check', 15)}聊天能用本地找到的相关记忆，人格与主题照常</li>
         <li>${xicon('check', 15)}之后升级连接，不丢任何数据</li>
       </ul>
       <div class="connect__row-actions">
@@ -587,11 +598,11 @@ export function mountConnect(el, props = {}) {
   // ---------------------------------------------------------- 配对与手动配置
   function renderPairing(tier) {
     // 主路径 = 粘贴配对内容 / 手动填地址（现在就能走通）；
-    // 扫码依赖真机相机桥，未接入时绝不做主 CTA（R1 P1 死路主按钮）。
+    // 扫码未接入时绝不做主 CTA（R1 P1 死路主按钮）。
     const scanReady = p.scanAvailable === true && typeof p.onScanPair === 'function';
     return `<section class="connect__card connect__pair" aria-labelledby="${uid}-pair-h">
       <h3 id="${uid}-pair-h" class="connect__card-title">${xicon('link', 18)}配对这台手机</h3>
-      <p class="connect__card-body">这里是连接主机的唯一入口（设置里只看状态，不用两边填）。主机跑完一键脚本后，把它显示的配对内容整段复制下来粘到下面，地址、token 和主机指纹一次核对；也可以直接手动填地址和 token。</p>
+      <p class="connect__card-body">这里是连接主机的唯一入口（设置里只看状态，不用两边填）。主机跑完一键脚本后，把它显示的配对内容整段复制下来粘到下面，地址、连接密码（token，就是主机给你的连接密码）和主机指纹一次核对；也可以直接手动填地址和连接密码。</p>
       <div class="connect__pair-code">
         <label class="prim-field__label" for="${uid}-pair-code">粘贴配对内容</label>
         <div class="connect__inline-field">
@@ -607,7 +618,7 @@ export function mountConnect(el, props = {}) {
       </div>
       <button type="button" class="connect__manual-toggle" data-act="manual-toggle"
         aria-expanded="${ui.manualOpen}" aria-controls="${uid}-manual">
-        ${xicon('sliders', 16)}<span>手动填地址和 token</span>
+        ${xicon('sliders', 16)}<span>手动填地址和连接密码</span>
         <span class="connect__step-chev" aria-hidden="true">${xicon('chevron-down', 17)}</span>
       </button>
       ${ui.manualOpen ? `<div id="${uid}-manual">${renderConfigForm(tier)}</div>` : ''}
@@ -615,7 +626,7 @@ export function mountConnect(el, props = {}) {
         data-act="scan" ${scanReady ? '' : 'disabled aria-describedby="' + uid + '-scan-note"'}>
         ${xicon('qr', 18)}<span>扫码配对${scanReady ? '' : '（还没接入）'}</span>
       </button>
-      ${scanReady ? '' : `<p class="connect__note" id="${uid}-scan-note">扫码需要真机相机桥，当前还没接入，所以置灰；上面的粘贴配对和手动填写现在就能用。</p>`}
+      ${scanReady ? '' : `<p class="connect__note" id="${uid}-scan-note">扫码配对在 App 内可用，当前还没接入，所以置灰；上面的粘贴配对和手动填写现在就能用。</p>`}
     </section>`;
   }
 
@@ -652,24 +663,24 @@ export function mountConnect(el, props = {}) {
         }
       </div>
       <div class="prim-field${ui.formErrors.token ? ' is-error' : ''}">
-        <label class="prim-field__label" for="${uid}-token">admin token${tier === 'cloud' ? '<span class="prim-field__req" aria-hidden="true">*</span>' : ''}</label>
+        <label class="prim-field__label" for="${uid}-token">连接密码（token）${tier === 'cloud' ? '<span class="prim-field__req" aria-hidden="true">*</span>' : ''}</label>
         <span class="prim-field__box">
           <span class="prim-field__ic">${xicon('key', 18)}</span>
           <input class="prim-field__input" id="${uid}-token" data-focus-key="token" data-field="token"
             type="${ui.showToken ? 'text' : 'password'}" value="${esc(ui.token)}"
-            placeholder="${tokenSaved ? '已保存，留空不改' : tier === 'cloud' ? '一键脚本生成的强 token' : '主机开了鉴权才需要填'}"
+            placeholder="${tokenSaved ? '已保存，留空不改' : tier === 'cloud' ? '一键脚本生成的强连接密码' : '主机开了鉴权才需要填'}"
             autocomplete="off" spellcheck="false" enterkeyhint="go"
             aria-invalid="${!!ui.formErrors.token}"
             ${ui.formErrors.token ? `aria-describedby="${uid}-token-err"` : `aria-describedby="${uid}-token-hint"`}>
           <button type="button" class="prim-btn prim-btn--icon-plain connect__eye" data-act="toggle-token"
-            aria-label="${ui.showToken ? '隐藏 token' : '显示 token'}" aria-pressed="${ui.showToken}">
+            aria-label="${ui.showToken ? '隐藏连接密码' : '显示连接密码'}" aria-pressed="${ui.showToken}">
             ${xicon(ui.showToken ? 'eye-off' : 'eye', 18)}
           </button>
         </span>
         ${
           ui.formErrors.token
             ? `<p class="prim-field__err" id="${uid}-token-err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.formErrors.token)}</span></p>`
-            : `<p class="prim-field__hint" id="${uid}-token-hint">只存这台手机，不进日志、不进链接。${tier === 'cloud' ? '公网强制鉴权，至少 16 位。' : ''}</p>`
+            : `<p class="prim-field__hint" id="${uid}-token-hint">就是主机给你的连接密码，只存这台手机，不进日志、不进链接。${tier === 'cloud' ? '公网强制鉴权，至少 16 位。' : ''}</p>`
         }
       </div>
       ${ui.formWarnings.map((w) => `<p class="connect__warn-note">${xicon('alert-triangle', 15)}<span>${esc(w)}</span></p>`).join('')}
@@ -740,7 +751,7 @@ export function mountConnect(el, props = {}) {
       <span class="connect__banner-ic">${xicon('lock', 20)}</span>
       <div class="connect__banner-main">
         <b>主机在，但鉴权没通过</b>
-        <p>多半是 token 被轮换或填错了。独立助理模式照常，先把新 token 给它，或重新配对。</p>
+        <p>多半是连接密码被换过或填错了。独立助理模式照常，先把新连接密码给它，或重新配对。</p>
       </div>
     </section>`;
   }
@@ -759,15 +770,15 @@ export function mountConnect(el, props = {}) {
 
   function renderAuthFix() {
     return `<section class="connect__card connect__auth-fix" aria-labelledby="${uid}-auth-h">
-      <h3 id="${uid}-auth-h" class="connect__card-title">${xicon('key', 18)}换上新 token</h3>
+      <h3 id="${uid}-auth-h" class="connect__card-title">${xicon('key', 18)}换上新连接密码</h3>
       <div class="connect__inline-field">
         <span class="prim-field__box connect__inline-box">
           <input class="prim-field__input" data-focus-key="auth-token" data-field="authToken"
             type="${ui.showToken ? 'text' : 'password'}" value="${esc(ui.authToken)}"
-            placeholder="粘贴新 token" autocomplete="off" spellcheck="false"
-            aria-label="新 token" aria-invalid="${!!ui.authError}">
+            placeholder="粘贴新连接密码" autocomplete="off" spellcheck="false"
+            aria-label="新连接密码" aria-invalid="${!!ui.authError}">
           <button type="button" class="prim-btn prim-btn--icon-plain connect__eye" data-act="toggle-token"
-            aria-label="${ui.showToken ? '隐藏 token' : '显示 token'}" aria-pressed="${ui.showToken}">
+            aria-label="${ui.showToken ? '隐藏连接密码' : '显示连接密码'}" aria-pressed="${ui.showToken}">
             ${xicon(ui.showToken ? 'eye-off' : 'eye', 18)}
           </button>
         </span>
@@ -932,7 +943,7 @@ export function mountConnect(el, props = {}) {
       st === 'degraded'
         ? '主机离线，派单暂停。写好的话先留在这，连回来再发，不会丢。'
         : st === 'auth-failed'
-          ? '鉴权没通过前派不了单，先换 token 或重新配对。'
+          ? '鉴权没通过前派不了单，先换连接密码或重新配对。'
           : typeof p.onDispatch !== 'function'
             ? '派单接口待后端接入，这里先不假装能发。'
             : '';
@@ -1026,7 +1037,7 @@ export function mountConnect(el, props = {}) {
       ${
         ui.manageOpen
           ? `<div id="${uid}-manage" class="connect__manage-body">
-        <p class="connect__card-body">改地址或换档位会重新走配对与健康检查；断开只是暂时不用主机，忘记主机会删掉这台手机里的地址和 token，主机上的数据不受影响。</p>
+        <p class="connect__card-body">改地址或换档位会重新走配对与健康检查；断开只是暂时不用主机，忘记主机会删掉这台手机里的地址和连接密码，主机上的数据不受影响。</p>
         ${renderConfigForm(p.tier === 'cloud' ? 'cloud' : 'home')}
         <div class="connect__danger-zone">
           ${
@@ -1043,7 +1054,7 @@ export function mountConnect(el, props = {}) {
           ${
             ui.confirmForget
               ? `<div class="connect__confirm" role="alertdialog" aria-label="确认忘记主机">
-                <p>忘记这台主机？地址和 token 会从这台手机删掉，下次要重新配对。</p>
+                <p>忘记这台主机？地址和连接密码会从这台手机删掉，下次要重新配对。</p>
                 <div class="connect__row-actions">
                   <button type="button" class="prim-btn prim-btn--danger" data-act="forget-yes">确认忘记</button>
                   <button type="button" class="prim-btn prim-btn--ghost" data-act="confirm-cancel">再想想</button>
@@ -1056,7 +1067,7 @@ export function mountConnect(el, props = {}) {
           : ''
       }
     </section>
-    <p class="connect__privacy">${xicon('lock', 14)}<span>记忆库默认不出手机；同步走加密增量，token 只存这台手机。主机离线时独立助理模式照常。</span></p>`;
+    <p class="connect__privacy">${xicon('lock', 14)}<span>记忆库默认不出手机；同步走加密增量，连接密码只存这台手机。主机离线时独立助理模式照常。</span></p>`;
   }
 
   // ---------------------------------------------------------- 行为
@@ -1185,8 +1196,9 @@ export function mountConnect(el, props = {}) {
     },
     'pair-code': async () => {
       const code = ui.pairCode.trim();
-      if (!/^(sa-pair:\/\/|https?:\/\/)/i.test(code) && code.length < 8) {
-        ui.formErrors = { pairCode: '配对内容太短了，核对一下是不是整段复制全了' };
+      const problem = pairCodeProblem(code);
+      if (problem) {
+        ui.formErrors = { pairCode: problem };
         render();
         return;
       }
@@ -1233,12 +1245,12 @@ export function mountConnect(el, props = {}) {
     'auth-save': async () => {
       const token = ui.authToken.trim();
       if (!token) {
-        ui.authError = '先把新 token 填进来';
+        ui.authError = '先把新连接密码填进来';
         render();
         return;
       }
       if ((p.tier === 'cloud' || kind() === 'domain') && token.length < 16) {
-        ui.authError = '公网 token 至少 16 位，建议用主机新生成的';
+        ui.authError = '公网连接密码至少 16 位，建议用主机新生成的';
         render();
         return;
       }
@@ -1410,7 +1422,16 @@ export function mountConnect(el, props = {}) {
   return {
     update(next = {}) {
       const prevAddress = p.config?.address;
+      const prev = p;
       p = { ...p, ...next };
+      // 浅比较早退：数据面（去函数）与回调引用都没变就不全量 innerHTML 重建。
+      const sig = (x) => JSON.stringify(x, (k, v) => (typeof v === 'function' ? undefined : v));
+      const sameCallbacks = Object.keys({ ...prev, ...p })
+        .every((k) => typeof prev[k] !== 'function' && typeof p[k] !== 'function'
+          || prev[k] === p[k]);
+      const addressSyncNeeded = next.config?.address
+        && next.config.address !== prevAddress && ui.address === (prevAddress || '');
+      if (sig(p) === sig(prev) && sameCallbacks && !addressSyncNeeded) return;
       if (next.tier && status() === 'unconfigured') ui.tier = next.tier;
       // 父层地址变化且用户没在编辑草稿时同步表单，避免覆盖正在打的字
       if (

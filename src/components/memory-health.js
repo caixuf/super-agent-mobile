@@ -4,19 +4,7 @@
 //   embed = embedState {ready, error}（memory.js 再导出）
 // 红线：不编造健康分/百分比；无数据的指标不显示；语义未就绪明说关键词兜底，不假装。
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-
-function fmtBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return null;
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
-}
+import { el, fmtBytes } from './primitives.js';
 
 function fmtWhen(ts) {
   if (!ts) return null;
@@ -61,6 +49,17 @@ export function mountMemoryHealth(root, props) {
     }
     root.append(note);
 
+    // 记忆库只读/写被拦必须用户可见（R2 门面 stats.load_error/write_blocked）：
+    // 原文可能还在、禁止写覆盖，明说原因与下一步，不静默假装能记。
+    if (stats.load_error || stats.write_blocked) {
+      const warn = el('p', 'mem-health__note mem-health__note--warn');
+      warn.setAttribute('role', 'alert');
+      warn.textContent = stats.load_error
+        ? '记忆库暂时只读：上次没能读出原有记忆，为防覆盖原文，先不写入新记忆。请重启 App 重试；原有记忆可能还在，没有被删。'
+        : `记忆库暂时只读，写入被拦：${stats.write_blocked}`;
+      root.append(warn);
+    }
+
     const grid = el('div', 'mem-health__grid');
     const metric = (label, value, sub) => {
       const cell = el('div', 'mem-health__metric');
@@ -74,7 +73,7 @@ export function mountMemoryHealth(root, props) {
       stats.candidate > 0 ? '还没生效' : null));
     grid.append(metric('已忘掉记录', String(stats.tombstones ?? 0),
       stats.tombstones > 0 ? '不会被带回来' : null));
-    const bytes = fmtBytes(stats.bytes);
+    const bytes = stats.bytes > 0 ? fmtBytes(stats.bytes) : null;
     if (bytes) grid.append(metric('本地占用', bytes));
     root.append(grid);
 
@@ -97,7 +96,22 @@ export function mountMemoryHealth(root, props) {
 
   render();
   return {
-    update(next) { current = { ...current, ...next }; render(); },
+    update(next) {
+      const merged = { ...current, ...next };
+      // 浅比较早退：stats 关键字段/embed 状态/计数全等不重渲染
+      const a = current; const b = merged;
+      const same = a.docCount === b.docCount && a.lastUpdated === b.lastUpdated
+        && a.onGotoCandidates === b.onGotoCandidates
+        && (a.stats === b.stats || (a.stats && b.stats
+          && a.stats.active === b.stats.active && a.stats.candidate === b.stats.candidate
+          && a.stats.tombstones === b.stats.tombstones && a.stats.bytes === b.stats.bytes
+          && (a.stats.load_error || null) === (b.stats.load_error || null)
+          && (a.stats.write_blocked || null) === (b.stats.write_blocked || null)))
+        && (a.embed === b.embed || (!!a.embed?.ready === !!b.embed?.ready
+          && String(a.embed?.error || '') === String(b.embed?.error || '')));
+      current = merged;
+      if (!same) render();
+    },
     destroy() {
       ac.abort();
       root.replaceChildren();
