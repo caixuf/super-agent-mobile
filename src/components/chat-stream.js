@@ -166,6 +166,8 @@ export function mountChatStream(el, props = {}) {
           footnoteBase: m.footnoteBase || '',
           memRefs: Array.isArray(m.memRefs) ? m.memRefs.filter((x) => typeof x === 'string') : [],
           retryText: m.retryText || '', capsuleId: m.capsuleId || '', capsulePhase: m.capsulePhase || '',
+          capsuleRaw: typeof m.capsuleRaw === 'string' ? m.capsuleRaw.slice(0, 3000) : '',
+          capsuleLine: typeof m.capsuleLine === 'string' ? m.capsuleLine.slice(0, 500) : '',
         }));
     } catch {
       return [];
@@ -301,6 +303,7 @@ export function mountChatStream(el, props = {}) {
           : m.capsuleRaw
             ? () => {
               m.capsuleExpanded = !m.capsuleExpanded;
+              m.footnote = m.capsuleExpanded ? '点按收起原文' : '点按看原文全文';
               m.text = m.capsuleLine + (m.capsuleExpanded
                 ? `\n\n原文：\n${m.capsuleRaw}`
                 : `\n\n原文预览：\n${m.capsuleRaw.slice(0, 600)}${m.capsuleRaw.length > 600 ? '\n…（点脚注看全文）' : ''}`);
@@ -1000,8 +1003,9 @@ export function mountChatStream(el, props = {}) {
         : '');
       const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
         : cap.phase === 'needs-you' ? '等你确认 · 点按去连接页'
-          : r.type === 'done' ? '后台办完 · 点按看原文全文'
-            : r.type === 'unknown' ? '状态未明 · 不重复派' : '';
+          : rawFull && rawFull.length > 600 ? '点按看原文全文'
+            : r.type === 'unknown' ? '状态未明 · 不重复派，可让我查进度'
+              : r.type === 'done' ? '后台办完' : '';
       const terminal = ['done', 'failed', 'unknown', 'needs-you', 'cancelled'].includes(r.type);
       if (m && terminal && messages.indexOf(m) < messages.length - 2) {
         // 终态冒泡到底部：办完邀功不能静默改旧气泡（评审 P1）

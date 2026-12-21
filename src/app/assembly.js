@@ -82,9 +82,11 @@ export function createAssembly(ctx) {
       // 回执只触发重算（deriveAvatarState 优先级），不直接覆盖状态
       if (r.type === 'done') { store.set({ avatarState: 'happy' }); avatarHoldUntil = Date.now() + 4000; }
       else if (['failed', 'unknown'].includes(r.type)) { store.set({ avatarState: 'sorry' }); avatarHoldUntil = Date.now() + 8000; }
+      else if (r.type === 'needs-you') { store.set({ avatarState: 'attention' }); avatarHoldUntil = Date.now() + 30000; }
       else syncAvatar();
-      if (['done', 'failed', 'unknown'].includes(r.type)) {
-        setTimeout(() => { if (Date.now() >= avatarHoldUntil) syncAvatar(); }, 8100);
+      if (['done', 'failed', 'unknown', 'needs-you'].includes(r.type)) {
+        const hold = avatarHoldUntil - Date.now();
+        setTimeout(() => { if (Date.now() >= avatarHoldUntil) syncAvatar(); }, hold + 100);
       }
     },
   });
@@ -439,6 +441,7 @@ export function createAssembly(ctx) {
     if (changed.includes('route')) ensureComponent(s.route);
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
+    if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();
   }
   // 编辑失焦后补上被延后的 update（N3 全链路）：透传 relatedTarget 与
   // 屏元素，焦点仍落屏内按钮时 router 延一帧 flush，click 不被重渲染吞。
