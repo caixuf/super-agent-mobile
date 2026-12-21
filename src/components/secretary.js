@@ -445,6 +445,8 @@ export function mountSecretary(root, props = {}) {
       top.append(av);
     }
     const titles = el('div', 'sec-hero__titles');
+    // 英文名空格口径（R9 P3，与首页 hero nameGap 同一规则）：
+    // 英文名加空格（我是 Nova）、中文名不加（我是小桃）。
     const nameGap = /^[A-Za-z]/.test(p.assistantName) ? ' ' : '';
     titles.append(el('h1', 'sec-hero__greet', `${greetingForHour(p.now.getHours())}，我是${nameGap}${p.assistantName}`));
     titles.append(el('p', 'sec-hero__date',

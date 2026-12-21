@@ -14,10 +14,12 @@
 // R7 条件 2/3 残口收口（registry 拼错 + 动态拼接双绿）：
 // - 路径样字符串逐条对账：不在 knownPaths（或相对解析后不在）
 //   即 bad-registry 显式错误，不再当普通字符串放行静默丢边。
-//   R8 收窄误报（工程 P3）：裸路径样（无 ./ ../ 前缀，如文案里
-//   的 'docs/guide.js'）只在 registry 形态下对账——即 file:
-//   值位（REGISTRY 条目形态）；普通文案字符串不入边不报错、
-//   也不改写。相对形态（'./x.js'/'../x.js'）是
+//   R8 收窄误报（工程 P3），R9 再收窄：裸路径样（无 ./ ../
+//   前缀，如文案里的 'docs/guide.js'）只在 registry 文件
+//   app/assembly.js 的 file: 值位对账——其它文件普通数据对象
+//   {file:'docs/guide.js'} 不入边不报错不改写（file: 值位本身
+//   不证明是 registry 条目）。assembly 内 file: 与值间隔长
+//   注释不逃逸（回看剥注释后锚定）。相对形态（'./x.js'/'../x.js'）是
 //   specifier 形态（存变量后动态 import 的唯一合法来源），
 //   任何文件出现都对账，文案写相对路径样仍会红，这是明说
 //   口径。裸文件名（无 /，如 'settings.js'）不是路径样。
@@ -200,12 +202,17 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
     if (!isPathLikeModuleString(s)) continue;
     const start = m.index + 1;
     if (found.some(f => start >= f.start && start < f.end)) continue;
-    // R8 收窄：裸路径样只在 registry 形态（file: 值位）对账，
-    // 文案里的 'docs/guide.js' 类普通字符串不入边不报错；
-    // 相对形态是 specifier 形态，恒对账。
+    // R8/R9 收窄：裸路径样只在 registry 文件 app/assembly.js
+    // 的 file: 值位对账，文案/普通数据对象里的 'docs/guide.js'
+    // 类字符串不入边不报错；相对形态是 specifier 形态，恒对账。
+    // file: 与值之间可隔长注释（回看 2000 字剥注释后锚定，
+    // 间隔超 40 字不再逃逸；锚定 $ 保证中间无其它代码）。
     const relativeShape = s.startsWith('./') || s.startsWith('../');
-    const registryPosition = /(?:^|[{,]\s*)file\s*:\s*$/
-      .test(code.slice(Math.max(0, m.index - 40), m.index));
+    const beforeValue = code.slice(Math.max(0, m.index - 2000), m.index)
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/\/\/[^\n]*/g, ' ');
+    const registryPosition = importerRel === 'app/assembly.js'
+      && /(?:^|[{,]\s*)(?:file|'file'|"file")\s*:\s*$/.test(beforeValue);
     if (!relativeShape && !registryPosition) continue;
     if (knownPaths.has(s)) {
       found.push({ spec: s, start, end: start + s.length, kind: 'registry', target: s });
@@ -342,12 +349,64 @@ export function graphHashOf(entries, cssMin, vendorHashes) {
 }
 
 /**
+ * 剥注释/字符串/模板/正则字面量（等长空格保留换行，R9）：
+ * 字符串里写 'export function mountFake(){}' 不算 export，
+ * 不许伪造 export 表让 mounts 互换对账假绿。模板 ${} 内是
+ * 表达式、写不出 export 声明，整段剥安全。正则/除法按上一
+ * 显著字符判定（同 findDynamicImports 口径）。
+ */
+function stripLiteralsAndComments(code) {
+  const out = code.split('');
+  const blank = (a, b) => {
+    for (let k = a; k < b; k++) if (out[k] !== '\n') out[k] = ' ';
+  };
+  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~'.replace(' ', '').split(''));
+  let i = 0; let prev = '';
+  while (i < code.length) {
+    const c = code[i]; const n = code[i + 1];
+    if (c === '/' && n === '/') {
+      const a = i; while (i < code.length && code[i] !== '\n') i++;
+      blank(a, i); continue;
+    }
+    if (c === '/' && n === '*') {
+      const a = i; i += 2;
+      while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) i++;
+      i = Math.min(i + 2, code.length); blank(a, i); continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      const a = i; i++;
+      while (i < code.length && code[i] !== c) { if (code[i] === '\\') i++; i++; }
+      i = Math.min(i + 1, code.length); blank(a, i); prev = c; continue;
+    }
+    if (c === '/' && (prev === '' || REGEX_OK_AFTER.has(prev))) {
+      const a = i; i++; let inClass = false;
+      while (i < code.length) {
+        const d = code[i];
+        if (d === '\\') { i += 2; continue; }
+        if (d === '[') inClass = true;
+        else if (d === ']') inClass = false;
+        else if (d === '/' && !inClass) { i++; break; }
+        else if (d === '\n') break;
+        i++;
+      }
+      while (i < code.length && /[a-z]/i.test(code[i])) i++;
+      blank(a, i); prev = '/'; continue;
+    }
+    if (!/\s/.test(c)) prev = c;
+    i++;
+  }
+  return out.join('');
+}
+
+/**
  * 模块 export 表（静态）：export function/const/let/var/class 名、
  * export {a, b as c}（含 from 再导出，取导出名）、export default。
- * 输入应为转译产物（注释已去）；export const 多声明符只取首名
- * （mount 符号恒为函数声明，此为明说下限）。
+ * 先剥注释/字符串/模板/正则（R9：字符串伪 export 不算）；
+ * export const 多声明符只取首名（mount 符号恒为函数声明，
+ * 此为明说下限）。
  */
-export function moduleExports(code) {
+export function moduleExports(rawCode) {
+  const code = stripLiteralsAndComments(rawCode);
   const names = new Set();
   for (const m of code.matchAll(/\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g)) {
     names.add(m[1]);
@@ -388,8 +447,12 @@ export function registryMountErrors(moduleCodes) {
   const entries = [];
   for (const m of block[1].matchAll(/([A-Za-z_$][\w$]*)\s*:\s*\{([^}]*)\}/g)) {
     const [, route, body] = m;
-    const file = /\bfile\s*:\s*(['"])([^'"]+)\1/.exec(body)?.[2];
-    const mountsRaw = /\bmounts\s*:\s*\[([^\]]*)\]/.exec(body)?.[1];
+    // file:/mounts: 与值之间可隔注释（R9 长间隔不逃逸对账）
+    const gap = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+    const file = new RegExp(`(?:\\bfile|'file'|"file")\\s*:${gap}(['"])([^'"]+)\\1`)
+      .exec(body)?.[2];
+    const mountsRaw = new RegExp(`(?:\\bmounts|'mounts'|"mounts")\\s*:${gap}\\[([^\\]]*)\\]`)
+      .exec(body)?.[1];
     const mounts = mountsRaw == null ? null
       : [...mountsRaw.matchAll(/(['"])([^'"]+)\1/g)].map(x => x[2]);
     if (!file || !mounts || !mounts.length) {

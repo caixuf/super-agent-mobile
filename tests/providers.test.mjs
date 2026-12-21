@@ -18,7 +18,7 @@ const {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
   modelsUrl, parseModelsPayload, pickDefaultModel, discoverModels,
   DiscoveryError, MODELS_CACHE_TTL_MS, sanitizeModelsCache, isCacheFresh,
-  keyFingerprint, isUsableModelId,
+  keyFingerprint, isUsableModelId, readBodyCapped,
 } = await import('../src/modules/providers.js');
 const { llm } = await import('../src/modules/llm.js');
 const { secureStore } = await import('../src/modules/security.js');
@@ -1030,4 +1030,132 @@ test('R8 E5 正常模型名不误伤：与 key 共享词元/短 key 阈值反例
   assert.equal(isUsableModelId('claude3-sonnet', 'claude-3'), true);
   assert.equal(isUsableModelId('abcd12-pro', 'ab-cd-12'), true);
   assert.equal(isUsableModelId('AB-CD-12', 'ab-cd-12'), false);
+});
+
+test('R9-1 readBodyCapped 逐块帽：20MiB 灌入保留有界且 cancel 发生', async () => {
+  // reader 按 64KiB/块供数至 20MiB（settings 测试连接/llm 共用此帽）
+  const stats = { pulled: 0, cancels: 0 };
+  const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
+  const flood = { body: { getReader: () => ({
+    read: async () => {
+      if (stats.pulled >= 20 * 1024 * 1024) return { done: true };
+      stats.pulled += chunk.byteLength;
+      return { done: false, value: chunk };
+    },
+    cancel: async () => { stats.cancels += 1; },
+    releaseLock: () => {},
+  }) } };
+  const r = await readBodyCapped(flood, 1024 * 1024);
+  assert.equal(r.truncated, true);
+  assert.equal(r.source, 'reader');
+  assert.equal(r.bytes, 1024 * 1024, '入账字节恰帽');
+  assert.ok(r.text.length <= 1024 * 1024, '保留文本不超帽');
+  assert.equal(stats.cancels, 1, '超帽必须 cancel 断流');
+  assert.ok(stats.pulled <= 1024 * 1024 + 64 * 1024,
+    `只许拉帽+单块，实际拉取 ${stats.pulled} 字节`);
+  // 单块即 20MiB：只切帽内前缀入账，不整块拼接
+  let singleCancels = 0;
+  const single = { body: { getReader: () => ({
+    read: async () => ({ done: false, value: new Uint8Array(20 * 1024 * 1024).fill(120) }),
+    cancel: async () => { singleCancels += 1; },
+    releaseLock: () => {},
+  }) } };
+  const s = await readBodyCapped(single, 8192);
+  assert.equal(s.truncated, true);
+  assert.equal(s.text.length, 8192);
+  assert.equal(singleCancels, 1);
+  // 字符串块按 UTF-8 字节计数：恰帽通过、帽外一字节截断
+  const strBody = () => {
+    const parts = ['你好', '世界'];
+    let i = 0;
+    return { body: { getReader: () => ({
+      read: async () => (i < parts.length
+        ? { done: false, value: parts[i++] } : { done: true }),
+      cancel: async () => {},
+      releaseLock: () => {},
+    }) } };
+  };
+  const exact = await readBodyCapped(strBody(), 12);
+  assert.deepEqual([exact.text, exact.bytes, exact.truncated], ['你好世界', 12, false]);
+  const over = await readBodyCapped(strBody(), 11);
+  assert.equal(over.truncated, true);
+  assert.equal(over.bytes, 11);
+  // asyncIterator body：超帽触发 return() 断流
+  let returned = false;
+  const iterBody = { body: {
+    [Symbol.asyncIterator]: () => {
+      let n = 0;
+      return {
+        next: async () => (n++ < 100
+          ? { done: false, value: new TextEncoder().encode('y'.repeat(1024)) }
+          : { done: true }),
+        return: async () => { returned = true; return { done: true }; },
+      };
+    },
+  } };
+  const it = await readBodyCapped(iterBody, 4096);
+  assert.equal(it.truncated, true);
+  assert.equal(it.source, 'iterator');
+  assert.equal(returned, true, 'iterator 超帽必须 return 断流');
+  // text() 兜底（无流式 body）：保留量裁帽明说 truncated
+  const fb = await readBodyCapped({ text: async () => 'x'.repeat(100000) }, 1000);
+  assert.deepEqual([fb.text.length, fb.truncated, fb.source], [1000, true, 'text']);
+  const none = await readBodyCapped({}, 1000);
+  assert.deepEqual([none.text, none.truncated, none.source], ['', false, 'none']);
+});
+
+test('R9-2 scrub 超长 key：norm>512 变体与截断碎片全抹，正常文案不误伤', async () => {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const raw = Array.from({ length: 600 }, (_, i) => alphabet[(i * 7 + 3) % 36]).join('');
+  const longKey = raw.replace(/(.{8})/g, '$1-').replace(/-$/, '');
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  assert.ok(norm(longKey).length > 512, '构造 norm>512 的 JWT 形长 key');
+  const variants = [
+    raw, // 去横线
+    raw.toUpperCase(), // 大写去横线
+    raw.replace(/(.{8})/g, '$1_'), // 换分隔符
+    raw.slice(0, 200), // 截断前段（detail 160 截断后旧口径泄前段）
+    raw.slice(100, 320), // 中段碎片（任意偏移）
+    raw.slice(400).toUpperCase(), // 后段大写
+  ];
+  for (const v of variants) {
+    await assert.rejects(
+      discoverModels({
+        base: 'https://api.example.com/v1', protocol: 'openai', key: longKey,
+        fetchImpl: async () => ({
+          ok: false, status: 401,
+          text: async () => JSON.stringify({ error: { message: `bad ${v} end` } }),
+        }),
+      }),
+      (e) => {
+        assert.equal(e.kind, 'auth');
+        assert.ok(!norm(e.detail || '').includes(norm(v).slice(0, 48)),
+          `detail 不许含超长 key 变体前段: ${v.slice(0, 24)}…`);
+        assert.ok(!norm(e.detail || '').includes(raw.slice(0, 48)),
+          'detail 不许含 key 本体前段');
+        return true;
+      });
+  }
+  // 正常英文错误文案不被分段锚点误抹
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key: longKey,
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({
+          error: { message: 'invalid api key provided, check your credentials' },
+        }),
+      }),
+    }),
+    (e) => (e.detail || '').includes('invalid api key'));
+  // 普通长度 key 的截断碎片同样抹（正则要全文命中，分段扩张兜底）
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key: 'echo-secret-key-99999',
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({ error: { message: 'bad echosecretkey9999 end' } }),
+      }),
+    }),
+    (e) => !norm(e.detail || '').includes('echosecretkey9999'));
 });

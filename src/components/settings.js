@@ -446,7 +446,7 @@ export function mountSettings(root, props) {
     privateMode = next;
     if (privateMode) {
       llmKey.remask(); syncToken.remask(); providerSection.cancelDiscovery();
-      llmStateRef?.inflight?.abort(); syncStateRef?.inflight?.abort();
+      llmStateRef?.abortInflight(); syncStateRef?.abortInflight();
     }
     renderPrivacy();
     llmStateRef?.refresh(); // pill 同步「已配置 · 私密暂停远程」，不报未配置
@@ -662,27 +662,24 @@ export function mountSettings(root, props) {
         if (privateMode) {
           llmKey.remask(); syncToken.remask();
           providerSection.cancelDiscovery();
-          llmState.inflight?.abort(); syncState.inflight?.abort();
+          llmState.abortInflight(); syncState.abortInflight();
         }
         renderPrivacy();
         llmState.refresh();
         syncState.refresh();
         showPrivateStatus();
       }
-      // 外部换了 store 且用户没在编辑时才回填, 不冲掉正在填的内容。
-      if (next.llm && next.llm !== llmState.store && !llmState.dirty) {
-        llmState.store = next.llm; llmState.fillFromStore();
-      }
-      if (next.sync && next.sync !== syncState.store && !syncState.dirty) {
-        syncState.store = next.sync; syncState.fillFromStore();
-      }
+      // 外部换了 store 且用户没在编辑时才回填（门面 adoptStore
+      // 内含同引用/dirty 闸）, 不冲掉正在填的内容。
+      llmState.adoptStore(next.llm);
+      syncState.adoptStore(next.sync);
       renderMenu();
     },
     destroy() {
       llmKey.remask();
       syncToken.remask();
-      llmState.inflight?.abort();
-      syncState.inflight?.abort();
+      llmState.abortInflight();
+      syncState.abortInflight();
       providerSection.cancelDiscovery();
       for (const id of timers) clearTimeout(id);
       timers.clear();

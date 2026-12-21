@@ -37,7 +37,7 @@ import {
 } from './modules/recall.js';
 import {
   admit, approve as govApprove, forget as govForget, correct as govCorrect,
-  govern, prune, normalizeSource, lamportHealth,
+  govern, governChanged, prune, normalizeSource, lamportHealth,
 } from './modules/governance.js';
 import { extractByRules, extractByRulesDetailed, configureExtraction } from './modules/extraction.js';
 import { chatStream, isMemoryWritePaused } from './modules/llm.js';
@@ -135,7 +135,10 @@ function ensureDb() {
     const before = snapshotVersions(db);
     governReport = govern(db, Date.now());
     governFailed = null;
-    const changed = Object.values(governReport).some((n) => n > 0);
+    // 变更判定只认处置计数（R9）：patrol_skipped_*/cos 残差是
+    // 纯计数没改库，非零不触发全量 saveDb+audit 落盘（簇构造库
+    // 每次启动多一次全量写）；残差仍在 governReport/stats 明说。
+    const changed = governChanged(governReport);
     if (changed && !writeBlockedReason(db)) { saveDb(db); enqueueChanged(db, before); }
   } catch (e) {
     governReport = { error: String(e?.message || e) };

@@ -103,7 +103,14 @@ test('R6 import 图：全模块改名改写 + 还原往返 + 坏 import 显式�
   assert.deepEqual(r.errors, []);
   assert.match(r.code, /from '\.\/components\/home\.abcd1234\.js'/);
   assert.match(r.code, /import\('\.\/app\/assembly\.abcd1234\.js'\)/);
-  assert.match(r.code, /file: 'components\/home\.abcd1234\.js'/);
+  // R9 收窄：registry 改写只认 app/assembly.js 的 file: 值位；
+  // 普通文件里的 {file:'components/home.js'} 是普通数据，不改写不报错。
+  assert.match(r.code, /file: 'components\/home\.js'/);
+  const reg = rewriteSpecifiers(
+    "const reg = { file: 'components/home.js' };",
+    'app/assembly.js', 'abcd1234', known);
+  assert.deepEqual(reg.errors, []);
+  assert.match(reg.code, /file: 'components\/home\.abcd1234\.js'/);
   // 还原往返：smoke 现算 graphHash 依赖此恒等
   const renamed = new Set([...known].map(p => renamedRel(p, 'abcd1234')));
   assert.equal(unrewriteCode(r.code, 'abcd1234', renamed), code);

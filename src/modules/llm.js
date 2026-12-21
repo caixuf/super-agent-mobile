@@ -88,7 +88,7 @@ import {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
   discoverModels as discoverModelsPure, DiscoveryError, authHeaders,
   modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel, keyFingerprint,
-  MODELS_CACHE_TTL_MS,
+  MODELS_CACHE_TTL_MS, readBodyCapped, cancelResponseBody,
 } from './providers.js';
 import { defaultFetch } from './native-http.js';
 export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
@@ -1163,9 +1163,11 @@ function validateOptions(options) {
 
 async function readErrorDetail(res) {
   try {
-    const text = typeof res.text === 'function' ? await res.text() : '';
-    if (!text) return '';
-    const clipped = String(text).slice(0, 8192);
+    // 逐块读帽 8KiB（R9-1）：旧口径 res.text() 全量入内存再 slice，
+    // 恶意/失控端点 500+大 body 可在超时窗口内灌爆 WebView。超帽
+    // 只留帽内前缀并 cancel 断流，摘要口径不变。
+    const { text: clipped } = await readBodyCapped(res, 8192);
+    if (!clipped) return '';
     try {
       const j = JSON.parse(clipped);
       const msg = j?.error?.message || j?.message || '';
@@ -1240,7 +1242,16 @@ async function consumeStream(res, state, emit, resetIdle, limits = {}) {
   } else if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
     for await (const chunk of res.body) feed(chunk);
   } else if (typeof res.text === 'function') {
-    feed(await res.text()); // 无流式 body 的环境兜底：整包按 SSE 解析
+    // 无流式 body 的环境兜底（R9-1）：先按字节帽裁再喂解析器，
+    // 超帽明说拒绝，不整包入内存后才判（保留量 ≤ 帽）。
+    const cap = limits.maxResponseBytes ?? Infinity;
+    const { text, truncated } = await readBodyCapped(res, cap);
+    if (truncated) {
+      throw makeError(ERR.LLM_BAD_RESPONSE,
+        `模型流式响应超过累计大小上限（${limits.maxResponseBytes} 字节），已中断并保留已生成内容`,
+        { retryable: false });
+    }
+    feed(text);
   } else {
     throw makeError(ERR.LLM_BAD_RESPONSE, '模型响应没有可读的流式 body', { retryable: true });
   }
@@ -1255,10 +1266,19 @@ async function consumeStream(res, state, emit, resetIdle, limits = {}) {
 }
 
 async function consumeJson(res, resetIdle, limits = {}) {
-  const text = typeof res.text === 'function' ? await res.text() : '';
-  // 字节上限按 UTF-8 字节数判（arch P2-6 llm 侧同族）；无上限时不编码
+  // 逐块读帽（R9-1）：旧口径 res.text() 全量后判 8MiB，判定前内存
+  // 无界。reader 逐块按 UTF-8 字节计数（arch P2-6 同族），超帽
+  // cancel 断流并明说拒绝；content-length 预检超帽零读直接断。
+  // 每块重置 idle 与流式同口径，总超时仍封顶慢滴。
   const maxBytes = limits.maxResponseBytes ?? Infinity;
-  if (Number.isFinite(maxBytes) && new TextEncoder().encode(text).length > maxBytes) {
+  const declared = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(maxBytes) && Number.isFinite(declared) && declared > maxBytes) {
+    cancelResponseBody(res);
+    throw makeError(ERR.LLM_BAD_RESPONSE,
+      `模型响应超过累计大小上限（${limits.maxResponseBytes} 字节），已拒绝`, { retryable: false });
+  }
+  const { text, truncated } = await readBodyCapped(res, maxBytes, { onChunk: resetIdle });
+  if (truncated) {
     throw makeError(ERR.LLM_BAD_RESPONSE,
       `模型响应超过累计大小上限（${limits.maxResponseBytes} 字节），已拒绝`, { retryable: false });
   }

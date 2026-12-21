@@ -222,7 +222,10 @@ export function mountHome(root, props) {
     const h = el('h1', 'home-hero__title');
     h.append(document.createTextNode(`${p.greeting}，`));
     h.append(el('br'));
-    h.append(document.createTextNode('我是'));
+    // 英文名空格口径（R9 P3，与秘书屏 nameGap 同一规则）：英文名
+    // 前加空格（我是 Nova），中文名不加（我是小桃），一处收口不各写各的。
+    const nameGap = /^[A-Za-z]/.test(p.copy.name) ? ' ' : '';
+    h.append(document.createTextNode(`我是${nameGap}`));
     // 名字+爱心不拆行(原爱心孤行, R1 C03)
     const nameWrap = el('span', 'home-hero__name-wrap');
     nameWrap.append(el('em', 'home-hero__name', p.copy.name));

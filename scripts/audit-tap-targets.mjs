@@ -25,10 +25,14 @@
 //   选择器继承的 var 静态不可判 → 不可证违规（明说下限）；
 // - min-height:0/min-width:0 是布局重置（flex 收缩/通配符 .connect > *），
 //   不按缩小判；真渲染窄于 44 由量测兜底。其它 <44 尺寸照抓。
-// - 不可点构造（R8 工程 P3）：all:unset/initial/inherit/revert
-//   清掉热区尺寸且其后未恢复 min-height/height≥44、
-//   pointer-events:none、content-visibility:hidden——rect 仍
-//   44px 但点不到/不渲染，真渲染 rect 量测看不见，此处抓。
+// - 不可点构造（R8 工程 P3，R9 扩）：all:unset/initial/inherit/
+//   revert 清掉热区尺寸且未以同等/更高权重恢复 min-height/
+//   height≥44（all:unset !important 配普通 min-height 是假恢复）、
+//   pointer-events:none、content-visibility:hidden、
+//   visibility:hidden/collapse、opacity:0——rect 仍 44px 但
+//   点不到/看不见，真渲染 rect 量测看不见，此处抓。CSS 关键字/
+//   属性名/!important 大小写不敏感，值比较一律 lowercase
+//   （NONE/HIDDEN/UNSET 不许绕过）。
 //   禁用/隐藏态形态（[disabled]/:disabled/aria-disabled/
 //   [hidden]/.is-disabled/.is-hidden）豁免：那本就是不可点态，
 //   须用这些形态明说，不许拿裸 pointer-events:none 藏死钮。
@@ -88,7 +92,8 @@ const ALLOWLIST = new Map([
   ['.sec-tl__row', '时间线展示行，不可点'],
   ['.settings__menu', '菜单容器，热区在 __menu-row'],
   ['.states-inline-confirm__row', '确认按钮行容器'],
-  ['.tasks__item', '待办条目容器，热区在内部按钮'], 
+  ['.tasks__item', '待办条目容器，热区在内部按钮'],
+  ['.settings__theme-check', '主题选中徽标，不可点，热区在 __theme-opt'], 
 ]);
 
 // ---- 尺寸求值：calc/min/max/clamp/var/多单位，零 eval 递归下降 ----
@@ -122,7 +127,7 @@ function makePxValue(customProps) {
   };
   function pxValue(v, depth = 0) {
     if (v == null || depth > 8) return null;
-    const s = String(v).trim().replace(/!important$/, '').trim();
+    const s = String(v).trim().replace(/!\s*important$/i, '').trim();
     if (!s || s.includes('%')) return null; // % 依赖父级，静态不可判
     let i = 0;
     const skipWs = () => { while (i < s.length && /\s/.test(s[i])) i++; };
@@ -169,30 +174,32 @@ function makePxValue(customProps) {
         if (s[i] !== ')') return null;
         i++; return a;
       }
-      const fn = /^([a-z-]+)\(/.exec(s.slice(i));
+      const fn = /^([a-z-]+)\(/i.exec(s.slice(i));
       if (fn) {
         i += fn[0].length;
         const args = parseArgs();
         if (!args) return null;
-        if (fn[1] === 'var') {
+        const fnName = fn[1].toLowerCase();
+        if (fnName === 'var') {
           return resolveVar(args[0].trim(), args.slice(1).join(','), depth);
         }
         const vals = args.map(a => pxValue(a, depth + 1));
         if (vals.some(x => x == null)) return null;
-        if (fn[1] === 'calc') return vals.length === 1 ? vals[0] : null;
-        if (fn[1] === 'min') return Math.min(...vals);
-        if (fn[1] === 'max') return Math.max(...vals);
-        if (fn[1] === 'clamp' && vals.length === 3) {
+        if (fnName === 'calc') return vals.length === 1 ? vals[0] : null;
+        if (fnName === 'min') return Math.min(...vals);
+        if (fnName === 'max') return Math.max(...vals);
+        if (fnName === 'clamp' && vals.length === 3) {
           return Math.max(vals[0], Math.min(vals[1], vals[2]));
         }
         return null;
       }
-      const num = /^(\d*\.?\d+)([a-z]+)?/.exec(s.slice(i));
+      const num = /^(\d*\.?\d+)([a-z]+)?/i.exec(s.slice(i));
       if (!num) return null;
       i += num[0].length;
       const unit = num[2] || '';
       if (!unit) return Number(num[1]);
-      return unit in UNIT_PX ? Number(num[1]) * UNIT_PX[unit] : null;
+      const u = unit.toLowerCase();
+      return u in UNIT_PX ? Number(num[1]) * UNIT_PX[u] : null;
     };
     const out = parseSum();
     skipWs();
@@ -338,7 +345,8 @@ function compoundInfo(sel) {
 }
 
 function declRawValues(decl, prop) {
-  return [...decl.matchAll(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'g'))]
+  // 属性名大小写不敏感（POINTER-EVENTS:NONE 同样不可点）
+  return [...decl.matchAll(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'gi'))]
     .map(m => m[1].trim());
 }
 
@@ -357,7 +365,7 @@ function shrinkFactors(decl, pxValue = () => null) {
   };
   // 函数实参平衡括号提取：scale(var(--s)) 内层括号不截断
   const fnArgs = (v, name) => {
-    const out = []; const re = new RegExp(`\\b${name}\\(`, 'g');
+    const out = []; const re = new RegExp(`\\b${name}\\(`, 'gi');
     for (const m of v.matchAll(re)) {
       let d = 1; let j = m.index + m[0].length; const start = j;
       while (j < v.length && d > 0) {
@@ -415,13 +423,13 @@ function shrinkFactors(decl, pxValue = () => null) {
     }
   }
   for (const v of declRawValues(decl, 'scale')) {
-    if (v.trim() === 'none') continue;
+    if (v.trim().replace(/!\s*important$/i, '').trim().toLowerCase() === 'none') continue;
     const [a, b] = splitTop(v, ' ').map(num);
     if (a != null) { sx *= Math.abs(a); sy *= Math.abs(b ?? a); }
     notes.push(`scale: ${v}`);
   }
   for (const v of declRawValues(decl, 'zoom')) {
-    if (v.trim() === 'normal') continue;
+    if (v.trim().replace(/!\s*important$/i, '').trim().toLowerCase() === 'normal') continue;
     const a = num(v);
     if (a != null) { sx *= Math.abs(a); sy *= Math.abs(a); }
     notes.push(`zoom: ${v}`);
@@ -468,7 +476,7 @@ export function auditTapCss(css, file = '<css>') {
       .map(v => pxValue(v)).filter(v => v != null);
     const info = compoundInfo(sel);
     const { classes } = info;
-    const cursorPointer = /cursor:\s*pointer/.test(decl);
+    const cursorPointer = /cursor\s*:\s*pointer\b/i.test(decl);
     const interactive = classes.filter(isInteractiveClass);
     const attrInteractive = info.attrs.some(([name, val]) =>
       (name === 'role' && /^(button|tab|switch|menuitem|option|link|checkbox|radio)$/.test(val))
@@ -476,38 +484,61 @@ export function auditTapCss(css, file = '<css>') {
       || (name === 'tabindex' && val !== '-1'));
     const elementInteractive = ['button', 'a', 'summary', 'select'].includes(info.element)
       || (info.element === 'input' && attrInteractive);
-    const declaresSize = /(?:^|;)\s*(?:min-|max-)?(?:height|width|block-size|inline-size)\s*:/.test(decl)
-      || /(?:^|;)\s*flex(?:-basis)?\s*:/.test(decl);
+    const declaresSize = /(?:^|;)\s*(?:min-|max-)?(?:height|width|block-size|inline-size)\s*:/i.test(decl)
+      || /(?:^|;)\s*flex(?:-basis)?\s*:/i.test(decl);
     const shrink = shrinkFactors(decl, pxValue);
     const declaresClip = declRawValues(decl, 'clip-path')
-      .some(v => v.trim() !== 'none');
+      .some(v => v.trim().replace(/!\s*important$/i, '').trim().toLowerCase() !== 'none');
     const declaresShrink = shrink.notes.length > 0 || declaresClip;
-    // 不可点构造（R8）：末值胜出（!important 优先）；all 重置看
-    // 其后同规则内是否恢复高度 ≥44（all:unset;min-height:44px
-    // 是合法重写基类形态，all:unset 单独出现清掉尺寸不可证）。
+    // 不可点构造（R8，R9 扩大小写/权重/隐形）：末值胜出
+    // （!important 优先，关键字 lowercase 比较，NONE/HIDDEN/
+    // UNSET 不绕过）；all 重置看同规则内是否有高度 ≥44 以同等
+    // 或更高权重胜出——all:unset;min-height:44px 是合法重写
+    // 基类形态，all:unset !important;min-height:44px 是假恢复
+    // （important 的 all 胜普通高度），须 min-height 同带
+    // !important 且在其后才算恢复；反之普通 all 配 important
+    // 高度（任意位置）真恢复。
+    const stripImportant = (v) => v.replace(/!\s*important$/i, '').trim();
+    const isImportant = (v) => /!\s*important$/i.test(v.trim());
     const lastDecl = (prop) => {
       const vals = declRawValues(decl, prop).map(v => v.trim());
       if (!vals.length) return null;
-      const imp = vals.filter(v => /!important$/.test(v));
-      return (imp.length ? imp[imp.length - 1] : vals[vals.length - 1])
-        .replace(/!important$/, '').trim();
+      const imp = vals.filter(isImportant);
+      return stripImportant(imp.length ? imp[imp.length - 1] : vals[vals.length - 1])
+        .toLowerCase();
     };
     const pointerNone = lastDecl('pointer-events') === 'none';
     const cvHidden = lastDecl('content-visibility') === 'hidden';
+    const visibilityHidden = ['hidden', 'collapse'].includes(lastDecl('visibility'));
+    const opacityRaw = lastDecl('opacity');
+    const opacityZero = opacityRaw != null && (() => {
+      const pct = /^(-?[\d.]+)%$/.exec(opacityRaw);
+      const v = pct ? Number(pct[1]) / 100 : pxValue(opacityRaw);
+      return v != null && v <= 0;
+    })();
     const segments = decl.split(';').map(s => s.trim()).filter(Boolean);
     let allResetValue = null;
     let allResetIdx = -1;
+    let allResetImportant = false;
     segments.forEach((seg, idx) => {
-      const m = /^all\s*:\s*(unset|initial|inherit|revert|revert-layer)\b/.exec(seg);
-      if (m) { allResetValue = m[1]; allResetIdx = idx; }
+      const m = /^all\s*:\s*(unset|initial|inherit|revert|revert-layer)\b/i.exec(seg);
+      if (!m) return;
+      const imp = isImportant(seg);
+      // 生效重置：important 者胜普通者，同权重末者胜
+      if (allResetIdx < 0 || imp || !allResetImportant) {
+        allResetValue = m[1].toLowerCase(); allResetIdx = idx; allResetImportant = imp;
+      }
     });
-    const heightRestored = allResetIdx >= 0 && segments.slice(allResetIdx + 1)
-      .some(seg => {
-        const m = /^(?:min-height|height|min-block-size|block-size)\s*:\s*(.+)$/.exec(seg);
-        return m && (pxValue(m[1]) ?? 0) >= 44;
-      });
+    const heightRestored = allResetIdx >= 0 && segments.some((seg, idx) => {
+      const m = /^(?:min-height|height|min-block-size|block-size)\s*:\s*(.+)$/i.exec(seg);
+      if (!m || (pxValue(m[1]) ?? 0) < 44) return false;
+      const imp = isImportant(seg);
+      if (imp && !allResetImportant) return true; // 高权重任意位置胜
+      return imp === allResetImportant && idx > allResetIdx; // 同权重后者胜
+    });
     const allReset = allResetIdx >= 0 && !heightRestored;
-    const declaresKill = pointerNone || cvHidden || allReset;
+    const declaresKill = pointerNone || cvHidden || visibilityHidden
+      || opacityZero || allReset;
     const stateExempt = /\[disabled\]|:disabled|aria-disabled|\[hidden\]|\.is-disabled\b|\.is-hidden\b/
       .test(sel);
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
@@ -562,8 +593,8 @@ export function auditTapCss(css, file = '<css>') {
     for (const prop of ['height', 'min-height', 'width', 'min-width', 'max-height', 'max-width',
       'block-size', 'min-block-size', 'max-block-size', 'inline-size', 'min-inline-size', 'max-inline-size']) {
       for (const raw of declRawValues(decl, prop)) {
-        const v = raw.replace(/!important$/, '').trim();
-        if (SIZE_KEYWORDS.has(v) || v.includes('%')) continue;
+        const v = raw.replace(/!\s*important$/i, '').trim();
+        if (SIZE_KEYWORDS.has(v.toLowerCase()) || v.includes('%')) continue;
         if (pxValue(v) == null) {
           violations.push(`${where}: ${prop}: ${v} 尺寸不可证 ≥44px（未知 var/单位）`);
         }
@@ -591,9 +622,9 @@ export function auditTapCss(css, file = '<css>') {
       const baseH = Math.max(44, ...heights, ...minHeights);
       const baseW = Math.max(44, ...widths, ...minWidths);
       for (const raw of declRawValues(decl, 'clip-path')) {
-        const v = raw.replace(/!important$/, '').trim();
-        if (v === 'none') continue;
-        const inset = /^inset\((.*)\)$/.exec(v);
+        const v = raw.replace(/!\s*important$/i, '').trim();
+        if (v.toLowerCase() === 'none') continue;
+        const inset = /^inset\((.*)\)$/i.exec(v);
         if (!inset) {
           violations.push(`${where}: clip-path: ${v} 裁剪后热区不可证 ≥44px（非 inset 形态）`);
           continue;
@@ -628,7 +659,7 @@ export function auditTapCss(css, file = '<css>') {
       const grow = growDecl != null ? Number(growDecl) : null;
       const checkBasis = (rawBasis, label) => {
         const b = rawBasis.trim();
-        if (SIZE_KEYWORDS.has(b) || b.includes('%')) return;
+        if (SIZE_KEYWORDS.has(b.toLowerCase()) || b.includes('%')) return;
         const v = pxValue(b);
         if (v == null) {
           violations.push(`${where}: ${label}: ${b} 主轴尺寸不可证 ≥44px（未知 var/单位）`);
@@ -637,14 +668,14 @@ export function auditTapCss(css, file = '<css>') {
         }
       };
       for (const raw of declRawValues(decl, 'flex')) {
-        const parts = splitCssValues(raw.replace(/!important$/, ''));
+        const parts = splitCssValues(raw.replace(/!\s*important$/i, ''));
         if (parts.length === 3 && Number(parts[0]) === 0) checkBasis(parts[2], 'flex');
         else if (parts.length === 2 && Number(parts[0]) === 0
           && !/^-?[\d.]+$/.test(parts[1])) checkBasis(parts[1], 'flex');
       }
       if (grow === null || grow === 0) {
         for (const raw of declRawValues(decl, 'flex-basis')) {
-          checkBasis(raw.replace(/!important$/, ''), 'flex-basis');
+          checkBasis(raw.replace(/!\s*important$/i, ''), 'flex-basis');
         }
       }
     }
@@ -658,9 +689,17 @@ export function auditTapCss(css, file = '<css>') {
       violations.push(`${where}: content-visibility:hidden 使热区不渲染不可点`
         + '（隐藏态请用 [hidden]/.is-hidden 形态明说）');
     }
+    if (!stateExempt && visibilityHidden) {
+      violations.push(`${where}: visibility:hidden 使热区看不见不可点`
+        + '（隐藏态请用 [hidden]/.is-hidden 形态明说）');
+    }
+    if (!stateExempt && opacityZero) {
+      violations.push(`${where}: opacity:0 使热区看不见（rect 达标但不可见）`
+        + '（隐藏态请用 [hidden]/.is-hidden 形态明说）');
+    }
     if (!stateExempt && allReset) {
-      violations.push(`${where}: all:${allResetValue} 清掉热区尺寸且其后未恢复 `
-        + 'min-height/height ≥44px，热区不可证达标');
+      violations.push(`${where}: all:${allResetValue} 清掉热区尺寸且未以同等/更高权重恢复 `
+        + 'min-height/height ≥44px（!important 的 all 须同权重高度），热区不可证达标');
     }
     if (violations.some(v => v.startsWith(where))) continue;
     // 基类（单类/:where(单类)、无上下文、无修饰）：有效高度须可证 ≥44
@@ -681,7 +720,7 @@ export function auditTapCss(css, file = '<css>') {
     }
     if (padTop != null || padBottom != null) padY = (padTop || 0) + (padBottom || 0);
     const fontSize = declValues(decl, 'font-size')[0] ?? 16;
-    const lineHeightRaw = declRawValues(decl, 'line-height')[0]?.trim();
+    const lineHeightRaw = declRawValues(decl, 'line-height')[0]?.trim().toLowerCase();
     const lhVar = lineHeightRaw && /^var\(--lh-(tight|normal|loose)\)$/.exec(lineHeightRaw);
     const lineHeight = lhVar ? LH_MULT[lhVar[1]] * fontSize
       : lineHeightRaw
@@ -829,5 +868,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置/pointer-events/content-visibility，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/content-visibility/visibility/opacity:0/大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

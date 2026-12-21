@@ -3,7 +3,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  admit, approve, forget, correct, govern, prune,
+  admit, approve, forget, correct, govern, governChanged, prune,
   harmfulScan, clusterKey, textSimilarity, isConflict, itemHash, memoryTextHash, lamportHealth,
 } from '../src/modules/governance.js';
 
@@ -593,7 +593,7 @@ describe('govern 全量治理', () => {
     assert.equal(byStatus(db, 'superseded').length, 1);
   });
 
-  test('govern 幂等：同 now 第二跑计数全 0；audit 轨迹完整且封顶 200', () => {
+  test('govern 收敛：无残差时同 now 第二跑处置计数全 0；audit 轨迹完整且封顶 200', () => {
     const db = mkDb();
     admit(db, { text: '我喜欢冰美式', source: 'manual' }, T0);
     admit(db, { text: '用户喜欢冰美式', source: 'dream' }, T0);
@@ -1164,7 +1164,7 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
     const auditLine = db.audit.filter((a) => a.op === 'govern').at(-1);
     assert.match(auditLine.detail, /patrol_skipped_pairs=\d+/);
     assert.match(auditLine.detail, /patrol_skipped_grams=[1-9]\d*/);
-    // 第二跑处置幂等（跳过计数可重复，那是残差明说）
+    // 第二跑无续处置（本构造残差不产生新处置；跳过计数可重复，那是残差明说）
     const g2 = govern(db, T0 + DAY);
     assert.equal(g2.merged, 0);
     assert.equal(g2.near_dup_marked, 0);
@@ -1282,5 +1282,101 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
     });
     govern(db3, T0 + 46 * DAY);
     assert.equal(lone.status, 'expired');
+  });
+});
+
+// ---------------------------------------------------------------- R9 govern 记账
+// be-architecture 新抓 P2-1/2/3：patrol_skipped 纯计数触发 ensureDb
+// 全量落盘、幂等表述与复跑续合并实测不符、>250 vec 纯 cos 残差无计数。
+describe('R9 govern 记账（纯计数不落盘/收敛口径/cos 残差计数）', () => {
+  const qvec = (arr) => ({
+    model: 'bge-small-zh-v1.5-quantized', dim: arr.length, q: 'i8',
+    d: Buffer.from(Uint8Array.from(arr.map((x) => Math.round(x * 127) & 0xff))).toString('base64'),
+  });
+
+  test('governChanged 只认处置计数，patrol 纯残差计数不算变更', () => {
+    assert.equal(governChanged({
+      expired: 0, promoted: 0, pruned: 0, dangling_edges_removed: 0,
+      flagged: 0, merged: 0, near_dup_marked: 0,
+      patrol_skipped_pairs: 7262, patrol_skipped_grams: 1813,
+      patrol_cos_unchecked_pairs: 1989890,
+    }), false, '纯 patrol 残差非零不许触发 ensureDb 全量 saveDb');
+    assert.equal(governChanged({ merged: 1, patrol_skipped_pairs: 5 }), true);
+    assert.equal(governChanged({ flagged: 2 }), true);
+    assert.equal(governChanged(null), false);
+    assert.equal(governChanged({ error: 'x' }), false);
+  });
+
+  test('>250 语义 vec 纯 cos 残差计数进 counts+audit，零处置不算变更', () => {
+    const db = mkDb();
+    let seed = 42;
+    const rnd = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648 * 2 - 1;
+    };
+    for (let i = 0; i < 300; i++) {
+      fixture(db, {
+        text: `第${1000 + i}号完全独立的记录条目内容各异`,
+        source: 'manual', status: 'active', confidence: 0.95, verified: true,
+        vec: qvec(Array.from({ length: 64 }, rnd)),
+        evidence_ledger: [{ source: 'manual', day: '2026-12-21', via: 'admit' }],
+      });
+    }
+    const g = govern(db, T0 + DAY);
+    assert.equal(g.merged, 0);
+    assert.equal(g.near_dup_marked, 0);
+    assert.ok(g.patrol_cos_unchecked_pairs > 0,
+      '>250 vec 未做纯 cos 全配对的语义对须计数明说，不许只注释');
+    assert.ok(g.patrol_cos_unchecked_pairs <= (300 * 299) / 2);
+    const auditLine = db.audit.filter((a) => a.op === 'govern').at(-1);
+    assert.match(auditLine.detail, /patrol_cos_unchecked_pairs=[1-9]\d*/);
+    assert.equal(governChanged(g), false, '只有残差计数时 ensureDb 不落盘');
+    assert.equal(byStatus(db, 'active').length, 300);
+  });
+
+  test('≤250 语义 vec 全配对兜底，cos 残差计数为 0', () => {
+    const db = mkDb();
+    for (let i = 0; i < 10; i++) {
+      fixture(db, {
+        text: `第${2000 + i}号独立记录`, source: 'manual', status: 'active',
+        confidence: 0.95, verified: true, vec: qvec([1, 0, 0, 0]),
+        evidence_ledger: [{ source: 'manual', day: '2026-12-21', via: 'admit' }],
+      });
+    }
+    assert.equal(govern(db, T0 + DAY).patrol_cos_unchecked_pairs, 0);
+  });
+
+  test('收敛式契约：代表配对残差下复跑续合并，多跑到不动点不回退', () => {
+    // 5 簇×100 长文近重同 vec：首跑代表配对合并大部，残余跨簇
+    // 纯 cos 近重靠复跑（vec 降到 ≤250 全配对）续合并——处置
+    // 单调收敛而非严格幂等，口径与实测一致钉在此处。
+    const db = mkDb();
+    let seqNo = 0;
+    for (let gI = 0; gI < 5; gI++) {
+      let base = '';
+      for (let k = 0; k < 400; k++) base += String.fromCodePoint(0x5000 + gI * 400 + k);
+      for (let i = 0; i < 100; i++) {
+        seqNo++;
+        fixture(db, {
+          id: `mr9conv${seqNo}`,
+          text: base + String.fromCodePoint(0x9000 + seqNo),
+          source: 'manual', status: 'active', confidence: 0.95, verified: true,
+          vec: qvec([1, 0, 0, 0]), version: seqNo,
+          evidence_ledger: [{ source: 'manual', day: '2026-12-21', via: 'admit' }],
+        });
+      }
+    }
+    const g1 = govern(db, T0 + DAY);
+    const active1 = byStatus(db, 'active').length;
+    assert.ok(g1.merged > 0 && active1 > 1, `首跑合并大部留残余（active=${active1}）`);
+    assert.ok(g1.patrol_skipped_grams > 0, '残差计数明说');
+    const g2 = govern(db, T0 + DAY);
+    const active2 = byStatus(db, 'active').length;
+    assert.ok(g2.merged > 0, '复跑续处置（收敛式，非严格幂等）');
+    assert.ok(active2 < active1, '处置单调收敛不回退');
+    const g3 = govern(db, T0 + DAY);
+    assert.equal(g3.merged, 0, '收敛到不动点后处置计数全 0');
+    assert.equal(g3.near_dup_marked, 0);
+    assert.equal(byStatus(db, 'active').length, active2);
   });
 });

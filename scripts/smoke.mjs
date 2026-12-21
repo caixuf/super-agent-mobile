@@ -32,6 +32,7 @@ const SUBMODULES = new Map([
   ['settings-provider', 'settings'],
   ['settings-backup', 'settings'],
   ['settings-config', 'settings'],
+  ['connect-sections', 'connect'],
 ]);
 const allComponentJs = readdirSync('src/components')
   .filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));

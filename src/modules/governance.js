@@ -1592,14 +1592,30 @@ function noDispositionPair(a, b) {
 
 /**
 * 周期治理（建议每晚/启动时跑）：复扫修非法态 → 合并重复副本 → 过期 →
-* 自动转正 → 旧条删除 → 悬空边清理。幂等：同 now 连跑第二次处置计数
-* 全 0（巡检超预算跳过计数可重复出现，那是残差明说不是处置）。
+* 自动转正 → 旧条删除 → 悬空边清理。
+* 收敛式契约（R9 明说，不称幂等）：处置单调收敛——每跑只把条目
+* 推向终态/候选/合并，不回退；无残差时同 now 第二跑处置计数全 0，
+* 但巡检预算/代表配对残差下复跑可续处置（如首跑合并大簇、复跑再
+* 合并残余数条），方向正确、多跑收敛到不动点，残差计数每跑明说。
 * 返回 { expired, promoted, pruned, dangling_edges_removed, flagged,
-* merged, near_dup_marked, patrol_skipped_pairs, patrol_skipped_grams }。
-* patrol_skipped_pairs = 因代表配对/预算未做 classify 的候选对数；
-* patrol_skipped_grams = 未全配对计数的 gram posting 数（代表配对
-* 或计数预算耗尽），两者进 audit 明说，不静默截断。
+* merged, near_dup_marked, patrol_skipped_pairs, patrol_skipped_grams,
+* patrol_cos_unchecked_pairs }。前七项为处置计数（真改了库）；
+* patrol_* 为纯残差计数（没改库）：skipped_pairs = 因代表配对/
+* 预算未做 classify 的候选对数；skipped_grams = 未全配对计数的
+* gram posting 数；cos_unchecked_pairs = 语义 vec >250 时未进
+* 候选集、未做纯 cos 全配对兜底的语义对数（sim 极低的纯 cos
+* 近重可能藏于其中，上界口径）。三者进 audit 明说，不静默截断，
+* 且不单独触发落盘（见 governChanged）。
 */
+export const GOVERN_DISPOSITION_KEYS = Object.freeze([
+  'expired', 'promoted', 'pruned', 'dangling_edges_removed',
+  'flagged', 'merged', 'near_dup_marked',
+]);
+/** govern 是否真处置了条目（纯 patrol 残差计数不算变更，
+ * 不触发 ensureDb 全量 saveDb+audit 落盘，R9 P2-1）。 */
+export function governChanged(counts) {
+  return !!counts && GOVERN_DISPOSITION_KEYS.some((k) => counts[k] > 0);
+}
 export function govern(db, now = Date.now()) {
   ensureDb(db);
   now = nowMs(now);
@@ -1607,6 +1623,7 @@ export function govern(db, now = Date.now()) {
     expired: 0, promoted: 0, pruned: 0, dangling_edges_removed: 0,
     flagged: 0, merged: 0, near_dup_marked: 0,
     patrol_skipped_pairs: 0, patrol_skipped_grams: 0,
+    patrol_cos_unchecked_pairs: 0,
   };
 
   // 1) 复扫：字段补齐、flag 重算、conf 钳制、非法 active 降级、hash 归一
@@ -1811,8 +1828,9 @@ export function govern(db, now = Date.now()) {
   //   patrolCountBudget（数值键 Map/Set）耗尽即停，剩余 posting
   //   计入 patrol_skipped_grams；⑤classify 成本预算+对数上限，
   //   超限对计入 patrol_skipped_pairs。语义 vec ≤250 另全配对兜
-  //   cos≥0.92 字面全异硬近重，超过靠采样文本锚（sim 极低的纯
-  //   cos 近重为明说残差）。采样估 sim 阈值取 0.05（真 sim≥0.15
+  //   cos≥0.92 字面全异硬近重，超过靠采样文本锚；sim 极低的纯
+  //   cos 近重未进候选集者计入 patrol_cos_unchecked_pairs
+  //   残差计数进 audit（R9，不再只注释明说）。采样估 sim 阈值取 0.05（真 sim≥0.15
   //   长文漏检概率极低，短文精确）；误候选由 classify 精确判据过滤。
   {
     const liveItems = db.items.filter((i) => i.status === 'active' || i.status === 'candidate');
@@ -1958,6 +1976,18 @@ export function govern(db, now = Date.now()) {
       for (let x = 0; x < semIdx.length; x++) {
         for (let y = x + 1; y < semIdx.length; y++) addCandidate(semIdx[x], semIdx[y], 0, false);
       }
+    } else {
+      // 纯 cos 残差计数（R9）：未进候选集的语义对没做 cos 全
+      // 配对兜底，sim 极低的纯 cos≥0.92 近重可能藏于其中；
+      // 计数 = 语义对总数 - 已进候选集的语义对数（上界口径，
+      // 进 audit 明说，不冒充已巡检）。
+      const semSet = new Set(semIdx);
+      let covered = 0;
+      for (const [i, j] of pairMap.values()) {
+        if (semSet.has(i) && semSet.has(j)) covered++;
+      }
+      counts.patrol_cos_unchecked_pairs =
+        (semIdx.length * (semIdx.length - 1)) / 2 - covered;
     }
     let pairList = [...pairMap.values()];
     if (pairList.length > GOV_LIMITS.patrolMaxClassifyPairs) {
@@ -1988,7 +2018,7 @@ export function govern(db, now = Date.now()) {
       if ((a.status !== 'active' && a.status !== 'candidate')
         || (b.status !== 'active' && b.status !== 'candidate')) continue;
       const [winner, loser] = rankPos[i] < rankPos[j] ? [a, b] : [b, a];
-      // 已标记且败者已是候选：裁决关系已在面板，不重复 classify（幂等快路）
+      // 已标记且败者已是候选：裁决关系已在面板，不重复 classify（收敛快路）
       if (loser.status === 'candidate' && winner.conflict_with.includes(loser.id)) continue;
       if (noDispositionPair(winner, loser)) continue;
       const bothVec = !!(winner.vec && loser.vec);
@@ -2071,7 +2101,7 @@ export function govern(db, now = Date.now()) {
 
   db.meta.last_govern_at = now;
   audit(db, now, 'govern', null,
-    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} near_dup_marked=${counts.near_dup_marked} patrol_skipped_pairs=${counts.patrol_skipped_pairs} patrol_skipped_grams=${counts.patrol_skipped_grams} dangling=${counts.dangling_edges_removed}`);
+    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} near_dup_marked=${counts.near_dup_marked} patrol_skipped_pairs=${counts.patrol_skipped_pairs} patrol_skipped_grams=${counts.patrol_skipped_grams} patrol_cos_unchecked_pairs=${counts.patrol_cos_unchecked_pairs} dangling=${counts.dangling_edges_removed}`);
   return counts;
 }
 

@@ -184,7 +184,15 @@ test('settings 表单顺序+缓存中文时间戳+发现失败英文收详情', 
     .filter(n => !n.classList?.contains('settings__status-detail'))
     .map(n => n.textContent).join(' ');
   assert.doesNotMatch(surface, /Failed to fetch/, '屏面无英文技术串');
-  assert.match(surface, /连不上对方拉模型列表/);
+  // R9 去重口径：真因只在模型列表面板 meta 一处，状态卡指向面板，
+  // 全屏真因只出现一遍（计数语义保留，不放水）。
+  const meta = root.querySelector('.settings__model-meta');
+  assert.ok(meta, '模型列表面板 meta 存在');
+  assert.match(meta.textContent, /连不上对方拉模型列表/, '真因在面板 meta');
+  assert.doesNotMatch(surface, /连不上对方拉模型列表/, '状态卡不复读真因');
+  assert.match(surface, /原因见上方模型列表面板/, '状态卡指向面板');
+  assert.equal(root.textContent.split('连不上对方拉模型列表').length - 1, 1,
+    '全屏真因只一遍');
   assert.match(root.textContent, /手填模型名/, '手填兜底明说');
   assert.doesNotMatch(root.textContent, /上面手填模型名/, '方向不指错（模型名在列表下方）');
   settings.destroy();

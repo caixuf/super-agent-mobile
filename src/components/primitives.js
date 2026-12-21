@@ -305,6 +305,10 @@ export function card({ title = '', sub = '', icon: iconName = '', tone = 'accent
 // inputMode/enterKeyHint/maxLength/autocomplete/secretLabel 与回调
 // 均当场生效，含从无到有/从有到无（label/icon 节点常驻 hidden 切换，
 // 不靠调用方重建分区兜底）。仅 id/secret 是挂载期身份，改它请重挂。
+// value 语义（R9 P3）：patch 带 value 键即生效，null 清值（与
+// placeholder/hint 的清空口径一致），undefined 才是不动；secret
+// 显示态下 value 真变化先重新掩码再换值，新值不许在显示态裸奔
+// （同值 update 不打断正在查看的眼睛，父层高频重渲染安全）。
 let fieldSeq = 0;
 const FIELD_TYPES = ['text', 'password', 'search', 'url', 'email', 'tel', 'number'];
 export function mountField(el, props = {}) {
@@ -430,7 +434,12 @@ export function mountField(el, props = {}) {
   return {
     input, hintEl, errEl, remask, syncSecretBtns,
     getValue: () => input.value,
-    setValue(v) { input.value = v ?? ''; sync(); },
+    setValue(v) {
+      const next = v ?? '';
+      if (p.secret && next !== input.value) remask(); // 同 update：换值先掩码（R9 P3）
+      input.value = next;
+      sync();
+    },
     focus() { input.focus(); },
     setError(msg) {
       p = { ...p, error: msg || '' };
@@ -440,7 +449,13 @@ export function mountField(el, props = {}) {
     },
     update(patch = {}) {
       p = { ...p, ...patch };
-      if (patch.value != null && patch.value !== input.value) input.value = patch.value;
+      if (patch.value !== undefined) {
+        const next = patch.value ?? ''; // value:null 清值（R9 P3）
+        if (next !== input.value) {
+          if (p.secret) remask(); // 显示态换新值先掩码，不裸奔
+          input.value = next;
+        }
+      }
       if (patch.disabled != null) input.disabled = Boolean(patch.disabled);
       if (patch.readOnly != null) input.readOnly = Boolean(patch.readOnly);
       if (patch.placeholder !== undefined) input.placeholder = patch.placeholder || '';

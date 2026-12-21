@@ -1,12 +1,12 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
-（仓根副本 `super-agent-mobile-debug.apk`，同字节），R5 T 集成线产物
-（当前基线 `3d1683a`，含 @capacitor/filesystem+share
-6.0.4 补装；下述字节/sha256 为 R6 修复集成重打产物数字）
-25,942,847 字节（约 24.7 MiB，含
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），当前基线
+R9 修复集成产物，含 @capacitor/filesystem+share
+6.0.4 补装；下述字节/sha256 为当前包数字（集成线重打实测）
+25,917,259 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `9b39905642ebc69a1f953a355bd8d651226fae29caf65fc7f1937df7ec60e65a`，
+sha256 `f9a2c891b54235c40a76030ebca89e3f96f1b2b1406ba9c0bbb67405f2604f7e`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
 （见下「签名固定」；R5 T 线 build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。

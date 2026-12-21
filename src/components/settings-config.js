@@ -12,9 +12,13 @@
 //           llmCard/syncCard, llmBtns/syncBtns, llmFields/syncFields }
 //   state: { kind, isLlm, ui, btns, fields, store, snapshot, testing,
 //            lastTest, inflight, configured, dirty, refresh(),
-//            fillFromStore() }
+//            fillFromStore(), adoptStore(next), abortInflight() }
+//   外部（settings.js）只走门面 adoptStore/abortInflight，不直改
+//   store/inflight 内部字段（R9 集成收口）。
 
-import { authHeaders } from '../modules/providers.js';
+import {
+  authHeaders, readBodyCapped, cancelResponseBody, MODELS_RESPONSE_MAX_BYTES,
+} from '../modules/providers.js';
 
 function hostOf(base) {
   try { return new URL(base).host; } catch { return ''; }
@@ -239,6 +243,17 @@ export function createConfigState(kind, deps) {
     refresh();
   }
   state.fillFromStore = fillFromStore;
+
+  // 门面：外部换 store（update 路径）——同引用/编辑中不采纳，
+  // 不冲掉正在填的内容；采纳后回填表单。返回是否采纳。
+  state.adoptStore = (nextStore) => {
+    if (!nextStore || nextStore === state.store || state.dirty) return false;
+    state.store = nextStore;
+    fillFromStore();
+    return true;
+  };
+  // 门面：外部取消在途测试（私密切换/destroy），不摸 inflight 字段。
+  state.abortInflight = () => { state.inflight?.abort(); };
 
   // 校验当前表单; 返回 null 表示已把错误画到字段上并聚焦首个问题。
   function validate() {
@@ -502,9 +517,10 @@ export function createConfigState(kind, deps) {
           : (v.secret ? { Authorization: `Bearer ${v.secret}` } : {})),
       };
       // body 读取与 fetch 同罩 timeout/abort（R6 P2，与 providers
-      // 同口径）：fake/异常响应 res.json() 永挂时靠 race settle，
-      // 不裸 await 恒 busy。
-      const raceAbort = (promise) => Promise.race([promise, new Promise((_, reject) => {
+      // 同口径）：fake/异常响应 body 永挂时靠 race settle，不裸
+      // await 恒 busy。共享单个 abort promise（R9-1 逐块读每块
+      // race 不累积监听器，与 providers 同口径）。
+      const abortPromise = new Promise((_, reject) => {
         if (ctrl.signal.aborted) {
           reject(ctrl.signal.reason ?? new Error('aborted'));
           return;
@@ -512,7 +528,9 @@ export function createConfigState(kind, deps) {
         ctrl.signal.addEventListener('abort', () => {
           reject(ctrl.signal.reason ?? new Error('aborted'));
         }, { once: true });
-      })]);
+      });
+      abortPromise.catch(() => {}); // 无 race 消费时不 unhandled
+      const raceAbort = (promise) => Promise.race([promise, abortPromise]);
       const res = await raceAbort(fetchImpl(url, {
         method: anthropic ? 'POST' : 'GET', headers, signal: ctrl.signal,
         ...(anthropic ? {
@@ -526,12 +544,39 @@ export function createConfigState(kind, deps) {
       }));
       const ms = Math.max(1, Math.round(performance.now() - started));
       if (!res.ok) {
+        cancelResponseBody(res); // 错误体不读，主动断流不悬连接
         const c = classifyHttp(res.status, kind);
         finish({ ok: false, statusKind: 'error', label: String(res.status), ...c });
         return;
       }
+      // 逐块读帽（R9-1）：旧口径 res.json() 整包无界，失控端点可在
+      // 超时窗口内灌爆内存。reader 逐块计数 1MiB（与模型发现同帽），
+      // 超帽 cancel 断流并明说；无流式 body 的 fake/旧环境回落
+      // json() 并保留 race settle（R6 P2 口径不变）。
+      const declared = Number(res.headers?.get?.('content-length'));
+      if (Number.isFinite(declared) && declared > MODELS_RESPONSE_MAX_BYTES) {
+        cancelResponseBody(res);
+        finish({ ok: false, statusKind: 'error', label: '返回过大',
+          title: '对方返回内容过大',
+          detail: `返回超过 ${Math.round(MODELS_RESPONSE_MAX_BYTES / 1024)}KB 上限，已断开：核对地址是不是填错了服务。` });
+        return;
+      }
       let data = null;
-      try { data = await raceAbort(res.json()); } catch (e) {
+      try {
+        const { text, truncated, source } = await readBodyCapped(
+          res, MODELS_RESPONSE_MAX_BYTES, { race: raceAbort });
+        if (truncated) {
+          finish({ ok: false, statusKind: 'error', label: '返回过大',
+            title: '对方返回内容过大',
+            detail: `返回超过 ${Math.round(MODELS_RESPONSE_MAX_BYTES / 1024)}KB 上限，已断开：核对地址是不是填错了服务。` });
+          return;
+        }
+        if (source === 'none' && typeof res.json === 'function') {
+          data = await raceAbort(res.json());
+        } else {
+          try { data = JSON.parse(text); } catch { data = null; }
+        }
+      } catch (e) {
         if (ctrl.signal.aborted) throw e; // 超时/取消明说，不吞成协议错误
         /* 下面按协议错误分类 */
       }

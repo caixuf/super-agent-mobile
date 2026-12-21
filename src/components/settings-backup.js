@@ -467,7 +467,10 @@ export function mountBackupSection(deps) {
   async function stageImport(text, fromLabel, seq = ++stageSeq) {
     if (seq !== stageSeq) return; // 已被更新的一次发起取代
     const clean = String(text || '').trim();
+    // R9 P3：空/超大早退也收 busy——本 seq 已是最新（上方守卫），
+    // 旧解析 finally 因 seq 被取代不清，不收会永久显示「正在解析」。
     if (clean.length > BACKUP_MAX_CHARS) {
+      setParsing(false);
       pendingImport = null;
       renderImportPreview();
       setStatus(backupStatus, {
@@ -477,6 +480,7 @@ export function mountBackupSection(deps) {
       return;
     }
     if (!clean) {
+      setParsing(false);
       pendingImport = null;
       renderImportPreview();
       setStatus(backupStatus, {
@@ -564,6 +568,7 @@ export function mountBackupSection(deps) {
   }, { signal });
   importCancelBtn.addEventListener('click', () => {
     stageSeq += 1; // 在途解析晚到不许复活已取消的预览
+    setParsing(false); // seq 已 bump，旧解析 finally 不清 busy，这里收（R9 P3 同族）
     pendingImport = null;
     renderImportPreview();
     setStatus(backupStatus, {

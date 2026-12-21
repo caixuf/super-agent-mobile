@@ -772,3 +772,123 @@ test('Anthropic 非流式 + 402 余额不足人话分类', async () => {
   assert.match(bal.message, /余额不足/);
   assert.equal(bal.retryable, false);
 });
+
+// ---- R9-1 整包无界逐块帽：20MiB 灌入内存有界 + cancel 真发生 ----
+// reader 按 64KiB/块供数至 20MiB，统计实际拉取字节与 cancel 次数：
+// 帽后必须停读断流，不许把 20MiB 全量吞进内存再判上限。
+function floodBody(totalBytes, chunkBytes = 64 * 1024, fill = 'x') {
+  const stats = { reads: 0, pulled: 0, cancels: 0 };
+  const chunk = new TextEncoder().encode(fill.repeat(chunkBytes));
+  return {
+    stats,
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (stats.pulled >= totalBytes) return { done: true };
+          stats.reads += 1;
+          stats.pulled += chunk.byteLength;
+          return { done: false, value: chunk };
+        },
+        cancel: async () => { stats.cancels += 1; },
+        releaseLock: () => {},
+      }),
+    },
+  };
+}
+
+test('R9-1 错误体逐块帽：500+20MiB 只读帽内前缀并 cancel，摘要有界', async () => {
+  await llm.save({ base: 'https://api.example.com/v1', key: TEST_KEY, model: 'mock-1', protocol: 'openai' });
+  const { body, stats } = floodBody(20 * 1024 * 1024);
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      ...fastOpts, retries: 0,
+      fetchImpl: async () => ({ ok: false, status: 500, headers: {}, body }),
+    }),
+    (e) => e.code === 'llm/server' && e.message.length < 400,
+  );
+  assert.equal(stats.cancels, 1, '超帽必须 cancel 断流');
+  assert.ok(stats.pulled <= 8192 + 64 * 1024,
+    `错误体只许拉帽+单块，实际拉取 ${stats.pulled} 字节`);
+});
+
+test('R9-1 错误体 JSON 摘要不回归：分块到达的 error.message 照常上屏', async () => {
+  const payload = JSON.stringify({ error: { message: 'quota exhausted for model' } });
+  const bytes = new TextEncoder().encode(payload);
+  let i = 0;
+  const body = { getReader: () => ({
+    read: async () => (i < bytes.length
+      ? { done: false, value: bytes.subarray(i, i += 7) }
+      : { done: true }),
+    cancel: async () => {},
+    releaseLock: () => {},
+  }) };
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      ...fastOpts, retries: 0,
+      fetchImpl: async () => ({ ok: false, status: 401, headers: {}, body }),
+    }),
+    (e) => e.code === 'llm/auth' && e.message.includes('quota exhausted'),
+  );
+});
+
+test('R9-1 非流式逐块帽：200+20MiB 超 8MiB cancel 拒绝不重试', async () => {
+  const { body, stats } = floodBody(20 * 1024 * 1024);
+  let calls = 0;
+  await assert.rejects(
+    chatComplete(MSG, {
+      ...fastOpts,
+      fetchImpl: async () => { calls += 1; return { ok: true, status: 200, headers: {}, body }; },
+    }),
+    (e) => e.code === 'llm/bad-response' && /累计大小上限/.test(e.message) && e.retryable === false,
+  );
+  assert.equal(calls, 1, '超帽不重试');
+  assert.equal(stats.cancels, 1, '超帽必须 cancel 断流');
+  assert.ok(stats.pulled <= 8 * 1024 * 1024 + 64 * 1024,
+    `非流式只许拉帽+单块，实际拉取 ${stats.pulled} 字节`);
+});
+
+test('R9-1 非流式帽边界与跨块多字节：恰帽内通过、帽外一字节拒绝', async () => {
+  const payload = JSON.stringify({ choices: [{ message: { content: '你好世界' } }] });
+  const bytes = new TextEncoder().encode(payload);
+  const chunkedBody = () => {
+    let i = 0;
+    return { getReader: () => ({
+      // 3 字节/块切碎多字节字符，验流式解码不丢字
+      read: async () => (i < bytes.length
+        ? { done: false, value: bytes.subarray(i, i += 3) }
+        : { done: true }),
+      cancel: async () => {},
+      releaseLock: () => {},
+    }) };
+  };
+  const okFull = await chatComplete(MSG, {
+    ...fastOpts, maxResponseBytes: bytes.length,
+    fetchImpl: async () => ({ ok: true, status: 200, headers: {}, body: chunkedBody() }),
+  });
+  assert.equal(okFull, '你好世界');
+  await assert.rejects(
+    chatComplete(MSG, {
+      ...fastOpts, maxResponseBytes: bytes.length - 1,
+      fetchImpl: async () => ({ ok: true, status: 200, headers: {}, body: chunkedBody() }),
+    }),
+    (e) => e.code === 'llm/bad-response' && /累计大小上限/.test(e.message),
+  );
+});
+
+test('R9-1 非流式 content-length 预检：声明超帽零读直接断流', async () => {
+  const { body, stats } = floodBody(20 * 1024 * 1024);
+  let bodyCancels = 0;
+  body.cancel = async () => { bodyCancels += 1; };
+  await assert.rejects(
+    chatComplete(MSG, {
+      ...fastOpts,
+      fetchImpl: async () => ({
+        ok: true, status: 200, body,
+        headers: { get: (h) => (h === 'content-length' ? String(20 * 1024 * 1024) : null) },
+      }),
+    }),
+    (e) => e.code === 'llm/bad-response' && /累计大小上限/.test(e.message),
+  );
+  assert.equal(stats.reads, 0, '预检超帽不许读 body');
+  assert.equal(bodyCancels, 1, '预检超帽必须断流');
+});

@@ -22,6 +22,16 @@ import { el } from './primitives.js';
 const originOf = (url) => { try { return new URL(String(url || '').trim()).origin; } catch { return ''; } };
 // 剥括号里英文原文（Failed to fetch/上游 error），屏面只留人话（R4 体验 P1）。
 const stripTech = (t) => String(t || '').replace(/（[^）]*[A-Za-z]{3,}[^）]*）/g, '').replace(/\s+/g, ' ').trim();
+// 标点收口（R9 体验 P3，R8 遗留）：上游真因多无句号（「…是否已过期」）
+// 与手填 hint（「也可以手动填模型名…」）空格直拼，屏面成「是否已过期
+// 也可以…」缺句号。sentence 补齐句末标点，punctuate 补已预拼串的
+// 句间标点；真因只进面板 meta 一处，状态卡不再同句复读（见下两路）。
+const sentence = (t) => {
+  const s = String(t || '').trim();
+  return s && !/[。！？…]$/.test(s) ? `${s}。` : s;
+};
+const punctuate = (t) => String(t || '')
+  .replace(/([^\s。！？；：])\s+(也可以|可以手填)/g, '$1。$2');
 
 export function mountProviderSection(deps) {
   const {
@@ -312,7 +322,7 @@ export function mountProviderSection(deps) {
       const reason = DEFAULT_REASON_TEXT[result.defaultReason] || '';
       if (result.stale) {
         // 刷新失败说真因、不误标过期：真因就近写面板 meta，年龄按 fetchedAt 真算。
-        const cause = stripTech(result.error?.message) || '没拉到新列表（原因未知）';
+        const cause = punctuate(stripTech(result.error?.message)) || '没拉到新列表（原因未知）';
         const fresh = Number.isFinite(result.fetchedAt)
           && Date.now() - result.fetchedAt < 24 * 3600 * 1000;
         const ageTx = fresh
@@ -321,10 +331,12 @@ export function mountProviderSection(deps) {
         // 手填提示只说一遍（R7 体验 P2-3）：真因里已带手填句就不复读。
         const handFillTx = /手填|手动填/.test(cause) ? '' : '；也可手填模型名'; // 手填提示只说一遍（下同）
         renderModelList(result.models,
-          `刷新没成功：${cause}。${ageTx}${handFillTx}。`, { stale: true });
+          `刷新没成功：${sentence(cause)}${ageTx}${handFillTx}。`, { stale: true });
+        // 同句去重（R9 P3）：真因+年龄+手填只在上方 meta 说一遍，
+        // 状态卡只报当前选与指向上方，不再整句复读。
         setStatus(statusBox, {
           kind: 'warn', title: '刷新没成功，列表还是旧的',
-          detail: `${cause}。${ageTx}；当前选：${llmModel.input.value.trim() || '未选'}，也可手填模型名保存。`,
+          detail: `原因见上方模型列表面板；当前选：${llmModel.input.value.trim() || '未选'}。`,
         });
       } else {
         renderModelList(result.models,
@@ -340,7 +352,10 @@ export function mountProviderSection(deps) {
       // 真因就近面板（R5 体验 P2）：401/连不上原因直接写在模型列表
       // 面板里，不用下滑到表单底部状态卡才看得到（下方人话同源）。
       const rawDetail = `${e?.message || e}${e?.hint ? ` ${e.hint}` : ''}`;
-      const humanDetail = stripTech(rawDetail)
+      // 真因与 hint 句间标点收口：message 无句号时先补句号再接 hint，
+      // 不出「是否已过期 也可以手动填…」；预拼串同形缺口 punctuate 补。
+      const humanDetail = punctuate(stripTech(
+        `${sentence(e?.message || e)}${e?.hint || ''}`))
         || '连不上对方拉模型列表：可能是地址不对、服务没开，或被跨域拦截。';
       // 旧列表残留必须标注（R6 体验 P2）：面板里还有上一轮按钮时
       // 明说这是旧列表，不让用户以为是这次拉到的。
@@ -349,16 +364,20 @@ export function mountProviderSection(deps) {
       // 手填提示只说一遍（R7 体验 P2-3）：引擎真因已带「也可以手动
       // 填模型名…」时不再追加同义句，meta 不复读。
       const handFillTx = /手填模型名|手动填模型名/.test(humanDetail)
-        ? '' : ' 可以手填模型名保存，不影响使用。';
+        ? '' : '也可以手填模型名保存，不影响使用。';
       modelMeta.textContent = hasOldList
-        ? `旧列表（这次没拉到新列表）：${humanDetail}${handFillTx}`
-        : `列表没拉到：${humanDetail}${handFillTx}`;
+        ? `旧列表（这次没拉到新列表）：${sentence(humanDetail)}${handFillTx}`
+        : `列表没拉到：${sentence(humanDetail)}${handFillTx}`;
+      // 同句去重（R9 P3，自动发现与刷新两路同此）：真因+手填只在
+      // 上方 meta 说一遍，状态卡只指向上方+旧列表标注，不整句复读。
       setStatus(statusBox, {
         kind: 'error', title: '模型列表没拉到',
-        detail: (/手动填模型名|手填模型名/.test(humanDetail)
-          ? humanDetail : `${humanDetail} 也可以在下面手动填模型名，不影响保存。`)
-          + (hasOldList ? ' 面板里现在显示的是旧列表。' : ''),
-        techDetail: rawDetail !== humanDetail ? rawDetail : '',
+        detail: '原因见上方模型列表面板；处理好后点「刷新列表」重试。'
+          + (hasOldList ? '面板里现在显示的是旧列表。' : ''),
+        // techDetail 只留被剥掉的英文原文段（R9 集成：整串 rawDetail
+        // 会把已在 meta 说过的人话真因在折叠里复读一遍，全屏两遍）。
+        techDetail: [...rawDetail.matchAll(/（([^）]*[A-Za-z]{3,}[^）]*)）/g)]
+          .map(m => m[1].trim()).join('；'),
       });
     } finally {
       if (seq === discoverySeq) modelRefreshBtn.disabled = false;

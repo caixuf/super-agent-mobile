@@ -374,6 +374,55 @@ export class DiscoveryError extends Error {
   }
 }
 
+// 分段归一化抹除（R9-2）：norm 超 512 时旧口径回落精确匹配，去横线
+// 变体整段漏抹、detail 截断后仍泄前段（JWT 形长凭据可触界）。改锚点
+// 分段：norm 切 16 字符块，在 s 的归一化投影里找块、双向扩张到最长
+// 连续命中，再按原串下标映射抹掉整段（含段内分隔符）。完整变体、
+// 截断前段、任意偏移的 ≥31 字符碎片必含一整块被锚定扩张全抹；
+// <31 字符碎片可能漏，与短 key 取舍同族明说。≤512 的形态也补这一
+// 刀：正则要全文命中，截断碎片回显靠分段扩张兜底。
+const SCRUB_BLOCK = 16;
+function scrubNormFragments(s, norm) {
+  let sNorm = '';
+  const idx = []; // sNorm 下标 -> 原串下标
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i].toLowerCase();
+    if (c.length === 1 && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+      sNorm += c;
+      idx.push(i);
+    }
+  }
+  if (sNorm.length < SCRUB_BLOCK) return s;
+  const spans = []; // sNorm 坐标 [a, b)
+  for (let off = 0; off + SCRUB_BLOCK <= norm.length; off += SCRUB_BLOCK) {
+    const block = norm.slice(off, off + SCRUB_BLOCK);
+    let pos = sNorm.indexOf(block);
+    while (pos !== -1) {
+      let a = pos; let b = pos + SCRUB_BLOCK;
+      let na = off; let nb = off + SCRUB_BLOCK;
+      while (a > 0 && na > 0 && sNorm[a - 1] === norm[na - 1]) { a -= 1; na -= 1; }
+      while (b < sNorm.length && nb < norm.length && sNorm[b] === norm[nb]) { b += 1; nb += 1; }
+      spans.push([a, b]);
+      pos = sNorm.indexOf(block, b); // 已抹区间内不再重复锚定
+    }
+  }
+  if (!spans.length) return s;
+  spans.sort((x, y) => x[0] - y[0]);
+  let out = '';
+  let cursor = 0; // 原串坐标
+  let [curA, curB] = spans[0];
+  const flush = () => {
+    out += s.slice(cursor, idx[curA]) + '•••';
+    cursor = idx[curB - 1] + 1;
+  };
+  for (let i = 1; i < spans.length; i++) {
+    const [a, b] = spans[i];
+    if (a <= curB) { curB = Math.max(curB, b); } else { flush(); curA = a; curB = b; }
+  }
+  flush();
+  return out + s.slice(cursor);
+}
+
 // 错误 detail 脱敏（R8 P2 E5 与列表同口径）：key 本体与编码形态的
 // 大小写/去横线/换分隔符/分段插入变体一律抹掉，不进 error.detail。
 // 归一化足够长的形态用「字符间可插任意非字母数字」的正则匹配
@@ -390,13 +439,13 @@ function scrub(text, key) {
     const norm = normalizeEcho(form);
     if (seen.has(norm)) continue;
     seen.add(norm);
-    let re;
     if (norm.length >= ECHO_NORM_MIN && norm.length <= 512) {
-      re = new RegExp([...norm].join('[^A-Za-z0-9]*'), 'gi');
-    } else {
-      re = new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      s = s.replace(new RegExp([...norm].join('[^A-Za-z0-9]*'), 'gi'), '•••');
+    } else if (norm.length < ECHO_NORM_MIN) {
+      s = s.replace(new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '•••');
     }
-    s = s.replace(re, '•••');
+    // norm > 512 不再回落精确匹配（R9-2 漏抹根源），只走分段归一化。
+    if (norm.length >= SCRUB_BLOCK) s = scrubNormFragments(s, norm);
   }
   return s;
 }
@@ -461,6 +510,122 @@ function classifyStatus(status, detail, key) {
 // 发现响应体上限（R5 P1）：模型列表最多留 500 个 id×200 字符，
 // 1MiB 足够任何正常上游；超限明说拒绝，不全量吞进内存。
 export const MODELS_RESPONSE_MAX_BYTES = 1024 * 1024;
+
+// 逐块读帽（R9-1，三处整包读统一口径：llm 错误体/非流式、settings
+// 测试连接、providers 发现）：先 res.text()/res.json() 全量入内存再判
+// 上限，恶意/失控端点可在判定前灌爆内存——桥 2MiB 队列界是窗口界
+// 不是总量界，消费者跟得上永不超限。统一 reader 逐块计数：累计超
+// cap 只保留帽内前缀并 cancel 断流，单块也只切帽内部分入账不整块
+// 拼接，保留量 ≤ cap。返回 { text, bytes, truncated, source }，
+// truncated=true 表示超帽已截断+cancel，调用方按各自口径拒绝/摘要。
+// cancel 只发出不等 settle：异常流用挂死 cancel 反卡调用方不许。
+// 无 reader 的环境（fake/旧 WebView）回落 text() 后立即裁帽：保留量
+// 有界，但生产侧全量字符串已生成不可控——生产 fetch/原生桥恒有
+// getReader，此路径只作兼容兜底，明说不冒充有界。
+// race：调用方注入超时/取消竞速；onChunk(bytes)：每块入账后回调。
+export async function readBodyCapped(res, capBytes, { race = (p) => p, onChunk } = {}) {
+  const cap = Number.isFinite(capBytes) && capBytes >= 0 ? Math.floor(capBytes) : Infinity;
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const parts = [];
+  let bytes = 0;
+  let truncated = false;
+  const cancelQuiet = (p) => { try { p?.catch?.(() => {}); } catch { /* 已断开 */ } };
+  // 入账一块；返回 false 表示已超帽截断，调用方停读并 cancel。
+  const take = (value) => {
+    if (value == null) return true;
+    const room = cap - bytes;
+    if (typeof value === 'string') {
+      if (!value) return true;
+      // 先按字符切到 room 以内再编码（每字符 ≥1 字节，编码量有界），
+      // 不对超大字符串块整块 encode 复制。
+      const prefix = value.length > room ? value.slice(0, room) : value;
+      const encoded = encoder.encode(prefix);
+      if (encoded.length > room) {
+        if (room > 0) parts.push(decoder.decode(encoded.subarray(0, room), { stream: true }));
+        bytes = cap; truncated = true; return false;
+      }
+      parts.push(prefix);
+      bytes += encoded.length;
+      if (prefix.length < value.length) { truncated = true; return false; }
+      return true;
+    }
+    const view = value instanceof ArrayBuffer ? new Uint8Array(value)
+      : ArrayBuffer.isView(value)
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+        : null;
+    const len = view ? view.byteLength : (value.byteLength ?? value.length ?? 0);
+    if (!len) return true;
+    if (len > room) {
+      if (view && room > 0) parts.push(decoder.decode(view.subarray(0, room), { stream: true }));
+      bytes = cap; truncated = true; return false;
+    }
+    bytes += len;
+    parts.push(view ? decoder.decode(view, { stream: true }) : String(value));
+    return true;
+  };
+  const finish = (source) => {
+    const tail = decoder.decode();
+    if (tail) parts.push(tail);
+    return { text: parts.join(''), bytes, truncated, source };
+  };
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await race(reader.read());
+        if (done) break;
+        const ok = take(value);
+        onChunk?.(bytes);
+        if (!ok) { cancelQuiet(reader.cancel()); break; }
+      }
+    } catch (e) {
+      cancelQuiet(reader.cancel());
+      throw e;
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* 已释放 */ }
+    }
+    return finish('reader');
+  }
+  if (res?.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    const it = res.body[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        const { done, value } = await race(it.next());
+        if (done) break;
+        const ok = take(value);
+        onChunk?.(bytes);
+        if (!ok) { cancelQuiet(it.return?.()); break; }
+      }
+    } catch (e) {
+      cancelQuiet(it.return?.());
+      throw e;
+    }
+    return finish('iterator');
+  }
+  if (typeof res?.text === 'function') {
+    take(String(await race(res.text()) ?? ''));
+    onChunk?.(bytes);
+    return finish('text');
+  }
+  return finish('none');
+}
+
+// 不读 body 时主动断流（content-length 预检超限/错误状态不读体）：
+// 不让桥连接与队列悬着等超时。同样只发出不等 settle。
+export function cancelResponseBody(res) {
+  try {
+    if (typeof res?.body?.cancel === 'function') {
+      res.body.cancel()?.catch?.(() => {});
+      return;
+    }
+    if (typeof res?.body?.getReader === 'function') {
+      const reader = res.body.getReader();
+      try { reader.cancel()?.catch?.(() => {}); } catch { /* 已断开 */ }
+      try { reader.releaseLock?.(); } catch { /* 已释放 */ }
+    }
+  } catch { /* 已锁定/已断开，尽力而为 */ }
+}
 
 // 纯发现：只发一个 GET，只带鉴权必需头。私密闸/缓存落盘由 llm.js
 // 接线层做（同闸口径）；端点安全闸本函数自带（R4 P1：不靠调用方
@@ -532,47 +697,19 @@ export async function discoverModels({
   async function readBody(res) {
     const declared = Number(res.headers?.get?.('content-length'));
     if (Number.isFinite(declared) && declared > cap) {
+      cancelResponseBody(res);
       ctrl.abort();
       throw tooLarge();
     }
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let text = '';
-      let bytes = 0;
-      for (;;) {
-        let chunk;
-        try { chunk = await raceAbort(reader.read()); }
-        catch (e) {
-          try { await reader.cancel(); } catch { /* 尽力断流 */ }
-          throw e;
-        }
-        const { done, value } = chunk;
-        if (done) break;
-        if (typeof value === 'string') {
-          bytes += utf8Bytes(value);
-          if (bytes > cap) {
-            try { await reader.cancel(); } catch { /* 尽力断流 */ }
-            ctrl.abort(); throw tooLarge();
-          }
-          text += value;
-        } else if (value) {
-          bytes += value.byteLength ?? value.length ?? 0;
-          if (bytes > cap) {
-            try { await reader.cancel(); } catch { /* 尽力断流 */ }
-            ctrl.abort();
-            throw tooLarge();
-          }
-          text += decoder.decode(value, { stream: true });
-        }
-      }
-      return { text: text + decoder.decode() };
+    // 逐块读帽统一走 readBodyCapped（R9-1 单一真相源）：reader/
+    // iterator/text 兜底同口径，超帽已 cancel 断流，这里再 abort
+    // 请求并明说 too-large。
+    const { text, truncated, source } = await readBodyCapped(res, cap, { race: raceAbort });
+    if (truncated) {
+      ctrl.abort();
+      throw tooLarge();
     }
-    if (typeof res.text === 'function') {
-      const text = await raceAbort(res.text());
-      if (utf8Bytes(text) > cap) throw tooLarge();
-      return { text: String(text) };
-    }
+    if (source !== 'none') return { text };
     if (typeof res.json === 'function') {
       const payload = await raceAbort(res.json());
       if (utf8Bytes(JSON.stringify(payload) ?? '') > cap) throw tooLarge();

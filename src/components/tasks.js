@@ -237,7 +237,7 @@ export function mountTasks(el, props = {}) {
         <span class="tasks__field">
           <span class="tasks__ic" aria-hidden="true">${iconSvg('plus')}</span>
           <input id="${idPrefix}-new" class="tasks__input" type="text" maxlength="120"
-                 placeholder="加一条待办，如：18:30 健身" autocomplete="off" enterkeyhint="done">
+                 placeholder="加一条待办，如：18:30 健身" autocomplete="off" enterkeyhint="go">
         </span>
         <button type="submit" class="tasks__add-btn">添加</button>
       </form>
@@ -750,6 +750,17 @@ export function mountTasks(el, props = {}) {
       refs.formErr.hidden = true;
       refs.input.removeAttribute('aria-invalid');
     }
+  }, { signal });
+
+  // 回车提交（R9 体验 P3）：不靠 form 隐式提交——移动键盘
+  // enterkeyhint=done 等形态下回车只收键盘不触发 submit（评审
+  // 真操作回车无反应）。显式绑 Enter 走同一 submit 处理（解析/
+  // 报错/反馈单份）；中文输入法选词回车（isComposing）不提交。
+  refs.input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
+    e.preventDefault();
+    if (typeof refs.addForm.requestSubmit === 'function') refs.addForm.requestSubmit();
+    else refs.addForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   }, { signal });
 
   root.addEventListener('change', (e) => {
