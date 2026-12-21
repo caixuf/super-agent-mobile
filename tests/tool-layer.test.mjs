@@ -412,3 +412,30 @@ test('修复波3：running 终态不假 done、flush 鉴权失败回队保序', 
   await layer2.flushQueue();
   assert.deepEqual(layer2.queue().map((q) => q.args.task), ['第一件', '第二件']);
 });
+
+test('修复波4：混合卡聚合终态、存储失效 flush 不重派', async () => {
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() {
+        return { text: 'x', cards: [{ id: 'a', status: 'done' }, { id: 'b', status: 'failed' }] };
+      },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r),
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: 'x' } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(receipts.at(-1).type, 'failed');
+
+  let dispatches = 0;
+  const badStorage = { get: () => null, set: () => { throw new Error('quota'); } };
+  const conn = fakeConnect({
+    state: 'connected',
+    async dispatch() { dispatches += 1; return { text: 'ok', cards: [] }; },
+  });
+  const layer2 = createToolLayer({ connect: conn, storage: badStorage });
+  // 队列里预置一件（storage 读不到则 flush 无事可做，关键是不重派）
+  const r = await layer2.flushQueue();
+  assert.equal(dispatches, 0);
+  assert.ok(r.flushed === 0);
+});

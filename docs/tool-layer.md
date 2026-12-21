@@ -76,7 +76,7 @@ auth-failed 不派单引导重新配对。
 - 自动化：`tests/tool-layer.test.mjs` 20 测（注册表/校验/双通道/队列/
   非幂等/形象/llm 双协议流式累积/并发冲队列防双派/sending 残留转
   unknown/cards 全失败不报 done/connect-offline 回队列，零真 key）。
-  全量单测 859/859。
+  全量单测 860/860。
 - **真主机联调已通**（2026-12-22 家里内测主机本机跑
   `scripts/tool-layer-host-verify.mjs`，token 主机 env 注入不落盘）：
   probe connected 8ms、needs_you/task_status/host_recall（36 条）ok、
@@ -85,8 +85,10 @@ auth-failed 不派单引导重新配对。
   归一化；dispatch 省略 `conversation_id`（自造随机 id 主机 404，
   空值主机自动建主会话并回 `X-Conversation-Id`）。
 - 三席初评 7.3/8.0/7.4，第一波复评（修复波1后）体验 8.1/架构 8.6/
-  可玩性 7.6；第二、三波已修意图严格化/终态以卡为准/胶囊折叠冒泡/
-  历史隔离/调用上限/回队保序/形象动画/胶囊皮肤/等待心跳，待再复评。
+  可玩性 7.6；终评（第二、三波后）体验 8.7/架构 8.8/可玩性 8.5，
+  安全 8.0 兜底通过；终评残余小修（attention/thinking 接线、重启
+  原文、混合卡聚合、flush 存储失败停冲、persona 语气池）已修，
+  未再复评，不冒充 9.0。
 - 模拟器：派单→进度→完成胶囊截图（待模拟器空闲执行），logcat 断言。
 - 评审口径（2026-12-22 用户定）：体验/架构/可玩性三席，
   安全 8.0 兜底守硬伤（未成年/违法/未同意真人肖像三条硬线不变）。

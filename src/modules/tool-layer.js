@@ -225,12 +225,19 @@ conn,
 // 后端事件/任务状态 → 小桃状态与口吻。转述不篡改：原文保留在 rawText，
 // 胶囊可展开，数字与结论以原文为准。
 const LINES = {
+xiaotao: {
 accepted: ['交给我啦，我来办', '收到，这件我扛了', '好嘞，我去办'],
 done: ['搞定啦', '办完啦，快夸我', '这件落地了'],
 failed: ['卡住了', '这件没办成，我看看', '碰壁了'],
+},
+nova: {
+accepted: ['交给我，我来处理', '收到，我去办', '这件我接了'],
+done: ['办完了', '已落地', '处理完毕'],
+failed: ['没办成，我在看', '碰壁了', '这件卡住了'],
+},
 };
-function pickLine(kind, title) {
-const pool = LINES[kind];
+function pickLine(kind, title, personaName = '小桃') {
+const pool = (personaName === '小桃' ? LINES.xiaotao : LINES.nova)[kind];
 let h = 0;
 for (const ch of String(title)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
 return pool[h % pool.length];
@@ -251,10 +258,10 @@ const detail = String(task?.detail || task?.description || task?.summary || '').
 const pct = typeof task?.progress === 'number'
 ? ` ${Math.round(Math.min(1, Math.max(0, task.progress)) * 100)}%`: '';
 const line = {
-running: `${pickLine('accepted', title)}：${title}${pct}`,
+running: `${pickLine('accepted', title, personaName)}：${title}${pct}`,
 'needs-you': `需要你确认：${title}${detail ? `（${detail}）` : '（详情在连接页/电脑上）'}`,
-done: `${pickLine('done', title)}：${title}`,
-failed: `${pickLine('failed', title)}：${title}`,
+done: `${pickLine('done', title, personaName)}：${title}`,
+failed: `${pickLine('failed', title, personaName)}：${title}`,
 }[phase];
 return {
 id: String(task?.id || ''), title, status, phase,
@@ -311,7 +318,7 @@ export function createToolLayer(deps = {}) {
 const connect = deps.connect;
 if (!connect) throw new TypeError('createToolLayer 需要 connect');
 const now = deps.now || Date.now;
-const personaName = typeof deps.personaName === 'function' ? deps.personaName() : (deps.personaName || '小桃');
+const personaNameOf = () => (typeof deps.personaName === 'function' ? deps.personaName() : (deps.personaName || '小桃'));
 const storage = deps.storage || {
 get: (k) => { try { return globalThis.localStorage?.getItem(k)?? null;} catch { return null;}},
 set: (k, v) => { try { globalThis.localStorage?.setItem(k, v);} catch { /* 明说靠返回值 */}},
@@ -361,7 +368,7 @@ function startDispatch(localId, args, { fromQueue = false} = {}) {
 const title = args.title || args.task.slice(0, 40);
 const capsule = {
 id: localId, title, status: 'running', phase: 'running',
-progress: null, line: `${pickLine('accepted', title)}：${title}`, needsYou: false,
+progress: null, line: `${pickLine('accepted', title, personaNameOf())}：${title}`, needsYou: false,
 };
 active.set(localId, capsule);
 emit({ type: 'accepted', capsule, avatar: 'busy'});
@@ -371,7 +378,7 @@ try {
 const res = await connect.dispatch({
 text: args.task,
 onEvent: (ev) => {
-const r = translateDispatchEvent(ev, { personaName});
+const r = translateDispatchEvent(ev, { personaName: personaNameOf() });
 if (r?.capsule) {
 sawCard = true;
 const merged = {...r.capsule, id: r.capsule.id || localId, localId};
@@ -383,12 +390,16 @@ emit({ type: 'progress',...r, capsule: active.get(localId)});
 },
 });
 const cards = res?.cards || [];
-const lastCard = cards[cards.length - 1];
-const lastPhase = lastCard ? capsuleFromTask(lastCard, { personaName }).phase : null;
+const phases = cards.map((c) => capsuleFromTask(c, { personaName: personaNameOf() }).phase);
+const lastCard = cards[phases.indexOf('needs-you')] || cards[cards.length - 1];
+const lastPhase = phases.includes('needs-you') ? 'needs-you'
+: phases.some((x) => x === 'running' || x === 'queued') ? 'running'
+: phases.length && phases.every((x) => x === 'failed') ? 'failed'
+: phases.includes('failed') ? 'failed' : (phases[phases.length - 1] || null);
 if (lastPhase === 'needs-you') {
 active.delete(localId);
 emit({ type: 'needs-you', avatar: 'attention',
-capsule: { ...capsuleFromTask(lastCard, { personaName }), id: localId },
+capsule: { ...capsuleFromTask(lastCard, { personaName: personaNameOf() }), id: localId },
 rawText: String(res?.text || '').slice(0, 20000), cards });
 return { ok: true, phase: 'needs-you', text: res?.text || '' };
 }
@@ -400,18 +411,17 @@ line: `后台还在办但连接先结束了，我不假装办完，可以让我�
 rawText: String(res?.text || '').slice(0, 20000), cards });
 return { ok: false, phase: 'unknown', text: res?.text || '' };
 }
-const cardFailed = cards.length > 0
-&& cards.every((c) => FAILED.has(String(c.status || '').toLowerCase()));
+const cardFailed = lastPhase === 'failed';
 if (cardFailed || (!cards.length && !String(res?.text || '').trim())) {
 active.delete(localId);
 emit({ type: 'failed', avatar: 'sorry',
-capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title)}：${title}`, needsYou: false },
+capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title, personaNameOf())}：${title}`, needsYou: false },
 rawText: String(res?.text || '').slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
 return { ok: false, phase: 'failed', text: res?.text || '' };
 }
 const doneCap = {
 ...(active.get(localId) || { id: localId, title, progress: null, needsYou: false }),
-phase: 'done', status: 'done', line: `${pickLine('done', title)}：${title}`,
+phase: 'done', status: 'done', line: `${pickLine('done', title, personaNameOf())}：${title}`,
 };
 active.delete(localId);
 emit({
@@ -463,7 +473,7 @@ try {
 if (tool.name === 'delegate_task') return await delegate(args);
 if (tool.name === 'task_status') {
 const { tasks} = await connect.listTasks();
-const caps = tasks.map((t) => capsuleFromTask(t, { personaName}));
+const caps = tasks.map((t) => capsuleFromTask(t, { personaName: personaNameOf() }));
 const picked = args.id? caps.filter((c) => c.id === args.id): caps.slice(0, 10);
 return {
 ok: true, capsules: picked,
@@ -474,7 +484,7 @@ forModel: picked.length
 }
 if (tool.name === 'needs_you') {
 const { tasks} = await connect.pendingTasks();
-const caps = tasks.map((t) => capsuleFromTask(t, { personaName}));
+const caps = tasks.map((t) => capsuleFromTask(t, { personaName: personaNameOf() }));
 return {
 ok: true, capsules: caps,
 forModel: caps.length
@@ -541,6 +551,10 @@ if (saveQueue(q)) {
 emit({ type: 'queued', avatar: 'busy', capsule: {
 id: localId, title, status: 'queued', phase: 'queued', progress: null,
 line: `排队中，连上就办：${title}`, needsYou: false } });
+} else {
+emit({ type: 'failed', avatar: 'sorry', capsule: {
+id: localId, title, status: 'failed', phase: 'failed', progress: null,
+line: `没派出去也没排上（本地存储满了）：${title}`, needsYou: false } });
 }
 }
 }
@@ -568,7 +582,7 @@ const item = q.find((x) => x.status === 'queued');
 if (!item) break;
 // 先落盘标记 sending：进程被杀后不把已发出的当没发重派。
 item.status = 'sending';
-saveQueue(q);
+if (!saveQueue(q)) return { flushed, remaining: loadQueue().length, reason: 'storage-failed' };
 const r = await startDispatch(item.id, item.args, { fromQueue: true});
 const q2 = loadQueue().filter((x) => x.id!== item.id);
 if (!r.ok && r.phase === 'unknown') {
@@ -579,7 +593,7 @@ q2.unshift({ ...item, status: 'queued' }); // 回队首保序，未受理可后�
 saveQueue(q2);
 break;
 }
-saveQueue(q2);
+if (!saveQueue(q2)) break; // 保存失败停冲，防非幂等重派
 flushed += 1;
 if (!r.ok && r.phase === 'failed') break;
 }
@@ -591,7 +605,7 @@ function cancelQueued(id) {
 const q = loadQueue();
 const item = q.find((x) => x.id === id && x.status === 'queued');
 if (!item) return false;
-saveQueue(q.filter((x) => x.id!== id));
+if (!saveQueue(q.filter((x) => x.id!== id))) return false;
 emit({
 type: 'cancelled', avatar: 'idle',
 capsule: {
