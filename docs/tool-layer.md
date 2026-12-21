@@ -73,12 +73,19 @@ auth-failed 不派单引导重新配对。
 
 ## 8. 验收
 
-- 自动化：`tests/tool-layer.test.mjs`（注册表/校验/双通道/队列/
-  非幂等/形象/llm 双协议流式累积，零真 key 零真主机）。
-- 真主机：`scripts/tool-layer-host-verify.mjs` 在主机本机跑
-  （token 经环境变量注入、不打印不落盘），probe→只读三工具→
-  无害派单→回执终态。
-- 模拟器：派单→进度→完成胶囊截图（mock 主机或 adb reverse
-  真主机），logcat 断言。
+- 自动化：`tests/tool-layer.test.mjs` 18 测（注册表/校验/双通道/队列/
+  非幂等/形象/llm 双协议流式累积/并发冲队列防双派/sending 残留转
+  unknown/cards 全失败不报 done/connect-offline 回队列，零真 key）。
+  全量单测 857/857。
+- **真主机联调已通**（2026-12-22 家里内测主机本机跑
+  `scripts/tool-layer-host-verify.mjs`，token 主机 env 注入不落盘）：
+  probe connected 8ms、needs_you/task_status/host_recall（36 条）ok、
+  delegate accepted→progress→done，原文含「工具层联调成功」。
+  联调抓出并修复两处真契约：recall 图谱形状 `{nodes:[{statement}]}`
+  归一化；dispatch 省略 `conversation_id`（自造随机 id 主机 404，
+  空值主机自动建主会话并回 `X-Conversation-Id`）。
+- 三席评审初评：体验 7.3/架构 8.0/可玩性 7.4；修复波已修并发双派/
+  假终态/丢单/意图刷脸/确认引导，待复评。
+- 模拟器：派单→进度→完成胶囊截图（待模拟器空闲执行），logcat 断言。
 - 评审口径（2026-12-22 用户定）：体验/架构/可玩性三席，
   安全 8.0 兜底守硬伤（未成年/违法/未同意真人肖像三条硬线不变）。
