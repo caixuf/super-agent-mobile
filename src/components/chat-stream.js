@@ -290,6 +290,7 @@ export function mountChatStream(el, props = {}) {
       at: m.at,
       status: m.status,
       footnote: m.footnote,
+      capsulePhase: m.capsulePhase || '',
       avatarSrc: state.avatarSrc,
       avatarAlt: meta().initial,
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
@@ -1025,6 +1026,18 @@ export function mountChatStream(el, props = {}) {
       save(true);
     });
   }
+
+  const heartbeat = setInterval(() => {
+    if (destroyed) { clearInterval(heartbeat); return; }
+    for (const m of messages) {
+      if (m.capsuleId && ['running', 'queued'].includes(m.capsulePhase)) {
+        const mins = Math.max(0, Math.round((Date.now() - m.at) / 60000));
+        const base = m.capsulePhase === 'queued' ? '排队中 · 点按取消' : '在办中';
+        m.footnote = mins >= 1 ? `${base} · 已等 ${mins} 分钟，别急` : base;
+        syncView(m);
+      }
+    }
+  }, 30000);
 
   renderAll();
   reconcileFootnotes();

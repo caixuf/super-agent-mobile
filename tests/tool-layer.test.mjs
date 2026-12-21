@@ -386,3 +386,29 @@ test('修复波2：意图严格整段、needs-you 终态不报 done、私密冲�
   assert.equal(r.reason, 'private-paused');
   assert.equal(layer2.queue().length, 1, '私密暂停队列留存不丢');
 });
+
+test('修复波3：running 终态不假 done、flush 鉴权失败回队保序', async () => {
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '还在跑', cards: [{ id: 't1', status: 'running' }] }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r),
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: 'x' } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(receipts.at(-1).type, 'unknown');
+
+  const conn = fakeConnect({
+    state: 'offline',
+    async dispatch() {
+      const e = new Error('鉴权失败'); e.code = 'connect/auth'; throw e;
+    },
+  });
+  const layer2 = createToolLayer({ connect: conn, storage: memStorage() });
+  await layer2.execute({ name: 'delegate_task', args: { task: '第一件' } });
+  await layer2.execute({ name: 'delegate_task', args: { task: '第二件' } });
+  conn.state = 'connected';
+  await layer2.flushQueue();
+  assert.deepEqual(layer2.queue().map((q) => q.args.task), ['第一件', '第二件']);
+});

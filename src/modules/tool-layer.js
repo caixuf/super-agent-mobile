@@ -224,6 +224,17 @@ conn,
 // ---------------------------------------------------------------- 回执翻译
 // 后端事件/任务状态 → 小桃状态与口吻。转述不篡改：原文保留在 rawText，
 // 胶囊可展开，数字与结论以原文为准。
+const LINES = {
+accepted: ['交给我啦，我来办', '收到，这件我扛了', '好嘞，我去办'],
+done: ['搞定啦', '办完啦，快夸我', '这件落地了'],
+failed: ['卡住了', '这件没办成，我看看', '碰壁了'],
+};
+function pickLine(kind, title) {
+const pool = LINES[kind];
+let h = 0;
+for (const ch of String(title)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+return pool[h % pool.length];
+}
 const DONE = new Set(['done', 'completed', 'complete', 'success', 'succeeded']);
 const FAILED = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled', 'aborted']);
 
@@ -234,19 +245,21 @@ const needsYou = task?.needs_you === true
 const phase = needsYou? 'needs-you'
 : DONE.has(status)? 'done'
 : FAILED.has(status)? 'failed': 'running';
-const title = String(task?.title || '后台任务').slice(0, 80);
+const rawTitle = String(task?.title || '后台任务');
+const title = rawTitle.length > 80 ? `${rawTitle.slice(0, 80)}…` : rawTitle;
+const detail = String(task?.detail || task?.description || task?.summary || '').slice(0, 300);
 const pct = typeof task?.progress === 'number'
-? ` ${Math.round(task.progress * 100)}%`: '';
+? ` ${Math.round(Math.min(1, Math.max(0, task.progress)) * 100)}%`: '';
 const line = {
-running: `交给我啦，我来办：${title}${pct}`,
-'needs-you': `需要你确认：${title}`,
-done: `搞定啦：${title}`,
-failed: `卡住了：${title}`,
+running: `${pickLine('accepted', title)}：${title}${pct}`,
+'needs-you': `需要你确认：${title}${detail ? `（${detail}）` : '（详情在连接页/电脑上）'}`,
+done: `${pickLine('done', title)}：${title}`,
+failed: `${pickLine('failed', title)}：${title}`,
 }[phase];
 return {
 id: String(task?.id || ''), title, status, phase,
 progress: typeof task?.progress === 'number'? task.progress: null,
-line, needsYou,
+line, needsYou, detail,
 };
 }
 
@@ -318,12 +331,14 @@ function loadQueue() {
 try {
 const raw = storage.get(QUEUE_KEY);
 const arr = raw? JSON.parse(raw): [];
-return Array.isArray(arr)? arr.filter((q) => q && q.id && q.args): [];
+return Array.isArray(arr)? arr.filter((q) => q && q.id && q.args && typeof q.args.task === 'string' && q.args.task.trim()): [];
 } catch { return [];}
 }
 function saveQueue(q) {
-try { return storage.set(QUEUE_KEY, JSON.stringify(q))!== false; }
-catch { return false; }
+try {
+if (storage.set(QUEUE_KEY, JSON.stringify(q)) === false) return false;
+return storage.get(QUEUE_KEY) === JSON.stringify(q); // 回读验真，防吞异常假排队
+} catch { return false; }
 }
 try {
 const q0 = loadQueue();
@@ -346,7 +361,7 @@ function startDispatch(localId, args, { fromQueue = false} = {}) {
 const title = args.title || args.task.slice(0, 40);
 const capsule = {
 id: localId, title, status: 'running', phase: 'running',
-progress: null, line: `交给我啦，我来办：${title}`, needsYou: false,
+progress: null, line: `${pickLine('accepted', title)}：${title}`, needsYou: false,
 };
 active.set(localId, capsule);
 emit({ type: 'accepted', capsule, avatar: 'busy'});
@@ -377,18 +392,26 @@ capsule: { ...capsuleFromTask(lastCard, { personaName }), id: localId },
 rawText: String(res?.text || '').slice(0, 20000), cards });
 return { ok: true, phase: 'needs-you', text: res?.text || '' };
 }
+if (lastPhase === 'running' || lastPhase === 'queued') {
+active.delete(localId);
+emit({ type: 'unknown', avatar: 'sorry',
+capsule: { id: localId, title, status: 'unknown', phase: 'unknown', progress: null,
+line: `后台还在办但连接先结束了，我不假装办完，可以让我查进度核对：${title}`, needsYou: false },
+rawText: String(res?.text || '').slice(0, 20000), cards });
+return { ok: false, phase: 'unknown', text: res?.text || '' };
+}
 const cardFailed = cards.length > 0
 && cards.every((c) => FAILED.has(String(c.status || '').toLowerCase()));
 if (cardFailed || (!cards.length && !String(res?.text || '').trim())) {
 active.delete(localId);
 emit({ type: 'failed', avatar: 'sorry',
-capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `卡住了：${title}`, needsYou: false },
+capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title)}：${title}`, needsYou: false },
 rawText: String(res?.text || '').slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
 return { ok: false, phase: 'failed', text: res?.text || '' };
 }
 const doneCap = {
 ...(active.get(localId) || { id: localId, title, progress: null, needsYou: false }),
-phase: 'done', status: 'done', line: `搞定啦：${title}`,
+phase: 'done', status: 'done', line: `${pickLine('done', title)}：${title}`,
 };
 active.delete(localId);
 emit({
@@ -404,6 +427,12 @@ const code = e?.code || '';
 const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected', 'connect/offline', 'connect/busy', 'connect/pairing-expired', 'connect/pairing-invalid', 'connect/pairing-rejected', 'security/insecure-url', 'connect/weak-token', 'connect/endpoint-missing']
 .includes(code);
 const phase = notAccepted? 'failed': 'unknown';
+if (fromQueue && notAccepted) {
+emit({ type: 'queued', avatar: 'busy', capsule: {
+id: localId, title, status: 'queued', phase: 'queued', progress: null,
+line: `排队中，连上就办：${title}`, needsYou: false } });
+return { ok: false, phase, code, error: String(e?.message || e || ''), sawCard, fromQueue, requeue: true };
+}
 emit({
 type: phase, avatar: 'sorry',
 capsule: {
@@ -502,11 +531,24 @@ forModel: `已排队（后台暂时连不上，连上自动办）：${title}。�
 };
 }
 const localId = `d${now().toString(36)}${(seq += 1)}`;
-void startDispatch(localId, args);
+void startDispatch(localId, args).then((r) => {
+if (!r.ok && r.code === 'connect/offline') {
+// 直派竞态未发出：入队不丢单（与提示词口径一致）
+const q = loadQueue();
+if (q.filter((x) => x.status === 'queued').length < QUEUE_CAP) {
+q.push({ id: localId, args, queuedAt: now(), status: 'queued' });
+if (saveQueue(q)) {
+emit({ type: 'queued', avatar: 'busy', capsule: {
+id: localId, title, status: 'queued', phase: 'queued', progress: null,
+line: `排队中，连上就办：${title}`, needsYou: false } });
+}
+}
+}
+});
 return {
 ok: true, accepted: true, localId,
 capsule: active.get(localId),
-forModel: `已派给后台：${title}。告诉用户交给我了、办好喊他，聊天可以继续。`,
+forModel: `已派给后台：${title}。告诉用户交给我了、办好会在聊天里告诉他，聊天可以继续。`,
 };
 }
 
@@ -532,14 +574,13 @@ const q2 = loadQueue().filter((x) => x.id!== item.id);
 if (!r.ok && r.phase === 'unknown') {
 q2.push({...item, status: 'unknown', error: r.error, at: now()});
 }
+if (!r.ok && r.requeue) {
+q2.unshift({ ...item, status: 'queued' }); // 回队首保序，未受理可后重试
 saveQueue(q2);
-flushed += 1;
-if (!r.ok && r.code === 'connect/offline') {
-const q3 = loadQueue();
-q3.push({ ...item, status: 'queued' });
-saveQueue(q3);
 break;
 }
+saveQueue(q2);
+flushed += 1;
 if (!r.ok && r.phase === 'failed') break;
 }
 } finally { flushing = false; }
