@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- M8 安全：明文流量默认全关，仅 localhost/127.0.0.1 回环放行（本机调试/转发）。
+     局域网 http 端点会被原生层拦截——JS validateEndpoint 会 warning 明说，
+     真机请用 https 或 Tailscale serve https。契约 docs/backend-modules-contract.md §M8。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

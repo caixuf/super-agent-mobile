@@ -1,0 +1,294 @@
+/* avatar-stage — 2.5D 活形象引擎样式（v1.1 线 C）
+   纪律对齐 tokens.css / motion.css：
+   - 零硬编码颜色，全部走 C01 token（金光借 --warn 琥珀，爱心借 --brand）；
+   - 循环动画只动 transform / opacity（合成层），无 filter/blur 动画，
+     光晕是静态径向渐变，只脉冲 opacity 与 ≤1 的 scale；
+   - 装饰层全部收在舞台盒内 + overflow:hidden，不引入滚动条；
+   - prefers-reduced-motion 与 .is-static（animate=false）全关停静帧，
+     .is-paused（页面 hidden）暂停。
+   分层视差：halo（后景光晕，慢漂）/ figure（人物，中景呼吸+状态动作）/
+   sheen+vignette（前景光，反向漂）三层周期互质，营造 3D 纵深。 */
+
+.avatar-stage {
+  --avatar-size: 100%;
+  position: relative;
+  display: block;
+  width: var(--avatar-size);
+  max-width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  contain: layout paint;
+  -webkit-tap-highlight-color: transparent;
+}
+.avatar-stage,
+.avatar-stage *,
+.avatar-stage *::before,
+.avatar-stage *::after {
+  box-sizing: border-box;
+}
+.avatar-stage > span {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+}
+
+/* ---- 后景光晕：静态渐变，呼吸式脉冲（scale 永不 >1，不出盒） ---- */
+.avatar-stage__halo {
+  inset: 0;
+  border-radius: var(--radius-round);
+  background: radial-gradient(circle at 50% 42%,
+    color-mix(in srgb, var(--brand-2) 55%, transparent) 0%,
+    color-mix(in srgb, var(--brand) 26%, transparent) 46%,
+    transparent 72%);
+  opacity: 0.75;
+  animation: avatar-halo 4.8s var(--ease-in-out, ease-in-out) infinite alternate;
+}
+
+
+/* ---- 说话声波环：只在 speaking 显形，扩散淡出 ---- */
+.avatar-stage__waves {
+  inset: 1%;
+  opacity: 0;
+  transition: opacity var(--dur-3, 320ms) var(--ease-out, ease-out);
+}
+.avatar-stage--speaking .avatar-stage__waves { opacity: 1; }
+.avatar-stage__waves > i {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-round);
+  border: 2px solid color-mix(in srgb, var(--accent) 62%, transparent);
+  opacity: 0;
+}
+.avatar-stage--speaking .avatar-stage__waves > i {
+  animation: avatar-wave 1.8s var(--ease-out, ease-out) infinite;
+}
+.avatar-stage--speaking .avatar-stage__waves > i:nth-child(2) {
+  animation-delay: 0.9s;
+}
+
+
+/* ---- 人物环：圆形裁切 + 细描边，内留光晕呼吸空间 ---- */
+.avatar-stage__ring {
+  inset: 7%;
+  border-radius: var(--radius-round);
+  overflow: hidden;
+  background: var(--grad-hero);
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, transparent);
+  box-shadow: var(--shadow-m);
+}
+.avatar-stage__figure,
+.avatar-stage__breathe {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+/* 人物层放大 8% 给呼吸/侧头留边，动作再大也不露底 */
+.avatar-stage__breathe {
+  animation: avatar-breathe 4.8s var(--ease-in-out, ease-in-out) infinite alternate;
+  will-change: transform;
+}
+
+.avatar-stage__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 32%;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.avatar-stage__img.is-hidden {
+  opacity: 0;
+  transition: opacity var(--dur-3, 320ms) var(--ease-out, ease-out);
+}
+.avatar-stage__img.is-hidden.is-crossfading { opacity: 1; }
+.avatar-stage__img.is-empty,
+.avatar-stage__img.is-broken { opacity: 0; }
+/* 活形象视频：与静帧同构图叠放，canplay 后淡入（.is-hidden 同 img 口径） */
+.avatar-stage__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 32%;
+  user-select: none;
+  transition: opacity var(--dur-3, 320ms) var(--ease-out, ease-out);
+}
+.avatar-stage__video.is-hidden { opacity: 0; }
+
+/* ---- 眨眼近似：眼线高度柔影带快速下压（无眼部图层时的光影暗示，
+   不是真眼睑；周期 5.2s 里只占约 3%，其余时间完全透明） ---- */
+.avatar-stage__blink {
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 30%;
+  height: 16%;
+  border-radius: var(--radius-round);
+  background: radial-gradient(ellipse at 50% 50%,
+    color-mix(in srgb, var(--text) 30%, transparent) 0%,
+    transparent 70%);
+  opacity: 0;
+  transform: scaleY(0.25);
+  animation: avatar-blink 5.2s linear infinite;
+}
+
+
+/* ---- 前景光：斜向高光带与人物反向慢漂 + 底部暗角，压出纵深 ---- */
+.avatar-stage__sheen {
+  position: absolute;
+  inset: -12% -30%;
+  background: linear-gradient(115deg,
+    transparent 38%,
+    color-mix(in srgb, var(--surface) 26%, transparent) 50%,
+    transparent 62%);
+  animation: avatar-sheen 7s var(--ease-in-out, ease-in-out) infinite alternate;
+}
+
+.avatar-stage__vignette {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-round);
+  background: radial-gradient(circle at 50% 46%,
+    transparent 58%,
+    color-mix(in srgb, var(--text) 16%, transparent) 100%);
+  animation: avatar-vignette 6.4s var(--ease-in-out, ease-in-out) infinite alternate;
+}
+
+
+/* ---- 状态动作（人物层 figure，与呼吸层 breathe 叠加不打架） ---- */
+/* thinking：微侧头 + 轻晃，像在想 */
+.avatar-stage--thinking .avatar-stage__figure {
+  animation: avatar-think 3.4s var(--ease-in-out, ease-in-out) infinite alternate;
+}
+
+/* speaking：不规则小律动，读作说话节奏而非节拍器 */
+.avatar-stage--speaking .avatar-stage__figure {
+  animation: avatar-talk 1.15s var(--ease-in-out, ease-in-out) infinite;
+}
+
+/* happy：轻弹跳 */
+.avatar-stage--happy .avatar-stage__figure {
+  animation: avatar-happy 1.7s var(--ease-spring, ease-out) infinite;
+}
+
+/* happy 金光晕：换琥珀渐变并提亮（静态渐变，只动 opacity/scale） */
+.avatar-stage--happy .avatar-stage__halo {
+  background: radial-gradient(circle at 50% 42%,
+    color-mix(in srgb, var(--warn) 46%, transparent) 0%,
+    color-mix(in srgb, var(--warn) 34%, transparent) 58%,
+    transparent 82%);
+  animation-duration: 2.2s;
+}
+.avatar-stage--thinking .avatar-stage__halo { animation-duration: 6.4s; }
+.avatar-stage--speaking .avatar-stage__halo { animation-duration: 1.9s; }
+
+/* ---- thinking 光点：右上三点依次起跳（与 m-typing 同语言） ---- */
+.avatar-stage > .avatar-stage__dots {
+  top: 9%;
+  right: 10%;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity var(--dur-2, 220ms) var(--ease-out, ease-out);
+}
+.avatar-stage--thinking .avatar-stage__dots { opacity: 1; }
+.avatar-stage__dots > i {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-round);
+  background: var(--accent-text);
+  opacity: 0.35;
+}
+.avatar-stage--thinking .avatar-stage__dots > i {
+  animation: avatar-dot 1.25s var(--ease-in-out, ease-in-out) infinite;
+}
+.avatar-stage--thinking .avatar-stage__dots > i:nth-child(2) { animation-delay: 0.16s; }
+.avatar-stage--thinking .avatar-stage__dots > i:nth-child(3) { animation-delay: 0.32s; }
+
+
+/* ---- happy 微粒：金点 + 爱心上浮淡出，位置/延迟错峰 ---- */
+.avatar-stage__sparkles {
+  inset: 0;
+  opacity: 0;
+  transition: opacity var(--dur-3, 320ms) var(--ease-out, ease-out);
+}
+.avatar-stage--happy .avatar-stage__sparkles { opacity: 1; }
+.avatar-stage__sparkles > i {
+  position: absolute;
+  bottom: 16%;
+  opacity: 0;
+}
+.avatar-stage__sparkles > .is-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-round);
+  background: var(--warn);
+}
+.avatar-stage__sparkles > .is-heart {
+  width: 13px;
+  height: 13px;
+  background: var(--accent);
+  transform: rotate(45deg);
+  border-radius: 2px;
+}
+.avatar-stage__sparkles > .is-heart::before,
+.avatar-stage__sparkles > .is-heart::after {
+  content: "";
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: var(--radius-round);
+  background: var(--accent);
+}
+.avatar-stage__sparkles > .is-heart::before { left: -6.5px; top: 0; }
+.avatar-stage__sparkles > .is-heart::after { left: 0; top: -6.5px; }
+.avatar-stage__sparkles > i:nth-child(1) { left: 5%; bottom: 26%; }
+.avatar-stage__sparkles > i:nth-child(2) { left: 11%; bottom: 14%; }
+.avatar-stage__sparkles > i:nth-child(3) { left: 2%; bottom: 42%; }
+.avatar-stage__sparkles > i:nth-child(4) { left: 88%; bottom: 15%; }
+.avatar-stage__sparkles > i:nth-child(5) { left: 93%; bottom: 34%; }
+.avatar-stage__sparkles > i:nth-child(6) { left: 84%; bottom: 46%; }
+.avatar-stage--happy .avatar-stage__sparkles > i {
+  animation: avatar-sparkle 2.3s var(--ease-out, ease-out) infinite;
+}
+.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(2) { animation-delay: 0.35s; }
+.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(3) { animation-delay: 0.7s; }
+.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(4) { animation-delay: 1.05s; }
+.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(5) { animation-delay: 1.4s; }
+.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(6) { animation-delay: 1.75s; }
+
+/* 爱心自带 45° 旋转，关键帧 transform 会覆盖它，单独一份带旋转的 */
+.avatar-stage--happy .avatar-stage__sparkles > .is-heart {
+  animation-name: avatar-sparkle-heart;
+}
+
+
+/* ---- 静帧 / 暂停 / reduced-motion：全关，停在可读终态 ---- */
+.avatar-stage.is-static *,
+.avatar-stage.is-static *::before,
+.avatar-stage.is-static *::after {
+  animation: none !important;
+  transition: none !important;
+}
+.avatar-stage.is-static .avatar-stage__breathe { transform: scale(1.04); }
+.avatar-stage.is-static .avatar-stage__halo { opacity: 0.8; }
+.avatar-stage.is-static .avatar-stage__dots > i { opacity: 0.8; }
+.avatar-stage.is-paused *,
+.avatar-stage.is-paused *::before,
+.avatar-stage.is-paused *::after {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar-stage *,
+  .avatar-stage *::before,
+  .avatar-stage *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .avatar-stage .avatar-stage__breathe { transform: scale(1.04); }
+  .avatar-stage .avatar-stage__halo { opacity: 0.8; }
+  .avatar-stage .avatar-stage__dots > i { opacity: 0.8; }
+}

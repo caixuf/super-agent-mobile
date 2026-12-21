@@ -1,0 +1,127 @@
+apply plugin: 'com.android.application'
+
+// versionCode mechanism (E4): derived from git commit count of HEAD, so it
+// only grows along unrewritten linear history; rebuilds at the same HEAD
+// get the same code (not a byte-identical APK guarantee, and a package
+// built before its commit carries the pre-commit count -- see
+// docs/apk-build.md reproducibility note). No longer pinned to 1: the system can
+// now reject installing an older package over a newer one. Override with
+// SA_VERSION_CODE / SA_VERSION_NAME for manual release numbering. If git
+// is unavailable and no override is set, fail explicitly instead of
+// silently falling back to 1 (that would reintroduce the downgrade hole).
+// ASCII only in messages: gradle-inprocess.sh pins -Dfile.encoding=US-ASCII.
+def saVersionCode = {
+    def env = System.getenv('SA_VERSION_CODE')
+    if (env) return env.toInteger()
+    def proc = ['git', '-C', "${rootDir}/..", 'rev-list', '--count', 'HEAD'].execute()
+    def out = proc.inputStream.text
+    proc.waitFor()
+    if (proc.exitValue() != 0 || !out.trim().isInteger()) {
+        throw new GradleException(
+            "cannot derive versionCode from git commit count (git -C ${rootDir}/.. " +
+            "rev-list --count HEAD failed). Build inside the git repo, or set " +
+            "SA_VERSION_CODE explicitly. Refusing to fall back to versionCode 1.")
+    }
+    return out.trim().toInteger()
+}()
+def saVersionName = System.getenv('SA_VERSION_NAME') ?: "1.0.${saVersionCode}"
+
+android {
+    namespace "top.caixuf.superagent"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "top.caixuf.superagent"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode saVersionCode
+        versionName saVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // debug 签名固定到持久 keystore，不用 AGP 默认的 ~/.android/debug.keystore：
+    // 临时 HOME 丢失时 AGP 会静默生成新证书，证书漂移后 adb install -r 因签名
+    // 不一致失败（2026-12-21 实发：旧包 8a38516a… → 新包 1089c560…）。
+    // 位置：$SUPER_AGENT_DEBUG_KEYSTORE 优先，否则 $HOME/workspace/toolchain/debug.keystore
+    // （本机 Java user.home=/root 不可信，故用 HOME 环境变量；HOME 缺失时退到
+    // 相对仓布局 ../../../toolchain/debug.keystore）。keystore 本体不进 git
+    // （.gitignore 覆盖 *.keystore/*.jks），丢失后果与迁移路径见 docs/apk-build.md。
+    // 文件不存在时显式失败，绝不回退到自动生成新证书（那就是再次漂移）。
+    signingConfigs {
+        debug {
+            def ksEnv = System.getenv('SUPER_AGENT_DEBUG_KEYSTORE')
+            def ksHome = System.getenv('HOME')
+            def ksFile = ksEnv ? file(ksEnv)
+                : ksHome ? file("${ksHome}/workspace/toolchain/debug.keystore")
+                : file("${rootDir}/../../../toolchain/debug.keystore")
+            if (!ksFile.exists()) {
+                // ASCII only: gradle-inprocess.sh pins -Dfile.encoding=US-ASCII,
+                // a Chinese message would print as question marks on this machine.
+                throw new GradleException(
+                    "debug keystore not found: ${ksFile}. Restore the pinned keystore " +
+                    "to that path, or set SUPER_AGENT_DEBUG_KEYSTORE to point at it. " +
+                    "Do not remove this signingConfig to let AGP auto-generate a new " +
+                    "certificate (cert drift breaks install -r upgrades). " +
+                    "See docs/apk-build.md signing section.")
+            }
+            storeFile ksFile
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug {
+            // Explicit (was AGP default): debuggable=true means adb run-as
+            // can read app-private data with physical + adb access. Debug
+            // package is for self-use/internal testing only.
+            debuggable true
+            signingConfig signingConfigs.debug
+        }
+        release {
+            // Self-use release package (E4 boundary, explicit): signed
+            // with the same pinned keystore as debug so install -r over
+            // the debug package keeps data, but debuggable=false closes
+            // the adb run-as read path. This is NOT a distribution
+            // signing setup: the certificate is the Android Debug cert,
+            // minify/obfuscation is off. Store/public distribution
+            // requires a dedicated release keystore + review first.
+            debuggable false
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

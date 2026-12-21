@@ -1,0 +1,274 @@
+// 首页 B 版压缩落地回归（2026-12-21 用户拍板，report/home-density-ab/）：
+// 首屏只留 hero+一句总结+「今天」两行；次要信息进 308px 左侧抽屉
+// （状态/功能/快捷提问/隐私脚注）；猜你想问与「···」菜单删除；
+// 异常细提示不藏、正常零占屏；menu 图标进 primitives 注册表；
+// Nova hero 爱心 display 覆盖 bug 修复。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { installDom, buildPhone } from './dom-shim.mjs';
+
+const dom = installDom();
+const { document } = dom;
+const { mountAppShell, createStore } = await import('../src/components/app-shell.js');
+const { mountHome } = await import('../src/components/home.js');
+const { icon, ICON_NAMES } = await import('../src/components/primitives.js');
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => readFileSync(join(root, p), 'utf8');
+
+function freshPhone() {
+  document.body.replaceChildren();
+  document.activeElement = document.body;
+  dom.localStorage.clear();
+  return buildPhone(document);
+}
+
+const COUNTS = {
+  memoryActive: 128, memoryCandidate: 2, tasksOpen: 3, tasksOverdue: 1, needYou: 3,
+};
+
+function makeStore(patch = {}) {
+  return createStore({
+    route: 'home', theme: 'xiaotao', online: true,
+    llmConfigured: true, llmSavedConfigured: true, privateMode: false,
+    modelName: 'deepseek-chat',
+    embed: { ready: true, error: null },
+    syncConfigured: false, connectState: 'unpaired', hostPending: 0,
+    writePause: null, counts: { ...COUNTS }, chatBusy: false,
+    ...patch,
+  });
+}
+
+test('B 版首页：hero+总结+今天两行，无四宫格/chips/猜你想问/脚注', () => {
+  const phone = freshPhone();
+  const screen = phone.querySelector('#screen-home');
+  const gotos = [];
+  const home = mountHome(screen, {
+    theme: 'xiaotao', greeting: '晚上好', dateLabel: '12月21日 星期一',
+    counts: { ...COUNTS }, onGoto: (r) => gotos.push(r),
+  });
+  assert.match(screen.textContent, /晚上好/);
+  assert.match(screen.textContent, /我是小桃/);
+  assert.match(screen.textContent, /12月21日 星期一/);
+  assert.match(screen.querySelector('.home-hero__summary').textContent,
+    /有 3 件事需要你，其余都安顿好了。/);
+  const rows = screen.querySelectorAll('.home-today__row');
+  assert.equal(rows.length, 2, '今天一张面两行');
+  assert.match(rows[0].textContent, /需要你 3 件事/);
+  assert.match(rows[0].textContent, /2 条记忆等你确认 · 1 条待办已逾期/);
+  assert.match(rows[1].textContent, /今日待办还剩 3 件/);
+  assert.match(rows[1].textContent, /其中 1 件已逾期/);
+  // 旧密度元素全删
+  assert.equal(screen.querySelector('.home-grid'), null);
+  assert.equal(screen.querySelector('.home-chips'), null);
+  assert.equal(screen.querySelector('.home-bubble'), null);
+  assert.doesNotMatch(screen.textContent, /猜你想问|模型状态|我的记忆|不出手机/);
+  dom.fire(rows[0], 'click', {});
+  dom.fire(rows[1], 'click', {});
+  assert.deepEqual(gotos, ['tasks', 'tasks']);
+  home.destroy();
+});
+
+test('B 版首页总结句变体 + 需要你分项差额明说 + 纯候选直达记忆', () => {
+  const phone = freshPhone();
+  const screen = phone.querySelector('#screen-home');
+  const gotos = [];
+  const home = mountHome(screen, {
+    theme: 'nova', greeting: '晚上好',
+    counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 4 },
+    onGoto: (r) => gotos.push(r),
+  });
+  assert.match(screen.textContent, /我是澜姐/); // v1.1 御姐换牌
+  assert.match(screen.querySelector('.home-today__row').textContent,
+    /2 条记忆等你确认 · 2 件其它待确认/, '差额明说，总数与分项对得上');
+  home.update({
+    counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 2 },
+  });
+  dom.fire(screen.querySelector('.home-today__row'), 'click', {});
+  assert.deepEqual(gotos, ['memory'], '只有候选记忆时直达记忆屏');
+  home.update({
+    counts: { memoryActive: 5, memoryCandidate: 0, tasksOpen: 2, tasksOverdue: 0, needYou: 0 },
+  });
+  assert.match(screen.querySelector('.home-hero__summary').textContent,
+    /需要你的事都处理完了，今天还剩 2 件待办/);
+  home.update({
+    counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
+  });
+  assert.match(screen.querySelector('.home-hero__summary').textContent, /记住我喜欢/);
+  assert.match(screen.textContent, /今日待办 0 件/);
+  home.destroy();
+});
+
+test('B 版首页错误态：不报数、重试在；加载骨架同形', () => {
+  const phone = freshPhone();
+  const screen = phone.querySelector('#screen-home');
+  let retried = 0;
+  const home = mountHome(screen, {
+    theme: 'xiaotao', state: 'error', counts: { ...COUNTS },
+    onGoto: () => {}, onRetry: () => { retried++; },
+  });
+  assert.equal(screen.querySelector('.home-today'), null, '错误态计数不可信不报数');
+  assert.match(screen.textContent, /首页数据没读出来/);
+  dom.fire(screen.querySelector('.home-error__retry'), 'click', {});
+  assert.equal(retried, 1);
+  home.update({ state: 'loading' });
+  assert.ok(screen.querySelector('.home-skel__hero'));
+  assert.equal(screen.querySelectorAll('.home-skel__row').length, 2);
+  home.destroy();
+});
+
+test('顶栏：首页只留抽屉钮+主题钮，无「···」菜单；其它屏保留身份', () => {
+  const phone = freshPhone();
+  const store = makeStore();
+  const shell = mountAppShell(phone, { store });
+  const topbar = phone.querySelector('.app-shell__topbar');
+  assert.ok(topbar.classList.contains('is-home'), '首页顶栏压缩态');
+  assert.ok(phone.querySelector('.app-shell__drawerbtn'), '抽屉钮常驻');
+  assert.equal(phone.querySelector('.app-shell__menu'), null, '··· 菜单已删');
+  assert.doesNotMatch(topbar.textContent, /更多操作/);
+  store.set({ route: 'chat' });
+  assert.ok(!topbar.classList.contains('is-home'), '对话屏保留助理身份');
+  shell.destroy();
+  assert.equal(phone.querySelector('.app-shell__drawer'), null, 'destroy 拆抽屉');
+});
+
+test('抽屉：状态/功能/快捷提问/脚注齐全，动作真接线', () => {
+  const phone = freshPhone();
+  const store = makeStore();
+  const actions = [];
+  const asks = [];
+  let themeToggles = 0;
+  const shell = mountAppShell(phone, {
+    store,
+    onThemeToggle: () => { themeToggles++; },
+    onMenuAction: (a) => actions.push(a),
+    onAsk: (t) => asks.push(t),
+  });
+  const drawer = phone.querySelector('.app-shell__drawer');
+  assert.equal(drawer.getAttribute('aria-hidden'), 'true', '初始关闭');
+  assert.match(drawer.textContent, /小桃/);
+  assert.match(drawer.textContent, /在线 · 随时陪你/);
+  for (const h of ['状态', '功能', '快捷提问']) {
+    assert.match(drawer.textContent, new RegExp(h));
+  }
+  const row = (k) => drawer.querySelector(`.app-shell__drawer-row[data-key="${k}"]`);
+  assert.match(row('model').textContent, /模型状态/);
+  assert.match(row('model').textContent, /deepseek-chat · 已配置/);
+  assert.match(row('model').textContent, /正常/);
+  assert.match(row('embed').textContent, /本地语义记忆/);
+  assert.match(row('embed').textContent, /就绪/);
+  assert.match(row('host').textContent, /连接主机/);
+  assert.match(row('host').textContent, /未连接 · 可选增强/);
+  assert.match(row('memory').textContent, /128 条已记住 · 2 条待确认/);
+  assert.equal(row('memory').querySelector('.app-shell__drawer-badge').textContent, '2');
+  assert.match(row('secretary').textContent, /贴身秘书/);
+  assert.match(row('theme').textContent, /切换澜姐御姐/);
+  assert.match(row('theme').textContent, /当前 · 小桃粉白/);
+  assert.match(drawer.textContent, /记忆与待办都存在这台手机里，不出手机。/);
+
+  const btn = phone.querySelector('.app-shell__drawerbtn');
+  dom.fire(btn, 'click', {});
+  assert.ok(drawer.classList.contains('is-open'));
+  assert.equal(btn.getAttribute('aria-expanded'), 'true');
+  // 功能动作：设置/关于/清空对话（原 ··· 菜单三动作不丢）
+  dom.fire(row('settings'), 'click', {});
+  assert.deepEqual(actions, ['settings']);
+  assert.ok(!drawer.classList.contains('is-open'), '动作后关抽屉');
+  dom.fire(btn, 'click', {});
+  dom.fire(row('about'), 'click', {});
+  dom.fire(btn, 'click', {});
+  dom.fire(row('clear-chat'), 'click', {});
+  assert.deepEqual(actions, ['settings', 'about', 'clear-chat']);
+  // 切换主题不关抽屉
+  dom.fire(btn, 'click', {});
+  dom.fire(row('theme'), 'click', {});
+  assert.equal(themeToggles, 1);
+  assert.ok(drawer.classList.contains('is-open'), '切主题抽屉保持打开看效果');
+  // 快捷提问发送完整文案并关抽屉
+  const chip = [...drawer.querySelectorAll('.app-shell__drawer-chip')]
+    .find((n) => /陪我聊聊/.test(n.textContent));
+  dom.fire(chip, 'click', {});
+  assert.deepEqual(asks, ['陪我聊聊今天吧']);
+  assert.ok(!drawer.classList.contains('is-open'));
+  // 状态行跳转
+  dom.fire(btn, 'click', {});
+  dom.fire(row('host'), 'click', {});
+  assert.equal(store.get().route, 'connect');
+  shell.destroy();
+});
+
+test('抽屉开合：Esc/遮罩/关闭钮，焦点回抽屉钮', () => {
+  const phone = freshPhone();
+  const store = makeStore();
+  const shell = mountAppShell(phone, { store });
+  const drawer = phone.querySelector('.app-shell__drawer');
+  const btn = phone.querySelector('.app-shell__drawerbtn');
+  dom.fire(btn, 'click', {});
+  assert.equal(document.activeElement,
+    phone.querySelector('.app-shell__drawer-close'), '打开焦点进抽屉');
+  dom.keydown(drawer, 'Escape');
+  assert.ok(!drawer.classList.contains('is-open'), 'Esc 关闭');
+  assert.equal(document.activeElement, btn, '焦点回抽屉钮');
+  dom.fire(btn, 'click', {});
+  dom.fire(phone.querySelector('.app-shell__scrim'), 'click', {});
+  assert.ok(!drawer.classList.contains('is-open'), '点遮罩关闭');
+  dom.fire(btn, 'click', {});
+  dom.fire(phone.querySelector('.app-shell__drawer-close'), 'click', {});
+  assert.ok(!drawer.classList.contains('is-open'), '关闭钮关闭');
+  shell.destroy();
+});
+
+test('异常细提示：正常零占屏，离线/未配置/私密/语义降级不藏', () => {
+  const phone = freshPhone();
+  const store = makeStore();
+  const shell = mountAppShell(phone, { store });
+  const bar = () => phone.querySelector('.app-shell__modebar');
+  assert.equal(bar().hidden, true, '正常态整条 hidden 零占屏');
+  assert.doesNotMatch(bar().textContent, /已接模型|语义记忆就绪/);
+  store.set({ online: false });
+  assert.equal(bar().hidden, false);
+  assert.match(bar().textContent, /离线 · 本地记忆可用/);
+  store.set({ online: true, llmConfigured: false, llmSavedConfigured: false, modelName: null });
+  assert.match(bar().textContent, /未填模型 API · 点这里去配置/);
+  store.set({
+    llmSavedConfigured: true, privateMode: true, modelName: 'deepseek-chat',
+  });
+  assert.match(bar().textContent, /模型已配置 · 私密模式暂停远程/);
+  assert.doesNotMatch(bar().textContent, /未填/);
+  store.set({
+    privateMode: false, llmConfigured: true,
+    embed: { ready: false, error: 'load failed' },
+  });
+  assert.match(bar().textContent, /语义模型未加载 · 关键词兜底/);
+  store.set({ embed: { ready: true, error: null } });
+  assert.equal(bar().hidden, true, '恢复正常回到零占屏');
+  shell.destroy();
+});
+
+test('menu 图标进 primitives 注册表（C14 口径，不私造）', () => {
+  assert.ok(ICON_NAMES.includes('menu'));
+  assert.match(icon('menu'), /<svg/);
+});
+
+test('CSS 静态闸：抽屉 308px/滚动三件套、Nova 爱心、modebar hidden', () => {
+  const shellCss = read('src/components/app-shell.css');
+  assert.match(shellCss, /\.app-shell__drawer\s*\{[^}]*width:\s*min\(308px, 86vw\)/);
+  const body = /\.app-shell__drawer-body\s*\{([^}]*)\}/.exec(shellCss)[1];
+  assert.match(body, /overflow-y:\s*auto/);
+  assert.match(body, /scrollbar-width:\s*none/);
+  assert.match(body, /-ms-overflow-style:\s*none/);
+  assert.match(shellCss,
+    /\.app-shell__drawer-body::-webkit-scrollbar\s*\{[^}]*display:\s*none;[^}]*width:\s*0;[^}]*height:\s*0/);
+  assert.match(shellCss, /#modeBarMount \.app-shell__modebar\[hidden\]\s*\{\s*display:\s*none/);
+  assert.doesNotMatch(shellCss, /\.app-shell__menu\b/, '··· 菜单样式已删');
+  const homeCss = read('src/components/home.css');
+  // Nova 爱心：作用域规则在基础规则之后，不再被 inline-block 覆盖
+  const baseAt = homeCss.indexOf('.home-hero__heart {');
+  const novaAt = homeCss.indexOf('.home--nova .home-hero__heart { display: none; }');
+  assert.ok(baseAt >= 0 && novaAt > baseAt, 'Nova 藏爱心规则须在基础规则之后');
+  assert.doesNotMatch(homeCss, /^\.home-hero__heart \{ display: none; \}$/m,
+    '无作用域 display:none 旧写法已删');
+});

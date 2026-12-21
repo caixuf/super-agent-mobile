@@ -1,0 +1,4 @@
+/* 样式入口标记文件（smoke 守门存在性）。
+   评审 M2 已落地：过渡 token 整段删除，唯一 token 源是 styles/tokens.css；
+   全部 CSS 由 index.html 静态 <link> 按固定顺序加载，本文件不再定义任何规则，
+   避免与 tokens.css 同名变量靠注入顺序决胜负。 */

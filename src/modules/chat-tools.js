@@ -1,0 +1,658 @@
+// chat-tools —— 聊天驱动配置工具层（v1.1 线 E，2026-12-21）
+//
+// 用户在对话里说「换成御姐」「生成一个红裙形象」「切到暧昧模式」
+// 「改我昵称叫老李」，助理真执行 + 聊天回执 + 界面即变（界面订阅
+// avatar 模块状态，A 线集成）。
+//
+// 设计口径：
+//   - 本地规则解析，不依赖模型 tool-call：BYOK 任意模型都能用，
+//     模型/文本都不能越权——工具是固定白名单枚举，没有任意代码/
+//     文件/网络工具，参数逐项校验，未知工具与非法参数一律拒绝。
+//   - 误触发防护优先于召回：疑问句（「你觉得御姐好看吗」）、否定
+//     （「不要换成御姐」）、引用他人话（「他说换成御姐」）、假设
+//     （「如果换成御姐」）、过去叙述（「昨天换成了御姐」）都不执行，
+//     返回 null 走正常聊天。低置信（<0.7）同样返回 null。
+//   - 生成类（花钱）先过确认闸：未确认时不调生图，返回
+//     {ok:false, needsConfirm:true, receipt:费用文案, pending}；
+//     A 线拿到用户确认后以 {...intent, confirmed:true} 再 execute，
+//     或注入 deps.confirm(info)->bool 由执行器当场问。费用单源走
+//     image-gen.estimateAvatarSetCost（可由 deps 覆盖注入）。
+//   - 回执文案按当前人设语气（persona dep 提供当前人设/档位，
+//     缺省小桃+普通档）；执行失败明说卡在哪，绝不假成功——dep
+//     方法缺失（未接线）也明说，不装作已生效。
+//
+// 依赖契约（A 线集成时对账，本模块按此假设写）：
+//   deps.avatar   { setPreset(id), setCustom(dataUrl, meta?),
+//                   setUserAvatar(dataUrl, meta?), setUserName(name),
+//                   setTheme?(theme), setAnimationEnabled?(bool),
+//                   subscribe?(fn) }  // subscribe 归 A 线界面，本模块不调
+//   deps.imageGen 函数形态 generateAvatarImages({cfg,prompt,count})
+//                 或对象 { generateAvatarImages, cfg?,
+//                 estimateAvatarSetCost?, capability?/imageGenCapability? }
+//                 返回 {images:[{dataUrl}], costCny?}（线 B 契约）
+//   deps.persona  { getCurrent?()->{id,mode} | current | {id,mode},
+//                   setPersona?(id), setMode?(mode), storage? }
+//                 storage 形态时用 persona.js setIntimacyMode 落盘
+//   deps.confirm  可选 async (info)->bool，生成类确认闸
+//   deps.setTheme / deps.setAnimationEnabled / deps.setUserName
+//                 可选顶层注入（avatar 上没有时兜底）
+//
+// preset id 与人设 id 同源（xiaotao/lanjie/shuangxu/nuanjie，
+// persona.js PERSONA_IDS）；换形象时若 persona.setPersona 存在
+// 一并同步人设（形象=人设一体，A 线若已在 setPreset 内同步，
+// 注入时不要再传 setPersona，避免双写）。
+// 主题枚举与 app 现有口径一致：'nova' 深空暗色 / 'xiaotao' 粉白。
+// 亲密度档位与 persona.js 一致：'assistant' 普通 / 'companion' 暧昧。
+
+import { PERSONAS, PERSONA_IDS, normalizeMode, setIntimacyMode } from './persona.js';
+import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
+import { parseCaptureIntent } from './secretary.js';
+
+// ---------------------------------------------------------------- 白名单
+export const CHAT_TOOL_NAMES = Object.freeze([
+  'set_preset',          // 换预设形象 {presetId}
+  'generate_avatar',     // 生成助理形象 {description, count}（确认闸）
+  'set_theme',           // 换主题 {theme: 'nova'|'xiaotao'}
+  'set_persona',         // 人设语气 {personaId}
+  'set_intimacy_mode',   // 亲密度档位 {mode: 'assistant'|'companion'}
+  'set_user_name',       // 用户昵称 {name}
+  'generate_user_avatar',// 生成用户头像 {description, count=1}（确认闸）
+  'set_animation',       // 活形象动画开关 {enabled}
+  'set_icon',            // 桌面图标 {icon: xiaotao|yujie|heart|plain}
+  'set_reminder',        // 设提醒 {title, at}（手机能力，本地秘书）
+  'capture_note',        // 记事 {text}
+  'read_clipboard',      // 读剪贴板 {}（用户主动说才读）
+]);
+const TOOL_SET = new Set(CHAT_TOOL_NAMES);
+const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar']);
+
+export const CHAT_TOOL_LIMITS = Object.freeze({
+  nameMax: 12,
+  descriptionMin: 1,
+  descriptionMax: 200,
+  countMin: 1,
+  countMax: 10,
+  defaultAvatarCount: 4, // 一套四状态（idle/thinking/speaking/happy）
+  defaultUserAvatarCount: 1,
+  confidenceThreshold: 0.7,
+});
+
+const THEMES = Object.freeze(['nova', 'xiaotao']);
+const MODES = Object.freeze(['assistant', 'companion']);
+
+// 预设别名 → id。长别名在前，避免「小桃粉白」被「小桃」先吃掉
+// （主题匹配也在预设之前，双保险）。
+const PRESET_ALIASES = [
+  ['温柔姐姐', 'nuanjie'], ['暖心姐姐', 'nuanjie'], ['治愈系', 'nuanjie'],
+  ['清纯日常', 'qingchun'], ['小恶魔', 'xiao-emo'],
+  ['御姐', 'lanjie'], ['澜姐', 'lanjie'],
+  ['小桃', 'xiaotao'], ['甜妹', 'xiaotao'], ['桃桃', 'xiaotao'],
+  ['霜序', 'shuangxu'], ['冷艳', 'shuangxu'], ['冰山', 'shuangxu'], ['高冷', 'shuangxu'],
+  ['兔耳', 'tu-er'], ['绒绒', 'tu-er'],
+  ['夜魅', 'xiao-emo'], ['清纯', 'qingchun'], ['晴晴', 'qingchun'],
+  ['暖姐', 'nuanjie'],
+];
+// 形象预设全集（avatar.js ASSISTANT_PRESETS 同源 id）：人设四 + v1.1 新三。
+// set_preset/set_persona 都按此校验（新三的人设随预设走，setPreset 内同步）。
+export const CHAT_PRESET_IDS = Object.freeze([...PERSONA_IDS, 'tu-er', 'xiao-emo', 'qingchun']);
+const PRESET_NAMES = { 'tu-er': '绒绒', 'xiao-emo': '夜魅', qingchun: '晴晴' };
+const ALIAS_ALT = PRESET_ALIASES.map(([a]) => a).join('|');
+function aliasToId(alias) {
+  const hit = PRESET_ALIASES.find(([a]) => a === alias);
+  return hit ? hit[1] : null;
+}
+
+// ---------------------------------------------------------------- 解析
+function cleanText(text) {
+  return String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[。！!~～…]+$/u, '')
+    .trim();
+}
+
+function cleanDescription(raw) {
+  return String(raw ?? '')
+    .replace(/^[：:，,、\s]+/u, '')
+    .replace(/^(一个|个|一张|张|的)+/u, '')
+    .replace(/[吧呀啊哦呢。！!？?，,、\s]+$/u, '')
+    .trim();
+}
+
+const CN_NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+function parseCount(text, fallback) {
+  const m = text.match(/(\d+|[一二两三四五六七八九十])\s*(?:张|种状态|个状态|幅)/u);
+  if (!m) return fallback;
+  const n = /^\d+$/.test(m[1]) ? Number(m[1]) : CN_NUM[m[1]];
+  return Number.isInteger(n) && n >= 1 && n <= CHAT_TOOL_LIMITS.countMax ? n : fallback;
+}
+
+// 误触发防护：命中任一 → null（走正常聊天）。
+// 礼貌请求形（能不能/可以/帮我 + 动作）不算疑问句，放行到匹配器。
+function isGuarded(t) {
+  // 引用/转述他人或自己说过的话
+  if (/(他|她|朋友|同事|别人|有人|群里|网友).{0,6}(说|讲|问|让)/u.test(t)) return true;
+  if (/听说|据说|我跟.{0,6}说|我告诉|我刚才说|我之前说/u.test(t)) return true;
+  if (/[「『“"].{0,40}[」』”"]/u.test(t) && /(说|讲|问)/u.test(t)) return true;
+  // 明确拒绝被指挥 / 否定指令
+  if (/不是让你|没让你|谁让你|我没说|我可没说/u.test(t)) return true;
+  // 假设与过去叙述
+  if (/^(如果|假如|要是|万一)/u.test(t) || /(如果|假如|要是).{0,12}(换|切|生成|改)/u.test(t)) return true;
+  if (/(昨天|之前|上次|刚才|已经|早就).{0,10}(换|切|生成|改).{0,6}(了|过|成|好)/u.test(t)) return true;
+  if (/(换过|生成过|试过|用过).{0,6}(御姐|小桃|甜妹|霜序|暖姐|形象|主题)/u.test(t)) return true;
+  // 讨论话题而非下指令
+  if (/(聊聊|说说|讲讲|讨论|介绍一下|科普).{0,10}(御姐|甜妹|霜序|暖姐|形象|人设|暧昧|主题)/u.test(t)) return true;
+  if (/换个话题|换话题|转移话题/u.test(t)) return true;
+  // 疑问/征求意见：礼貌请求形除外
+  const politeRequest = /^(能不能|可不可以|可以|能|麻烦|请|帮我|给我|帮忙)/u.test(t)
+    && /(换|切|生成|画|改|开|关|变成)/u.test(t);
+  if (!politeRequest) {
+    if (/[？?]$/u.test(t) || /吗[？?]?$/u.test(t)) return true;
+    if (/你觉得|你认为|好看吗|喜欢吗|怎么样|为什么|是什么|什么意思|哪个好|哪一个好|哪种好|会不会|有没有/u.test(t)) return true;
+  } else if (/你觉得|好看吗|怎么样|为什么/u.test(t)) {
+    return true;
+  }
+  // 否定动作（不要换/别切/不想生成…）；「别暧昧了」「不要动画」
+  // 这类否定即指令的形态由匹配器先行处理，不进这里（见 parse 顺序）。
+  // 画须带量词/成（画一个/画成），免得「不要动画」的画字误伤
+  if (/(不要|别|不用|不想|不许|禁止|停止|无需).{0,3}(换|切|生成|画(?:一个|个|一张|张|成)|改名|变成|开启|打开)/u.test(t)) return true;
+  return false;
+}
+
+function intent(tool, args, confidence) {
+  return confidence >= CHAT_TOOL_LIMITS.confidenceThreshold
+    ? { tool, args, confidence }
+    : null;
+}
+
+/**
+ * 本地规则解析聊天意图。命中返回 {tool, args, confidence}，
+ * 否则 null（正常聊天）。纯函数，不执行任何动作。
+ */
+export function parseChatIntent(text) {
+  let t = cleanText(text);
+  if (!t || t.length > 120) return null; // 超长多半是聊天里带关键词，不猜
+  // 礼貌请求形句尾的「吗」剥掉再匹配（能不能/可以+动作+吗=请求；
+  // 动作+吗 如「换成御姐吗」是征求意见，防护里仍拦）
+  if (/^(能不能|可不可以|可以|能)/u.test(t)) t = t.replace(/吗[？?]?$/u, '');
+
+  // 否定即指令的两种形态先于防护（别暧昧了=切回普通；不要动画=关动画），
+  // 但仍要过引用/疑问防护：借 isGuarded 的子集检查。
+  const quotedOrQuestion = /(他|她|朋友|别人).{0,6}(说|讲|问)/u.test(t)
+    || /[？?]$/u.test(t) || /吗[？?]?$/u.test(t);
+  if (!quotedOrQuestion) {
+    if (/^(别|不要|不许)暧昧了?$|^正经(一点|点)$|^收敛(一点|点)$/u.test(t)) {
+      return intent('set_intimacy_mode', { mode: 'assistant' }, 0.85);
+    }
+    if (/^(别动了|不要动了|别动)$/u.test(t)) {
+      return intent('set_animation', { enabled: false }, 0.8);
+    }
+    if (/^动起来$/u.test(t)) return intent('set_animation', { enabled: true }, 0.8);
+  }
+
+  if (isGuarded(t)) return null;
+
+  let m;
+
+  // ---- 用户头像生成（先于助理形象生成与预设，避免「我的头像换成…」误判）
+  m = t.match(/(?:把)?我的?头像.{0,4}?(?:换成|生成|画成|改成|变成|做成)[：:，,]?\s*(.+)$/u)
+    || t.match(/(?:生成|画|做)(?:一个|个|一张|张)?我的?头像[：:，,]\s*(.+)$/u)
+    || t.match(/(?:给我|帮我)(?:生成|画|做)(?:一个|个|一张|张)?(?:.+?的)?头像[：:，,]\s*(.+)$/u)
+    || t.match(/(?:给我|帮我)(?:生成|画|做)(?:一个|个|一张|张)?(.+?)的头像$/u);
+  if (m) {
+    const description = cleanDescription(m[1]);
+    if (description) {
+      return intent('generate_user_avatar',
+        { description, count: parseCount(t, CHAT_TOOL_LIMITS.defaultUserAvatarCount) }, 0.95);
+    }
+    return null;
+  }
+  // 只说换头像没给描述 → 交给正常聊天追问，不猜
+  if (/我的?头像/u.test(t) && /(换|改|生成|画)/u.test(t)) return null;
+
+  // ---- 用户昵称（祈使形；「我叫X」是自我介绍，不在此列）
+  m = t.match(/(?:改我昵称叫|我的昵称改成|昵称改成|改名叫|改我名字叫|我的名字改成|名字改成|以后就?叫我|称呼我为|称呼我|叫我)\s*[「『"']?(.+?)[」』"']?$/u);
+  if (m) {
+    const name = m[1].replace(/[吧呀啊哦呢。！!，,\s]+$/u, '').trim();
+    // 「叫我起床/一下/一声…」是叫醒/招呼，不是改昵称
+    if (/^(起床|一下|一声|回来|过去|吃饭|开会|有事|干嘛|什么|谁)/u.test(name)) return null;
+    if (name && name.length <= CHAT_TOOL_LIMITS.nameMax && !/[？?]/u.test(name)) {
+      return intent('set_user_name', { name }, 0.95);
+    }
+    return null;
+  }
+
+  // ---- 生成助理形象
+  m = t.match(/(?:生成|画|做|设计|创作)(?:\d+|[一二两三四五六七八九十])?\s*(?:张|个|幅)?\s*(.+?)(?:的)?(?:形象|头像|样子|立绘|人设图)$/u)
+    || t.match(/(?:生成|画|做|设计|创作)(?:形象|头像|样子)[：:，,]\s*(.+)$/u)
+    || t.match(/(?:生成|画|做|设计|创作)(?:一个|个|一张|张)?(.+?(?:御姐|女孩|女生|姐姐|美女|姑娘|甜妹|女神))$/u);
+  if (m) {
+    const description = cleanDescription(m[1]);
+    // 「生成形象」无描述、「生成一张图片」类泛化请求不触发
+    if (description && !/^(图片|照片|图|画)$/u.test(description)) {
+      return intent('generate_avatar',
+        { description, count: parseCount(t, CHAT_TOOL_LIMITS.defaultAvatarCount) }, 0.95);
+    }
+    return null;
+  }
+
+  // ---- 亲密度档位
+  if (/(?:切到|切换到|切|开启|打开|开|进入|换成|要|来)(?:个)?(?:暧昧|陪伴|恋爱)(?:模式|档)?/u.test(t)
+    || /暧昧(?:一点|些|点)$/u.test(t)) {
+    return intent('set_intimacy_mode', { mode: 'companion' }, 0.95);
+  }
+  if (/(?:切回|切到|切换到|换回|回到|开启|开)(?:普通|助理|正常)(?:模式|档)?/u.test(t)) {
+    return intent('set_intimacy_mode', { mode: 'assistant' }, 0.95);
+  }
+
+  // ---- 手机能力：提醒 / 记事 / 剪贴板（白名单，不连后端也能用）
+  if (/^(读|看看|看一下|查看)(一下)?剪贴板/.test(t) || /^剪贴板里(有)?什么/.test(t)) {
+    return intent('read_clipboard', {}, 0.95);
+  }
+  m = t.match(/^(?:帮我)?记(?:一下|个事|事)[：:，,]?\s*(.+)$/u);
+  if (m && m[1].trim()) {
+    return intent('capture_note', { text: m[1].trim().slice(0, 500) }, 0.9);
+  }
+  if (/提醒我/u.test(t)) {
+    const parsed = parseCaptureIntent(t);
+    if (parsed.kind === 'reminder-candidate' && parsed.suggestion?.at) {
+      const title = t
+        .replace(/提醒我/u, '')
+        .replace(/^(请|麻烦)?(明天|后天|今天|今晚|今早|明早|明晚)?\s*(上午|下午|晚上)?\s*\d{1,2}[:：]\d{2}\s*/u, '')
+        .replace(/^(请|麻烦)?(明天|后天|今天|今晚|今早|明早|明晚)?\s*(上午|下午|晚上)?\s*\d{1,2}\s*点(半|一刻|三刻)?\s*/u, '')
+        .replace(/^(明天|后天|今天|今晚|今早|明早|明晚)\s*(上午|下午|晚上)?\s*/u, '')
+        .replace(/^(要|去|记得)\s*/u, '')
+        .trim() || '提醒';
+      return intent('set_reminder',
+        { title: title.slice(0, 120), at: parsed.suggestion.at }, 0.9);
+    }
+    return null; // 没解析出时间走正常聊天追问，不猜
+  }
+
+  // ---- 桌面图标（先于预设：「换图标成御姐」不是换形象）
+  m = t.match(/(?:换|切|改)(?:个|成|为)?(?:桌面)?图标(?:换成|切成|改成|成|为)?\s*(小桃粉白|粉白小桃|御姐金线|金线御姐|极简爱心|爱心|低调纯色|低调|纯色|小桃|御姐)/u)
+    || t.match(/图标(?:换成|切成|改成|换|切)\s*(小桃粉白|粉白小桃|御姐金线|金线御姐|极简爱心|爱心|低调纯色|低调|纯色|小桃|御姐)/u)
+    || t.match(/(?:换|切)(?:个|一个)?\s*(小桃粉白|御姐金线|极简爱心|低调纯色|低调|纯色)图标/u);
+  if (m) {
+    const map = { 小桃粉白: 'xiaotao', 粉白小桃: 'xiaotao', 小桃: 'xiaotao',
+      御姐金线: 'yujie', 金线御姐: 'yujie', 御姐: 'yujie',
+      极简爱心: 'heart', 爱心: 'heart',
+      低调纯色: 'plain', 低调: 'plain', 纯色: 'plain' };
+    return intent('set_icon', { icon: map[m[1]] }, 0.95);
+  }
+
+  // ---- 主题（先于预设：「小桃粉白」是主题不是换小桃）
+  m = t.match(/(?:换成|切换到|切到|切成|变成|打开|开启|开|用|换)(?:个)?(.{0,6}?)(暗色|深色|深空|nova|夜间|粉白|浅色|粉色|亮色)(?:主题|模式)?/iu)
+    || t.match(/^(暗色|深色|深空|nova|粉白|浅色|粉色)(?:主题|模式)(?:吧)?$/iu);
+  if (m) {
+    const word = (m[2] || m[1]).toLowerCase();
+    const theme = /暗色|深色|深空|nova|夜间/u.test(word) ? 'nova' : 'xiaotao';
+    return intent('set_theme', { theme }, 0.95);
+  }
+
+  // ---- 动画开关
+  if (/(?:关掉|关闭|关了|关|不要|停掉|禁用).{0,3}(?:动画|动效|活形象)/u.test(t)
+    || /(?:动画|动效).{0,3}(?:关掉|关闭|关了|不要)/u.test(t)) {
+    return intent('set_animation', { enabled: false }, 0.95);
+  }
+  if (/(?:打开|开启|恢复|开).{0,3}(?:动画|动效|活形象)/u.test(t)) {
+    return intent('set_animation', { enabled: true }, 0.95);
+  }
+
+  // ---- 人设语气（要求语气/说话/性格语境，与换形象区分）
+  m = t.match(new RegExp(`(?:用|换成|切换到|切到)?(${ALIAS_ALT})(?:的)?(?:语气|腔调|说话方式)`, 'u'))
+    || t.match(new RegExp(`性格(?:换成|改成|变成)(${ALIAS_ALT})`, 'u'));
+  if (m) return intent('set_persona', { personaId: aliasToId(m[1]) }, 0.95);
+  m = t.match(/(?:说话|语气).{0,4}?(温柔|治愈|强势|御姐|甜|高冷|冷艳)(?:一点|些|点)?/u)
+    || t.match(/^(温柔|治愈|强势|高冷|冷艳)(?:一点|些|点)(?:说话|语气)?$/u);
+  if (m) {
+    const map = { 温柔: 'nuanjie', 治愈: 'nuanjie', 强势: 'lanjie', 御姐: 'lanjie', 甜: 'xiaotao', 高冷: 'shuangxu', 冷艳: 'shuangxu' };
+    return intent('set_persona', { personaId: map[m[1]] }, 0.9);
+  }
+
+  // ---- 换预设形象
+  m = t.match(new RegExp(
+    `(?:把|将).{0,8}?(?:换成|切换到|切到|切成|变成)\\s*(${ALIAS_ALT})(?:形象|模式|人设|样子|的)?`, 'u'))
+    || t.match(new RegExp(
+      `(?:换成|换为|切换到|切到|切成|变成|换个|换一个|换一下|换|用|选|就选|我要|想要|来个|来一个)\\s*(${ALIAS_ALT})(?:形象|模式|人设|样子|的)?`, 'u'))
+    || t.match(new RegExp(`^(${ALIAS_ALT})(?:形象|人设)(?:吧)?$`, 'u'));
+  if (m) return intent('set_preset', { presetId: aliasToId(m[1]) }, 0.95);
+
+  return null;
+}
+
+// ---------------------------------------------------------------- 执行
+function fail(error, receipt, extra = {}) {
+  return { ok: false, error, receipt, ...extra };
+}
+
+// 参数校验 + 白名单字段拾取：多余字段一律丢弃，绝不透传给 dep。
+function validateArgs(tool, args) {
+  const a = (args && typeof args === 'object') ? args : {};
+  switch (tool) {
+    case 'set_preset':
+      return CHAT_PRESET_IDS.includes(a.presetId) ? { presetId: a.presetId } : null;
+    case 'set_persona':
+      return CHAT_PRESET_IDS.includes(a.personaId) ? { personaId: a.personaId } : null;
+    case 'set_theme':
+      return THEMES.includes(a.theme) ? { theme: a.theme } : null;
+    case 'set_intimacy_mode':
+      return MODES.includes(a.mode) ? { mode: a.mode } : null;
+    case 'set_animation':
+      return typeof a.enabled === 'boolean' ? { enabled: a.enabled } : null;
+    case 'set_reminder': {
+      const title = typeof a.title === 'string' ? a.title.trim() : '';
+      if (!title || title.length > 120 || !Number.isFinite(a.at) || a.at <= 0) return null;
+      return { title, at: Math.floor(a.at) };
+    }
+    case 'capture_note': {
+      const text = typeof a.text === 'string' ? a.text.trim() : '';
+      return text && text.length <= 500 ? { text } : null;
+    }
+    case 'read_clipboard':
+      return {};
+    case 'set_icon':
+      return ['xiaotao', 'yujie', 'heart', 'plain'].includes(a.icon)
+        ? { icon: a.icon } : null;
+    case 'set_user_name': {
+      const name = typeof a.name === 'string' ? a.name.trim() : '';
+      if (!name || name.length > CHAT_TOOL_LIMITS.nameMax) return null;
+      if (/[\u0000-\u001f\u007f]/u.test(name)) return null;
+      return { name };
+    }
+    case 'generate_avatar':
+    case 'generate_user_avatar': {
+      const description = typeof a.description === 'string' ? a.description.trim() : '';
+      if (description.length < CHAT_TOOL_LIMITS.descriptionMin
+        || description.length > CHAT_TOOL_LIMITS.descriptionMax) return null;
+      if (/[\u0000-\u001f\u007f]/u.test(description)) return null;
+      const fallback = tool === 'generate_avatar'
+        ? CHAT_TOOL_LIMITS.defaultAvatarCount : CHAT_TOOL_LIMITS.defaultUserAvatarCount;
+      const count = a.count === undefined ? fallback : a.count;
+      if (!Number.isInteger(count)
+        || count < CHAT_TOOL_LIMITS.countMin || count > CHAT_TOOL_LIMITS.countMax) return null;
+      return { description, count };
+    }
+    default:
+      return null;
+  }
+}
+
+// 回执语气：人设开场白 + 事实核心句 + 暧昧档专属收尾。
+const FLAVOR = {
+  xiaotao: { open: '好啦好啦，', companionClose: '桃桃最喜欢你这样看着我啦。' },
+  lanjie: { open: '嗯，', companionClose: '过来，看看姐姐这样你满不满意，乖。' },
+  shuangxu: { open: '好。', companionClose: '……只给你一个人看。' },
+  nuanjie: { open: '好呀，', companionClose: '以后也这样陪着你，好不好？' },
+  'tu-er': { open: '好哒好哒，', companionClose: '耳朵只竖给你听哦。' },
+  'xiao-emo': { open: '呵，', companionClose: '今晚可不许躲着我。' },
+  qingchun: { open: '好呀，', companionClose: '就这样陪你过日常，好不好？' },
+};
+
+function currentPersona(deps) {
+  let cur = null;
+  try {
+    cur = deps.persona?.getCurrent?.() || deps.persona?.current
+      || (deps.persona ? { id: deps.persona.id, mode: deps.persona.mode } : null);
+  } catch { cur = null; }
+  const id = CHAT_PRESET_IDS.includes(cur?.id) ? cur.id : 'xiaotao';
+  return { id, mode: normalizeMode(cur?.mode) };
+}
+
+function receipt(deps, core, { personaId, mode } = {}) {
+  const cur = currentPersona(deps);
+  const id = CHAT_PRESET_IDS.includes(personaId) ? personaId : cur.id;
+  const m = mode ? normalizeMode(mode) : cur.mode;
+  const f = FLAVOR[id] || FLAVOR.xiaotao;
+  const close = m === 'companion' ? f.companionClose : '';
+  return `${f.open}${core}${close}`;
+}
+
+function personaName(id) {
+  return PERSONAS[id]?.name || PRESET_NAMES[id] || id;
+}
+
+function imageGenParts(deps) {
+  const ig = deps.imageGen;
+  if (typeof ig === 'function') {
+    return { generate: ig, cfg: deps.cfg, estimate: defaultEstimateCost, capability: null };
+  }
+  if (ig && typeof ig === 'object') {
+    return {
+      generate: typeof ig.generateAvatarImages === 'function' ? ig.generateAvatarImages : null,
+      cfg: ig.cfg ?? deps.cfg,
+      estimate: typeof ig.estimateAvatarSetCost === 'function'
+        ? ig.estimateAvatarSetCost : defaultEstimateCost,
+      capability: typeof ig.capability === 'function' ? ig.capability
+        : (typeof ig.imageGenCapability === 'function' ? ig.imageGenCapability : null),
+    };
+  }
+  return { generate: null, cfg: deps.cfg, estimate: defaultEstimateCost, capability: null };
+}
+
+function buildPrompt(tool, description) {
+  return tool === 'generate_avatar'
+    ? `${description}，成年女性形象，半身像，正面看镜头，精致插画风，干净背景`
+    : `${description}，头像特写，正面看镜头，精致插画风，干净背景`;
+}
+
+/**
+ * 创建执行器。execute(intent) → {ok, receipt, needsConfirm?, ...}
+ * intent 形如 parseChatIntent 的返回值；生成类确认后重调时带
+ * confirmed:true。未知工具/非法参数/未接线/生成失败都返回
+ * ok:false + 人话回执，不抛、不假成功。
+ */
+export function createChatToolExecutor(deps = {}) {
+  const avatar = deps.avatar || {};
+
+  async function executeGenerate(tool, args, confirmed) {
+    const { generate, cfg, estimate, capability } = imageGenParts(deps);
+    const what = tool === 'generate_avatar' ? '形象图' : '头像';
+    if (!generate) {
+      return fail('not-wired', receipt(deps, `生图还没接好，暂时没法给你生成${what}，先用预设形象好不好？`));
+    }
+    if (capability) {
+      let cap = null;
+      try { cap = capability(cfg); } catch { cap = null; }
+      if (cap && cap.supported === false) {
+        return fail('not-supported', receipt(deps, `现在还生成不了${what}：${String(cap.reason || '当前供应商不支持生图').slice(0, 120)}`));
+      }
+    }
+    const costCny = estimate(args.count);
+    // 确认闸：没确认绝不调生图（花钱动作）
+    if (confirmed !== true) {
+      const info = { tool, args, count: args.count, costCny };
+      if (typeof deps.confirm === 'function') {
+        let yes = false;
+        try { yes = await deps.confirm(info); } catch { yes = false; }
+        if (!yes) {
+          return fail('cancelled', receipt(deps, `好，那就不生成了，一分钱没花。想好了再跟我说。`),
+            { cancelled: true });
+        }
+      } else {
+        return fail('needs-confirm',
+          receipt(deps, `生成 ${args.count} 张「${args.description}」${what}，约 ¥${costCny}（按张估算，实际以供应商账单为准）。确认生成吗？`),
+          { needsConfirm: true, pending: { tool, args, count: args.count, costCny } });
+      }
+    }
+    let result;
+    try {
+      result = await generate({ cfg, prompt: buildPrompt(tool, args.description), count: args.count });
+    } catch (e) {
+      const msg = String(e?.message || '生成失败').slice(0, 120);
+      return fail(e?.kind || 'generate-failed', receipt(deps, `${what}没生成出来：${msg}`));
+    }
+    const images = Array.isArray(result?.images) ? result.images : [];
+    const first = images.find((i) => typeof i?.dataUrl === 'string'
+      && i.dataUrl.startsWith('data:image/'));
+    if (!first) {
+      return fail('bad-shape', receipt(deps, `${what}生成结果不对劲，没拿到图片，先不换了。`));
+    }
+    const apply = tool === 'generate_avatar' ? avatar.setCustom : avatar.setUserAvatar;
+    if (typeof apply !== 'function') {
+      // 图已生成（可能已计费）但应用入口没接线：明说，不假装换好
+      return fail('not-wired',
+        receipt(deps, `${what}已经生成好了（约 ¥${result.costCny ?? costCny}），但应用入口还没接好，暂时没换上，别重复生成免得再花一份。`),
+        { generated: true, costCny: result.costCny ?? costCny });
+    }
+    try {
+      await apply.call(avatar, first.dataUrl, { images, description: args.description });
+    } catch (e) {
+      return fail('apply-failed',
+        receipt(deps, `${what}生成好了，但换上去时出了问题：${String(e?.message || e).slice(0, 120)}`),
+        { generated: true, costCny: result.costCny ?? costCny });
+    }
+    const core = tool === 'generate_avatar'
+      ? `新形象换好了，就是「${args.description}」这样，${images.length || args.count} 张都生成好了。`
+      : `你的新头像换好了，「${args.description}」，看着精神多了。`;
+    return { ok: true, receipt: receipt(deps, core), costCny: result.costCny ?? costCny };
+  }
+
+  async function execute(intent) {
+    const tool = intent?.tool;
+    if (!TOOL_SET.has(tool)) {
+      return fail('unknown-tool',
+        receipt(deps, '这个操作我做不了，我只能帮你换形象、生成形象/头像、换主题和语气、切模式、改昵称、开关动画。'));
+    }
+    const args = validateArgs(tool, intent.args);
+    if (!args) {
+      return fail('invalid-args', receipt(deps, '这个参数我没看懂，没敢乱改，你再说具体一点？'));
+    }
+
+    try {
+      switch (tool) {
+        case 'set_preset': {
+          if (typeof avatar.setPreset !== 'function') {
+            return fail('not-wired', receipt(deps, '换形象的入口还没接好，暂时换不了。'));
+          }
+          await avatar.setPreset(args.presetId);
+          // 形象=人设一体：注入了 setPersona 就同步（A 线若已内同步则不传）
+          if (typeof deps.persona?.setPersona === 'function') {
+            await deps.persona.setPersona(args.presetId);
+          }
+          return {
+            ok: true,
+            receipt: receipt(deps, `换成${personaName(args.presetId)}了。`,
+              { personaId: args.presetId }),
+          };
+        }
+        case 'set_persona': {
+          const setPersona = deps.persona?.setPersona || avatar.setPreset;
+          if (typeof setPersona !== 'function') {
+            return fail('not-wired', receipt(deps, '换语气的入口还没接好，暂时换不了。'));
+          }
+          await setPersona.call(deps.persona?.setPersona ? deps.persona : avatar, args.personaId);
+          return {
+            ok: true,
+            receipt: receipt(deps, `以后就用${personaName(args.personaId)}的语气跟你说话。`,
+              { personaId: args.personaId }),
+          };
+        }
+        case 'set_theme': {
+          const setTheme = avatar.setTheme || deps.setTheme || deps.persona?.setTheme;
+          if (typeof setTheme !== 'function') {
+            return fail('not-wired', receipt(deps, '换主题的入口还没接好，暂时换不了。'));
+          }
+          await setTheme(args.theme);
+          return {
+            ok: true,
+            receipt: receipt(deps, args.theme === 'nova' ? '切到深空暗色了，眼睛舒服点。' : '切回小桃粉白了，亮堂堂的。'),
+          };
+        }
+        case 'set_intimacy_mode': {
+          const p = deps.persona || {};
+          if (typeof p.setMode === 'function') await p.setMode(args.mode);
+          else if (p.storage) setIntimacyMode(p.storage, args.mode);
+          else if (typeof p.setIntimacyMode === 'function') await p.setIntimacyMode(args.mode);
+          else return fail('not-wired', receipt(deps, '切模式的入口还没接好，暂时切不了。'));
+          return {
+            ok: true,
+            receipt: receipt(deps,
+              args.mode === 'companion' ? '切到暧昧模式了。' : '切回普通助理模式了，陪你认真办事。',
+              { mode: args.mode }),
+          };
+        }
+        case 'set_user_name': {
+          const setUserName = avatar.setUserName || deps.setUserName || deps.persona?.setUserName;
+          if (typeof setUserName !== 'function') {
+            return fail('not-wired', receipt(deps, '改昵称的入口还没接好，暂时改不了。'));
+          }
+          await setUserName(args.name);
+          return { ok: true, receipt: receipt(deps, `记住了，以后就叫你「${args.name}」。`) };
+        }
+        case 'set_animation': {
+          const setAnim = avatar.setAnimationEnabled || avatar.setAnimation
+            || deps.setAnimationEnabled;
+          if (typeof setAnim !== 'function') {
+            return fail('not-wired', receipt(deps, '动画开关的入口还没接好，暂时动不了。'));
+          }
+          await setAnim.call(avatar, args.enabled);
+          return {
+            ok: true,
+            receipt: receipt(deps, args.enabled ? '动画打开了，我又能动啦。' : '动画关了，我安安静静陪你。'),
+          };
+        }
+        case 'set_icon': {
+          const setIcon = avatar.setIcon || deps.setIcon;
+          if (typeof setIcon !== 'function') {
+            return fail('not-wired', receipt(deps, '换图标的入口还没接好，桌面图标没动。'));
+          }
+          await setIcon(args.icon);
+          const names = { xiaotao: '小桃粉白', yujie: '御姐金线', heart: '极简爱心', plain: '低调纯色' };
+          return {
+            ok: true,
+            receipt: receipt(deps, `桌面图标换成「${names[args.icon]}」了。桌面刷新可能慢几秒，个别桌面会重启一下 App，数据都在。`),
+          };
+        }
+        case 'set_reminder': {
+          const sec = deps.secretary;
+          if (typeof sec?.createReminder !== 'function') {
+            return fail('not-wired', receipt(deps, '提醒入口还没接好，这条没设上。'));
+          }
+          const r = await sec.createReminder({
+            title: args.title, rule: { type: 'once', at: args.at }, source: 'chat',
+          });
+          let alarmNote = '';
+          if (typeof sec.syncNativeAlarms === 'function') {
+            try {
+              const s = await sec.syncNativeAlarms();
+              if (s?.mode === 'in-app-only') alarmNote = '（系统闹钟未授权，打开 App 时会提醒你）';
+            } catch { alarmNote = '（系统闹钟同步没成，打开 App 时会提醒你）'; }
+          }
+          const when = new Date(r.nextFire || args.at).toLocaleString('zh-CN',
+            { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          return { ok: true, receipt: receipt(deps, `记好了，${when} 提醒你「${args.title}」。${alarmNote}`) };
+        }
+        case 'capture_note': {
+          const sec = deps.secretary;
+          if (typeof sec?.captureText !== 'function') {
+            return fail('not-wired', receipt(deps, '记事入口还没接好，这条没记上。'));
+          }
+          await sec.captureText({ text: args.text, source: 'chat' });
+          return { ok: true, receipt: receipt(deps, `记下了：「${args.text}」，在贴身秘书里能看到。`) };
+        }
+        case 'read_clipboard': {
+          const read = deps.readClipboard;
+          if (typeof read !== 'function') {
+            return fail('not-wired', receipt(deps, '剪贴板读取还没接好，我看不到里面有什么。'));
+          }
+          let text = '';
+          try { text = String(await read() || ''); }
+          catch { return fail('clipboard-denied', receipt(deps, '剪贴板没读到，系统可能没给权限；你粘贴给我也一样。')); }
+          if (!text.trim()) return { ok: true, receipt: receipt(deps, '剪贴板是空的。') };
+          return { ok: true, receipt: receipt(deps, `剪贴板里是：「${text.slice(0, 300)}」${text.length > 300 ? '…（后面还有）' : ''}`) };
+        }
+        case 'generate_avatar':
+        case 'generate_user_avatar':
+          return executeGenerate(tool, args, intent.confirmed);
+        default:
+          return fail('unknown-tool', receipt(deps, '这个操作我做不了。'));
+      }
+    } catch (e) {
+      return fail(e?.kind || 'execute-failed',
+        receipt(deps, `没弄好：${String(e?.message || e).slice(0, 120)}`));
+    }
+  }
+
+  return { execute, tools: CHAT_TOOL_NAMES };
+}

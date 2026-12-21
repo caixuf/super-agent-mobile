@@ -1,0 +1,422 @@
+/* C03 首页 B 版压缩 — 只引用 C01 token 变量(契约 §2.5), 无硬编码色值,
+   无 body[data-theme] 分支。双主题差异来自 token 重定义 + props 图片/文案。
+   去面板化（v1.1 用户口径「面板就太没意思」）：hero 无卡框无卡面，
+   活形象舞台（avatar-stage）沉浸出血 + 留白层级；「今天」是列表行
+   + 发丝分隔线，不再一张卡面。首屏 = hero + 今天两行。 */
+
+.home {
+  box-sizing: border-box;
+  min-width: 0;
+  /* 不设 max-width/margin:auto：挂载点是壳 main（flex item），
+     auto margin 会让它 shrink-to-fit 把 hero 内缩到 41px（原型 16px） */
+  width: 100%;
+  /* 左右边距由壳 main 统一给(space-4), 首页不再叠一层把 hero 挤窄 */
+  padding: 0;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.home *, .home *::before, .home *::after { box-sizing: border-box; }
+.home button { font: inherit; color: inherit; cursor: pointer; }
+.home button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.home-sr {
+  position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* 入场: 只动 transform/opacity; C13 落地后可换统一类名。 */
+.home > * { animation: m-rise 260ms ease-out both; }
+.home > *:nth-child(2) { animation-delay: 40ms; }
+
+/* ---------- hero: 省下的高度全给形象, 文案垂直居中 ---------- */
+.home-hero {
+  position: relative;
+  overflow: hidden;
+  flex: 1 1 auto;
+  /* min-height 只兜底：异常细提示占高时 hero 须能收缩保「今天」首屏 */
+  min-height: 16.5rem;
+  display: flex;
+  align-items: center;
+  /* 去面板化：无边框/无卡面/无阴影，形象与光晕直接长在页面底色上 */
+  isolation: isolate;
+}
+.home-hero__glow {
+  position: absolute; inset: -2rem -1rem; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(16rem 10rem at 88% 8%, color-mix(in srgb, var(--accent-2) 38%, transparent), transparent 70%),
+    radial-gradient(12rem 8rem at 6% 108%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%);
+  /* 去面板化后 glow 四边羽化，不露矩形接缝 */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  mask-composite: intersect;
+}
+.home-hero__img {
+  position: absolute; right: 0; bottom: 0; z-index: 1;
+  width: 52%; height: 100%;
+  object-fit: cover; object-position: 50% 16%;
+  /* 左缘+下缘渐隐融入 hero 底色, 人物右出血贴设计稿; 预留尺寸防 CLS */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, black 30%),
+    linear-gradient(to top, transparent 0, black 18%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, black 30%),
+    linear-gradient(to top, transparent 0, black 18%);
+  mask-composite: intersect;
+  user-select: none; pointer-events: none;
+}
+.home--nova .home-hero__img {
+  width: 62%;
+  right: -1.5rem;
+  top: -1rem;
+  height: calc(100% + 2rem);
+  object-position: 50% 46%;
+  mix-blend-mode: screen;
+  /* 边缘羽化消矩形接缝（R2 P1-5）：径向 + 左/下线性三层取交集，
+     图的四条边都融进深空底，不再露裁切矩形。 */
+  -webkit-mask-image:
+    radial-gradient(ellipse 68% 64% at 52% 46%, black 26%, transparent 66%),
+    linear-gradient(to right, transparent 0, black 26%),
+    linear-gradient(to top, transparent 0, black 24%),
+    linear-gradient(to bottom, transparent 0, black 16%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(ellipse 68% 64% at 52% 46%, black 26%, transparent 66%),
+    linear-gradient(to right, transparent 0, black 26%),
+    linear-gradient(to top, transparent 0, black 24%),
+    linear-gradient(to bottom, transparent 0, black 16%);
+  mask-composite: intersect;
+}
+/* 澜姐 hero 光晕溢出盒外与页面底色融合（暧昧酒红光影）。 */
+.home--nova .home-hero { overflow: visible; }
+/* 活形象舞台：右侧圆形沉浸形象，呼吸/光影由 avatar-stage 引擎驱动 */
+.home-hero__stage {
+  position: absolute; z-index: 1;
+  right: -0.5rem; top: 50%;
+  width: min(54%, 20rem);
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.home-hero__stage .home-hero__img {
+  position: static; width: 100%; height: 100%;
+  border-radius: var(--radius-round);
+}
+.home--nova .home-hero__glow {
+  inset: -2.5rem -1rem -1rem;
+  background:
+    radial-gradient(18rem 11rem at 86% 6%, color-mix(in srgb, var(--accent-2) 34%, transparent), transparent 70%),
+    radial-gradient(13rem 9rem at 4% 110%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
+    radial-gradient(2px 2px at 18% 22%, color-mix(in srgb, var(--text) 65%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 42% 12%, color-mix(in srgb, var(--text) 50%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 64% 84%, color-mix(in srgb, var(--text) 45%, transparent), transparent 100%),
+    radial-gradient(2px 2px at 90% 68%, color-mix(in srgb, var(--text) 55%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 30% 78%, color-mix(in srgb, var(--text) 40%, transparent), transparent 100%);
+  /* glow 自身四边羽化：不羽化时渐变在盒边缘硬切，露矩形接缝（截图实测） */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  mask-composite: intersect;
+}
+.home--nova .home-hero__name-wrap { white-space: nowrap; }
+.home-hero__text {
+  position: relative; z-index: 2;
+  max-width: 60%;
+  padding: var(--space-5, 1.25rem) 0 var(--space-5, 1.25rem) var(--space-2, .5rem);
+}
+.home-hero__date {
+  display: inline-flex; align-items: center; gap: .4rem;
+  margin-bottom: var(--space-3, .75rem);
+  font-size: var(--fs-s, .875rem);
+  font-weight: 600;
+  color: var(--muted);
+}
+.home-hero__date-ic {
+  width: 1rem; height: 1rem;
+  fill: none; stroke: var(--accent); stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.home-hero__title {
+  margin: 0;
+  font-size: 1.9rem;
+  line-height: 1.3;
+  font-weight: 800;
+  letter-spacing: .01em;
+}
+.home-hero__name {
+  font-style: normal;
+  /* accent-text：小桃深粉/澜姐鎏金，酒红填充色压墨黑底对比不足不做字 */
+  color: var(--accent-text);
+  margin: 0 .12em;
+}
+.home-hero__heart {
+  display: inline-block;
+  width: 1.05rem; height: 1.05rem;
+  margin-left: .18em;
+  vertical-align: -.12em;
+  fill: var(--accent);
+  stroke: none;
+}
+/* Nova 藏爱心：必须写在 .home-hero__heart 基础规则之后且带主题
+   作用域——旧写法无作用域 display:none 在前、被 inline-block 覆盖，
+   Nova 真渲染里爱心一直露着（AB 原型附带发现）。 */
+.home--nova .home-hero__heart { display: none; }
+.home-hero__sub {
+  margin: var(--space-3, .75rem) 0 0;
+  font-size: var(--fs-s, .875rem);
+  line-height: 1.65;
+  color: var(--muted);
+  white-space: pre-line;
+}
+.home-hero__summary {
+  margin: var(--space-5, 1.25rem) 0 0;
+  font-size: 1.12rem;
+  line-height: 1.55;
+  font-weight: 700;
+  /* 折行防劈词/孤行（R16 体验 P3-3）：balance 匀行长、keep-all
+     只在词界断（不劈「喜欢」、不留「～」孤行），不可拆词组
+     走 .home-hero__summary-keep nowrap；break-word 仅兜底防溢出。 */
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.home-hero__summary-keep { white-space: nowrap; }
+.home-hero__summary-num {
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 「今天」列表行（去面板化：无卡面，发丝线分行） ---------- */
+.home-today-wrap { flex: none; }
+.home-today-h {
+  margin: var(--space-5, 1.25rem) 0 var(--space-2, .5rem);
+  font-size: var(--fs-m, .9375rem);
+  font-weight: 700;
+  color: var(--muted);
+}
+.home-today {
+  border-top: 1px solid var(--border);
+}
+.home-today__row {
+  display: flex; align-items: center; gap: var(--space-3, .75rem);
+  width: 100%;
+  min-height: 4.4rem;
+  padding: .8rem .25rem;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+.home-today__row + .home-today__row {
+  border-top: 1px solid var(--border);
+}
+.home-today__row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.home-today__row:active {
+  transform: scale(.99);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.home-today__ic {
+  /* 去面板化：图标不再装进色块盒子，裸图标 + 留白 */
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2.25rem; height: 2.75rem; flex: 0 0 auto;
+  color: var(--accent-text, var(--accent));
+}
+.home-today__row--warn .home-today__ic {
+  color: color-mix(in srgb, var(--warn) 82%, var(--text));
+}
+.home-today__svg {
+  width: 1.35rem; height: 1.35rem;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.home-today__body {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: .15rem;
+}
+.home-today__title {
+  font-size: 1.02rem; font-weight: 700; line-height: 1.35;
+}
+.home-today__num { font-variant-numeric: tabular-nums; }
+.home-today__row--warn .home-today__num {
+  color: color-mix(in srgb, var(--warn) 80%, var(--text));
+}
+.home-today__sub {
+  font-size: var(--fs-xs, .75rem); line-height: 1.5; color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.home-today__chev {
+  width: 1.1rem; height: 1.1rem; flex: 0 0 auto;
+  fill: none; stroke: var(--muted); stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ---------- 错误态 ---------- */
+.home-error {
+  flex: none;
+  display: flex; align-items: flex-start; gap: var(--space-3, .75rem);
+  margin-top: var(--space-5, 1.25rem);
+  padding: 1rem;
+  border-radius: var(--radius-l, 1.375rem);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+.home-error__ic {
+  width: 1.5rem; height: 1.5rem; flex: 0 0 auto; margin-top: .1rem;
+  fill: none; stroke: var(--danger); stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.home-error__body { flex: 1 1 auto; min-width: 0; }
+.home-error__body b { font-size: var(--fs-m, .9375rem); }
+.home-error__body p {
+  margin: .3rem 0 0;
+  font-size: var(--fs-s, .875rem); line-height: 1.55; color: var(--muted);
+}
+.home-error__retry {
+  flex: 0 0 auto; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: .4rem;
+  min-height: var(--tap, 2.75rem);
+  padding: .45rem 1rem;
+  border: 0; border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 74%, black);
+  color: var(--on-accent);
+  font-size: var(--fs-s, .875rem); font-weight: 700;
+  transition: transform 160ms ease;
+}
+.home-error__retry:active { transform: scale(.97); }
+.home-error__retry-ic {
+  width: 1rem; height: 1rem;
+  fill: none; stroke: var(--on-accent); stroke-width: 1.9;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ---------- 加载骨架（与 B 版同形：hero + 今天两行） ---------- */
+.home-skel {
+  flex: 1 1 auto;
+  display: flex; flex-direction: column;
+  min-height: 100%;
+}
+.home-skel__hero, .home-skel__today {
+  position: relative; overflow: hidden;
+  background: var(--surface-2);
+}
+.home-skel__hero { flex: 1 1 auto; min-height: 16.5rem; border-radius: var(--radius-xl, 1.75rem); }
+.home-skel__today {
+  flex: none;
+  margin-top: var(--space-6, 1.5rem);
+  border-radius: var(--radius-xl, 1.75rem);
+  padding: .8rem 1rem;
+  display: flex; flex-direction: column; gap: .8rem;
+}
+.home-skel__row { height: 2.75rem; border-radius: .9rem; background: var(--surface); }
+.home-skel__hero::after, .home-skel__today::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 20%,
+    color-mix(in srgb, var(--surface) 65%, transparent) 50%, transparent 80%);
+  animation: m-shimmer-x 1.4s ease-in-out infinite;
+}
+
+/* ---------- 小屏 360 ---------- */
+@media (max-width: 380px) {
+  .home-hero { min-height: 17rem; }
+  .home-hero__text { max-width: 64%; padding: var(--space-4, 1rem) 0 var(--space-4, 1rem) var(--space-4, 1rem); }
+  .home-hero__title { font-size: 1.55rem; }
+  .home-hero__summary { font-size: 1rem; margin-top: var(--space-4, 1rem); }
+  .home-hero__img { width: 48%; }
+  .home--nova .home-hero__img { width: 56%; }
+  .home-today__row { min-height: 4rem; padding: .65rem .85rem; }
+  .home-today__ic { width: 2.4rem; height: 2.4rem; border-radius: .75rem; }
+  .home-skel__hero { min-height: 17rem; }
+}
+
+/* 360×640 矮屏：hero 让高、「今天」两行仍首屏，热区不缩。 */
+@media (max-width: 380px) and (max-height: 700px) {
+  .home-hero { min-height: 13.5rem; }
+  .home-hero__text { padding: .8rem 0 .8rem 1rem; }
+  .home-hero__date { margin-bottom: .4rem; font-size: .76rem; }
+  .home-hero__title { font-size: 1.35rem; line-height: 1.22; }
+  .home-hero__sub { margin-top: .35rem; font-size: .76rem; line-height: 1.45; }
+  .home-hero__summary { margin-top: .6rem; font-size: .92rem; line-height: 1.45; }
+  .home-today-h { margin-top: var(--space-3, .75rem); }
+  .home-today__row { min-height: 3.5rem; }
+  .home-skel__hero { min-height: 13.5rem; }
+}
+
+/* 横屏矮屏 932×430：hero 与「今天」左右并排，整面首屏不滚。
+   脸部锚点口径同旧版（图收窄减 cover 放大、object-position 对脸）。 */
+@media (orientation: landscape) and (max-height: 500px) {
+  .home {
+    max-width: 100%;
+    flex-direction: row;
+    align-items: stretch;
+    gap: var(--space-4, 1rem);
+  }
+  .home-hero { flex: 1.25 1 0; min-height: 0; }
+  .home-hero__img {
+    width: 34%; max-height: 100%;
+    object-position: 50% 30%;
+    -webkit-mask-image:
+      linear-gradient(to right, transparent 0, black 18%),
+      linear-gradient(to top, transparent 0, black 12%);
+    mask-image:
+      linear-gradient(to right, transparent 0, black 18%),
+      linear-gradient(to top, transparent 0, black 12%);
+  }
+  .home--nova .home-hero__img {
+    width: 42%; right: -.5rem; top: -.5rem;
+    height: calc(100% + 1rem);
+    object-position: 50% 52%;
+    -webkit-mask-image:
+      radial-gradient(ellipse 68% 64% at 52% 54%, black 26%, transparent 66%),
+      linear-gradient(to right, transparent 0, black 26%),
+      linear-gradient(to top, transparent 0, black 24%),
+      linear-gradient(to bottom, transparent 0, black 16%);
+    mask-image:
+      radial-gradient(ellipse 68% 64% at 52% 54%, black 26%, transparent 66%),
+      linear-gradient(to right, transparent 0, black 26%),
+      linear-gradient(to top, transparent 0, black 24%),
+      linear-gradient(to bottom, transparent 0, black 16%);
+  }
+  .home-hero__text { max-width: 72%; padding: .8rem 0 .8rem 1.1rem; }
+  .home-hero__date { margin-bottom: .3rem; font-size: .76rem; }
+  .home-hero__title { font-size: 1.35rem; line-height: 1.22; }
+  .home-hero__title br { display: none; }
+  .home-hero__sub { display: none; }
+  .home-hero__summary { margin-top: .55rem; font-size: .95rem; line-height: 1.45; }
+  .home-today-wrap {
+    flex: 1 1 0; min-width: 0;
+    display: flex; flex-direction: column; justify-content: center;
+  }
+  .home-today-h { margin-top: 0; }
+  .home-today__row { min-height: 3.6rem; padding: .55rem .85rem; }
+  .home-error { flex: 1 1 0; align-self: center; margin-top: 0; }
+  .home-skel { flex-direction: row; gap: var(--space-4, 1rem); }
+  .home-skel__hero { flex: 1.25 1 0; min-height: 0; }
+  .home-skel__today { flex: 1 1 0; margin-top: 0; align-self: center; }
+  /* 长状态段在场（私密/写入暂停）：异常细提示折行占高时首页让高，
+     「今天」副文案让位（仍在行 aria-label 内），整面仍首屏。 */
+  .phone:has(.app-shell__mode-seg.is-long) .home-today__row { min-height: 3.1rem; }
+  .phone:has(.app-shell__mode-seg.is-long) .home-today__sub { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home > *, .home-skel__hero::after, .home-skel__today::after {
+    animation: none;
+  }
+  .home-today__row, .home-error__retry { transition: none; }
+  .home-today__row:active, .home-error__retry:active { transform: none; }
+}

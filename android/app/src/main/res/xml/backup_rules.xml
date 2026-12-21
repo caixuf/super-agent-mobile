@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- M8 安全：API < 31 的 fullBackupContent。allowBackup=false 已关云备份，
+     此规则为纵深防御：即便将来误开备份，记忆库/凭据所在域也不出设备。
+     database=SQLite 安全区，sharedpref=偏好，file=文件域（含 WebView 数据），
+     root/app_webview=WebView localStorage 所在目录。 -->
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="root" path="app_webview" />
+</full-backup-content>
