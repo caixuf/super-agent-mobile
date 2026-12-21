@@ -1,0 +1,238 @@
+/* C04 聊天流 — 只引用 C01 token，无硬编码颜色、无 data-theme 分支。
+   挂载点须由壳层给确定高度（flex:1 + min-height:0），内部独立滚动。 */
+
+.chat-stream {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.chat-stream__scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: var(--space-3, 12px) var(--space-4, 16px) var(--space-4, 16px);
+}
+.chat-stream__scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 未填 key / 离线内联引导卡 */
+.chat-stream__guide {
+  display: grid;
+  gap: var(--space-2, 8px);
+  margin-bottom: var(--space-3, 12px);
+}
+.chat-stream__guide-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-radius: var(--radius-l, 20px);
+  padding: 12px 14px;
+  box-shadow: var(--shadow);
+}
+.chat-stream__guide-icon {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--on-accent-soft, var(--text));
+}
+.chat-stream__guide-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.chat-stream__guide-text {
+  flex: 1;
+  min-width: 0;
+}
+.chat-stream__guide-text b {
+  display: block;
+  font-size: var(--fs-m, 0.9375rem);
+  color: var(--on-accent-soft, var(--text));
+}
+.chat-stream__guide-text p {
+  margin-top: 2px;
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.5;
+  color: var(--muted);
+}
+.chat-stream__guide-cta {
+  flex: none;
+  min-height: var(--tap, 44px);
+  border: 0;
+  border-radius: 99px;
+  padding: 0 18px;
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 700;
+  color: var(--on-accent);
+  background: var(--grad-accent, linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 82%, black),
+    color-mix(in srgb, var(--accent) 94%, black)
+  ));
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 160ms ease;
+}
+.chat-stream__guide-cta:active {
+  transform: scale(0.95);
+}
+.chat-stream__guide-cta:focus-visible,
+.chat-stream__chip:focus-visible,
+.chat-stream__down:focus-visible,
+.chat-stream__stop:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+/* 空状态（C12 states 落地后可迁入 renderEmpty，当前本地实现不假装已接） */
+.chat-stream__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin: auto 0;
+  padding: var(--space-5, 20px) var(--space-4, 16px);
+}
+.chat-stream__empty-img {
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.chat-stream__empty h2 {
+  margin-top: var(--space-4, 16px);
+  font-size: var(--fs-xl, 1.25rem);
+  color: var(--text);
+}
+.chat-stream__empty p {
+  margin-top: var(--space-2, 8px);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.6;
+  color: var(--muted);
+  max-width: 300px;
+}
+.chat-stream__chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-5, 20px);
+}
+.chat-stream__chip {
+  min-height: var(--tap, 44px);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 99px;
+  padding: 0 16px;
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 160ms ease, background 180ms ease;
+}
+.chat-stream__chip:active {
+  transform: scale(0.95);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+/* 消息列表与日期分隔。margin-top:auto 把短对话锚到输入栏上方(R1 P1:
+   顶对齐时短对话下方约 40% 屏高空白); 长对话无剩余空间时 auto 归零,
+   不裁顶部(区别于 justify-content:flex-end 的溢出裁切)。引导卡仍在顶部。 */
+.chat-stream__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  margin-top: auto;
+}
+.chat-stream__guide { flex: none; }
+.chat-stream__empty[hidden], .chat-stream__guide[hidden] { display: none; }
+.chat-stream__day {
+  display: flex;
+  justify-content: center;
+  margin: var(--space-2, 8px) 0 2px;
+}
+.chat-stream__day span {
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 99px;
+  padding: 3px 12px;
+}
+
+/* 回到底部：用户上翻时出现，不抢滚 */
+.chat-stream__down {
+  position: absolute;
+  right: var(--space-4, 16px);
+  bottom: var(--space-4, 16px);
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--accent-text, var(--accent));
+  display: grid;
+  place-items: center;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  animation: m-pop-up var(--dur-2) var(--ease-out) both; /* keyframes 单份在 styles/motion.css */
+}
+.chat-stream__down svg {
+  width: 20px;
+  height: 20px;
+}
+.chat-stream__down:active {
+  transform: scale(0.92);
+}
+/* 停止生成：仅后端 chatStream 支持 AbortSignal 时由 JS 显示 */
+.chat-stream__stop {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-4, 16px);
+  transform: translateX(-50%);
+  min-height: var(--tap, 44px);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 20px;
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 700;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chat-stream__stop:active {
+  transform: translateX(-50%) scale(0.95);
+}
+.chat-stream__stop:disabled { opacity: .65; cursor: default; }
+.chat-stream__stop[hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-stream__down { animation: none; }
+  .chat-stream__guide-cta,
+  .chat-stream__chip { transition: none; }
+}

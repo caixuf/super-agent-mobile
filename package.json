@@ -1,0 +1,24 @@
+{
+  "dependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/filesystem": "^6.0.4",
+    "@capacitor/share": "^6.0.4",
+    "onnxruntime-web": "^1.31.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.0.0",
+    "typescript": "~5.6.0"
+  },
+  "name": "super-agent-mobile",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "test": "node --test tests/*.test.mjs && node scripts/smoke.mjs && node scripts/e2e-gate.mjs && node scripts/verify-apk.mjs --require",
+    "test:e2e": "node tests/integration-e2e.mjs",
+    "verify:apk": "node scripts/verify-apk.mjs --require"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

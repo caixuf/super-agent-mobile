@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 只暴露秘书拍照 cache、附件目录与记忆备份导出缓存
+     子目录（评审 P2 收窄，禁止 external-path 暴露外部存储，守卫在
+     tests/secretary.test.mjs）。memory-backup/ = Filesystem CACHE
+     兜底导出子目录，Share 插件靠此把备份文件 uri 授权给接收 App；
+     DOCUMENTS 导出落公共目录不经 FileProvider 分享（落盘即已保存，
+     分享打不开不影响已保存口径）。 -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="secretary_photos" path="secretary-photos/" />
+    <cache-path name="memory_backup" path="memory-backup/" />
+    <files-path name="secretary_attachments" path="secretary-attachments/" />
+</paths>

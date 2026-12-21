@@ -1,0 +1,497 @@
+/* C02 AppShell — 顶栏 / 状态条 / 屏容器 / 底部导航。
+   只引用 C01 token，无硬编码色值、无主题分支；占位/toast/dialog/errBar 样式
+   归 C12 states.css，输入栏归 C06 composer.css（共享层单份，评审 M4）。
+   入场动画引用 C13 m-* 类，本文件不自写 keyframes。 */
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg-outer);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-s);
+}
+.app-shell__sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ---------- 壳布局：高度跟随 visualViewport（键盘顶起时 footer 贴键盘上沿） ---------- */
+.phone {
+  width: min(430px, 100vw);
+  height: var(--app-h, 100dvh);
+  margin: 0 auto;
+  display: flex; flex-direction: column;
+  position: relative; overflow: hidden;
+  background: var(--bg);
+  transition: background var(--dur-2) var(--ease-out);
+}
+@media (min-width: 560px) {
+  .phone { box-shadow: var(--shadow); }
+}
+
+/* ---------- 顶栏 ---------- */
+.app-shell__topbar {
+  flex: none; position: relative; z-index: 30;
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: calc(var(--safe-t) + var(--space-3)) calc(var(--safe-r) + var(--space-4)) var(--space-2) calc(var(--safe-l) + var(--space-4));
+}
+.app-shell__avatar {
+  width: 46px; height: 46px; flex: none; border-radius: 50%; object-fit: cover;
+  border: 2px solid var(--border); background: var(--surface-2);
+}
+.app-shell__who { flex: 1; min-width: 0; }
+.app-shell__name {
+  display: flex; align-items: center; gap: 6px;
+  font-size: var(--fs-l); font-weight: 700; line-height: 1.25; white-space: nowrap;
+}
+.app-shell__vbadge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%; flex: none;
+  background: var(--grad-accent); color: var(--on-accent);
+}
+.app-shell__vbadge svg { width: 10px; height: 10px; }
+.app-shell__sub {
+  display: flex; align-items: center; gap: 5px; margin-top: 1px;
+  font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.app-shell__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.app-shell__dot.is-off { background: var(--warn); }
+.app-shell__iconbtn {
+  width: var(--tap); height: var(--tap); flex: none; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--accent-text); background: var(--surface); border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  transition: transform var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
+}
+.app-shell__iconbtn:active { transform: scale(0.92); }
+.app-shell__iconbtn svg { width: 21px; height: 21px; }
+
+/* 首页 B 版：首页顶栏只留抽屉钮+主题钮，身份不与 hero/抽屉头部重复 */
+.app-shell__topbar.is-home .app-shell__avatar,
+.app-shell__topbar.is-home .app-shell__who { display: none; }
+.app-shell__topbar.is-home .app-shell__iconbtn:last-child { margin-left: auto; }
+
+/* ---------- 左侧抽屉（308px）：次要信息唯一入口 ---------- */
+.app-shell__scrim {
+  position: absolute; inset: 0; z-index: 44;
+  background: color-mix(in srgb, var(--text) 34%, transparent);
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+.app-shell__scrim.is-open { opacity: 1; pointer-events: auto; }
+.app-shell__drawer {
+  position: absolute; top: 0; bottom: 0; left: 0; z-index: 45;
+  width: min(308px, 86vw);
+  display: flex; flex-direction: column;
+  background: linear-gradient(180deg, var(--surface), var(--bg-2));
+  border-right: 1px solid var(--border);
+  border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+  box-shadow: var(--shadow);
+  transform: translateX(-105%);
+  visibility: hidden;
+  transition: transform var(--dur-3) var(--ease-out), visibility 0s linear var(--dur-3);
+}
+.app-shell__drawer.is-open {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform var(--dur-3) var(--ease-out);
+}
+.app-shell__drawer-head {
+  flex: none;
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: calc(var(--safe-t) + var(--space-4)) var(--space-4) var(--space-2);
+}
+.app-shell__drawer-avatar {
+  width: 52px; height: 52px; flex: none; border-radius: 50%; object-fit: cover;
+  border: 2px solid color-mix(in srgb, var(--accent) 34%, var(--surface));
+  background: var(--surface-2);
+}
+/* 热区自证（R16 P2）：不只靠伴随 __iconbtn，自身声明 ≥--tap 进热区审计面 */
+.app-shell__drawer-close { margin-left: auto; min-width: var(--tap); min-height: var(--tap); }
+/* 抽屉滚动容器：滚动条三件套与首页屏同口径，渐隐走 bindScrollFade */
+.app-shell__drawer-body {
+  flex: 1; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  padding: var(--space-2) var(--space-3) calc(var(--safe-b) + var(--space-5));
+  scrollbar-width: none; -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+.app-shell__drawer-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.app-shell__drawer-h {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--fs-m); font-weight: 700; color: var(--muted);
+}
+.app-shell__drawer-group {
+  border-radius: var(--radius-l);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.app-shell__drawer-row {
+  display: flex; align-items: center; gap: .65rem;
+  width: 100%; min-height: 3.9rem;
+  padding: .65rem .7rem;
+  text-align: left;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.app-shell__drawer-row + .app-shell__drawer-row { border-top: 1px solid var(--border); }
+.app-shell__drawer-row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.app-shell__drawer-row:active { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.app-shell__drawer-ic {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2.35rem; height: 2.35rem; flex: none;
+  border-radius: .8rem;
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent) 24%, var(--surface)),
+    color-mix(in srgb, var(--accent-2) 16%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  color: var(--accent-text);
+}
+.app-shell__drawer-ic svg { width: 1.25rem; height: 1.25rem; }
+.app-shell__drawer-rowbody {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; gap: .1rem;
+}
+.app-shell__drawer-rowtitle { font-size: var(--fs-m); font-weight: 700; line-height: 1.35; }
+.app-shell__drawer-rowsub {
+  font-size: var(--fs-xs); line-height: 1.45; color: var(--muted);
+  /* 副文案与 pill 去重后已压短（P3-3），320 宽行内仍可能放不下：
+     允许整词折行、行高只在需要时涨，不再省略号截断信息
+     （旧 nowrap+ellipsis 把「点这里填自己的 API」截成「点这里填自…」）。
+     长模型名无词界时 break-word 兜底断开防溢出，aria 仍全文。 */
+  word-break: keep-all; overflow-wrap: break-word;
+}
+.app-shell__drawer-pill {
+  flex: none;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--fs-xs); font-weight: 700; white-space: nowrap;
+}
+.app-shell__drawer-pill.is-ok { color: var(--ok); }
+.app-shell__drawer-pill.is-warn { color: var(--warn); }
+.app-shell__drawer-pilldot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; flex: none;
+}
+.app-shell__drawer-badge {
+  flex: none;
+  min-width: 1.35rem; height: 1.35rem; padding: 0 .35rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 99px;
+  background: var(--badge-bg); color: var(--badge-text);
+  font-size: .72rem; font-style: normal; font-weight: 700; line-height: 1;
+}
+.app-shell__drawer-chev { width: 1rem; height: 1rem; flex: none; color: var(--muted); }
+.app-shell__drawer-chips {
+  display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2);
+}
+.app-shell__drawer-chip {
+  display: inline-flex; align-items: center; justify-content: center; gap: .45rem;
+  min-height: var(--tap);
+  padding: .45rem .6rem;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: var(--fs-s); font-weight: 600; white-space: nowrap;
+  transition: transform var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.app-shell__drawer-chip:hover { border-color: color-mix(in srgb, var(--accent) 48%, var(--border)); }
+.app-shell__drawer-chip:active { transform: scale(.97); }
+.app-shell__drawer-chip svg { width: 1rem; height: 1rem; flex: none; color: var(--accent-text); }
+.app-shell__drawer-foot {
+  margin: var(--space-5) 0 0;
+  text-align: center;
+  font-size: var(--fs-xs); line-height: 1.6; color: var(--muted);
+}
+/* ---------- 异常细提示条 modeBar：只报异常，正常 hidden 零占屏 ---------- */
+#modeBarMount .app-shell__modebar[hidden] { display: none; }
+.app-shell__modebar {
+  flex: none; display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: stretch;
+  padding: 2px calc(var(--safe-r) + var(--space-4)) var(--space-2) calc(var(--safe-l) + var(--space-4));
+  overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
+  overscroll-behavior-x: contain;
+}
+.app-shell__modebar::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.app-shell__mode-seg {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  min-height: var(--tap); padding: 5px 11px; border-radius: 99px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: var(--fs-xs); line-height: 1.3; white-space: nowrap;
+}
+/* 长状态段（私密/写入暂停，R5 体验 P1）：整行占满、允许换行，
+   恢复路径必须屏内全可见，不许横向截断靠横滑；其余短段照常 pill 排。 */
+.app-shell__mode-seg.is-long {
+  flex: 1 1 100%; white-space: normal; align-items: flex-start;
+  border-radius: var(--radius-m, 14px); text-align: left;
+  padding: 8px 12px; line-height: 1.45;
+}
+.app-shell__mode-seg.is-long svg { margin-top: 2px; }
+.app-shell__mode-seg.is-long > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.app-shell__mode-seg svg { width: 14px; height: 14px; flex: none; }
+.app-shell__mode-seg.is-ok { color: var(--ok); }
+.app-shell__mode-seg.is-warn { color: var(--warn); }
+button.app-shell__mode-seg { color: var(--accent-text); font-weight: 600; }
+button.app-shell__mode-seg:active { transform: scale(0.96); }
+/* 叠加态摘要条（R16 体验 P3-1）：长段+短段叠加默认合并一条，
+   异常短名全报 +「展开详情」，高度与单条细提示同档；点开才
+   渲染全文段 +「收起详情」。摘要整词折行不碎词，四叠 320 宽
+   至多两行（≤ 约 65px），远低于旧 182px 信息墙。 */
+.app-shell__mode-seg.is-stacked {
+  flex: 1 1 100%; white-space: normal; text-align: left;
+  border-radius: var(--radius-m, 14px);
+  padding: 8px 12px; line-height: 1.45;
+}
+.app-shell__mode-brief {
+  flex: 1; min-width: 0;
+  word-break: keep-all; overflow-wrap: break-word;
+}
+.app-shell__mode-hint {
+  flex: none; display: inline-flex; align-items: center; gap: 2px;
+  font-weight: 700; white-space: nowrap;
+}
+.app-shell__mode-hint svg { width: 14px; height: 14px; }
+.app-shell__mode-seg.is-toggle { flex: none; margin-left: auto; }
+.app-shell__mode-chev-up { transform: rotate(180deg); }
+/* 展开态短段等分并排（与 warn 等分同口径）：320 宽短段不再逐行
+   堆高，「收起详情」与短段同行，展开总高不超旧叠加态。 */
+.app-shell__modebar:has(.app-shell__mode-seg.is-toggle)
+  .app-shell__mode-seg:not(.is-long):not(.is-toggle) {
+  flex: 1 1 0; min-width: 0; white-space: normal;
+  justify-content: center; text-align: center;
+  padding: 5px 8px; gap: 5px;
+}
+.app-shell__modebar:has(.app-shell__mode-seg.is-toggle)
+  .app-shell__mode-seg:not(.is-long):not(.is-toggle) > span {
+  min-width: 0; word-break: keep-all; overflow-wrap: break-word;
+}
+
+/* ---------- 五屏容器（ID 选择器防御：组件 render 抹掉挂载点 class 也不破版） ---------- */
+#phone > main {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: var(--space-2) calc(var(--safe-r) + var(--space-4)) var(--space-5) calc(var(--safe-l) + var(--space-4));
+  scrollbar-width: none; -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  outline: none;
+}
+#phone > main::-webkit-scrollbar { display: none; width: 0; height: 0; }
+#phone > main[hidden] { display: none; }
+/* ---------- footer：输入栏挂载点 + tabbar ---------- */
+#footerMount {
+  flex: none; position: relative; z-index: 30;
+  padding: var(--space-2) calc(var(--safe-r) + var(--space-3)) calc(var(--safe-b) + var(--space-2)) calc(var(--safe-l) + var(--space-3));
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-top: 1px solid var(--border);
+}
+#composerMount[hidden] { display: none; }
+
+/* ---------- 底部导航：中央记忆钮 + 角标 ---------- */
+.app-shell__tabbar {
+  display: flex; align-items: flex-end; justify-content: space-around;
+}
+.app-shell__tab {
+  position: relative; flex: 1; min-width: 0;
+  min-height: 52px; padding: 6px 2px 2px;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px;
+  color: var(--muted); border-radius: var(--radius-m);
+  transition: color var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
+}
+.app-shell__tab svg { width: 23px; height: 23px; }
+.app-shell__tab small { font-size: 0.6875rem; line-height: 1.2; }
+.app-shell__tab:active { transform: scale(0.94); }
+.app-shell__tab.is-on { color: var(--accent-text); font-weight: 700; }
+.app-shell__tab.is-on::after {
+  content: ""; position: absolute; bottom: -2px; width: 18px; height: 3px;
+  border-radius: 99px; background: var(--grad-accent);
+}
+.app-shell__tab--bow { flex: none; width: 76px; }
+.app-shell__bow {
+  width: 56px; height: 56px; margin-top: -22px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--grad-accent); color: var(--on-accent);
+  border: 3px solid var(--bg); box-shadow: var(--glow);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+.app-shell__bow svg { width: 26px; height: 26px; }
+.app-shell__tab--bow.is-on .app-shell__bow { transform: translateY(-2px) scale(1.05); }
+.app-shell__tab--bow.is-on::after { display: none; }
+.app-shell__badge {
+  position: absolute; top: 2px; right: calc(50% - 24px);
+  min-width: 18px; height: 18px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 99px; background: var(--badge-bg); color: var(--badge-text);
+  font-size: 0.6875rem; font-weight: 700; line-height: 1;
+  border: 2px solid var(--bg);
+}
+.app-shell__tab--bow .app-shell__badge { top: -16px; right: 6px; }
+.app-shell__badge[hidden] { display: none; }
+
+/* 键盘弹起：收起 tabbar 给对话让位，输入栏贴键盘上沿（--app-h 由 visualViewport 驱动） */
+.phone.is-kb-open .app-shell__tabbar { display: none; }
+.phone.is-kb-open #footerMount { padding-bottom: var(--space-2); }
+
+/* 启动看门狗兜底（index.html 内联脚本触发） */
+.boot-fallback {
+  position: absolute; inset: 0; z-index: 80;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-3); padding: var(--space-6); text-align: center;
+  background: var(--bg); color: var(--text); font-size: var(--fs-m); line-height: 1.6;
+}
+.boot-fallback[hidden] { display: none; }
+.boot-fallback p { margin: 0; color: var(--muted); }
+.boot-fallback button {
+  min-height: var(--tap); padding: 10px 22px; border-radius: 99px;
+  background: var(--grad-accent); color: var(--on-accent); font-weight: 600;
+}
+
+/* ---------- 小屏 360×640：不挤压、不溢出 ---------- */
+@media (max-width: 380px) {
+  .app-shell__avatar { width: 40px; height: 40px; }
+  .app-shell__name { font-size: var(--fs-m); }
+  .app-shell__tab--bow { width: 64px; }
+  .app-shell__bow { width: 50px; height: 50px; margin-top: -18px; }
+  /* modeBar 降级等分口径见下方常开段（R10 体验 P3-1 自本断点
+     放宽、R11 体验 P3-1 去视口条件，360 行为不变）。 */
+}
+
+/* ---------- modeBar 降级等分常开（R9 P3 + R10 P3-1/2 + R11 P3-1） ----------
+   语义降级/离线 warn 段在场时「未填模型 API · 点这里去配置」
+   (196px)+「语义模型未加载 · 关键词兜底」(197px) nowrap 并排
+   401px > 390 内容宽 358px，折两行 modeBar 54→106px 把四宫格
+   第二行额外压出首屏（390×740 宫格底 802 vs 就绪态同高口径
+   750；430×932 亦叠 106px）。等分/让高口径：段并排等分、段内
+   折行，12px×1.3×2+padding 10px=41px < --tap 44px，modeBar
+   仍单行 54px（430 壳两段各 200px 文案单行）、热区不缩、文案
+   全可见不截断（降级明说不打折）。长状态段 is-long 不受影响
+   （私密整行口径不变）；无 warn 的正常态不触发、pill 自然宽。
+   :has 不支持的旧 WebView 退化为原两行。
+   断词（R10 P3-2）：overflow-wrap:anywhere 曾碎词断行（「关/
+   键词兜底」「点这里去配/置」）；改 word-break:keep-all 只在
+   空格/「·」词界断（「未填模型 API · / 点这里去配置」「语义
+   模型未加载 · / 关键词兜底」词组不拆），break-word 仅当单个
+   词组宽于段内宽时兜底断开防溢出（长模型名等）。
+   常开（R11 P3-1）：壳宽封顶 430px（.phone width:min(430px,
+   100vw)），但此前媒体查询按视口 max-width:430px 判——440/480
+   宽机型、折叠屏展开、高横屏（800×600/1024×768）视口 >430 而
+   壳仍 430 居中，等分失效、降级态回 106px 断崖。等分本就只对
+   ≤430 的壳有意义，:has(.is-warn):not(:has(.is-long)) 本身即
+   完整条件，去掉视口断点常开即按壳宽收口（矮横屏壳放宽 760
+   且已有 nowrap 单行口径，下方横屏段恢复自然宽防 pill 拉伸）。 */
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked)) {
+  flex-wrap: nowrap; gap: 6px;
+  padding-left: calc(var(--safe-l) + var(--space-3));
+  padding-right: calc(var(--safe-r) + var(--space-3));
+}
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked))
+  .app-shell__mode-seg:not(.is-long) {
+  flex: 1 1 0; min-width: 0; white-space: normal;
+  justify-content: center; text-align: center;
+  padding: 5px 8px; gap: 5px;
+}
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked))
+  .app-shell__mode-seg:not(.is-long) > span {
+  min-width: 0; word-break: keep-all; overflow-wrap: break-word;
+}
+/* 三段叠加（离线+降级）≤390px：段宽 108–118px，图标占 19px 后
+   段内宽 73–83px < 「语义模型未加载」84px 词组，keep-all 也被
+   break-word 兜底碎成「语义模型未加/载 ·」且图标孤悬行中
+   （R10 P3-2 三段态）。藏装饰图标让宽给文案：段内宽 92–102px，
+   三段全在「·」处干净折两行、modeBar 67→54px 与两段态同高。
+   430 三段段宽 131px 带图标已干净，不藏。视口 >430 时壳封顶
+   430、三段同 430 口径带图标，本断点按视口判无断崖（壳 ≤390
+   ⟺ 视口 ≤390，矮横屏壳 760 段宽更足）。 */
+@media (max-width: 390px) {
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked)):has(> :nth-child(3))
+    .app-shell__mode-seg:not(.is-long) svg { display: none; }
+}
+
+/* ---------- 横屏矮屏：顶栏/导航收紧，对话区优先 ---------- */
+@media (orientation: landscape) and (max-height: 500px) {
+  /* 横屏放宽手机列（R4）：932 宽不再只用 430 列居中留白，
+     首页四宫格四列一行进首屏，其余屏内容面同步变宽。 */
+  .phone { width: min(760px, 100vw); }
+}
+@media (max-height: 500px) {
+  .app-shell__topbar { padding-top: calc(var(--safe-t) + var(--space-2)); padding-bottom: 0; }
+  .app-shell__avatar { width: 36px; height: 36px; }
+  .app-shell__sub { display: none; }
+  .app-shell__modebar { display: none; }
+  .app-shell__tab { min-height: 44px; padding-top: 2px; }
+  .app-shell__tab svg { width: 20px; height: 20px; }
+  .app-shell__bow { width: 44px; height: 44px; margin-top: -12px; }
+}
+
+/* 横屏保留 modeBar 状态段（R7 体验 P2-6）：此前 max-height 段整条
+   display:none，横屏看不到已接模型/私密状态。短段单行 pill 排，
+   长状态段（私密/写入暂停）横屏允许段内换行（R8 体验 P2-1）：
+   此前压成 nowrap 单行横滑，段宽 856px > 可视 760px，恢复路径
+   尾句与语义段全在屏外且无滚动提示。现长段 flex 收缩占满剩余
+   宽、文案折两行（12px×1.3×2+padding 8px=39px < --tap 44px，
+   modeBar 高度不涨），短段 flex:none 全可见，整条不横滑；
+   段热区仍 ≥44px（--tap 不缩）。高度回收靠顶栏/main/footer
+   padding 收紧 + 首页气泡/chips 并排（home.css），长段在场时
+   首页再压缩 hero/卡片（home.css :has 口径），四宫格仍须首屏
+   （E2E 横屏断言卡底 ≤ footer 顶）。短竖屏（键盘顶起类）仍走
+   上面隐藏口径。 */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell__topbar { padding-top: calc(var(--safe-t) + 2px); }
+  .app-shell__modebar {
+    display: flex; flex-wrap: nowrap; overflow-x: auto; align-items: center;
+    scrollbar-width: none; -ms-overflow-style: none;
+    padding-top: 0; padding-bottom: 2px;
+  }
+  /* 等分常开（R11 P3-1）不进矮横屏：壳放宽 760、上面 nowrap 已
+     保单行（modeBar 46px、段 44px），等分 flex:1 会把两 pill
+     拉到各 ~365px 居中成横幅。恢复自然宽/gap/边距，横屏降级态
+     与常开前逐像素同口径；高横屏（高 >500）壳仍 430 走等分。 */
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked)) {
+    gap: var(--space-2);
+    padding-left: calc(var(--safe-l) + var(--space-4));
+    padding-right: calc(var(--safe-r) + var(--space-4));
+  }
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):not(:has(.app-shell__mode-seg.is-stacked))
+    .app-shell__mode-seg:not(.is-long) {
+    flex: none; white-space: nowrap; padding: 4px 11px; gap: 6px;
+  }
+  .app-shell__mode-seg { min-height: var(--tap); padding: 4px 11px; }
+  .app-shell__mode-seg.is-long {
+    flex: 1 1 auto; min-width: 0; white-space: normal; align-items: center;
+    border-radius: var(--radius-m, 14px); padding: 4px 11px; line-height: 1.3;
+  }
+  .app-shell__mode-seg.is-long svg { margin-top: 0; }
+  .app-shell__mode-seg.is-long > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  /* 叠加摘要条横屏单行：壳 760 宽摘要放得下，超长省略（全文在
+     aria-label + 展开态），整条不横滑、高度不涨（P3-1）。 */
+  .app-shell__mode-seg.is-stacked {
+    flex: 1 1 auto; min-width: 0; padding: 4px 11px; line-height: 1.3;
+  }
+  .app-shell__mode-brief {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* 展开态短段横屏恢复自然宽单行（等分只为竖屏窄宽省高） */
+  .app-shell__modebar:has(.app-shell__mode-seg.is-toggle)
+    .app-shell__mode-seg:not(.is-long):not(.is-toggle) {
+    flex: none; white-space: nowrap; padding: 4px 11px; gap: 6px;
+  }
+  #phone > main { padding-top: 2px; }
+  #footerMount {
+    padding-top: 2px;
+    padding-bottom: calc(var(--safe-b) + 2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone, .app-shell__iconbtn, .app-shell__tab, .app-shell__bow,
+  .app-shell__drawer, .app-shell__scrim, .app-shell__drawer-chip { transition: none; }
+}

@@ -1,0 +1,316 @@
+// C03 首页 B 版压缩（2026-12-21 用户拍板采纳，report/home-density-ab/）：
+// 首屏只留助理形象+问候+日期、一句今日总结、「今天」一张面两行
+// （需要你/今日待办）；抽屉钮+主题钮在壳顶栏，输入栏+tabbar 在壳 footer。
+// 次要信息（模型状态/记忆条数/连接/功能入口/快捷提问）全进壳左侧抽屉
+// （app-shell），猜你想问删除。异常态（离线/未配置/私密暂停/语义降级）
+// 由壳顶部细提示明说、正常零占屏，首页不重复报状态。
+// 契约: docs/frontend-components-contract.md §3 C03。
+// 红线: 无真数据源的天气/穿搭/音乐卡一律不出现; 数字只来自 props.counts
+// (C02 store 真计数)。颜色/间距/圆角/字号只引用 C01 token 变量。
+// 所有动态文本走 textContent; innerHTML 仅用于静态 SVG 图标串(无用户数据)。
+
+import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
+
+const ICON_ALIAS = {
+  cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
+};
+
+function icon(name, cls) {
+  return iconEl(ICON_ALIAS[name] || name, { size: 24, className: cls || '' });
+}
+
+const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+// 按真实时段问候（共享单份，warm=亲昵后缀）；props.greeting 传入时以传入为准。
+export function greetingForHour(h) { return greetingShared(h, true); }
+
+export function dateLabelFor(d) {
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]}`;
+}
+
+const THEME_COPY = {
+  xiaotao: {
+    name: '小桃',
+    sub: '今天也要一起把生活\n变得更美好哦～',
+    heroSrc: 'assets/xiaotao-card-crop.jpg',
+  },
+  nova: {
+    name: 'Nova',
+    sub: '你的星际智能助手\n陪你探索、记住、推进',
+    heroSrc: 'assets/nova-hero-crop.jpg',
+  },
+};
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function normalize(props) {
+  const p = props || {};
+  const theme = p.theme === 'nova' ? 'nova' : 'xiaotao';
+  const c = p.counts || {};
+  const counts = {
+    memoryActive: num(c.memoryActive),
+    memoryCandidate: num(c.memoryCandidate),
+    tasksOpen: num(c.tasksOpen),
+    tasksOverdue: num(c.tasksOverdue),
+  };
+  // 总数与分项必须对得上（R16 P3）：传入 needYou 小于分项和
+  // （候选+逾期）时取分项和为下限，不报「需要你 1 件事 /
+  // 3 条等确认 · 2 条逾期」的负差额账；大于分项和的差额在
+  // todayRows 明说「其它待确认」。
+  counts.needYou = Math.max(
+    c.needYou == null
+      ? counts.memoryCandidate + counts.tasksOverdue
+      : num(c.needYou),
+    counts.memoryCandidate + counts.tasksOverdue);
+  const now = p.now instanceof Date ? p.now : new Date();
+  return {
+    theme,
+    copy: THEME_COPY[theme],
+    greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
+    dateLabel: typeof p.dateLabel === 'string' && p.dateLabel ? p.dateLabel : dateLabelFor(now),
+    counts,
+    state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
+    error: typeof p.error === 'string' && p.error ? p.error : '首页数据没读出来，本地记忆和待办都还在。',
+    heroSrc: p.heroSrc || THEME_COPY[theme].heroSrc,
+    onGoto: typeof p.onGoto === 'function' ? p.onGoto : () => {},
+    onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
+  };
+}
+
+// 一句助理口吻的今日总结（原引导气泡的信息并进 hero，不再单独占
+// 气泡+头像一排）。只报「事」，不报状态：模型/私密/离线等状态异常
+// 由壳顶部细提示明说、正常态在抽屉里，总结句不重复。
+// 返回 token 数组：字符串 / {num} 强调数字 / {br} 语义断行
+// （断行点与设计稿一致，不让「其/余」被窄列挤成孤字行）。
+function summaryParts(p) {
+  const { counts } = p;
+  if (p.state === 'error') return ['先别慌，本地记忆和待办都还在。'];
+  if (counts.needYou > 0) {
+    return ['有 ', { num: String(counts.needYou) }, ' 件事需要你，', { br: true }, '其余都安顿好了。'];
+  }
+  if (counts.tasksOpen > 0) {
+    return ['需要你的事都处理完了，', { br: true }, '今天还剩 ', { num: String(counts.tasksOpen) }, ' 件待办，慢慢来。'];
+  }
+  if (counts.memoryActive === 0) {
+    // 折行防劈词/孤行（R16 体验 P3-3）：旧句大字号下把「喜欢」
+    // 劈开、「～」单独成行（双主题+模拟器 412 宽同现）。改短句
+    // + 引语/尾巴不可拆词组（{keep} nowrap），窄列只在词组间
+    // 折行；CSS 再加 text-wrap:balance + keep-all 兜底。
+    return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
+      '我会存进本地', { keep: '记忆哦～' }];
+  }
+  return ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
+}
+
+// 「今天」两行：唯一需要用户行动的信息。需要你分项与总数必须对得上
+// （needYou 还含秘书/主机待确认等来源，差额明说「其它待确认」）。
+function todayRows(p) {
+  const { counts } = p;
+  const parts = [];
+  if (counts.memoryCandidate > 0) parts.push(`${counts.memoryCandidate} 条记忆等你确认`);
+  if (counts.tasksOverdue > 0) parts.push(`${counts.tasksOverdue} 条待办已逾期`);
+  const rest = counts.needYou - counts.memoryCandidate - counts.tasksOverdue;
+  if (rest > 0) parts.push(`${rest} 件其它待确认`);
+  return [
+    {
+      key: 'need', icon: 'bell',
+      // 只有候选记忆时直达记忆屏逐条确认；含逾期/其它时去日程逐件处理。
+      goto: counts.memoryCandidate > 0 && counts.tasksOverdue === 0 && rest <= 0
+        ? 'memory' : 'tasks',
+      title: ['需要你 ', String(counts.needYou), ' 件事'],
+      sub: counts.needYou > 0 ? parts.join(' · ') : '暂无待确认事项',
+      tone: counts.needYou > 0 ? 'warn' : '',
+    },
+    {
+      key: 'tasks', icon: 'cal', goto: 'tasks',
+      title: counts.tasksOpen > 0
+        ? ['今日待办还剩 ', String(counts.tasksOpen), ' 件']
+        : ['今日待办 ', '0', ' 件'],
+      sub: counts.tasksOverdue > 0
+        ? `其中 ${counts.tasksOverdue} 件已逾期`
+        : counts.tasksOpen > 0 ? '一件件来，不着急' : '暂无待办，去加一条',
+      tone: counts.tasksOverdue > 0 ? 'warn' : '',
+    },
+  ];
+}
+
+export function mountHome(root, props) {
+  if (!root) throw new Error('mountHome: 挂载点不存在');
+  let p = normalize(props);
+  let destroyed = false;
+
+  root.classList.add('home');
+
+  function hero() {
+    const sec = el('section', 'home-hero');
+    sec.setAttribute('aria-label', '问候');
+    const glow = el('div', 'home-hero__glow');
+    glow.setAttribute('aria-hidden', 'true');
+    sec.append(glow);
+
+    const img = el('img', 'home-hero__img');
+    img.src = p.heroSrc;
+    img.alt = '';
+    img.decoding = 'async';
+    img.fetchPriority = 'high';
+    // 图片加载失败优雅缺席: 只留渐变光晕, 不出现破图图标。
+    img.addEventListener('error', () => img.remove(), { once: true });
+    sec.append(img);
+
+    const text = el('div', 'home-hero__text');
+    const date = el('span', 'home-hero__date');
+    date.append(icon('cal', 'home-hero__date-ic'));
+    date.append(el('span', '', p.dateLabel));
+    text.append(date);
+    const h = el('h1', 'home-hero__title');
+    h.append(document.createTextNode(`${p.greeting}，`));
+    h.append(el('br'));
+    // 英文名空格口径（R9 P3，与秘书屏 nameGap 同一规则）：英文名
+    // 前加空格（我是 Nova），中文名不加（我是小桃），一处收口不各写各的。
+    const nameGap = /^[A-Za-z]/.test(p.copy.name) ? ' ' : '';
+    h.append(document.createTextNode(`我是${nameGap}`));
+    // 名字+爱心不拆行(原爱心孤行, R1 C03)；Nova 藏爱心见 home.css。
+    const nameWrap = el('span', 'home-hero__name-wrap');
+    nameWrap.append(el('em', 'home-hero__name', p.copy.name));
+    nameWrap.append(icon('heart', 'home-hero__heart'));
+    h.append(nameWrap);
+    text.append(h);
+    text.append(el('p', 'home-hero__sub', p.copy.sub));
+    const summary = el('p', 'home-hero__summary');
+    for (const tok of summaryParts(p)) {
+      if (typeof tok === 'string') summary.append(document.createTextNode(tok));
+      else if (tok.br) summary.append(el('br'));
+      else if (tok.keep) summary.append(el('span', 'home-hero__summary-keep', tok.keep));
+      else summary.append(el('strong', 'home-hero__summary-num', tok.num));
+    }
+    text.append(summary);
+    sec.append(text);
+    return sec;
+  }
+
+  function today() {
+    const wrap = el('section', 'home-today-wrap');
+    wrap.setAttribute('aria-label', '今天');
+    wrap.append(el('h2', 'home-today-h', '今天'));
+    const face = el('div', 'home-today');
+    for (const r of todayRows(p)) {
+      const b = el('button', `home-today__row m-press-soft${r.tone ? ` home-today__row--${r.tone}` : ''}`);
+      b.type = 'button';
+      b.dataset.action = 'goto';
+      b.dataset.goto = r.goto;
+      b.dataset.key = r.key;
+      b.setAttribute('aria-label', `${r.title.join('')}，${r.sub}`);
+      const ic = el('span', 'home-today__ic');
+      ic.append(icon(r.icon, 'home-today__svg'));
+      b.append(ic);
+      const body = el('span', 'home-today__body');
+      const title = el('span', 'home-today__title');
+      title.append(document.createTextNode(r.title[0]));
+      title.append(el('strong', 'home-today__num', r.title[1]));
+      title.append(document.createTextNode(r.title[2]));
+      body.append(title);
+      body.append(el('span', 'home-today__sub', r.sub));
+      b.append(body);
+      b.append(icon('chev', 'home-today__chev'));
+      face.append(b);
+    }
+    wrap.append(face);
+    return wrap;
+  }
+
+  function skeleton() {
+    const wrap = el('div', 'home-skel');
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.append(el('div', 'home-skel__hero'));
+    const face = el('div', 'home-skel__today');
+    face.append(el('div', 'home-skel__row'), el('div', 'home-skel__row'));
+    wrap.append(face);
+    return wrap;
+  }
+
+  function errorPanel() {
+    const sec = el('section', 'home-error');
+    sec.setAttribute('role', 'alert');
+    sec.append(icon('alert', 'home-error__ic'));
+    const body = el('div', 'home-error__body');
+    body.append(el('b', '', '首页数据没读出来'));
+    body.append(el('p', '', p.error));
+    sec.append(body);
+    if (p.onRetry) {
+      const b = el('button', 'home-error__retry m-press');
+      b.type = 'button';
+      b.dataset.action = 'retry';
+      b.append(icon('refresh', 'home-error__retry-ic'));
+      b.append(el('span', '', '重试'));
+      sec.append(b);
+    }
+    return sec;
+  }
+
+  function render() {
+    // update 重渲染时保留焦点位置(按 data-key 找回), 不抢用户操作。
+    const active = document.activeElement;
+    const focusKey = active && root.contains(active) ? (active.dataset.key || '') : '';
+
+    // classList 增删主题类，不覆盖壳层 .screen 等既有类（集成裁决）
+    root.classList.add('home');
+    root.classList.toggle('home--nova', p.theme === 'nova');
+    root.classList.toggle('home--xiaotao', p.theme !== 'nova');
+    root.setAttribute('aria-busy', p.state === 'loading' ? 'true' : 'false');
+    root.replaceChildren();
+
+    if (p.state === 'loading') {
+      const sr = el('p', 'home-sr', '正在读取本地数据…');
+      sr.setAttribute('role', 'status');
+      root.append(sr, skeleton());
+      return;
+    }
+
+    root.append(hero());
+    // 错误态计数不可信，「今天」两行不报数，只给可恢复路径。
+    root.append(p.state === 'error' ? errorPanel() : today());
+
+    if (focusKey) {
+      const next = [...root.querySelectorAll('button')]
+        .find((b) => b.dataset.key === focusKey);
+      if (next) next.focus({ preventScroll: true });
+    }
+  }
+
+  function onClick(e) {
+    const b = e.target.closest('button[data-action]');
+    if (!b || !root.contains(b)) return;
+    if (b.dataset.action === 'retry') { p.onRetry?.(); return; }
+    if (b.dataset.goto) p.onGoto(b.dataset.goto);
+  }
+
+  root.addEventListener('click', onClick);
+  render();
+
+  return {
+    update(nextProps) {
+      if (destroyed) return;
+      const prev = p;
+      const next = normalize({ ...props, ...nextProps });
+      props = { ...props, ...nextProps };
+      p = next;
+      // 浅比较早退：数据面与回调都没变就不重建 hero（M3）。
+      const sig = (x) => JSON.stringify({
+        theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
+        counts: x.counts, state: x.state, error: x.error, heroSrc: x.heroSrc,
+      });
+      if (sig(next) === sig(prev)
+        && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
+      render();
+    },
+    destroy() {
+      destroyed = true;
+      root.removeEventListener('click', onClick);
+      root.replaceChildren();
+      root.classList.remove('home', 'home--xiaotao', 'home--nova');
+    },
+  };
+}

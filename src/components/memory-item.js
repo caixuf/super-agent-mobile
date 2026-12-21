@@ -1,0 +1,364 @@
+// C08 记忆条目：单条展示 / 候选审批 / 内联纠正 / 忘掉（内联确认，撤销 toast 由 C07 负责）
+// props: { item, mode:'active'|'candidate', highlight?, rivals?,
+//          onApprove(id), onReject(id), onCorrect(id,text), onForget(id) }
+// rivals = 与本候选太像/冲突的已有条目（C07 按 conflict_with 解析传入），
+// 待确认卡展示对照与确认后果（R7 fe P2-2：不说成因用户不敢确认）。
+// 回调可返回 Promise；抛错或返回 false 时条目内显式报错。
+// item 字段以 memory.js 现结构为准：{id,text,kind,source,status,created,updated,hits,score?}
+// 用户文本一律 textContent / 文本节点渲染，禁止拼 innerHTML（契约 §2.3）。
+import { el, UNDO_WINDOW_MS } from './primitives.js';
+import { mountInlineConfirm } from './states.js';
+
+const SOURCE_LABEL = {
+  '手动': '手动添加',
+  manual: '手动添加',
+  '聊天': '对话记住',
+  chat: '对话记住',
+  'chat-rule': '对话记住',
+  '自动抽取': '对话里学到的',
+  '模型抽取': '对话里学到的',
+  'llm-extract': '对话里学到的',
+  dream: '自动整理',
+  doc: '文档参考',
+  '文档': '文档参考',
+  import: '导入',
+  sync: '主机同步',
+  '撤销恢复': '撤销恢复',
+  'undo-restore': '撤销恢复',
+};
+
+// 祈使前缀剥离(R1 P1): 「记住我喜欢喝冰美式」进记忆本体的是「我喜欢喝冰美式」。
+// 落盘入口(聊天规则/候选/手动添加)与旧条目展示共用同一口径, 只剥明确祈使头,
+// 剥完为空则保留原文, 不改事实内容。
+const MEMORY_PREFIX_RE = /^(?:请|麻烦你?|帮我|我想让你|你要|你)?\s*(?:记住|记一下|记下来|别忘了|不要忘了|提醒我)\s*[：:，,、]?\s*/;
+export function stripMemoryPrefix(text) {
+  const t = String(text ?? '').trim();
+  const stripped = t.replace(MEMORY_PREFIX_RE, '').trim();
+  return stripped || t;
+}
+const KIND_LABEL = {
+  fact: '事实', preference: '偏好', doc: '文档', task: '任务碎片',
+  person: '人物', event: '事件', place: '地点', routine: '习惯', other: '其他',
+};
+
+/** 文档分类唯一口径（kind=doc 或 source 带 doc/文档/导入），panel 共用不私造。 */
+export function isDocItem(item) {
+  return item.kind === 'doc' || /doc|文档|导入/.test(String(item.source || ''));
+}
+const isDoc = isDocItem;
+
+// 相对+绝对时间对 {rel,abs}（rel 上屏、abs 进 title）：与 primitives.fmtTime
+// （单字符串气泡时间）语义不同，不强行合并，改名明说（R3 收口）。
+function fmtRelAbsTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const diff = Date.now() - ts;
+  const abs = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  let rel;
+  if (diff < 60_000) rel = '刚刚';
+  else if (diff < 3_600_000) rel = `${Math.floor(diff / 60_000)} 分钟前`;
+  else if (diff < 86_400_000) rel = `${Math.floor(diff / 3_600_000)} 小时前`;
+  else if (diff < 172_800_000) rel = '昨天';
+  else if (diff < 30 * 86_400_000) rel = `${Math.floor(diff / 86_400_000)} 天前`;
+  else rel = abs.slice(0, 10);
+  return { rel, abs };
+}
+
+// 高亮：先整串子串匹配；整串无命中时退到二元组（语义召回命中但字面不完全一致时仍有提示）
+function appendHighlighted(parent, text, query) {
+  const q = String(query || '').trim();
+  if (!q) { parent.textContent = text; return; }
+  const lower = text.toLowerCase();
+  const terms = [];
+  if (lower.includes(q.toLowerCase())) terms.push(q);
+  else {
+    const s = q.replace(/\s+/g, '');
+    for (let i = 0; i + 1 < s.length; i++) {
+      const g = s.slice(i, i + 2);
+      if (lower.includes(g.toLowerCase()) && !terms.includes(g)) terms.push(g);
+    }
+  }
+  if (!terms.length) { parent.textContent = text; return; }
+  terms.sort((a, b) => b.length - a.length);
+  let i = 0;
+  while (i < text.length) {
+    let hit = null;
+    for (const t of terms) {
+      if (lower.startsWith(t.toLowerCase(), i)) { hit = t; break; }
+    }
+    if (hit) {
+      const mark = document.createElement('mark');
+      mark.className = 'mem-item__mark';
+      mark.textContent = text.slice(i, i + hit.length);
+      parent.append(mark);
+      i += hit.length;
+    } else {
+      // 累积普通文本到下一个命中点，减少节点数
+      let j = i + 1;
+      while (j < text.length && !terms.some(t => lower.startsWith(t.toLowerCase(), j))) j++;
+      parent.append(document.createTextNode(text.slice(i, j)));
+      i = j;
+    }
+  }
+}
+
+let itemSeq = 0;
+export function mountMemoryItem(root, props) {
+  const uid = `mem-item-${++itemSeq}`;
+  let { item, mode = 'active', highlight = '' } = props;
+  const cb = props;
+  const ac = new AbortController();
+  const { signal } = ac;
+  let busy = false;
+  let editing = false;
+  let confirming = null; // 'forget' | 'reject' | null
+  let expanded = false;
+  let errorMsg = '';
+
+  root.classList.add('mem-item');
+  root.dataset.id = item.id;
+
+  function excerpt() {
+    const t = stripMemoryPrefix(item.text || '');
+    return t.length > 18 ? t.slice(0, 18) + '…' : t;
+  }
+
+  async function run(fn, failText) {
+    if (busy) return;
+    busy = true; errorMsg = ''; render();
+    try {
+      const r = await fn();
+      if (r === false) throw new Error(failText);
+    } catch (e) {
+      errorMsg = e && e.message ? e.message : failText;
+      busy = false; confirming = null; render();
+      return;
+    }
+    // 成功后通常由 C07 刷新列表并销毁/更新本条目；若仍挂载，恢复可用态
+    busy = false; editing = false; confirming = null;
+    if (root.isConnected) render();
+  }
+
+  function render() {
+    root.replaceChildren();
+    root.classList.toggle('mem-item--candidate', mode === 'candidate');
+    root.classList.toggle('mem-item--busy', busy);
+    root.setAttribute('aria-busy', busy ? 'true' : 'false');
+
+    // ---- 头部：来源/类型/状态徽标 + 相关度 ----
+    const head = el('div', 'mem-item__head');
+    const doc = isDoc(item);
+    const src = el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''),
+      SOURCE_LABEL[item.source] || String(item.source || '本地记忆'));
+    head.append(src);
+    if (item.kind && KIND_LABEL[item.kind] && !(doc && item.kind === 'doc')) {
+      head.append(el('span', 'mem-item__badge mem-item__badge--kind', KIND_LABEL[item.kind]));
+    }
+    if (mode === 'candidate') {
+      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认 · 还没生效'));
+    }
+    if (typeof item.score === 'number') {
+      const pct = Math.max(0, Math.min(100, Math.round(item.score * 100)));
+      head.append(el('span', 'mem-item__score', `相关度 ${pct}%`));
+    }
+    root.append(head);
+
+    // ---- 正文 / 内联编辑 ----
+    if (editing) {
+      const wrap = el('div', 'mem-item__edit');
+      const label = el('label', 'mem-item__sr', '纠正这条记忆');
+      const ta = document.createElement('textarea');
+      ta.className = 'mem-item__textarea';
+      ta.value = stripMemoryPrefix(item.text);
+      ta.maxLength = 300;
+      ta.rows = Math.min(5, Math.max(2, Math.ceil(ta.value.length / 24)));
+      ta.id = `${uid}-edit`;
+      label.htmlFor = ta.id;
+      const foot = el('div', 'mem-item__edit-foot');
+      const count = el('span', 'mem-item__count', `${ta.value.trim().length} / 300`);
+      const cancel = el('button', 'mem-item__btn mem-item__btn--ghost', '取消');
+      cancel.type = 'button';
+      const save = el('button', 'mem-item__btn mem-item__btn--primary', busy ? '保存中…' : '保存纠正');
+      save.type = 'button';
+      const syncSave = () => {
+        const v = ta.value.trim();
+        count.textContent = `${v.length} / 300`;
+        save.disabled = busy || !v || v === stripMemoryPrefix(item.text);
+      };
+      ta.addEventListener('input', syncSave, { signal });
+      ta.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); editing = false; render(); focusBtn('correct'); }
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); save.click(); }
+      }, { signal });
+      cancel.addEventListener('click', () => { editing = false; render(); focusBtn('correct'); }, { signal });
+      save.addEventListener('click', () => {
+        const v = ta.value.trim();
+        if (!v || v === stripMemoryPrefix(item.text)) return;
+        run(() => cb.onCorrect && cb.onCorrect(item.id, v), '纠正没保存上，再试一次');
+      }, { signal });
+      syncSave();
+      foot.append(count, cancel, save);
+      wrap.append(label, ta, foot);
+      root.append(wrap);
+      requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
+    } else {
+      const p = el('p', 'mem-item__text' + (expanded ? ' mem-item__text--open' : ''));
+      appendHighlighted(p, stripMemoryPrefix(item.text || ''), highlight);
+      root.append(p);
+      // 长文展开：渲染后量测是否被截断
+      requestAnimationFrame(() => {
+        if (!root.isConnected || editing) return;
+        if (!expanded && p.scrollHeight > p.clientHeight + 2 && !root.querySelector('.mem-item__expand')) {
+          const btn = el('button', 'mem-item__expand', '查看全文');
+          btn.type = 'button';
+          btn.setAttribute('aria-expanded', 'false');
+          btn.addEventListener('click', () => { expanded = true; render(); }, { signal });
+          p.after(btn);
+        } else if (expanded && !root.querySelector('.mem-item__expand')) {
+          const btn = el('button', 'mem-item__expand', '收起');
+          btn.type = 'button';
+          btn.setAttribute('aria-expanded', 'true');
+          btn.addEventListener('click', () => { expanded = false; render(); }, { signal });
+          p.after(btn);
+        }
+      });
+    }
+
+    // ---- 待确认成因与后果（R7）：对照已有条目 + 确认/拒绝语义 ----
+    if (mode === 'candidate' && !editing) {
+      const rivals = Array.isArray(cb.rivals) ? cb.rivals : [];
+      if (rivals.length) {
+        for (const rival of rivals) {
+          const rivalText = stripMemoryPrefix(rival.text || '');
+          root.append(el('p', 'mem-item__meta',
+            rival.status === 'candidate'
+              ? `为什么待确认：和另一条待确认的太像或说法冲突——「${rivalText}」`
+              : `为什么待确认：和已记住的这条太像或说法冲突——「${rivalText}」`));
+        }
+        root.append(el('p', 'mem-item__meta',
+          '确认记住 = 用这条取代上面那条，合并成一条；拒绝 = 保留上面那条，这条丢弃。两条都想留，先纠正成能区分的说法再确认。'));
+        // trusted 来源被降待裁决不吃 45d 自动过期（R8）：明说不会
+        // 静默消失，用户不裁决就一直挂待确认，不制造过期焦虑。
+        if (item.source === 'manual' || item.source === 'chat-rule'
+          || item.source === '手动' || item.source === '聊天') {
+          root.append(el('p', 'mem-item__meta',
+            '这条是你确认过的说法，先不裁决也不会自动过期消失，会一直留在这里等你决定。'));
+        }
+      } else if (item.source === 'import') {
+        root.append(el('p', 'mem-item__meta',
+          '为什么待确认：这是转发/导入内容，还没当你的话记住；确认后才生效，拒绝就丢弃。'));
+      } else if (item.source === 'llm-extract' || item.source === 'dream') {
+        root.append(el('p', 'mem-item__meta',
+          '为什么待确认：这是对话里学到/自动整理的，还没经你确认；确认后才生效，拒绝就丢弃。'));
+      } else {
+        root.append(el('p', 'mem-item__meta',
+          '为什么待确认：还没经你确认，确认后才生效；拒绝就丢弃。'));
+      }
+    }
+
+    // ---- 元信息：时间 / 命中 ----
+    const meta = el('p', 'mem-item__meta');
+    const t = fmtRelAbsTime(item.updated || item.created);
+    if (t) {
+      const time = el('time', '', t.rel);
+      time.dateTime = new Date(item.updated || item.created).toISOString();
+      time.title = t.abs;
+      meta.append(time);
+    }
+    if (item.hits > 0) meta.append(el('span', '', ` · 被想起 ${item.hits} 次`));
+    if (meta.childNodes.length) root.append(meta);
+
+    if (errorMsg) {
+      const err = el('p', 'mem-item__error', errorMsg);
+      err.setAttribute('role', 'alert');
+      root.append(err);
+    }
+
+    // ---- 操作区 / 内联确认 ----
+    if (editing) return;
+    if (confirming) {
+      const strip = el('div');
+      const backOp = confirming;
+      const handle = mountInlineConfirm(strip, {
+        className: 'mem-item__confirm',
+        groupLabel: confirming === 'forget' ? '确认忘掉' : '确认拒绝',
+        okLabel: busy ? '处理中…' : (confirming === 'forget' ? '确认忘掉' : '确认拒绝'),
+        cancelLabel: '先不',
+        danger: true,
+        onCancel: () => { confirming = null; render(); focusBtn(backOp); },
+        onOk: () => {
+          if (confirming === 'forget') run(() => cb.onForget && cb.onForget(item.id), '忘掉失败，再试一次');
+          else run(() => cb.onReject && cb.onReject(item.id), '拒绝失败，再试一次');
+        },
+      });
+      handle.okBtn.disabled = busy;
+      handle.cancelBtn.disabled = busy;
+      handle.okBtn.classList.add('mem-item__btn', 'mem-item__btn--danger');
+      handle.cancelBtn.classList.add('mem-item__btn', 'mem-item__btn--ghost');
+      root.append(strip);
+      handle.show(confirming === 'forget'
+        ? `忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`
+        : `拒绝后会留下已拒绝记录，不会再重复提出；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`);
+      return;
+    }
+
+    const ops = el('div', 'mem-item__ops');
+    const mkBtn = (key, label, cls, aria, fn) => {
+      const b = el('button', `mem-item__btn ${cls}`, label);
+      b.type = 'button';
+      b.dataset.op = key;
+      b.disabled = busy;
+      b.setAttribute('aria-label', aria);
+      b.addEventListener('click', fn, { signal });
+      return b;
+    };
+    if (mode === 'candidate') {
+      ops.append(mkBtn('approve', busy ? '处理中…' : '确认记住', 'mem-item__btn--primary',
+        `确认记住：${excerpt()}`,
+        () => run(() => cb.onApprove && cb.onApprove(item.id), '确认失败，再试一次')));
+      ops.append(mkBtn('correct', '先纠正', 'mem-item__btn--ghost',
+        `纠正候选：${excerpt()}`, () => { editing = true; render(); }));
+      ops.append(mkBtn('reject', '拒绝', 'mem-item__btn--danger-ghost',
+        `拒绝候选：${excerpt()}`, () => { confirming = 'reject'; render(); }));
+    } else {
+      ops.append(mkBtn('correct', '纠正', 'mem-item__btn--ghost',
+        `纠正：${excerpt()}`, () => { editing = true; render(); }));
+      ops.append(mkBtn('forget', '忘掉', 'mem-item__btn--danger-ghost',
+        `忘掉：${excerpt()}`, () => { confirming = 'forget'; render(); }));
+    }
+    root.append(ops);
+  }
+
+  function focusBtn(op) {
+    requestAnimationFrame(() => {
+      const b = root.querySelector(`[data-op="${op}"]`);
+      if (b) b.focus();
+    });
+  }
+
+  render();
+
+  return {
+    update(next) {
+      const prevItem = item; const prevMode = mode; const prevHl = highlight;
+      if (next.item) item = next.item;
+      if (next.mode) mode = next.mode;
+      if (next.highlight != null) highlight = next.highlight;
+      Object.assign(cb, next);
+      // 浅比较早退：条目关键字段/mode/highlight 全等不重渲染
+      const sameItem = prevItem === item || (prevItem && item
+        && prevItem.id === item.id && prevItem.text === item.text
+        && prevItem.kind === item.kind && prevItem.source === item.source
+        && prevItem.status === item.status && prevItem.updated === item.updated
+        && prevItem.hits === item.hits && prevItem.score === item.score
+        && JSON.stringify(prevItem.conflict_with || []) === JSON.stringify(item.conflict_with || []));
+      if (sameItem && prevMode === mode && prevHl === highlight) return;
+      if (!editing) render();
+    },
+    destroy() {
+      ac.abort();
+      root.replaceChildren();
+      root.classList.remove('mem-item', 'mem-item--candidate', 'mem-item--busy');
+    },
+  };
+}

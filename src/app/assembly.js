@@ -1,0 +1,427 @@
+// 组件装配与发送编排（评审 M1/M2/M3）：CSS 全部由 index.html 静态 <link>
+// 按固定顺序加载，此处不再 fetch 探活/动态注入；组件 JS 懒 import，失败走
+// 壳错误占位可重试。toast/confirm 单份走 C12 states，输入栏单份走 C06。
+import { toast, confirmDialog } from '../components/states.js';
+import { themeMeta } from '../components/app-shell.js';
+import { createProps, ROUTE_DEPS } from './props.js';
+import { createUpdateRouter, editingInScreen } from './update-router.js';
+import { computeCounts, readLocalTasks } from './counts.js';
+import { coalesceChatStream } from './stream-coalesce.js';
+import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
+
+const REGISTRY = {
+  home: { file: 'components/home.js', mounts: ['mountHome'] },
+  chat: { file: 'components/chat-stream.js', mounts: ['mountChatStream', 'mountChat'] },
+  memory: { file: 'components/memory-panel.js', mounts: ['mountMemoryPanel', 'mountMemory'] },
+  tasks: { file: 'components/tasks.js', mounts: ['mountTasks'] },
+  me: { file: 'components/settings.js', mounts: ['mountSettings', 'mountMe'] },
+  secretary: { file: 'components/secretary.js', mounts: ['mountSecretary'] },
+  connect: { file: 'components/connect.js', mounts: ['mountConnect'] },
+};
+
+export function createAssembly(ctx) {
+  const {
+    store, getShell, memory, embedState, llm, chatStreamRaw,
+    // 规则抽取按档 admit（R3 收口）：detailed 带 source 档位；旧签名
+    // extractByRules 注入仅作测试缝兼容（包装为 chat-rule 档），生产走 detailed。
+    extractByRulesDetailed = ctx.extractByRules
+      ? (t) => (ctx.extractByRules(t) || []).map((text) => ({ text, source: 'chat-rule' }))
+      : null,
+    sync, connect, secretary, parseCaptureIntent, applyTheme,
+    // 测试注入缝（缺省真实现）：清痕后端 / drain / 时钟
+    clearTracesBackend = securityClearTraces,
+    drainSecretary = null, nowFn = () => Date.now(),
+  } = ctx;
+  const handles = {};
+  const loading = {};
+  let composerHandle = null;
+  let hostCache = { tasks: [], pending: [], at: 0 };
+  let hostRefreshing = false;
+  let secretaryPerms = null;
+
+  const router = createUpdateRouter({
+    getRoute: () => store.get().route,
+    isEditing: route => editingInScreen(document, route),
+  });
+
+  // 异步来源 force 统一入口（R6 条件 5）：主机/权限/drain/清痕刷新都
+  // 是异步落点，用户可能正点屏内按钮——传 screenEl + deferFrame 延
+  // 一帧 deliver，click 先落不被重渲染吞；relatedTarget 传当前焦点
+  // （屏内按钮聚焦时 router 同样延帧，iOS 不聚焦时靠 deferFrame 兜）。
+  // 生产 force 不许再裸传 {force:true} 同步 deliver。
+  function flushForce(route) {
+    return router.flushRoute(route, {
+      force: true,
+      deferFrame: true,
+      relatedTarget: document.activeElement ?? null,
+      screenEl: document.querySelector(`#screen-${route}`),
+    });
+  }
+
+  // 流式期间关 role=log 的 aria-live，完成后恢复（M10 读屏不逐 token 刷）。
+  const setStreamingLive = streaming => {
+    const log = document.querySelector('#screen-chat [role="log"]');
+    if (log) log.setAttribute('aria-live', streaming ? 'off' : 'polite');
+  };
+  const chatStream = coalesceChatStream(chatStreamRaw, { onStreamingChange: setStreamingLive });
+
+  const propsFor = createProps({
+    store,
+    navigate: route => getShell().navigate(route),
+    refreshAll, refreshHost, refreshSecretaryPerms,
+    sendText, toast, confirmDlg: confirmDialog, applyTheme, clearTraces,
+    memory, llm, sync, connect, secretary, parseCaptureIntent, chatStream,
+    getHostCache: () => hostCache,
+    resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
+    getSecretaryPerms: () => secretaryPerms,
+  });
+
+  function refreshCounts() {
+    let s = { active: 0, candidate: 0 };
+    try { s = memory.stats(); } catch (e) { console.error('[app] memory.stats failed', e); }
+    const counts = computeCounts({
+      memoryActive: s.active, memoryCandidate: s.candidate,
+      tasks: readLocalTasks(localStorage),
+    });
+    const cur = store.get().counts;
+    if (Object.keys(counts).some(k => counts[k] !== cur[k])) store.set({ counts });
+  }
+  function refreshEnv() {
+    const embed = { ready: !!embedState.ready, error: embedState.error || null };
+    const cur = store.get().embed;
+    // 已保存配置 ≠ 当前生效（R4 体验 P1）：私密模式无本地端点时
+    // llm.configured=false（生效态拒绝远程），但用户填的配置还在。
+    // UI 必须分开读这两个状态，禁止把私密暂停说成「未填/还没接」。
+    let cfg = {};
+    try { cfg = llm.cfg || {}; } catch { cfg = {}; }
+    const llmSavedConfigured = !!llm.configured
+      || !!(cfg.base && cfg.model && cfg.key);
+    // writePause 等值守卫（R4 工程 P2-6）：memoryWritePauseInfo 每读
+    // 新建对象，不守卫则 store 按引用恒通知、shell/router 空转。
+    // reason 尾巴「，记忆写入已暂停」剥掉：modeBar/健康度模板自带
+    // 前缀，不剥就是同义重复（R4 体验 P2-1）。
+    const rawPause = llm.memoryWritePauseInfo || null;
+    const nextPause = rawPause ? {
+      paused: !!rawPause.paused, kind: rawPause.kind || null,
+      reason: rawPause.reason
+        ? String(rawPause.reason).replace(/[，；]记忆写入已暂停$/, '') : null,
+      recovery: rawPause.recovery || null,
+    } : null;
+    const curPause = store.get().writePause;
+    const pauseSame = JSON.stringify(curPause || null) === JSON.stringify(nextPause);
+    store.set({
+      online: navigator.onLine,
+      llmConfigured: !!llm.configured,
+      llmSavedConfigured,
+      privateMode: !!llm.privateMode,
+      modelName: llmSavedConfigured ? (cfg.model || null) : null,
+      // 写入暂停状态透传（R3 P1）：modeBar 渲染在 app-shell，状态先通到 store
+      ...(pauseSame ? {} : { writePause: nextPause }),
+      syncConfigured: !!sync.configured,
+      connectState: connect.state,
+      ...(embed.ready === cur.ready && embed.error === cur.error ? {} : { embed }),
+    });
+  }
+  function refreshAll() { refreshEnv(); refreshCounts(); }
+
+  async function refreshHost() {
+    if (hostRefreshing || connect.state !== 'connected') return;
+    hostRefreshing = true;
+    try {
+      const [t, p] = await Promise.all([connect.listTasks(), connect.pendingTasks()]);
+      hostCache = { tasks: t.tasks, pending: p.tasks, at: Date.now() };
+      store.set({ hostPending: p.tasks.length });
+      refreshCounts();
+      flushForce('connect');
+    } catch (e) {
+      console.warn('[app] 主机任务拉取失败（保留缓存）', e?.message || e);
+    } finally { hostRefreshing = false; }
+  }
+
+  async function refreshSecretaryPerms() {
+    try {
+      const list = await secretary.permissionStatus();
+      secretaryPerms = list.map(p => ({
+        key: p.id === 'notification-listener' ? 'notification-access' : p.id,
+        status: p.status === 'granted' ? 'granted' : p.status === 'denied' || p.status === 'blocked' ? 'denied'
+          : p.status === 'unavailable' ? 'unavailable' : 'prompt',
+      }));
+      flushForce('secretary');
+    } catch { /* 权限状态读不到时组件按未申请展示，不编造已授权 */ }
+  }
+
+  async function ensureComponent(route, force = false) {
+    if (handles[route]) { router.flushRoute(route); return handles[route]; }
+    if (loading[route]) return loading[route];
+    const reg = REGISTRY[route];
+    const shell = getShell();
+    shell.setScreenState(route, 'loading');
+    loading[route] = (async () => {
+      try {
+        const mod = await import(`../${reg.file}${force ? `?retry=${Date.now()}` : ''}`);
+        const mount = reg.mounts.map(n => mod[n]).find(f => typeof f === 'function');
+        if (!mount) throw new Error(`${reg.file} 没有导出契约 mount 函数`);
+        const screen = document.querySelector(`#screen-${route}`);
+        screen.replaceChildren();
+        handles[route] = mount(screen, propsFor(route)) || {};
+        router.register(route, handles[route], () => propsFor(route), ROUTE_DEPS[route] || []);
+        shell.setScreenState(route, 'ready');
+        refreshAll();
+        return handles[route];
+      } catch (e) {
+        console.error(`[app] ${route} 装配失败`, e);
+        shell.setScreenState(route, 'error', {
+          error: e?.message || String(e),
+          onRetry: () => ensureComponent(route, true),
+        });
+        return null;
+      } finally { delete loading[route]; }
+    })();
+    return loading[route];
+  }
+
+  async function ensureComposer() {
+    try {
+      const mod = await import('../components/composer.js');
+      const mountEl = document.querySelector('#composerMount');
+      mountEl.replaceChildren();
+      composerHandle = mod.mountComposer(mountEl, {
+        theme: store.get().theme, busy: store.get().chatBusy,
+        placeholder: themeMeta(store.get().theme).composerPh,
+        onSend: text => sendText(text),
+      }) || {};
+    } catch (e) {
+      // C06 是唯一输入栏（删壳兜底后）：装配失败显式报错，不静默无输入框。
+      console.error('[app] composer 装配失败', e);
+      getShell().showError(`输入栏没装配成功：${e?.message || e}。本地记忆和待办都还在，可以重新加载。`);
+    }
+  }
+
+  function updateComposer() {
+    const s = store.get();
+    try {
+      composerHandle?.update?.({ theme: s.theme, busy: s.chatBusy, placeholder: themeMeta(s.theme).composerPh });
+    } catch (e) { console.error('[app] composer.update failed', e); }
+  }
+
+  // 清痕单入口（R2 P0-1 一票否决项）：scope 透传 M8 security.clearTraces
+  // 真实现，绝不降级。session = 对话痕迹（chat 组件 clear 同步内存态 +
+  // 后端清 sa_chat_v1/sessionStorage 并回读验证，口径一致）；
+  // all = 全部本机数据：先失效全部内存态（memory db / llm cfg / secretary
+  // state / connect·sync 配置 / secureStore 缓存与 pending 队列）再后端
+  // 全清，flush 后复扫——清后任何 flush 都不许把旧数据写回，写回即
+  // verified=false 明说，不假报清净。
+  let clearing = false;
+  async function clearTraces(opts = {}) {
+    const scope = opts?.scope ?? 'session';
+    if (scope === 'session') {
+      let removed;
+      if (handles.chat && typeof handles.chat.clear === 'function') {
+        try { removed = JSON.parse(localStorage.getItem('sa_chat_v1'))?.messages?.length; } catch { removed = undefined; }
+        handles.chat.clear(); // 同步 chat 内存态（其 save 写空记录，后端随后删键验证）
+      }
+      const report = await clearTracesBackend({ scope: 'session' });
+      return { ...report, ...(removed !== undefined ? { removed } : {}) };
+    }
+    if (scope !== 'all') {
+      // 非法 scope 交后端抛 TypeError 明说，不自作主张降级 session
+      return clearTracesBackend(opts);
+    }
+    if (opts.confirm !== true) {
+      return clearTracesBackend({ scope: 'all', confirm: opts.confirm }); // 后端拒绝并明说
+    }
+    if (clearing) throw new Error('清痕进行中，请等这次清完');
+    clearing = true;
+    const invalidated = [];
+    const invalidateFailed = [];
+    const step = async (name, fn) => {
+      try { await fn(); invalidated.push(name); }
+      catch (e) { invalidateFailed.push({ key: `invalidate:${name}`,
+        error: { name: 'Error', code: 'storage/unavailable',
+          message: `内存态失效失败：${e?.message || e}` } }); }
+    };
+    try {
+      // ① chat 内存态先清（防其 saveTimer 把对话写回）
+      if (handles.chat && typeof handles.chat.clear === 'function') {
+        await step('chat', () => handles.chat.clear());
+      }
+      // ② connect/sync 配置失效（unpair/clear 会落盘删除，先于后端全清；
+      //    sync 队列一并丢弃，清痕后不许旧 op 出站或写回）
+      await step('connect', async () => { if (connect.unpair) await connect.unpair(); });
+      await step('sync', async () => { if (sync.clear) await sync.clear({ dropQueue: true }); });
+      // ③ 各内存态失效 + pending 队列代际作废
+      await step('memory', () => memory._invalidateAfterClear?.());
+      await step('llm', () => llm._invalidateAfterClear?.());
+      await step('secretary', () => secretary.resetAfterClear?.());
+      await step('secureStore', () => secureStore._invalidateAfterClear?.());
+      hostCache = { tasks: [], pending: [], at: 0 };
+      secretaryPerms = null;
+      // ④ flush 全部队列（pending 只剩删除类写入）后后端全清+回读验证
+      await memory.flush?.().catch(() => {});
+      await secretary.flush?.().catch(() => {});
+      const report = await clearTracesBackend({ scope: 'all', confirm: true });
+      // ⑤ 清后 flush 复扫：flush 若写回，后端第二遍会清出实物 -> 明说
+      //    writeback 且 verified=false（数据已再清，但不假装一次清净）
+      await memory.flush?.().catch(() => {});
+      await secretary.flush?.().catch(() => {});
+      await secureStore.flush?.().catch(() => {});
+      const rescan = await clearTracesBackend({ scope: 'all', confirm: true });
+      const writeback = (rescan.cleared || []).filter((k) =>
+        k !== 'sessionStorage' && !k.startsWith('native:secretary-')
+        && !k.startsWith('native:secure-store-')); // 原生 clearAll 报告项每遍都在，非写回
+      const failed = [...(report.failed || []), ...invalidateFailed];
+      if (writeback.length) {
+        failed.push({ key: 'writeback-after-clear',
+          error: { name: 'Error', code: 'storage/unavailable',
+            message: `清后 flush 写回了 ${writeback.join('、')}，已二次清除；请重启 App 后再清一次确认` } });
+      }
+      const verified = report.verified === true && rescan.verified === true
+        && failed.length === 0;
+      refreshAll();
+      for (const route of Object.keys(REGISTRY)) flushForce(route);
+      return {
+        ...report, cleared: [...new Set([...(report.cleared || []), ...(rescan.cleared || [])])],
+        failed, verified, invalidated,
+        restartRequired: false, // 内存态已全失效，无需强制重启才算清
+      };
+    } finally { clearing = false; }
+  }
+
+  // 原生捕获 drain + 周期 govern（R2 P0-3）：secretaryReady 后与回前台
+  // 调用；drain 到捕获/通知就刷新计数与秘书屏。govern 启动预热在门面，
+  // 周期触发在此：距上次 govern ≥6h 且回前台/定时检查时跑一轮。
+  let lastGovernAt = nowFn();
+  let draining = false;
+  async function drainSecretaryNow() {
+    if (draining) return null;
+    draining = true;
+    try {
+      const r = drainSecretary
+        ? await drainSecretary()
+        : await secretary.drainNative();
+      if (r && (r.captures > 0 || r.notifications > 0 || (r.actions || []).length)) {
+        refreshAll();
+        flushForce('secretary');
+      }
+      return r;
+    } catch (e) {
+      console.error('[app] drain 原生捕获失败（捕获保留待重试）', e);
+      return { mode: 'error', captures: 0, notifications: 0, actions: [],
+        warning: `原生捕获处理失败：${e?.message || e}（已保留，下次回前台重试）` };
+    } finally { draining = false; }
+  }
+  function maybeGovernNow() {
+    const now = nowFn();
+    if (now - lastGovernAt < 6 * 3600 * 1000) return null;
+    lastGovernAt = now;
+    try {
+      const report = memory.governNow();
+      refreshAll();
+      return report;
+    } catch (e) {
+      console.error('[app] 周期 govern 失败', e);
+      return { error: String(e?.message || e) };
+    }
+  }
+  async function onForeground() {
+    refreshAll();
+    try { secretary.tick(); } catch (e) { console.warn('[app] secretary tick 失败', e); }
+    await drainSecretaryNow();
+    maybeGovernNow();
+    refreshHost();
+  }
+
+  async function sendText(text) {
+    const value = String(text || '').trim();
+    if (!value || store.get().chatBusy) return;
+    getShell().navigate('chat');
+    const chat = handles.chat || (await ensureComponent('chat'));
+    if (chat && typeof chat.send === 'function') {
+      store.set({ chatBusy: true });
+      try { await chat.send(value); }
+      catch (e) { getShell().showError(`发送失败：${e?.message || e}。可以重试。`); }
+      finally { store.set({ chatBusy: false }); refreshAll(); }
+      return;
+    }
+    if (/你记得我什么|查记忆|我的记忆/.test(value)) {
+      const items = memory.list();
+      await confirmDialog({
+        title: items.length ? `我本地记住了 ${items.length} 条` : '还没记住什么',
+        body: items.length ? items.slice(0, 8).map(i => `· ${i.text}`).join('\n') : '跟我说「记住我喜欢…」试试，记忆只存在这台手机里。',
+        okLabel: '知道了',
+      });
+      return;
+    }
+    const ruled = extractByRulesDetailed ? extractByRulesDetailed(value) : [];
+    if (ruled.length) {
+      let active = 0; let candidate = 0; let nearCand = 0; let otherCand = 0; let absorbed = 0;
+      for (const r of ruled) {
+        // 按档 admit：用户原话 chat-rule 直达；转发/引用 import 档只进
+        // candidate 待确认，不冒充用户原话（治理层 untrusted 口径）。
+        const item = await memory.add(r.text, { source: r.source === 'import' ? 'import' : '聊天' });
+        const o = item?.admit_outcome;
+        if (o?.action === 'deduped') absorbed++;
+        else if (item?.status === 'candidate') {
+          if (o?.reason === 'semantic-near-dup-candidate') nearCand++;
+          else if (r.source === 'import') candidate++;
+          else otherCand++;
+        } else if (item) active++;
+      }
+      refreshAll();
+      const candSegs = [
+        nearCand ? `和已记住的太像，${nearCand} 条待你确认` : '',
+        candidate ? `转发内容 ${candidate} 条待你确认` : '',
+        otherCand ? `${otherCand} 条待你确认` : '',
+      ].filter(Boolean).join('，');
+      if (active && candSegs) toast(`记下来啦 ${active} 条，另有${candSegs}`);
+      else if (candSegs) toast(`已存成待确认：${candSegs}，没直接当你的话记住`);
+      else if (active) toast('记下来啦，已存进本地记忆');
+      else if (absorbed) toast('和已记住的太像，没重复记');
+      else toast('这条没存上，记忆写入可能暂停了，去「我的」检查一下', { type: 'error' });
+    } else {
+      toast('对话组件还没装配完成，这条没有发出去', { type: 'error' });
+    }
+  }
+
+  async function onMenuAction(action) {
+    if (action === 'settings') { getShell().navigate('me'); return; }
+    if (action === 'clear-chat') {
+      const ok = await confirmDialog({
+        title: '清空对话记录？', body: '只清对话记录，本地记忆和待办不受影响。', okLabel: '清空', danger: true,
+      });
+      if (!ok) return;
+      await clearTraces({ scope: 'session' });
+      toast('对话记录已清空');
+      return;
+    }
+    if (action === 'about') {
+      const s = memory.stats();
+      await confirmDialog({
+        title: '关于本地记忆',
+        body: `记忆库本体只存在这台手机里，不出手机。\n已记住 ${s.active} 条 · 待确认 ${s.candidate} 条 · 占用约 ${s.bytes} 字节。\n填了模型 API 时，发给模型的只有当次对话与本地召回片段。`,
+        okLabel: '知道了',
+      });
+    }
+  }
+
+  // store 变化 -> 选择性更新（M3）；路由变化装配/补脏；composer 只跟 theme/busy。
+  function onStoreChange(s, changed) {
+    if (changed.includes('route')) ensureComponent(s.route);
+    router.notify(changed);
+    if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
+  }
+  // 编辑失焦后补上被延后的 update（N3 全链路）：透传 relatedTarget 与
+  // 屏元素，焦点仍落屏内按钮时 router 延一帧 flush，click 不被重渲染吞。
+  function onFocusOut(e) {
+    const route = store.get().route;
+    const relatedTarget = e?.relatedTarget ?? null;
+    const screenEl = document.querySelector(`#screen-${route}`);
+    requestAnimationFrame(() => router.flushRoute(route, { relatedTarget, screenEl }));
+  }
+
+  return {
+    refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,
+    sendText, onMenuAction, onStoreChange, onFocusOut,
+    clearTraces, drainSecretaryNow, maybeGovernNow, onForeground,
+  };
+}

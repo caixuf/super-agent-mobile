@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- M8 安全：API 31+ 的 dataExtractionRules。云备份与设备间迁移（换机直传）
+     双通道排除记忆库/凭据域：Keystore 密钥本就不可迁移，密文搬过去也解不开，
+     明文残留更不许跟着走。用户导出走 App 内 exportBackup（不含凭据）。 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="root" path="app_webview" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="root" path="app_webview" />
+    </device-transfer>
+</data-extraction-rules>
