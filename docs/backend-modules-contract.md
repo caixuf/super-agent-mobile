@@ -1,4 +1,4 @@
-# super-agent-mobile 后端模块契约（冻结版 v2，2026-12-21 R2 修订；R13 收口集成同步）
+# super-agent-mobile 后端模块契约（冻结版 v2，2026-12-21 R2 修订；R14 收口集成同步）
 
 > **v2 修订（评审 R2 后，2026-12-21）**：R1 修复轮新语义（evidence_sources、
 > undo-restore、秘书 M10、sync/import 入境钳制、私密闸、clearTraces 状态失效、
@@ -75,6 +75,22 @@
 > 安全席卡线账：E4 签名存量、真机设备证据为零、
 > sync/connect 未迁原生桥（迁桥或双通道口径真机实证为
 > 冲 9.5 条件）。
+>
+> **R14 收口集成同步（评审基线 `087d257`，架构席 9.5 守线/
+> 安全席 9.49 未达，整体未达 9.5）**：R13 P3 批经 R14 探针
+> 逐项实证真闭（恰帽 CRLF 切分矩阵、constructor 受控构造器、
+> NFKC 兼容字形回显、冻结嵌套三态）。R14 新抓 P3 批**已集成
+> 落地、待 R15 复评，未复评不改分**：架构两项
+> （readOnlyUiView 深冻结 WeakSet 记忆+迭代遍历并抽独立共享
+> 件 `read-only-view.js`、foldEchoChars ASCII 快路——纯 ASCII
+> 直通、混合串只折非 ASCII，行为不变）；体验斜体边界与工程
+> 五项残口见前端契约 §2.3/§9 与 README 分数账。评审基线包
+> `3899312e…` 模拟器原包全链复测已落地
+> （`report/emu-verify-r14-20261221.md`，含气泡粗体真渲染，
+> 安全席底线；真机仍未装、模拟器不冒充真机；收口新包
+> `913064b2…` 仅斜体边界+P3 批+抽件增量待复测/真机验）。
+> 安全席卡线账原样：E4 签名存量、真机设备证据为零、
+> sync/connect 未迁原生桥。
 
 > 背景：用户 2026-12-21 15:09 组织变更「前端拆分组件，后端拆分为模块，全速并行」。
 > 目标：后端架构与状态机 + 可靠性与安全双席 ≥9.5（实现者不自评）。
@@ -550,7 +566,7 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
   （`SCRUB_INPUT_CAP=8192`）再抹、detail 终留 160，巨体
   不再全文投影。西里尔同形字变体（а/е/о/р/с/х 等大小写同形字）
   逐字 1:1 折叠进 normalizeEcho/scrub 投影（R11-3③ 已落地，
-  R12 复评实证；保长不漂移下标映射，真西里尔词非同形字母不动）。希腊/切罗基同形字扩表（R12-2① 已落地，R13 复评实证）：α/ο/ρ/χ 等+大写同形、Ꭺ/Ꭼ/Ꮯ 等及小写形同口径 1:1 折叠，字符类由映射表键单源生成（加字只改表）；亚美尼亚等其它文字同形字未折，枚举边界明说；NFKC 兼容字形（数学粗体/圈字等）回显 R13-2 P3 已集成落地待 R14 复评（foldEchoChars 加 NFKC 按码点迭代保下标映射）；
+  R12 复评实证；保长不漂移下标映射，真西里尔词非同形字母不动）。希腊/切罗基同形字扩表（R12-2① 已落地，R13 复评实证）：α/ο/ρ/χ 等+大写同形、Ꭺ/Ꭼ/Ꮯ 等及小写形同口径 1:1 折叠，字符类由映射表键单源生成（加字只改表）；亚美尼亚等其它文字同形字未折，枚举边界明说；NFKC 兼容字形（数学粗体/圈字等）回显 R13-2 P3 已落地、R14 复评实证真闭（foldEchoChars 加 NFKC 按码点迭代保下标映射；R14 架构 P3 加 ASCII 快路：同形表无 ASCII 键、ASCII 的 NFKC 恒等，纯 ASCII 直通、混合串只折非 ASCII，已集成落地待 R15 复评）；
   rot13 等未枚举变体仍属枚举边界，不宣称全防。
 - **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
   UI hint 必须明说（只带 key 不带对话）。
@@ -623,8 +639,8 @@ settings-backup UI 引用，R11-3④ 已落地、R12 复评实证）。
 connect-http / connect-dispatch，清单见上；另 providers
 本体内部自用）——M11 已是事实上的传输件宿主，无环、
 import-graph 绿，但自然归宿是 M12 native-http 或独立
-http-body 件，迁出理由比 R10 更强；providers 现 942 行
-（R13 收口集成终态实测：905→942，R13-2 NFKC 折叠+R13-3 边角；R12 终态 830→905 为 `SseLineBuffer` 单源+同形字扩表）。共享 abort 竞速样板亦复制多处（sync /
+http-body 件，迁出理由比 R10 更强；providers 现 949 行
+（R14 收口集成终态实测：942→949，foldEchoChars ASCII 快路；R13 终态 905→942 为 R13-2 NFKC 折叠+R13-3 边角）。共享 abort 竞速样板亦复制多处（sync /
 connect-http / connect-dispatch / providers / settings-
 config），helper 迁出时连 race 工厂一并收口单源，避免
 再复制。迁出时同步改 §5 依赖图、本节清单与 connect
@@ -652,7 +668,7 @@ body 读取全程。重定向口径（R5 P1 E2）：JS fetch
 
 | 出站面 | 代际（在途失效） | 私密闸 | 清痕 | 重定向/凭据去向 | 响应 body 帽（R10 登记，R11 对账） |
 |---|---|---|---|---|---|
-| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 流式累计双帽（字符 1,000,000/字节 8MiB）；错误体逐块帽 8KiB、非流式/无流式兜底逐块帽 8MiB+CL 预检零读断流（R9-1）；✅ SSE 解析事件累积总帽 2Mi 字符+单行帽+增量扫描试 parse 降频，超帽明说拒绝断流（R11-1 已落地、R12 复评实证真闭，见 §4 M6）；✅ 小 chunk 长行拼接线性化（R12-1 已落地、R13 复评实证真闭，providers 单源 `SseLineBuffer`，见 §4 M6；恰帽行 CRLF 跨 chunk 误拒 P3 已集成落地待 R14 复评） |
+| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 流式累计双帽（字符 1,000,000/字节 8MiB）；错误体逐块帽 8KiB、非流式/无流式兜底逐块帽 8MiB+CL 预检零读断流（R9-1）；✅ SSE 解析事件累积总帽 2Mi 字符+单行帽+增量扫描试 parse 降频，超帽明说拒绝断流（R11-1 已落地、R12 复评实证真闭，见 §4 M6）；✅ 小 chunk 长行拼接线性化（R12-1 已落地、R13 复评实证真闭，providers 单源 `SseLineBuffer`，见 §4 M6；恰帽行 CRLF 跨 chunk 误拒 P3 已落地、R14 复评切分矩阵实证真闭） |
 | llm discoverModels（M6+M11，经原生桥） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0）；⚠️ 杀进程窗口见下「E1 杀进程窗口」 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ 原生不跟随重定向（桥等义）；body 总超时/取消/1MiB 上限（R5 P1） | ✅ 逐块帽 1MiB+CL 预检，timer 罩 fetch+body 全程（R5/R9-1） |
 | providers discoverModels 纯函数（默认经原生桥） | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ 原生不跟随重定向（桥等义）；注入 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 同左（本层 timer+race 罩 body，逐块帽 1MiB） |
 | settings 测试连接（经原生桥） | inflight abort（销毁） | ✅ 私密态手动测试已拦截明说（R7 落地）；私密 unknown 态同拦 fail-closed（R10-3 已落地，R11 复评实证：settings-config/settings-provider 双面 `privateGate` 直读 `llm.privateModeUnknown` 真相源，文案区分 unknown/真私密，配置损坏/未水合时手动测试不带 typed key 出站） | 不落盘 | ✅ 原生不跟随重定向（桥等义） | ✅ 逐块帽 1MiB+CL 预检，错误体不读直接 cancel，timer/race 罩 body（R9-1） |

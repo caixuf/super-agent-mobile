@@ -111,7 +111,7 @@ export function mount<Name>(el, props) {
 ```
 - 数据向下（props）、事件向上（props 回调 `onXxx`）；组件间不直接 import 彼此（C05 被 C04 组合、C08 被 C07 组合、C14/C12 被各组件引用除外）。
 - 跨组件共享状态走 C02 的 store（§3 C02）：`store.get()/set(patch)/subscribe(fn)`，字段见 §2.4。组件不私藏与他人重复的真相源。
-- 所有用户文本渲染必须走 `textContent` 或 C14 的 `esc()`，禁止把用户输入拼进 innerHTML。唯一富文本例外（R13 收口）：助理回复走 C14 `renderInlineMd` 单源（只认 `**bold**`/`*italic*`/`` `code` ``，先 `esc()` 全文再注入自造 strong/em/code 标签，code 段内不解析星号，未闭合标记原样）；用户文本与错误态文案仍 `textContent` 原样，组件禁止私造第二份 Markdown 渲染。
+- 所有用户文本渲染必须走 `textContent` 或 C14 的 `esc()`，禁止把用户输入拼进 innerHTML。唯一富文本例外（R13 收口，R14 斜体边界）：助理回复走 C14 `renderInlineMd` 单源（只认 `**bold**`/`*italic*`/`` `code` ``，先 `esc()` 全文再注入自造 strong/em/code 标签，code 段内不解析星号，未闭合标记原样）；斜体内文禁含分句标点与等号、首尾禁标点/空白、开/闭星号紧贴 ASCII 字母数字不配对（`3*4*5`、`2*3=6，4*5=20`、`*.log`、价格星号原样不吃，真 `*重点*` 照渲染，宁可少渲染不可改义）；用户文本与错误态文案仍 `textContent` 原样，组件禁止私造第二份 Markdown 渲染。
 - 异步操作三态齐全：loading（骨架/禁用+指示）→ success（toast 或状态更新）/ error（显式文案+可重试），禁止静默失败、禁止假成功。
 
 ### 2.4 全局 store 字段（C02 定义，其它组件只读/经回调写）
@@ -166,7 +166,7 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 
 ### C05 消息气泡 — `components/message-bubble.js/.css`
 - 职责：单条消息渲染（我/助理、头像随主题、时间、流式光标、打字三点、错误态+重试钮、复制钮、记忆脚注 chip）、入场动画（C13 类名）。
-- props：`{ role:'user'|'assistant', text, at, status:'done'|'streaming'|'typing'|'error', footnote?, onRetry?, onCopy? }`；`update({text,status})` 供流式增量（只改文本内容，不重建 DOM）。助理非 error 态经 C14 `renderInlineMd` 单源渲染行内富文本（R13 收口修模拟器目视 `**冰美式**` 原样显示），用户/error 态 `textContent` 原样。
+- props：`{ role:'user'|'assistant', text, at, status:'done'|'streaming'|'typing'|'error', footnote?, onRetry?, onCopy? }`；`update({text,status})` 供流式增量（只改文本内容，不重建 DOM）。助理非 error 态经 C14 `renderInlineMd` 单源渲染行内富文本（R13 收口修模拟器目视 `**冰美式**` 原样显示、基线包模拟器复测真粗体实证；R14 斜体边界防算式/通配星号被吃，口径见 §2.3），用户/error 态 `textContent` 原样。
 - 后端接口：无（纯展示）。
 - 验收：双主题气泡 AB（圆角不对称、渐变、对比度）；长文本/换行/纯英文长词不溢出；流式光标帧。
 
@@ -220,7 +220,7 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 - 验收：转场中途帧截图或录屏帧；reduced-motion 下静态截图；无布局抖动（CLS 记录）。
 
 ### C14 基础件与图标 — `components/primitives.js/.css`
-- 职责：button（primary/ghost/pill/icon）、field（输入框+图标+清除钮）、badge、segmented、card、chip、SVG 图标引用助手 `icon(name)`（sprite 在 index.html，C02 维护符号表）、`esc()`、行内富文本单源 `renderInlineMd`（§2.3 例外口径）。
+- 职责：button（primary/ghost/pill/icon）、field（输入框+图标+清除钮）、badge、segmented、card、chip、SVG 图标引用助手 `icon(name)`（sprite 在 index.html，C02 维护符号表）、`esc()`、行内富文本单源 `renderInlineMd`（§2.3 例外口径，含 R14 斜体边界）；只读视图共享件 `read-only-view.js`（R14 自 C15 容器抽出，无 DOM/CSS，smoke SUBMODULES 登记父件 connect）。
 - 约束：触控目标 ≥44px（视觉可小、热区须够）；focus-visible 统一；所有组件复用，禁止各组件私造按钮样式。
 - 验收：基础件陈列截图（双主题 × 默认/按压/禁用/聚焦）。
 
@@ -336,27 +336,31 @@ warmupEmbed()                                     // app.js 装配时调用一�
 ## 9. R10 上帝组件接缝与排期（secretary / tasks 明说，不无声微涨）
 
 R9 条件 1 后半句、R10 工程席复抓：connect 已真拆
-（connect.js 792 + connect-sections.js 640，R13 收口集成终态：
-connect.js 687→773 为 ctx.ui/p/config 只读 Proxy 视图补齐
-（preventExtensions/descriptor 陷阱、非普通对象拒绝进视图、
-集合读面不漏本体，R12 工程 P3+R12-2④ 已落地、R13 复评实证），
-773→792 为 R13-1/3 只读视图收口（constructor.prototype 原型
-污染口、冻结嵌套 invariant、数组迭代器）已集成落地待 R14
-复评，sections 未动 640；分区纯度 ui/p/config 三面均强制、
-不再靠约定），但 secretary /
-tasks 仍未拆且此前无接缝/排期明说。本节把现状、预定接缝与
-触发条件钉死；**本波不真拆**——本波以稳定收工与真机内测为
-先，拆分须带 AB 截图 + 真渲染回归，不与冻结波次混跑。
+（connect.js 656 + connect-sections.js 640 + read-only-view.js
+162，R14 收口集成终态：connect.js 687→773 为 ctx.ui/p/config
+只读 Proxy 视图补齐（preventExtensions/descriptor 陷阱、非
+普通对象拒绝进视图、集合读面不漏本体，R12 工程 P3+R12-2④
+已落地、R13 复评实证），773→792 为 R13-1/3 只读视图收口
+（constructor.prototype 原型污染口、冻结嵌套 invariant、数组
+迭代器，R14 复评实证真闭），R14 深冻结记忆增量使容器破
+800 行门禁，按架构席记账把 `readOnlyUiView` 抽为独立共享件
+`read-only-view.js`（162 行，深冻结 WeakSet 记忆+迭代遍历；
+connect 只 import+再导出保旧口径，容器降至 656 行，sections
+未动 640；分区纯度 ui/p/config 三面均强制、不再靠约定），
+但 secretary / tasks 仍未拆且此前无接缝/排期明说。本节把
+现状、预定接缝与触发条件钉死；**本波不真拆**——本波以稳定
+收工与真机内测为先，拆分须带 AB 截图 + 真渲染回归，不与
+冻结波次混跑。
 
-### 9.1 现状（R13 收口集成终态实测行数）
+### 9.1 现状（R14 收口集成终态实测行数）
 
 | 件 | 行数 | 结构 | 同账 |
 |---|---|---|---|
 | `src/components/secretary.js`（C16） | 1062 | 纯数据层约 338 行（50–388：PERMISSION_CATALOG / norm* / normalizeSecretaryProps / deriveBriefing / relTime，零 DOM）+ mountSecretary 本体约 674 行（389 起：hero/capture/needYou/items/notifications/permissions/timeline 分区渲染 + runAction/onClick 事件委托） | 现为最大单组件，R11 波次未动 |
 | `src/components/tasks.js`（C10） | 911 | 纯数据层约 122 行（31–152：parseAddInput / normalizeStored / normalizeHost / relLabel）+ mountTasks 本体约 751 行（153 起：renderHead/Progress/Need/List/Host、taskRow/editRow、refreshHost、undo） | R10 基线 904 → R11 基线 911（+7，体验 P3 缺陷修复，属 9.3 触发前只许缺陷真修复口径） |
 | `src/components/connect.css` | 1281 | connect 拆了 JS 没拆 CSS，单件已超原 connect.js | 同账登记，随 connect 下次改动评估按分区拆 CSS 或明说不拆理由 |
-| settings 家族（C11） | 2515 | `settings.js` 699 + `settings-config.js` 666 + `settings-provider.js` 484 + `settings-backup.js` 666，四件均 <700 | R11 终态 2502 → R12 修复集成终态 2515（+13：provider 471→484 短 key 自动/刷新/点供应商三路同一收口 meta/stale 同步，体验 P3 已落地、R13 复评实证真闭；其余三件未动，R13 收口波未触 settings 家族）；settings.js 699 已贴 700 线、家族连涨五波，下一波再涨逐件说明增量 |
-| `src/components/connect.js` + `connect-sections.js`（C15） | 792 + 640 | 容器（状态/事件/ctx 只读视图）+ 纯渲染分区 | R11 终态 687+640 → R12 终态 773+640（+86 容器只读视图收口）→ R13 收口终态 792+640（+19，R13-1/3 只读视图收口已集成落地待 R14 复评，sections 未动）；connect.css 1281 同账未拆 |
+| settings 家族（C11） | 2515 | `settings.js` 699 + `settings-config.js` 666 + `settings-provider.js` 484 + `settings-backup.js` 666，四件均 <700 | R11 终态 2502 → R12 修复集成终态 2515（+13：provider 471→484 短 key 自动/刷新/点供应商三路同一收口 meta/stale 同步，体验 P3 已落地、R13 复评实证真闭；其余三件未动，R13/R14 收口波未触 settings 家族）；settings.js 699 已贴 700 线、家族连涨五波，下一波再涨逐件说明增量 |
+| `src/components/connect.js` + `connect-sections.js` + `read-only-view.js`（C15） | 656 + 640 + 162 | 容器（状态/事件/ctx 装配）+ 纯渲染分区 + 只读视图共享件 | R11 终态 687+640 → R12 终态 773+640 → R13 收口终态 792+640（R13-1/3 只读视图收口，R14 复评实证真闭）→ R14 收口终态 656+640+162（深冻结记忆增量破 800 门禁，`readOnlyUiView` 抽独立共享件、容器只 import+再导出，sections 未动）；connect.css 1281 同账未拆；primitives.js 625（R14 斜体边界 +9） |
 
 ### 9.2 预定接缝（按什么边界拆，照 connect-sections 先例）
 

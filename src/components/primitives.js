@@ -30,6 +30,14 @@ export function esc(value) {
  * 原文里的 <script> 等一律转义后进 innerHTML；code 段内不解析
  * 星号。未闭合标记（流式半截）原样显示，闭合后下一帧成形。
  * 调用方只许对助理回复用；用户文本仍走 textContent 原样。
+ * 斜体边界（R14 体验 P3）：单星号在普通文本里常是乘号/通配符，
+ * 宁可少渲染斜体、不可吃星号改义——斜体内文禁含分句标点与
+ * 等号（，。；：、！？,.;:!?=\n，跨分句不配对），首尾禁标点/
+ * 空白（*.log 的星号不被吃），开星号前/闭星号后紧贴 ASCII
+ * 字母数字不配对（3*4*5、2*3=6、a*b*c、5*折扣*价原样）。
+ * 真斜体 *重点*（两侧中文/标点/空白）照常渲染；代价明说：
+ * *hello*world、*a & b*（esc 后 &amp; 含分号）这类不渲染，
+ * 原样留字不改义。
  */
 export function renderInlineMd(text) {
   const src = String(text ?? '');
@@ -41,7 +49,8 @@ export function renderInlineMd(text) {
       .replace(/\*\*((?:[^*]|\*(?!\*))+?)\*\*/g,
         (m, inner) => (inner.trim() && inner === inner.trim()
           ? `<strong>${inner}</strong>` : m))
-      .replace(/(?<!\*)\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/g, '<em>$1</em>');
+      .replace(/(?<![*\w])\*([^\s*，。；：、！？,.;:!?=<>\n](?:[^*，。；：、！？,.;:!?=<>\n\r]*[^\s*，。；：、！？,.;:!?=<>\n])?)\*(?![*\w])/g,
+        '<em>$1</em>');
   }).join('');
 }
 

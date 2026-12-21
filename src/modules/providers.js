@@ -262,11 +262,18 @@ const HOMOGLYPHS = {
 // 字符类由映射表键单源生成：加同形字只改表，不再手抄第二份类。
 const HOMOGLYPH_RE = new RegExp(`[${Object.keys(HOMOGLYPHS).join('')}]`, 'g');
 function foldEchoChars(s) {
+  // ASCII 快路（R14 架构 P3）：同形表无 ASCII 键、ASCII 的
+  // NFKC 是恒等，纯 ASCII 串（模型 id/编码形态绝大多数）直通，
+  // 不逐码点跑两次同形正则+normalize（200 id 探针 38ms 的大头）；
+  // 混合串逐码点时 ASCII 码点同样直通，只折非 ASCII。
+  const str = String(s);
+  if (!/[^\x00-\x7F]/.test(str)) return str;
   // 逐码点 NFKC（R13-2）：数学字形是代理对，逐码元折叠永远
   // 折不到；全角同被 NFKC 折半角，不再单列全角分支。NFKC 后
   // 再过同形字表（µ NFKC→μ，表内 μ→u 同样命中）。
   let out = '';
-  for (const ch of String(s)) {
+  for (const ch of str) {
+    if (ch.codePointAt(0) <= 0x7f) { out += ch; continue; }
     // 同形表过两次：NFKC 会把个别同形字变形态（ϲ→ς、Ϲ→Σ），
     // 先折原形再 NFKC，NFKC 产物（µ→μ）再折一次。
     out += ch.replace(HOMOGLYPH_RE, (c) => HOMOGLYPHS[c])

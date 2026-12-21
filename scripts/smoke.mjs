@@ -32,6 +32,9 @@ const SUBMODULES = new Map([
   ['settings-backup', 'settings'],
   ['settings-config', 'settings'],
   ['connect-sections', 'connect'],
+  // R14 架构 P3 抽件：只读视图共享件无 DOM/CSS，父件 connect
+  // 真 import+再导出，口径同上（有独立 CSS 须移出豁免）。
+  ['read-only-view', 'connect'],
 ]);
 const allComponentJs = readdirSync('src/components')
   .filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));

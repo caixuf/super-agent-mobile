@@ -2,39 +2,39 @@
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
 （仓根副本 `super-agent-mobile-debug.apk`，同字节），当前包
-R13 收口集成产物（评审基线 `99079f3` + P3 批 + 气泡粗体
-修复重打），含
+R14 收口集成产物（评审基线 `087d257` + 斜体边界 + 工程/架构
+P3 批 + 只读视图抽件修复重打），含
 @capacitor/filesystem+share 6.0.4 补装；下述字节/sha256
 为当前包数字（集成线重打实测，`npm run verify:apk` PASS）
-25,982,599 字节（约 24.8 MiB，含
+25,917,402 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `3899312e683bd5afc6fa0d9f47d50140e9dfd599a329b2ad39255d9e3e87abd9`，
+sha256 `913064b2fd040d56bc9fc2112b9df64ddcfa3b577428dcbbf358ec7cd8f1da0d`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
 （见下「签名固定」；R5 T 线 build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
-当前包真机未装、UI 全链路复验未走完；模拟器原包全链证据对应评审基线包 `0ccd4185…`（25,938,637 B，`report/emu-verify-r13-20261221.md`），本收口新包仅 P3 批+粗体代码增量、无模拟器/真机运行证据，待复测或真机验，不冒充。未验项总账见 `README.md`「未验项与残差」。
+当前包真机未装、UI 全链路复验未走完；模拟器原包全链证据对应评审基线包 `3899312e…`（25,982,599 B，`report/emu-verify-r14-20261221.md`，含气泡粗体真渲染），本收口新包仅斜体边界+P3 批+抽件代码增量、无模拟器/真机运行证据，待复测或真机验，不冒充。未验项总账见 `README.md`「未验项与残差」。
 
-> **R13 分数账口径（2026-12-21，基线 `99079f3`）**：R13 四席
+> **R14 分数账口径（2026-12-21，基线 `087d257`）**：R14 四席
 > 体验 9.4 / 工程 9.5 达线 / 架构 9.5 守线 / 安全 9.49，
-> 供应商单列 9.4，整体未达 9.5（分数表加 R13 列与冲 9.5
-> 条件见 `README.md` 顶部，报告 `report/review-r13/`）。
-> 本文字节/sha256 为 R13 收口集成当前包数字（P3 批+气泡
-> 粗体集成重打实测，`npm run verify:apk` PASS）；分数为
-> R13 分。R13 新抓 P3 批已集成落地、评审基线包
-> `0ccd4185…` 模拟器原包全链已落地
-> （`report/emu-verify-r13-20261221.md`），均待 R14 复评、
+> 供应商单列 9.4，整体未达 9.5（分数表加 R14 列与冲 9.5
+> 条件见 `README.md` 顶部，报告 `report/review-r14/`）。
+> 本文字节/sha256 为 R14 收口集成当前包数字（斜体边界+P3 批+
+> 抽件集成重打实测，`npm run verify:apk` PASS）；分数为
+> R14 分。R14 新抓 P3 批已集成落地、评审基线包
+> `3899312e…` 模拟器原包全链已落地
+> （`report/emu-verify-r14-20261221.md`），均待 R15 复评、
 > 未复评不改分；收口新包与模拟器已验包 sha 不同，仅代码
 > 增量待模拟器复测或真机验。
 > 重打新包后须按
 > 「构建后指纹对账」更新本文数字，不得沿用本包数字冒充新包。
 > 与本文相关的冲 9.5 两账原样未闭：①真机运行证据为零
-> （基线包 `0ccd4185…` 模拟器原包全链已落地、只是安全席
+> （基线包 `3899312e…` 模拟器原包全链已落地、只是安全席
 > 底线，体验完整账仍要真机，模拟器不冒充真机；收口新包
 > 无模拟器/真机证据待复测）；②E4 签名存量
 > （旧包处置/keystore 仓外备份登记+恢复演练/verify-apk
 > 进默认交付链非 opt-in，见「签名存量口径」），两账不清
 > 安全席不给 9.5。其余冲 9.5 条件（sync/connect 未迁桥、
-> R13 新抓 P3 批已集成落地待 R14 复评）见 README。
+> R14 新抓 P3 批已集成落地待 R15 复评）见 README。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
 
@@ -248,7 +248,7 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 
 ## 未验 / 残差
 
-- 当前包（R13 收口集成重打，`3899312e…`）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（模拟器原包全链证据对应评审基线包 `0ccd4185…`，见 `report/emu-verify-r13-20261221.md`；新包仅 P3 批+粗体增量待复测/真机验，模拟器不冒充真机；旧版真机证据见 `device-verify-20261221/`，
+- 当前包（R14 收口集成重打，`913064b2…`）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（模拟器原包全链证据对应评审基线包 `3899312e…`，见 `report/emu-verify-r14-20261221.md`；新包仅斜体边界+P3 批+抽件增量待复测/真机验，模拟器不冒充真机；旧版真机证据见 `device-verify-20261221/`，
   不代表当前包）。装机命令：`adb install -r super-agent-mobile-debug.apk`
   （同包名同签名升级保留数据；前提是手机上已是固定证书 `1089c560…` 的包）。
 - release 包 / 正式签名未做，当前为 debug 自用包口径（`debuggable=true`、

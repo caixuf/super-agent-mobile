@@ -151,7 +151,13 @@ export function findDynamicImports(code) {
     statics.push(cur);
     return { end: i, statics };
   };
-  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~'.replace(' ', '').split(''));
+  // '/' 在集内（R14 P3）：除法运算符后紧跟的 '/' 是正则字面量
+  // 起始（a / /x;export{mountHome}/g、a / /export/*c*/{...}/g），
+  // 整段剥离不看内文，分号/注释伪 export 不进表。prev 只记上一
+  // 显著字符分不清「除法斜杠」与「正则收尾斜杠」，故剥完正则后
+  // prev 置操作数哨兵 ')' 而非 '/'（/x/ / b 的第二斜杠是除法，
+  // 不许误当正则起始吃掉后面的真 export）。
+  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~/'.replace(' ', '').split(''));
   function scan(from, to) {
     let i = from; let prev = ''; // 上一显著字符（regex/除法判定）
     const parenStack = []; // 控制头括号栈（R11：闭括号后语句位正则）
@@ -173,7 +179,7 @@ export function findDynamicImports(code) {
       if (c === '/' && !/(?:\+\+|--)\s*$/.test(code.slice(0, i))
         && (prev === '' || REGEX_OK_AFTER.has(prev) || prevControlClose
           || regexAfterKeyword(code, i))) {
-        i = skipRegex(i, to); prev = '/'; prevControlClose = false; continue;
+        i = skipRegex(i, to); prev = ')'; prevControlClose = false; continue;
       }
       if (c === 'i' && code.startsWith('import', i)
         && !/[\w$]/.test(code[i - 1] || '') && code[i - 1] !== '.'
@@ -441,7 +447,8 @@ function stripLiteralsAndComments(code) {
   const blank = (a, b) => {
     for (let k = a; k < b; k++) if (out[k] !== '\n') out[k] = ' ';
   };
-  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~'.replace(' ', '').split(''));
+  // '/' 入集 + 剥后 prev=')' 哨兵口径见 findDynamicImports（R14）。
+  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~/'.replace(' ', '').split(''));
   let i = 0; let prev = '';
   const parenStack = []; // 控制头括号栈（R11：if/while/for 头后语句位正则）
   let prevControlClose = false;
@@ -476,7 +483,7 @@ function stripLiteralsAndComments(code) {
         i++;
       }
       while (i < code.length && /[a-z]/i.test(code[i])) i++;
-      blank(a, i); prev = '/'; prevControlClose = false; continue;
+      blank(a, i); prev = ')'; prevControlClose = false; continue;
     }
     if (c === '/' && n !== '/' && n !== '*') {
       // 除法位后正则伪 export（R12 P3）：foo() /export function
@@ -501,13 +508,15 @@ function stripLiteralsAndComments(code) {
         const inner = code.slice(i + 1, closed);
         // 内文判定与 moduleExports 抓取同口径（R13 P3）：export{
         // 无空格合法 export 形态只被抓取认、内文判定漏认时，
-        // a / /export{mountHome}/g 伪 export 进表。两处正则须同步：
-        // export 后或空白+声明关键字、或直接 {/ *。
+        // foo() /export{mountHome}/g 伪 export 进表。两处正则须
+        // 同步：export 后或空白+声明关键字、或直接 {/ *。双斜杠
+        // 形态（a / /x;export{...}/g）已由上方正则分支整段剥离
+        // （R14），不靠这里的 ';' 守卫。
         if (!inner.includes(';')
           && /\bexport(?:\s+(?:async\s+)?(?:function|const|let|var|class|default)|\s*[{*])/.test(inner)) {
           let k = closed + 1;
           while (k < code.length && /[a-z]/i.test(code[k])) k++; // flags
-          blank(i, k); i = k; prev = '/'; prevControlClose = false; continue;
+          blank(i, k); i = k; prev = ')'; prevControlClose = false; continue;
         }
       }
     }
@@ -547,12 +556,20 @@ export function importsSpecifier(code, spec) {
       // 关键字与 from 之间只有绑定子句字符（标识符/{}/,/*，
       // 字符串名在剥离文本已成空格）。from('./x.js') 前一显著
       // 字符是 ( / = / ; 等语句位形态，子句校验不过即跳过。
-      if (!/[\w$}*]/.test(stripped[back] || '')) continue;
+      // 绑定名认 unicode 标识符（R14 P3：import 助手/café from
+      // 曾被 ASCII \w 字符集假阴性判假，fail-closed 误红）：
+      // 子句字符集加 \p{L}\p{M}\p{N}\p{Pc}+ZWNJ/ZWJ 与标识符
+      // 转义反斜杠；from 前一显著字符按码点判（星平面绑定名
+      // 尾字是代理对，单码元判会漏）。
+      const backCh = back >= 0
+        ? [...stripped.slice(Math.max(0, back - 1), back + 1)].pop() : '';
+      if (!/[\w$}*]|\p{L}|\p{N}/u.test(backCh || '')) continue;
       const segStart = stripped.lastIndexOf(';', m.index) + 1;
       const seg = stripped.slice(segStart, m.index);
       const kw = [...seg.matchAll(/\b(?:import|export)\b/g)].pop();
       if (!kw) continue;
-      if (!/^[\s\w$,{}*]*$/.test(seg.slice(kw.index + kw[0].length))) continue;
+      if (!/^[\s\w$,{}*\\\p{L}\p{M}\p{N}\p{Pc}\u200C\u200D]*$/u
+        .test(seg.slice(kw.index + kw[0].length))) continue;
     }
     let at = m.index + m[0].length;
     const skipGap = () => {
@@ -847,7 +864,8 @@ function parseRegistryEntryBody(body) {
     }
     while (i < body.length && /[a-z]/i.test(body[i])) i++; // flags
   };
-  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~'.replace(' ', '').split(''));
+  // '/' 入集 + 跳后 prevSig=')' 哨兵口径见 findDynamicImports（R14）。
+  const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~/'.replace(' ', '').split(''));
   // 跳过一个成员值（到深度 0 逗号前，不吃逗号）：字符串/模板/
   // 正则/注释整段跳，括号深度跟踪，嵌套 file/mounts 键记账。
   const skipValue = () => {
@@ -874,7 +892,7 @@ function parseRegistryEntryBody(body) {
       if (c === '`') { skipTemplate(); prevSig = '`'; continue; }
       if (c === '/' && (prevSig === '' || REGEX_OK_AFTER.has(prevSig)
         || regexAfterKeyword(body, i))) {
-        skipRegex(); prevSig = '/'; continue;
+        skipRegex(); prevSig = ')'; continue;
       }
       if (/[A-Za-z_$]/.test(c)) {
         const name = /^[A-Za-z_$][\w$]*/.exec(body.slice(i))[0];
@@ -1111,9 +1129,16 @@ export function registryMountErrors(moduleCodes) {
   // for-of/in 头成员位：for (REGISTRY.home of …)/for ({home:
   // REGISTRY.home} of …) 是逐轮赋值；声明头 for (const x of
   // REGISTRY.home) 是读，跳过。经典 for 头靠 memberAssign/
-  // destructureAssign 抓赋值位，这里只判 of/in。
+  // destructureAssign 抓赋值位，这里只判 of/in。for-await 头
+  // 同判（R14 P3：for await (REGISTRY.home of xs) 曾漏，形态
+  // 蓄意但修法一字；for 与 await 间须空白，forawait( 不是）。
+  // 经典 for 读形态不误红（R14 P3）：for (x = REGISTRY.home;
+  // x in obj;) 的 in 是条件运算符不是 for-in——head 含顶层
+  // ';' 即经典 for，顶层 of/in 全是运算符不算目标位（初始化
+  // 段 x = REGISTRY.home in obj 同理）；嵌套头里的变异
+  // （初始化箭头函数内 for-of，of 在深度 >0）照抓。
   const forHeadMutate = () => {
-    for (const m of norm.matchAll(/\bfor\s*\(/g)) {
+    for (const m of norm.matchAll(/\bfor(?:\s+await)?\s*\(/g)) {
       let d = 1; let j = m.index + m[0].length;
       const start = j;
       while (j < norm.length && d > 0) {
@@ -1123,11 +1148,32 @@ export function registryMountErrors(moduleCodes) {
       }
       const head = norm.slice(start, j - 1);
       if (/^\s*(?:await\s+)?(?:const|let|var)\b/.test(head)) continue;
-      // 成员链须在 of/in 之前（目标位）；for (x of REGISTRY.home)
-      // 成员链在源位是读，不误报。
-      const chainAt = new RegExp(String.raw`\bREGISTRY${CHAIN}`).exec(head);
-      const kwAt = /\b(?:of|in)\b/.exec(head);
-      if (chainAt && kwAt && chainAt.index < kwAt.index) return true;
+      // 顶层 ';' 位置（括号/方括号/花括号深度 0，字符串/正则
+      // 已剥离不含假分号）。
+      const topSemis = [];
+      const depthAt = new Array(head.length).fill(0);
+      let depth = 0;
+      for (let k = 0; k < head.length; k++) {
+        depthAt[k] = depth;
+        if ('([{'.includes(head[k])) depth++;
+        else if (')]}'.includes(head[k])) depth--;
+        else if (head[k] === ';' && depth === 0) topSemis.push(k);
+      }
+      // 成员链须在 of/in 之前（目标位）、两者间无顶层 ';'，且
+      // of/in 不是经典 for 的顶层运算符；for (x of
+      // REGISTRY.home) 成员链在源位是读，不误报。
+      const chains = [...head.matchAll(
+        new RegExp(String.raw`\bREGISTRY${CHAIN}`, 'g'))];
+      const kws = [...head.matchAll(/\b(?:of|in)\b/g)];
+      for (const chainAt of chains) {
+        for (const kwAt of kws) {
+          if (chainAt.index < kwAt.index
+            && (depthAt[kwAt.index] > 0 || topSemis.length === 0)
+            && !topSemis.some((s) => s > chainAt.index && s < kwAt.index)) {
+            return true;
+          }
+        }
+      }
     }
     return false;
   };

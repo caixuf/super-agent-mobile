@@ -705,12 +705,30 @@ export function auditTapCss(css, file = '<css>') {
           if (mode === 'ancestor' && isFieldset && name === 'disabled') return true;
         }
         const noAttr = bare.replace(attrRe, '');
+        // CSS 转义类名/伪类名（R14 P3）：.is\-hidden、.is\2dhidden、
+        // .\69s-hidden 与 .is-hidden 同义，曾误红。类/伪类 token
+        // 整段抓取后去转义再比对（不整串去转义：\.is-hidden 是
+        // 类名含字面点、不是状态类，不许假豁免）；token 续字含
+        // 非 ASCII，.is-hiddené 不是隐藏态。属性段已剥，属性值
+        // 里的转义状态串不算。
+        const unescapeIdent = (raw) => raw.replace(
+          /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([\s\S]))/g,
+          (_m, hex, ch) => (hex
+            ? String.fromCodePoint(parseInt(hex, 16) || 0xfffd) : ch));
+        const identRe = String.raw`((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S])|[-\w\u0080-\uFFFF])+)`;
+        const classNames = [...noAttr.matchAll(
+          new RegExp(String.raw`\.${identRe}`, 'g'))]
+          .map((m) => unescapeIdent(m[1]));
+        const pseudoNames = [...noAttr.matchAll(
+          new RegExp(String.raw`::?${identRe}`, 'g'))]
+          .map((m) => unescapeIdent(m[1]).toLowerCase());
         if (mode === 'self') {
-          return /:disabled(?![\w-])|\.is-disabled(?![\w-])|\.is-hidden(?![\w-])/
-            .test(noAttr);
+          return pseudoNames.includes('disabled')
+            || classNames.includes('is-disabled')
+            || classNames.includes('is-hidden');
         }
-        return /\.is-hidden(?![\w-])/.test(noAttr)
-          || (isFieldset && /:disabled(?![\w-])/.test(noAttr));
+        return classNames.includes('is-hidden')
+          || (isFieldset && pseudoNames.includes('disabled'));
       };
       // 复合段含并集组（:is/:where 及旧名 :matches/:-webkit-any/
       // :-moz-any，R13 P3）：组外状态形态直接算；组内须每个并集
@@ -750,6 +768,16 @@ export function auditTapCss(css, file = '<css>') {
           const c = text[k];
           if (quote) { cur += c; if (c === quote) quote = null; continue; }
           if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+          // CSS 转义序列整段入当前复合段（R14 P3）：\- \> \ 空格
+          // 与十六进制转义的终止空白（.is\2d hidden）不是组合符/
+          // 后代分隔，拆开会把状态类拆没。
+          if (c === '\\') {
+            const esc = /^\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S])/
+              .exec(text.slice(k));
+            cur += esc ? esc[0] : c;
+            k += (esc ? esc[0].length : 1) - 1;
+            continue;
+          }
           if (c === '(' || c === '[') d++;
           else if (c === ')' || c === ']') d--;
           if (d === 0 && (c === '>' || c === '+' || c === '~')) {
