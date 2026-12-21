@@ -152,8 +152,15 @@ test('R9C 待办输入回车提交、输入法选词回车不提交', () => {
 
 test('R9C 语义降级态小屏 modeBar 并排折行 CSS（长段排除）', () => {
   const css = readFileSync(join(rootDir, 'src/components/app-shell.css'), 'utf8');
-  // R10 P3-1：等分口径自 ≤380px 放宽到 ≤430px，断言随口径迁移。
-  const block = css.match(/@media \(max-width: 430px\) \{([\s\S]*?)\n\}/)?.[1] || '';
+  // R10 P3-1 等分扩 ≤430px、R11 P3-1 再去视口条件常开（壳封顶
+  // 430、视口可 >430）：断言同 dom-r10c 法抽常开段（首处等分规则
+  // 起、≤390 藏图标段前）+ 反回退 @media 430，本体断言不放水。
+  assert.doesNotMatch(css, /@media \(max-width: 430px\)/,
+    '等分口径不再按视口判（防回退 430 断点）');
+  const eqStart = css.indexOf('.app-shell__modebar:has(.app-shell__mode-seg.is-warn)');
+  const eqEnd = css.indexOf('@media (max-width: 390px)');
+  assert.ok(eqStart >= 0 && eqEnd > eqStart, '常开等分段存在且在藏图标段之前');
+  const block = css.slice(eqStart, eqEnd);
   assert.match(block, /modebar:has\(\.app-shell__mode-seg\.is-warn\):not\(:has\(\.app-shell__mode-seg\.is-long\)\)/,
     'warn 段在场且无长段才并排（私密长段整行口径不破）');
   assert.match(block, /flex-wrap: nowrap/, 'modeBar 不折两行');

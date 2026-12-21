@@ -2,28 +2,31 @@
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
 （仓根副本 `super-agent-mobile-debug.apk`，同字节），当前包
-R10 修复集成产物，含 @capacitor/filesystem+share
-6.0.4 补装；下述字节/sha256 为当前包数字（集成线重打实测，
-`npm run verify:apk` PASS）
-25,917,260 字节（约 24.7 MiB，含
+R11 修复集成产物，含
+@capacitor/filesystem+share 6.0.4 补装；下述字节/sha256
+为当前包数字（集成线重打实测，`npm run verify:apk` PASS）
+25,937,052 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `c3e68be045e77608bcac12a1c7ca188ca3ac82246ad7b3259939fca393fb61d3`，
+sha256 `6214c39041d6282aaf1986b0cde59e2c9445350b5bd584a29571bb2c153b1dad`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
 （见下「签名固定」；R5 T 线 build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
 当前包真机未装、UI 全链路复验未走完，未验项总账见 `README.md`「未验项与残差」。
 
-> **R10 分数账口径（2026-12-21，基线 `f522a84`）**：R10 四席
-> 体验 9.4 / 工程 9.4 / 架构 9.5 达标 / 安全 9.48，供应商单列
-> 9.4，整体未达 9.5（分数表与冲 9.5 条件见 `README.md` 顶部，
-> 报告 `report/review-r10/`）。本文字节/sha256 为 R10 修复
-> 集成当前包数字（集成线重打实测），分数仍为 R10 分、待
-> R11 复评，未复评不改分。
+> **R11 分数账口径（2026-12-21，基线 `a1d8f7f`）**：R11 四席
+> 体验 9.4 / 工程 9.4 / 架构 9.5 达标（守线）/ 安全 9.47，
+> 供应商单列 9.4，整体未达 9.5（分数表加 R11 列与冲 9.5
+> 条件见 `README.md` 顶部，报告 `report/review-r11/`）。
+> 本文字节/sha256 为 R11 修复集成当前包数字（集成线重打
+> 实测）；分数仍为 R11 分、待 R12 复评，未复评不改分。
+> 重打新包后须按
+> 「构建后指纹对账」更新本文数字，不得沿用本包数字冒充新包。
 > 与本文相关的冲 9.5 两账原样未闭：①当前包真机/模拟器运行
-> 证据为零（旧包模拟器全链不计当前包）；②E4 签名存量
-> （旧包处置/keystore 仓外备份登记+恢复演练/verify-apk 进
-> 默认交付链非 opt-in，见「签名存量口径」），两账不清安全席
-> 不给 9.5。
+> 证据为零（旧包模拟器全链不计当前包，体验/安全/供应商
+> 共同硬项）；②E4 签名存量（旧包处置/keystore 仓外备份
+> 登记+恢复演练/verify-apk 进默认交付链非 opt-in，见
+> 「签名存量口径」），两账不清安全席不给 9.5。其余冲 9.5
+> 条件（registry P2/R11-1/R11-2/体验 P3 已落地待 R12 复评）见 README。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
 
@@ -237,7 +240,7 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 
 ## 未验 / 残差
 
-- 当前包（R10 修复集成重打，`c3e68be0…`）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（旧版真机证据见 `device-verify-20261221/`、旧包模拟器全链见 README 设备证据分账，
+- 当前包（R11 修复集成重打，`6214c390…`）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（旧版真机证据见 `device-verify-20261221/`、旧包模拟器全链见 README 设备证据分账，
   不代表当前包）。装机命令：`adb install -r super-agent-mobile-debug.apk`
   （同包名同签名升级保留数据；前提是手机上已是固定证书 `1089c560…` 的包）。
 - release 包 / 正式签名未做，当前为 debug 自用包口径（`debuggable=true`、

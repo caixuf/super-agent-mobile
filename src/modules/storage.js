@@ -52,7 +52,9 @@ export const BACKUP_LIMITS = Object.freeze({
 });
 // 外层文本预解析上限：合法外层 = payload 转义后 ≤ 约 2×payload，
 // 16MiB 给足余量，只挡粘贴路的无界大文本在 JSON.parse 前吃内存。
-const BACKUP_MAX_OUTER_BYTES = 16 * 1024 * 1024;
+// 单一真相源（R11-3④）：settings-backup UI 帽引用此常量，
+// 不再两处手写 16MiB 防漂移。
+export const BACKUP_MAX_OUTER_BYTES = 16 * 1024 * 1024;
 // 入境时间未来钳制（R6 arch P2-5）：容忍设备时钟偏差 3h，
 // created/updated 等超出 now+3h 一律钳到该界，+10 年不落库。
 export const IMPORT_FUTURE_SKEW_MS = 3 * 3600e3;

@@ -1,8 +1,9 @@
 // C15 连接中心·分区渲染件（R9 真拆：派单/管理/任务/配对/健康等
 // 分区自 connect.js 独立成件，connect.js 本体只留装配/状态/行为）。
 // 契约：本件全部为纯渲染函数——入参 ctx 由 mountConnect 构造
-// （{uid, ui, p(getter 跟随 update), config, kind, commands,
-// formContext}），只读不持有状态、不绑事件、不写 DOM；事件仍由
+// （{uid, ui(只读 Proxy 视图：活读转发、写/删抛错), p(getter
+// 跟随 update), config, kind, commands, formContext}），只读
+// 不持有状态、不绑事件、不写 DOM；事件仍由
 // connect.js 容器委托（data-act/data-field 标记与拆分前逐字一致）。
 // 与父组件共享 connect.css（smoke SUBMODULES 豁免由集成线登记）。
 // 安全：已存 token 永不进本件文案，字段占位只留 data-field-mount。

@@ -1035,23 +1035,93 @@ function classifyProviderError(errorObj) {
 // ---------------------------------------------------------------- SSE 解析
 // 容忍 \r\n、多行 data、注释 keepalive、chunk 任意切分；同时容忍不发空行
 // 分隔的非标准服务端（data 一旦构成完整 JSON 立即派发）。
+// R11-1：旧口径每行 data 全量 join+JSON.parse 试凑齐、无事件总帽，
+// 永不凑齐的多行 data 二次方 CPU（416KB 同步冻 25.6s，8MiB 总帽内
+// 分钟级、定时器无法抢占）。现三件套：①事件累积总帽 2Mi 字符
+// （与 dispatch SSE_EVENT_CAP 同口径），超帽明说拒绝、由 consumeStream
+// cancel 断流；②增量括号/字符串扫描（每字符只扫一次）判断 JSON
+// 对象是否凑齐，只在括号归零那一刻试 parse 一次，parse 失败即标记
+// 本事件不再试凑（等空行标准派发，届时由 onEvent 明说坏 JSON），
+// 杜绝逐行全量 join/parse；③push 按偏移扫描、单行有界，防整包
+// 多行时逐行 slice 余串的二次方拷贝与无换行巨行无界累积。
+const SSE_EVENT_MAX_CHARS = 2 * 1024 * 1024;
+// 单行上限：合法 data 行 ≤ 事件帽+字段前缀；注释/event 行同帽，
+// 超限同属失控端点，明说拒绝不断言假成功。
+const SSE_LINE_MAX_CHARS = SSE_EVENT_MAX_CHARS + 1024;
+
 class SseParser {
   constructor(onEvent) {
     this.onEvent = onEvent;
     this.buf = '';
+    this.resetEvent();
+  }
+
+  resetEvent() {
     this.dataLines = [];
+    this.dataChars = 0; // 当前事件 data 累积总长（含 join 换行）
     this.eventType = '';
+    // 增量 JSON 凑齐扫描状态（仅 data 以 { 开头时启用）
+    this.scanStarted = false; // 已见首个非空白字符
+    this.scanJson = false;    // 首字符是 {，值得扫括号
+    this.scanDead = false;    // 已判不可能靠续行凑齐，不再试 parse
+    this.depth = 0;
+    this.inString = false;
+    this.escaped = false;
+  }
+
+  oversize(what) {
+    return makeError(ERR.LLM_BAD_RESPONSE,
+      `模型流式响应${what}超过上限（单个事件 ${SSE_EVENT_MAX_CHARS} 字符），已中断拒绝并保留已生成内容`,
+      { retryable: false, detail: 'oversize-event' });
   }
 
   push(text) {
     this.buf += text;
+    let start = 0;
     let idx;
-    while ((idx = this.buf.indexOf('\n')) >= 0) {
-      let line = this.buf.slice(0, idx);
-      this.buf = this.buf.slice(idx + 1);
+    while ((idx = this.buf.indexOf('\n', start)) >= 0) {
+      let line = this.buf.slice(start, idx);
+      start = idx + 1;
       if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (line.length > SSE_LINE_MAX_CHARS) throw this.oversize('单行');
       this.line(line);
     }
+    this.buf = this.buf.slice(start);
+    if (this.buf.length > SSE_LINE_MAX_CHARS) throw this.oversize('单行');
+  }
+
+  // 增量扫一段 data 文本（joined 口径：行间补 \n），返回 true 表示
+  // 括号刚归零、疑似凑齐完整 JSON 对象，值得试 parse 一次。
+  scan(text) {
+    let balanced = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (!this.scanStarted) {
+        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') continue;
+        this.scanStarted = true;
+        this.scanJson = c === '{';
+        if (!this.scanJson) { this.scanDead = true; return false; }
+      }
+      if (this.inString) {
+        if (this.escaped) this.escaped = false;
+        else if (c === '\\') this.escaped = true;
+        else if (c === '"') this.inString = false;
+        continue;
+      }
+      if (c === '"') this.inString = true;
+      else if (c === '{' || c === '[') this.depth += 1;
+      else if (c === '}' || c === ']') {
+        this.depth -= 1;
+        if (this.depth === 0) balanced = true;
+        else if (this.depth < 0) { this.scanDead = true; return false; }
+      } else if (this.depth === 0 && c !== ' ' && c !== '\t' && c !== '\r' && c !== '\n') {
+        // 对象已闭合后又来非空白：续行只会拼出两个对象/尾巴，
+        // 不可能再凑成单个 JSON，等空行派发由 onEvent 明说。
+        this.scanDead = true;
+        return false;
+      }
+    }
+    return balanced && this.depth === 0 && !this.inString;
   }
 
   line(line) {
@@ -1062,28 +1132,34 @@ class SseParser {
     let value = colon < 0 ? '' : line.slice(colon + 1);
     if (value.startsWith(' ')) value = value.slice(1);
     if (field === 'data') {
+      this.dataChars += value.length + 1; // +1 为 join 换行
+      if (this.dataChars > SSE_EVENT_MAX_CHARS) throw this.oversize('单个事件');
       this.dataLines.push(value);
-      const joined = this.dataLines.join('\n').trim();
-      if (joined === '[DONE]') this.dispatch();
-      else if (joined.startsWith('{')) {
-        // 只用 parse 成功与否判断多行 data 是否凑齐；dispatch 的错误
+      if (this.dataLines.length === 1 && value.trim() === '[DONE]') {
+        this.dispatch();
+        return;
+      }
+      if (this.scanDead) return;
+      // joined 口径扫描：本行 + 行间换行，每字符只扫一次。
+      if (this.scan(value) || this.scan('\n')) {
+        // 只用 parse 成功与否判断是否凑齐；dispatch 的错误
         // （流内 error 事件、onDelta 抛错）必须原样上抛，绝不能被吞。
         let complete = true;
-        try { JSON.parse(joined); } catch { complete = false; }
+        try { JSON.parse(this.dataLines.join('\n')); } catch { complete = false; }
         if (complete) this.dispatch();
+        else this.scanDead = true; // 括号归零却 parse 不过：续行救不回，不再试
       }
     } else if (field === 'event') {
-      this.eventType = value.trim();
+      this.eventType = value.trim().slice(0, 128);
     }
     // id/retry 等字段与聊天无关，忽略
   }
 
   dispatch() {
-    if (!this.dataLines.length) { this.eventType = ''; return; }
+    if (!this.dataLines.length) { this.resetEvent(); return; }
     const data = this.dataLines.join('\n');
     const eventType = this.eventType;
-    this.dataLines = [];
-    this.eventType = '';
+    this.resetEvent();
     this.onEvent(data, eventType);
   }
 

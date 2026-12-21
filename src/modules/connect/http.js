@@ -272,7 +272,15 @@ export function createHttpClient(ctx) {
         lastErr = e;
         if (e.code === CONNECT_ERR.ABORTED) throw e; // 用户取消不改状态
         if (!e.retryable || attempt === retries) break;
-        await sleep(Math.min(e.retryAfterMs ?? 300 * (attempt + 1), 5000));
+        // sleep 段罩 caller abort（R11-3⑤）：retryAfter 钳 5s 内
+        // 取消不许干等睡醒才生效。
+        const waitMs = Math.min(e.retryAfterMs ?? 300 * (attempt + 1), 5000);
+        if (signal) {
+          await Promise.race([sleep(waitMs), new Promise((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener('abort', resolve, { once: true });
+          })]);
+        } else await sleep(waitMs);
         if (signal?.aborted) throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { detail: 'aborted' });
       }
     }

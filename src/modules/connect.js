@@ -372,10 +372,16 @@ export function createConnect(deps = {}) {
     probeInFlight = (async () => {
       try {
         const { res, latencyMs: lat, guard } = await rawRequest('/api/tasks/pending', { timeoutMs, signal });
-        // 探活只看可达+鉴权，body 坏不判死；但 body 挂死/超帽由
-        // guard 超时罩 settle（R10-1），dispose 收 timer。
-        const body = await readJson(res, guard).catch(() => null)
-          .finally(() => guard.dispose());
+        // 探活只看可达+鉴权，body 坏（非 JSON/读失败）不判死；
+        // 但 R11-3①：body 阶段超时/取消/超帽三态不许吞成
+        // connected——取消原样上抛（不回写 connected/不清
+        // lastError），超时/超帽走 noteFailure 明说状态；
+        // guard 罩 settle（R10-1），dispose 收 timer。
+        const body = await readJson(res, guard).catch((e) => {
+          if (e?.code === CONNECT_ERR.ABORTED || e?.code === CONNECT_ERR.TIMEOUT
+            || e?.detail === 'oversize') throw e;
+          return null;
+        }).finally(() => guard.dispose());
         noteSuccess(gen, { latency: lat, version: versionOf(res, body) });
         return health();
       } catch (e) {

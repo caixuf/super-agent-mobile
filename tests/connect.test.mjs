@@ -1117,11 +1117,13 @@ test('R10-1 connect body 挂死：timeout 罩 body 全程 settle（getJson/probe
   await assert.rejects(c.listTasks({ retries: 0, timeoutMs: 120 }),
     (e) => e.code === CONNECT_ERR.TIMEOUT && e.detail === 'timeout');
   assert.ok(Date.now() - t0 < 2000, 'body 挂死必须在超时附近 settle');
-  // probe：headers 已达、body 挂死同样 settle 不拖死状态机
+  // probe：headers 已达、body 挂死同样 settle 不拖死状态机；
+  // R11-3① 起超时明说 timeout 且不报 connected（旧口径吞成成功）
   const t1 = Date.now();
-  const h = await c.probe({ timeoutMs: 120 });
+  await assert.rejects(c.probe({ timeoutMs: 120 }),
+    (e) => e.code === CONNECT_ERR.TIMEOUT && e.detail === 'timeout');
   assert.ok(Date.now() - t1 < 2000, 'probe body 挂死必须 settle');
-  assert.ok(h && typeof h === 'object');
+  assert.notEqual(c.getState(), 'connected', 'probe body 超时不许报 connected');
 });
 
 test('R10-1 connect 错误体挂死：超时明说 timeout 不冒充状态分类', async () => {
@@ -1178,4 +1180,138 @@ test('R10-1 dispatch 错误体挂死/灌入：idle 罩 body、只拉帽内', asy
   assert.ok(stats.pulled <= 2 * 1024 * 1024 + 64 * 1024,
     `dispatch 错误体只许拉帽+单块，实际 ${stats.pulled}`);
   assert.ok(stats.cancels >= 1);
+});
+
+// ---------------------------------------------------------------- 评审 R11 对抗
+// R11-2 cards raw 留存无界、R11-3 probe 三态吞成功/keepalive 无总帽。
+
+test('R11-2 dispatch cards 灌入：留存有界、无 raw、truncated 明说', async () => {
+  const enc = new TextEncoder();
+  const pad = 'p'.repeat(50 * 1024);
+  let mode = 'probe';
+  let sent = 0;
+  const c = await configuredConnect(async () => {
+    if (mode === 'probe') return okJsonRes({ tasks: [] });
+    return {
+      ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: () => ({
+        read: async () => {
+          if (sent < 2000) {
+            const i = sent; sent += 1;
+            return { done: false, value: enc.encode(
+              `data: ${JSON.stringify({ type: 'card', card: {
+                id: `card-${i}`, title: `t${i}`, status: 'running', pad,
+              } })}\n\n`) };
+          }
+          if (sent === 2000) { // 超帽后更新已留存卡：照常生效
+            sent += 1;
+            return { done: false, value: enc.encode(
+              `data: ${JSON.stringify({ type: 'card', card: {
+                id: 'card-0', title: 't0', status: 'done', pad,
+              } })}\n\n`) };
+          }
+          return { done: true };
+        },
+        cancel: async () => {},
+        releaseLock: () => {},
+      }) },
+    };
+  });
+  mode = 'dispatch';
+  const r = await c.dispatch({ text: '派活', idleTimeoutMs: 5000 });
+  assert.equal(r.cards.length, 1000, 'cards 留存张数帽 1000');
+  assert.equal(r.truncated, true, '超帽必须 truncated 明说');
+  assert.equal(r.cards_dropped, 1000, '未留存新卡计数明说');
+  assert.ok(!('raw' in r.cards[0]), '归一化卡不许留 raw 整对象');
+  assert.ok(JSON.stringify(r.cards).length < 2 * 1024 * 1024,
+    `留存总量有界，实际 ${JSON.stringify(r.cards).length}`);
+  assert.equal(r.cards.find((x) => x.id === 'card-0').status, 'done',
+    '超帽后已留存卡更新照常');
+  // normalizeTask 字段截断：巨 id/status/时间戳不进留存
+  const t = normalizeTask({
+    id: 'i'.repeat(5000), status: 's'.repeat(5000),
+    created_at: 'c'.repeat(5000), pad,
+  });
+  assert.ok(t.id.length <= 200 && t.status.length <= 64
+    && t.created_at.length <= 64 && !('raw' in t));
+});
+
+test('R11-3 probe 三态：超时/取消/超帽不报 connected、明说状态', async () => {
+  let mode = 'probe';
+  const stats = { pulled: 0, cancels: 0 };
+  const c = await configuredConnect(async () => {
+    if (mode === 'probe') return okJsonRes({ tasks: [] });
+    if (mode === 'flood') return floodRes(200, stats);
+    return hangRes(200);
+  });
+  assert.equal(c.getState(), 'connected');
+  // 超帽：明说 oversize，状态转非 connected
+  mode = 'flood';
+  await assert.rejects(c.probe({ timeoutMs: 5000 }),
+    (e) => e.code === CONNECT_ERR.BAD_RESPONSE && e.detail === 'oversize');
+  assert.notEqual(c.getState(), 'connected', 'probe 超帽不许报 connected');
+  assert.ok(c.health().last_error, '超帽 last_error 明说');
+  // 取消：原样上抛 ABORTED，不回写 connected、不清 last_error
+  mode = 'hang';
+  const ctl = new AbortController();
+  const p = c.probe({ timeoutMs: 5000, signal: ctl.signal });
+  setTimeout(() => ctl.abort(), 30);
+  await assert.rejects(p, (e) => e.code === CONNECT_ERR.ABORTED);
+  assert.notEqual(c.getState(), 'connected', 'probe 取消不许回写 connected');
+  assert.ok(c.health().last_error, '取消不许清 last_error 冒充成功');
+  // 超时：明说 timeout（R10-1 用例已覆盖 settle，此处对状态）
+  await assert.rejects(c.probe({ timeoutMs: 120 }),
+    (e) => e.code === CONNECT_ERR.TIMEOUT);
+  assert.notEqual(c.getState(), 'connected');
+});
+
+test('R11-3 dispatch keepalive 无限流：总超时封顶 settle、默认总时限存在', async () => {
+  const { DISPATCH_DEFAULT_TIMEOUT_MS } = await import(
+    '../src/modules/connect/constants.js');
+  assert.ok(Number.isFinite(DISPATCH_DEFAULT_TIMEOUT_MS)
+    && DISPATCH_DEFAULT_TIMEOUT_MS > 0, 'dispatch 默认总时限必须有限');
+  const enc = new TextEncoder();
+  let mode = 'probe';
+  const c = await configuredConnect(async () => {
+    if (mode === 'probe') return okJsonRes({ tasks: [] });
+    return {
+      ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: () => ({
+        // keepalive 注释每 10ms 一帧：idle(5s) 永不触发，靠总超时封顶
+        read: () => new Promise((resolve) => setTimeout(
+          () => resolve({ done: false, value: enc.encode(': keepalive\n') }), 10)),
+        cancel: async () => {},
+        releaseLock: () => {},
+      }) },
+    };
+  });
+  mode = 'dispatch';
+  const t0 = Date.now();
+  await assert.rejects(
+    c.dispatch({ text: '派活', idleTimeoutMs: 5000, timeoutMs: 150 }),
+    (e) => e.code === CONNECT_ERR.TIMEOUT && e.detail === 'total-timeout');
+  assert.ok(Date.now() - t0 < 2000, 'keepalive 流必须被总超时 settle');
+});
+
+test('R11-3 getJson 重试 sleep 段罩 abort：取消不干等 retryAfter', async () => {
+  let mode = 'probe';
+  // 真 sleep（configuredConnect 默认 noSleep 会瞬间重试完，测不到罩 abort）
+  const c = makeConnect({
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    fetchImpl: async () => {
+      if (mode === 'probe') return okJsonRes({ tasks: [] });
+      return new Response(JSON.stringify({ error: 'busy' }), {
+        status: 503, headers: { 'retry-after': '5' },
+      });
+    },
+  });
+  await c.ready;
+  await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+  mode = 'busy';
+  const ctl = new AbortController();
+  const t0 = Date.now();
+  const p = c.listTasks({ retries: 1, signal: ctl.signal });
+  setTimeout(() => ctl.abort(), 30);
+  await assert.rejects(p, (e) => e.code === CONNECT_ERR.ABORTED);
+  assert.ok(Date.now() - t0 < 2000, 'sleep 段取消必须立即 settle');
 });

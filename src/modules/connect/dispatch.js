@@ -5,7 +5,8 @@
 import { SaError } from '../errors.js';
 import { sanitizeOutboundMessages } from '../security.js';
 import {
-  CONNECT_ERR, JSON_CAP, SSE_LINE_CAP, SSE_EVENT_CAP, TEXT_CAP, EVENT_CAP, isObj,
+  CONNECT_ERR, JSON_CAP, SSE_LINE_CAP, SSE_EVENT_CAP, TEXT_CAP, EVENT_CAP,
+  CARD_CAP, DISPATCH_DEFAULT_TIMEOUT_MS, isObj,
 } from './constants.js';
 import { normalizeTask } from './normalize.js';
 import { readBodyCapped, cancelResponseBody } from '../providers.js';
@@ -52,12 +53,14 @@ export function createDispatch(ctx) {
   /**
    * 派单到主机并订阅卡片进度。不自动重试（非幂等，防重复派重活）；
    * 流中断抛 connect/stream-broken 带 partial；取消抛 connect/aborted 带 partial
-   * 且不改连接状态；idle 超时（默认 120s）与总超时（默认不限）分离。
+   * 且不改连接状态；idle 超时（默认 120s）与总超时分离——总超时
+   * 默认 1 小时封顶（R11-3②，keepalive 重置 idle 也逃不掉），
+   * 显式 timeoutMs:0 才无限；signal 取消随时可达。
    * onEvent({kind:'delta'|'card'|'raw'|'error', ...}) 实时回调，回调异常不打断流。
    */
   async function dispatch({
     text, messages, conversationId, model, onEvent, signal,
-    timeoutMs = 0, idleTimeoutMs = 120_000,
+    timeoutMs = DISPATCH_DEFAULT_TIMEOUT_MS, idleTimeoutMs = 120_000,
   } = {}) {
     ctx.gateConfigured();
     ctx.gatePrivate('派单');
@@ -131,6 +134,7 @@ export function createDispatch(ctx) {
     let eventCount = 0;
     let listenerErrorCount = 0;
     const cards = new Map();
+    let cardsDropped = 0; // 超 CARD_CAP 未留存的新卡计数（明说）
     let streamError = null;
     const emitEvent = (ev) => {
       if (staleAfterClear()) return; // 清后流事件不外发不累积
@@ -141,8 +145,11 @@ export function createDispatch(ctx) {
           if (accText.length >= TEXT_CAP) truncated = true;
         } else truncated = true;
       } else if (ev.kind === 'card') {
-        if (ev.card.id) cards.set(ev.card.id, ev.card);
-        else cards.set(`anon-${eventCount}`, ev.card);
+        // 留存有界（R11-2）：单卡归一化截断+不留 raw，再加张数帽；
+        // 已留存卡的更新照常，新卡超帽不留存并明说 truncated。
+        const key = ev.card.id || `anon-${eventCount}`;
+        if (cards.has(key) || cards.size < CARD_CAP) cards.set(key, ev.card);
+        else { cardsDropped += 1; truncated = true; }
       } else if (ev.kind === 'error') {
         streamError = ev.message;
       }
@@ -328,6 +335,7 @@ export function createDispatch(ctx) {
       ctx.noteSuccess(gen, { latency: ttfb, version: versionOf(res, null) });
       return {
         text: accText, conversation_id, cards: [...cards.values()],
+        cards_dropped: cardsDropped,
         events: eventCount, truncated, listener_errors: listenerErrorCount,
       };
     } catch (e) {

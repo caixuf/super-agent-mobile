@@ -892,3 +892,72 @@ test('R9-1 非流式 content-length 预检：声明超帽零读直接断流', as
   assert.equal(stats.reads, 0, '预检超帽不许读 body');
   assert.equal(bodyCancels, 1, '预检超帽必须断流');
 });
+
+// ---------------------------------------------------------------- 评审 R11-1 对抗
+// SseParser 多行 data 二次方 CPU + 无事件总帽：灌入耗时有界、超帽明说拒绝。
+
+test('R11-1 SSE 多行 data 永不凑齐灌入：耗时有界不二次方冻结', async () => {
+  await configure('https://api.example.com/v1');
+  // 评审探针原形：32000 行 data: {"x":1 无空行（416KB），旧口径冻 25.6s
+  const variants = [
+    'data: {"x":1\n'.repeat(32000),
+    'data: {"x":}\n'.repeat(32000), // 括号归零但 parse 不过：不许逐行重试
+    'data: {"a":[1,\n'.repeat(32000), // 深前缀变体
+  ];
+  for (const body of variants) {
+    const t0 = Date.now();
+    await assert.rejects(
+      chatStream(MSG, () => {}, {
+        retries: 0,
+        fetchImpl: async () => new Response(body, { status: 200 }),
+      }),
+      (e) => e.code === 'llm/bad-response');
+    assert.ok(Date.now() - t0 < 2000,
+      `多行灌入必须有界 settle，实际 ${Date.now() - t0}ms`);
+  }
+});
+
+test('R11-1 SSE 事件累积超 2Mi 帽：明说拒绝+cancel 断流', async () => {
+  await configure('https://api.example.com/v1');
+  const enc = new TextEncoder();
+  const line = `data: {"x":"${'y'.repeat(200 * 1024)}\n`; // 单行 < 帽、永不凑齐
+  const stats = { reads: 0, cancels: 0 };
+  const t0 = Date.now();
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      retries: 0,
+      fetchImpl: async () => ({
+        ok: true, status: 200, headers: { get: () => null },
+        body: { getReader: () => ({
+          read: async () => { // 永不发空行，事件无限累积
+            stats.reads += 1;
+            return { done: false, value: enc.encode(line) };
+          },
+          cancel: async () => { stats.cancels += 1; },
+          releaseLock: () => {},
+        }) },
+      }),
+    }),
+    (e) => e.code === 'llm/bad-response' && e.detail === 'oversize-event'
+      && /单个事件/.test(e.message));
+  assert.ok(Date.now() - t0 < 2000, '超帽必须快速 settle');
+  assert.ok(stats.reads <= 20, `超帽应在约 11 行处断，实际读 ${stats.reads} 块`);
+  assert.ok(stats.cancels >= 1, '超帽必须 cancel 断流');
+});
+
+test('R11-1 非标准无空行多事件 + 字符串内括号/转义跨行：语义不回归', async () => {
+  await configure('https://api.example.com/v1');
+  // 无空行分隔背靠背事件（旧容忍语义）；正文含 } 与转义引号，
+  // 多行 data 在字符串中间切开——增量扫描不许误判凑齐/漏派发。
+  const body = 'data: {"choices":[{"delta":{"content":"a}b\\"c"}}]}\n'
+    + 'data: {"choices":[{"delta":\n'
+    + 'data: {"content":"多行}拼接"}}]}\n'
+    + 'event: message\n'
+    + 'data: {"choices":[{"delta":{"content":"!"}}]}\n'
+    + 'data: [DONE]\n';
+  const full = await chatStream(MSG, () => {}, {
+    retries: 0,
+    fetchImpl: async () => new Response(body, { status: 200 }),
+  });
+  assert.equal(full, 'a}b"c多行}拼接!');
+});

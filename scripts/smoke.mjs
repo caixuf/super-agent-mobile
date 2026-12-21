@@ -12,7 +12,7 @@ import { auditTapTargets } from './audit-tap-targets.mjs';
 import {
   hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, unrenameRel,
   extractSpecifiers, resolveSpecifier, unrewriteCode, graphHashOf,
-  registryMountErrors,
+  registryMountErrors, importsSpecifier,
 } from './import-graph.mjs';
 
 const fail = msg => { console.error('smoke FAIL:', msg); process.exit(1); };
@@ -57,11 +57,10 @@ for (const [sub, parent] of SUBMODULES) {
     fail(`拆分件 ${sub} 的父组件缺 CSS: ${parent}.css`);
   }
   const parentJs = readFileSync(join('src/components', `${parent}.js`), 'utf8');
-  // 真 import 语句判定（R10 顺手：注释/字符串里写一句
-  // './x.js' 不算 import；dist 可达性对账仍是真兜底）。
-  const importRe = new RegExp(
-    `(?:from\\s*|import\\s*\\(\\s*|import\\s+)['"]\\./${sub}\\.js['"]`);
-  if (!importRe.test(parentJs)) {
+  // 真 import 语句判定（R11：剥注释/字符串/模板/正则后定位
+  // from/import 关键字再读真 specifier，注释/字符串诱饵
+  // `// from './x.js'` 不算 import；dist 可达性对账仍是兜底）。
+  if (!importsSpecifier(parentJs, `./${sub}.js`)) {
     fail(`拆分件 ${sub} 未被 ${parent}.js import，孤儿件不许豁免`);
   }
 }

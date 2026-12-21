@@ -1,9 +1,11 @@
 // R10 修复线 3（体验 P3 清零）回归：
-// 1) 降级 modeBar 等分口径 ≤380px 扩到 ≤430px + keep-all 词界断行
-//    + ≤390px 三段藏图标让宽（真渲染量测：双主题 360/390/430 降级
-//    modeBar 全 54px、段高 44、overflowX=0、390×740 宫格底 750 =
-//    就绪态 750 不再额外压、断行「未填模型 API ·/点这里去配置」
-//    「语义模型未加载 ·/关键词兜底」词组不拆，见汇报）；
+// 1) 降级 modeBar 等分口径 ≤380px 扩到 ≤430px（R11 P3-1 再去
+//    视口条件常开，断言随口径适配、等分本体断言不放水）+
+//    keep-all 词界断行 + ≤390px 三段藏图标让宽（真渲染量测：
+//    双主题 360/390/430 降级 modeBar 全 54px、段高 44、
+//    overflowX=0、390×740 宫格底 750 = 就绪态 750 不再额外压、
+//    断行「未填模型 API ·/点这里去配置」「语义模型未加载 ·/
+//    关键词兜底」词组不拆，见汇报）；
 // 2) 刷新列表同走短 key 闸（与自动发现同文案、零出站；长 key 与
 //    已保存 key 刷新不误伤）；
 // 3) 待办空/纯空格回车不静默：行内轻提示 + 清旧可见反馈。
@@ -28,9 +30,19 @@ function freshRoot(id = 'screen-me') {
   return document.querySelector(`#${id}`);
 }
 
-test('R10C modeBar 等分扩到 430 + keep-all 断词 + 三段藏图标 CSS', () => {
+test('R10C modeBar 等分常开（R11 去视口断点）+ keep-all 断词 + 三段藏图标 CSS', () => {
   const css = readFileSync(join(rootDir, 'src/components/app-shell.css'), 'utf8');
-  const block430 = css.match(/@media \(max-width: 430px\) \{([\s\S]*?)\n\}/)?.[1] || '';
+  // R11 P3-1：壳封顶 430 但视口可 >430（440/折叠/高横屏），等分
+  // 不许再被视口 max-width 断点包住（断崖回 106px），常开段本体
+  // 断言与 R10 同强度不放水。矮横屏恢复自然宽的覆盖段在横屏
+  // media 内单独断言（见 dom-r11c），此处取常开段（首处等分规则
+  // 起、≤390 藏图标段前）。
+  assert.doesNotMatch(css, /@media \(max-width: 430px\)/,
+    '等分口径不再按视口判（440/480 降级不再回 106px）');
+  const eqStart = css.indexOf('.app-shell__modebar:has(.app-shell__mode-seg.is-warn)');
+  const eqEnd = css.indexOf('@media (max-width: 390px)');
+  assert.ok(eqStart >= 0 && eqEnd > eqStart, '常开等分段存在且在藏图标段之前');
+  const block430 = css.slice(eqStart, eqEnd);
   assert.match(block430, /modebar:has\(\.app-shell__mode-seg\.is-warn\):not\(:has\(\.app-shell__mode-seg\.is-long\)\)/,
     'warn 段在场且无长段才等分（私密长段整行口径不破）');
   assert.match(block430, /flex-wrap: nowrap/, 'modeBar 不折两行（390 不再叠 106px）');
@@ -47,7 +59,7 @@ test('R10C modeBar 等分扩到 430 + keep-all 断词 + 三段藏图标 CSS', ()
     '≤390 三段叠加藏装饰图标让宽给文案（三段全干净折两行）');
   // 380 旧断点不再独占 modeBar 口径（防回退到只修小屏）
   const block380 = css.match(/@media \(max-width: 380px\) \{([\s\S]*?)\n\}/)?.[1] || '';
-  assert.doesNotMatch(block380, /modebar:has/, 'modeBar 等分已迁 430 口径，380 不留双份');
+  assert.doesNotMatch(block380, /modebar:has/, 'modeBar 等分已迁常开口径，380 不留双份');
 });
 
 const CFG = {

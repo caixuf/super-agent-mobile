@@ -299,6 +299,21 @@ export function mountProviderSection(deps) {
     const typedKey = llmKey.input.value.trim();
     if (typedKey && key === typedKey && typedKey.length < 8) {
       llmKey.setError('这个 key 太短了（不到 8 位），多半没粘全；粘全后会自动拉模型列表。');
+      // 就近反馈（R11 体验 P3-2）：点「刷新列表」被闸时视线在
+      // 面板处，meta 若仍挂上一句「刚拉到的列表（…共 N 个）」
+      // 易读成刷新成功/没反应。meta 同步明说这次没拉、列表是
+      // 上次的并给旧列表 stale 标注（与刷新失败路同口径）；
+      // 只说后果、不复读字段级的位数/粘全文案。面板未展示
+      // （无旧列表）不硬弹面板，字段级明说已足够。
+      if (modelListEl.children.length) {
+        modelPanel.hidden = false;
+        modelListEl.classList.add('settings__model-list--stale');
+        modelMeta.textContent = 'key 太短，这次没拉新列表，列表还是上次拉到的。';
+      } else if (!modelPanel.hidden) {
+        // 面板在屏但无列表（如「正在拉…」残留）：清掉会误读的
+        // 进行时/刚拉到表述，不冒充已刷新。
+        modelMeta.textContent = 'key 太短，这次没拉模型列表。';
+      }
       return;
     }
     const seq = ++discoverySeq;

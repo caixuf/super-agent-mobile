@@ -36,11 +36,16 @@
 //   @MEDIA 不许绕过）。kill 值 var() 与尺寸口径一致：同文件
 //   可解析（全局/本规则自定义属性、fallback）按解析值判，
 //   不可解析即不可证违规，不许默认不杀。
-//   禁用/隐藏态形态（[disabled]/:disabled/aria-disabled/
+//   禁用/隐藏态形态（[disabled]/:disabled/[aria-disabled]/
 //   [hidden]/.is-disabled/.is-hidden）豁免：那本就是不可点态，
 //   须用这些形态明说，不许拿裸 pointer-events:none/display:
 //   none 藏死钮。豁免判定先剥 :not()/:has() 内里——
 //   :not(.is-hidden) 是「非隐藏态」，语义反转不豁免（R10）。
+//   状态形态锚定本体位（R11）：状态类后不许 [\w-]（.is-hidden-x
+//   不是隐藏态）、aria-disabled 只认属性位（类名/属性值里含
+//   子串不算）、属性值里的 .is-hidden 不算状态类。all 值
+//   var() 与 kill 值同口径（R11）：可解析按解析值判重置，
+//   不可解析不可证违规。
 //   仓内现存 display:none 逐条对账（R10）：[hidden] 态与伪
 //   元素（滚动条/::after）走豁免/跳过；键盘态藏 tabbar、小屏
 //   藏状态 pill 走 ALLOWLIST 注明；其余为非可点容器/文案/
@@ -565,25 +570,47 @@ export function auditTapCss(css, file = '<css>') {
     let allResetValue = null;
     let allResetIdx = -1;
     let allResetImportant = false;
+    let allUnprovable = null;
+    let allUnprovableIdx = -1;
+    let allUnprovableImportant = false;
     segments.forEach((seg, idx) => {
-      const m = /^all\s*:\s*(unset|initial|inherit|revert|revert-layer)\b/i.exec(seg);
+      const m = /^all\s*:\s*(.+)$/i.exec(seg);
       if (!m) return;
+      // all 值 var() 与 kill 值同口径（R11）：:root{--a:unset}
+      // .x-btn{all:var(--a)} 按解析值 unset 判重置；未知 var
+      // 不可证，不许默认不重置；解析出非 CSS-wide 关键字
+      // （如 var(--a,block)）是无效声明、浏览器丢弃，不判。
+      const resolved = resolveKeyword(m[1]);
+      if (resolved == null) {
+        allUnprovable = stripImportant(m[1]).trim();
+        allUnprovableIdx = idx;
+        allUnprovableImportant = isImportant(seg);
+        return;
+      }
+      if (!['unset', 'initial', 'inherit', 'revert', 'revert-layer']
+        .includes(resolved)) return;
       const imp = isImportant(seg);
       // 生效重置：important 者胜普通者，同权重末者胜
       if (allResetIdx < 0 || imp || !allResetImportant) {
-        allResetValue = m[1].toLowerCase(); allResetIdx = idx; allResetImportant = imp;
+        allResetValue = resolved; allResetIdx = idx; allResetImportant = imp;
       }
     });
-    const heightRestored = allResetIdx >= 0 && segments.some((seg, idx) => {
-      const m = /^(?:min-height|height|min-block-size|block-size)\s*:\s*(.+)$/i.exec(seg);
-      if (!m || (pxValue(m[1]) ?? 0) < 44) return false;
-      const imp = isImportant(seg);
-      if (imp && !allResetImportant) return true; // 高权重任意位置胜
-      return imp === allResetImportant && idx > allResetIdx; // 同权重后者胜
-    });
-    const allReset = allResetIdx >= 0 && !heightRestored;
+    const restoredAfter = (resetIdx, resetImportant) => resetIdx >= 0
+      && segments.some((seg, idx) => {
+        const m = /^(?:min-height|height|min-block-size|block-size)\s*:\s*(.+)$/i.exec(seg);
+        if (!m || (pxValue(m[1]) ?? 0) < 44) return false;
+        const imp = isImportant(seg);
+        if (imp && !resetImportant) return true; // 高权重任意位置胜
+        return imp === resetImportant && idx > resetIdx; // 同权重后者胜
+      });
+    const allReset = allResetIdx >= 0
+      && !restoredAfter(allResetIdx, allResetImportant);
+    // all:var(--未知) 后同权重恢复高度：无论 var 解析成重置
+    // 还是无效声明，高度都胜出，可证达标不报。
+    const allUnprovableKill = allUnprovable
+      && !restoredAfter(allUnprovableIdx, allUnprovableImportant);
     const declaresKill = pointerNone || displayNone || cvHidden || visibilityHidden
-      || opacityZero || allReset || killUnprovable.length > 0;
+      || opacityZero || allReset || allUnprovableKill || killUnprovable.length > 0;
     // 豁免判定先剥 :not()/:has() 内里（R10）：:not(.is-hidden)/
     // :not([hidden]) 是明确非隐藏态，内里状态类不豁免；:has()
     // 里是后代状态、不是本体隐藏态，同样不豁免。:is()/:where()
@@ -603,8 +630,25 @@ export function auditTapCss(css, file = '<css>') {
       }
       return out;
     };
-    const stateExempt = /\[disabled\]|:disabled|aria-disabled(?!\s*=\s*["']?false)|\[hidden\]|\.is-disabled\b|\.is-hidden\b/
-      .test(stripNotHas(sel));
+    // 状态形态锚定本体位（R11）：属性形态只认属性名位
+    // （[data-aria-disabled]/类名含 aria-disabled 子串不算），
+    // 值 ="false" 非禁用/隐藏态；类/伪类形态后不许 [\w-]
+    // （.is-hidden-x 不是隐藏态）；属性选择器整体剥掉后再判
+    // 类形态，属性值里的 ".is-hidden" 不算状态类。
+    const stateExempt = (() => {
+      const bare = stripNotHas(sel);
+      const attrRe = /\[\s*([\w-]+)\s*(?:[~|^$*]?=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*[isIS]?)?\]/g;
+      for (const m of bare.matchAll(attrRe)) {
+        const name = m[1].toLowerCase();
+        const val = (m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
+        if (['disabled', 'hidden', 'aria-disabled'].includes(name)
+          && val !== 'false') return true;
+      }
+      attrRe.lastIndex = 0;
+      const noAttr = bare.replace(attrRe, '');
+      return /:disabled(?![\w-])|\.is-disabled(?![\w-])|\.is-hidden(?![\w-])/
+        .test(noAttr);
+    })();
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
     // 通配符+尺寸 / 属性-only 后代+尺寸（.wrap [data-x]{height:20px}）
     // kill 构造证据扩围（R8）：连字符尾缀真可点类（home-chip/
@@ -775,6 +819,10 @@ export function auditTapCss(css, file = '<css>') {
       violations.push(`${where}: all:${allResetValue} 清掉热区尺寸且未以同等/更高权重恢复 `
         + 'min-height/height ≥44px（!important 的 all 须同权重高度），热区不可证达标');
     }
+    if (!stateExempt && allUnprovableKill && !allReset) {
+      violations.push(`${where}: all: ${allUnprovable} 不可证非重置值`
+        + '（all 值未知 var，与 kill 值口径一致：不可证即违规，不许默认不重置）');
+    }
     if (violations.some(v => v.startsWith(where))) continue;
     // 基类（单类/:where(单类)、无上下文、无修饰）：有效高度须可证 ≥44
     const isBase = !media && !sel.includes('--')
@@ -942,5 +990,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/:not不误豁免/@MEDIA大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/all值var同口径/:not不误豁免/状态形态锚定本体位/@MEDIA大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

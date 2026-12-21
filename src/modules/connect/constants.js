@@ -49,6 +49,15 @@ export const SSE_LINE_CAP = 256 * 1024;
 export const SSE_EVENT_CAP = JSON_CAP;
 export const TEXT_CAP = 200 * 1000;
 export const EVENT_CAP = 10000;
+// dispatch cards 留存张数帽（R11-2）：单卡已归一化截断且不留 raw
+// （~1KB/卡），再加张数帽封顶留存总量；超帽新卡不留存、
+// truncated=true + cards_dropped 计数明说，已留存卡的更新不受限。
+export const CARD_CAP = 1000;
+// dispatch 默认总时限（R11-3②）：keepalive 注释行会重置 idle，
+// 旧口径总超时默认不限+装配层无取消路径=可无限消费。默认 1 小时
+// 封顶（长任务够用、partial 保留明说），调用方显式 timeoutMs:0
+// 才是无限（自担），signal 取消路径照旧。
+export const DISPATCH_DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
 export const DOMAIN_TOKEN_MIN = 16;
 
 export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

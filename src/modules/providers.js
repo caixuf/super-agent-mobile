@@ -217,18 +217,32 @@ export function keyFingerprint(key) {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
-// 回显变体归一化（R8 P2 E5 + R10-3 全角）：大小写翻转、去横线、
+// 回显变体归一化（R8 P2 E5 + R10-3 全角 + R11-3 西里尔同形字）：大小写翻转、去横线、
 // 分隔符换成 _/./斜杠、编码串里插分隔符分段、全角字母数字
 // （ｓｋａｂｃ…照着读就能拼回）——截图观众照样能拼回 key。
 // 比对前双方都压成「小写 + 只留字母数字」再查子串，一口径覆盖
 // key 本体与全部编码形态的上述变体（base64 的 +/=、base64url 的
 // -_ 在归一化里同被剥掉，hex 大写与小写同形，全角先折半角）。
-function foldFullwidth(s) {
-  return String(s).replace(/[Ａ-Ｚａ-ｚ０-９]/g,
-    (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+// 西里尔同形字折叠（R11-3③）：а/е/о/р/с/х 等与拉丁字母同形、
+// 照着读能拼回 key，与全角同档。逐字 1:1 映射（保长，scrub 投影
+// 下标映射不漂移）；只折同形字，真西里尔词里的非同形字母不动。
+const CYRILLIC_HOMOGLYPHS = {
+  'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x',
+  'у': 'y', 'к': 'k', 'м': 'm', 'н': 'h', 'т': 't', 'в': 'b',
+  'ѕ': 's', 'і': 'i', 'ј': 'j', 'һ': 'h',
+  'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H',
+  'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y',
+  'Ѕ': 'S', 'І': 'I', 'Ј': 'J', 'Һ': 'H',
+};
+function foldEchoChars(s) {
+  return String(s)
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g,
+      (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[аеорсхукмнтвѕіјһАВЕКМНОРСТХУЅІЈҺ]/g,
+      (c) => CYRILLIC_HOMOGLYPHS[c]);
 }
 function normalizeEcho(s) {
-  return foldFullwidth(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return foldEchoChars(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 // 归一化子串比对的最小长度：归一化后不足 8 的 key 只做大小写
 // 不敏感精确匹配，不做去分隔符比对——否则 key='claude-3' 会
@@ -285,11 +299,11 @@ export function isUsableModelId(id, key = '') {
   if (!s || s.length > 200 || /\s/.test(s)) return false;
   const keys = (Array.isArray(key) ? key : [key])
     .filter((k) => typeof k === 'string' && k.length >= 4);
-  const sLower = foldFullwidth(s).toLowerCase();
+  const sLower = foldEchoChars(s).toLowerCase();
   const sNorm = normalizeEcho(s);
   for (const k of keys) {
     // 大小写不敏感精确子串（短 key 也查：'CLAUDE-3' 回显照拦）
-    if (sLower.includes(foldFullwidth(k).toLowerCase())) return false;
+    if (sLower.includes(foldEchoChars(k).toLowerCase())) return false;
     const kNorm = normalizeEcho(k);
     if (kNorm.length >= ECHO_NORM_MIN && sNorm.includes(kNorm)) return false;
     if (containsEchoFragment(sNorm, kNorm)) return false;
@@ -413,7 +427,7 @@ function scrubNormFragments(s, norm) {
   let sNorm = '';
   const idx = []; // sNorm 下标 -> 原串下标
   for (let i = 0; i < s.length; i++) {
-    const c = foldFullwidth(s[i]).toLowerCase();
+    const c = foldEchoChars(s[i]).toLowerCase();
     if (c.length === 1 && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
       sNorm += c;
       idx.push(i);

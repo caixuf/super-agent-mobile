@@ -1,4 +1,4 @@
-# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订；R10 body 帽口径同步）
+# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订；R11 修复集成同步）
 
 > **v2 修订（评审 R2 后）**：① 1524 行单文件拆分（工厂 + `connect/` 九
 > 子模块，导出 API 不变，§8）；② 状态机显式转移表+守卫（§2）；③ 私密闸
@@ -30,6 +30,7 @@
 | 家里 Workbench 绑 `127.0.0.1:8765` | 手机直连不通是**预期卡点**：主机只听回环，局域网/Tailscale 地址连过去会被拒。解决二选一（引导文案+诊断见 §6）：① 主机改绑 `0.0.0.0:8765`（或局域网 IP）+ 防火墙放行；② `tailscale serve` 把 127.0.0.1:8765 映射为 tailnet 内 https（推荐，不改绑、不暴露公网）。真主机联调等协调者安排，本模块只用 mock server 验收 |
 | TLS 指纹校验 | WebView `fetch` 无证书 pinning API，客户端**不能**在 TLS 层验指纹。指纹的用法是带外一致性校验（§3）：二维码携带主机指纹，配对响应回显指纹，客户端本地比对后才存 token。残差明说：这防「连错主机/被引到另一台主机」，不防能实时转发真主机响应的中间人；公网形态靠 HTTPS 证书体系兜底 |
 | sync/connect body 帽（R10-1，已落地） | body 读统一 `readBodyCapped` 逐块帽（connect `JSON_CAP` 2MiB、sync `SYNC_RESPONSE_MAX_BYTES` 2MiB 同口径，helper 登记见后端契约 §4 M11）+ guard timer/共享 abort 竞速罩 headers+body 全程（headers 后不清 timer，body 慢滴/挂死在 timeoutMs 内 settle 分类报错）+ dispatch 错误体 2MiB / 无流式兜底 8MiB（`SSE_FALLBACK_CAP`）逐块帽、流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径）；口径细则见 §4「响应 body 帽」。与未迁桥是两笔账：未迁桥=CORS/redirect 裂缝照旧记账，帽落地不等于真主机已通，当前包真机未验不替背书 |
+| dispatch 留存/probe 三态（R11-2/R11-3 已落地，待 R12 复评） | dispatch `cards` 留存有界：`normalizeTask`/`normalizeRecallItem` 移除 `raw` 字段、id/status/时间戳等字段截断限型（单卡 ~1KB 量级），张数帽 `CARD_CAP=1000`，超帽新卡不留存+`truncated=true`+结果 `cards_dropped` 计数明说，已留存卡更新不受限；dispatch 默认总时限 1h（`DISPATCH_DEFAULT_TIMEOUT_MS=60*60*1000`，keepalive 重置 idle 逃不掉，显式 `timeoutMs:0` 才无限、signal 取消照旧）。probe body 阶段超时/取消/超帽三态不吞成 connected：取消原样上抛（不回写 connected/不清 lastError）、超时/超帽走 noteFailure 明说状态，body 坏 JSON/读失败仍不判死。GET 重试 sleep 段罩 caller abort，取消不干等 retryAfter |
 | sync/connect 未迁原生桥（R7 架构席 P2） | M9 connect 与 M7 sync 仍走 WebView `fetch`、受主机 CORS 头约束；settings 测试连接走原生 HttpStream 桥、不受 CORS 约束。**测试通 ≠ 实际通**：主机无 CORS 放行时测试可绿、connect 探活/派单与 sync flush 仍会被拦。迁桥或主机补 CORS 头落地前，真主机联调须单独验 connect/sync 两面，不得拿测试连接通过宣称已通（口径同后端契约四闸表「sync/connect 未迁桥」） |
 | 飞书 session 鉴权 | 仅作次选：跨源 cookie 在 Capacitor WebView 大概率被第三方 cookie/CORS 策略拦，CSRF 头名 `X-CSRF-Token` 为假设（待主机侧确认）。App 主路径是 admin token / 配对长期 token |
 
@@ -276,10 +277,10 @@ connect.ready / connect.subscribe(fn) / connect.diagnose() / deploymentGuide()
 - 派单**不自动重试**（非幂等，防重复派重活）；带 `Idempotency-Key` 头（提案，
   主机可忽略，将来支持后才谈安全重试）。流中断抛 `connect/stream-broken` 带
   `partial` 已生成文本；用户取消抛 `connect/aborted` 带 partial 且不改连接状态；
-  idle 超时（默认 120s，派重活首字慢）与总超时（默认不限）分离。
+  idle 超时（默认 120s，派重活首字慢）与总超时分离——总超时默认 1h 封顶（`DISPATCH_DEFAULT_TIMEOUT_MS`，R11-3②），显式 `timeoutMs:0` 才无限。
 - GET 类（任务/需要你/召回）幂等：网络/5xx 默认重试 1 次退避，401/4xx 不重试。
-- 响应防御：JSON 2MB 上限、SSE 单行 256KB/累计文本 200k 字符上限；
-  任务/召回形状容错（数组或 `{tasks|items|results:[...]}`），归一化保留 `raw`。
+- 响应防御：JSON 逐块帽 `JSON_CAP` 2MiB、SSE 单行帽 `SSE_LINE_CAP` 256KiB / 单事件累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径）/ 累计文本 `TEXT_CAP` 200,000 字符 / 事件数 `EVENT_CAP` 10000 / cards 留存张数帽 `CARD_CAP=1000`（超帽 `truncated=true`+`cards_dropped` 计数，R11-2）；
+  任务/召回形状容错（数组或 `{tasks|items|results:[...]}`），归一化字段截断限型、**不保留 `raw`**（R11-2 移除，前端只读归一化字段）。
 - **响应 body 帽（R10-1 已落地，集成回核）**：JSON_CAP
   是逐块帽不是读后判——`readJson`、错误体、pair/probe/tasks
   全部经 `readBodyCapped` 逐块计数（帽 `JSON_CAP` 2MiB，
@@ -363,8 +364,12 @@ configureSync({ connection: connect })
 ```
 
 依赖：`errors.js`（SaError）、`security.js`（secureStore/redact/validateEndpoint/
-classifyHost）；R10-1 起另依赖 `providers.js` 的 `readBodyCapped`/`cancelResponseBody`
-（helper 寄居 M11 的 P3 记账见后端契约 §4 M11，迁出时同步改本行）。工厂 `createConnect(deps)` 供测试注入
+classifyHost）；R10-1 起另依赖 `providers.js`（M11）的
+`readBodyCapped`/`cancelResponseBody`——具体为 `connect/http.js`
+与 `connect/dispatch.js` 两处 import（R11 对账登记，后端契约
+§5 依赖图 connect/* 行同步；helper 寄居 M11、外部消费者五处
+清单与 P3 记账见后端契约 §4 M11，迁出时同步改本行）。
+工厂 `createConnect(deps)` 供测试注入
 （secureStore/fetchImpl/now/random/timers/autoProbe/autoReconnect）；
 单例 `connect` 为默认环境组装。无环：connect 不 import sync/memory/llm。
 
@@ -389,4 +394,8 @@ classifyHost）；R10-1 起另依赖 `providers.js` 的 `readBodyCapped`/`cancel
 
 子模块不持有连接状态：http/dispatch 经 ctx 回调工厂的
 noteSuccess/noteFailure（代际+转移表守卫在工厂内）。依赖无环：
-子模块只依赖 errors/security/constants 与彼此的纯函数层。
+子模块依赖 errors/security/constants 与彼此的纯函数层，
+其中 http/dispatch 另依赖 `providers.js`（M11）的
+`readBodyCapped`/`cancelResponseBody`（R10-1 新增边，R11
+对账登记；旧表述「只依赖 errors/security/constants」作废）。
+connect 不 import sync/memory/llm（§7）。

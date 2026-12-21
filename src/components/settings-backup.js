@@ -8,6 +8,7 @@
 //   deps: { signal, later, uid, setStatus, fmtCacheTime, getProps(), onImported() }
 
 import { el, iconEl } from './primitives.js';
+import { BACKUP_MAX_OUTER_BYTES } from '../modules/storage.js';
 
 export function mountBackupSection(deps) {
   const { signal, later, uid, setStatus, fmtCacheTime, getProps, onImported } = deps;
@@ -446,7 +447,8 @@ export function mountBackupSection(deps) {
   // 与 storage 备份入境帽同口径（R10-3）：16MiB 字节。旧 UI 帽
   // 20MB 字符，16–20MB 文件过 UI 后被 storage 拒绝、口径打架；
   // 现以入境帽为准，文件按 size 字节、粘贴按 UTF-8 字节判。
-  const BACKUP_MAX_BYTES = 16 * 1024 * 1024;
+  // 常量单源（R11-3④）：引用 storage 定义，不再手写数值防漂移。
+  const BACKUP_MAX_BYTES = BACKUP_MAX_OUTER_BYTES;
   // UTF-8 字节数（超帽早退，不整串 encode 复制大文本）
   const utf8BytesOver = (str, cap) => {
     let bytes = 0;

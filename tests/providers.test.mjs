@@ -1231,3 +1231,38 @@ test('R10-3 scrub 1MiB detail 先截后抹：耗时有界、碎片不泄、detai
   assert.ok(Date.now() - t0 < 500,
     `1MiB detail scrub 应先截后抹，实际 ${Date.now() - t0}ms`);
 });
+
+test('R11-3 西里尔同形字变体：31 碎片 id 拒绝 + detail 抹除、正常名不误伤', async () => {
+  // key norm 富含同形字可映射字母（a/e/o/p/c/x/y/k/m/h/t/b/s/i/j）
+  const key = `sk-${'aceopxykmhtbsij'.repeat(3)}0123456789`;
+  const norm = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const cyr = { a: 'а', e: 'е', o: 'о', p: 'р', c: 'с', x: 'х', y: 'у',
+    k: 'к', m: 'м', h: 'н', t: 'т', b: 'в', s: 'ѕ', i: 'і', j: 'ј' };
+  const disguise = (s) => [...s].map((ch) => cyr[ch] || ch).join('');
+  const frag31 = norm.slice(2, 33);
+  assert.equal(frag31.length, 31);
+  assert.equal(isUsableModelId(disguise(frag31), key), false,
+    '西里尔同形字 31 碎片作 id 应拒绝');
+  assert.equal(isUsableModelId(disguise(norm), key), false,
+    '西里尔同形字整 key 作 id 应拒绝');
+  assert.equal(isUsableModelId('модель-1', key), true,
+    '正常西里尔模型名不误伤');
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key,
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({
+          error: { message: `bad key ${disguise(frag31)} end` },
+        }),
+      }),
+    }),
+    (e) => {
+      const folded = [...(e.detail || '')]
+        .map((ch) => Object.entries(cyr).find(([, v]) => v === ch)?.[0] || ch)
+        .join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+      assert.ok(!folded.includes(frag31),
+        `西里尔同形字回显必须抹除，detail=${e.detail}`);
+      return true;
+    });
+});

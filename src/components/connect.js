@@ -159,6 +159,52 @@ export function pairCodeProblem(raw) {
 
 let uidSeq = 0;
 
+// 分区只读 ui 视图（R11 集成收口）：ctx.ui 不再直交本体可写对象——
+// get 转发活读（本体写后分区下一次渲染读到新值，含嵌套 Set/对象/
+// 数组的方法与成员），set/delete/defineProperty 一律抛错，分区误写
+// 当场显式失败不静默改状态。本体仍持原 ui 引用，自身写 ui 不受影响。
+export function readOnlyUiView(ui) {
+  const cache = new WeakMap();
+  // Set/Map/数组的 mutator 方法绑本体执行会绕过 set 陷阱，单独拦。
+  const mutators = new Set(['add', 'set', 'delete', 'clear', 'push', 'pop',
+    'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin']);
+  const wrap = (target) => {
+    let view = cache.get(target);
+    if (view) return view;
+    view = new Proxy(target, {
+      get(t, prop) {
+        const value = Reflect.get(t, prop, t);
+        if (typeof value === 'function') {
+          if ((t instanceof Set || t instanceof Map || Array.isArray(t))
+            && mutators.has(prop)) {
+            return () => {
+              throw new TypeError(`connect 分区 ui 只读，不许 ${String(prop)}`);
+            };
+          }
+          return value.bind(t);
+        }
+        if (value && typeof value === 'object') return wrap(value);
+        return value;
+      },
+      set(_t, prop) {
+        throw new TypeError(`connect 分区 ui 只读，不许写 ${String(prop)}`);
+      },
+      deleteProperty(_t, prop) {
+        throw new TypeError(`connect 分区 ui 只读，不许删 ${String(prop)}`);
+      },
+      defineProperty(_t, prop) {
+        throw new TypeError(`connect 分区 ui 只读，不许定义 ${String(prop)}`);
+      },
+      setPrototypeOf() {
+        throw new TypeError('connect 分区 ui 只读，不许改原型');
+      },
+    });
+    cache.set(target, view);
+    return view;
+  };
+  return wrap(ui);
+}
+
 export function mountConnect(el, props = {}) {
   const uid = `connect-${++uidSeq}`;
   let p = { ...props };
@@ -242,10 +288,11 @@ export function mountConnect(el, props = {}) {
   }
 
   // 分区渲染 ctx（R9 真拆）：connect-sections.js 纯函数只读 ctx；
-  // p 用 getter 跟随 update 换引用，ui/uid 是本实例身份，config/kind/
-  // commands/formContext 是读当前 p/ui 的闭包——分区不持有状态。
+  // p 用 getter 跟随 update 换引用，uid 是本实例身份，ui 给只读
+  // Proxy 视图（R11：活读转发、写/删抛错），config/kind/commands/
+  // formContext 是读当前 p/ui 的闭包——分区不持有状态、不改状态。
   const ctx = {
-    uid, ui, config, kind, commands, formContext,
+    uid, ui: readOnlyUiView(ui), config, kind, commands, formContext,
     get p() { return p; },
   };
 
