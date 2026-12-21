@@ -3,4 +3,7 @@ dist/
 ios/
 models/
 *.apk
+# 签名 keystore 本体永不进 git（固定 debug keystore 在 ~/workspace/toolchain/debug.keystore，见 docs/apk-build.md）
+*.keystore
+*.jks
 # android/ 原生源码进 git（集成裁决）；构建产物由 android/.gitignore 排除

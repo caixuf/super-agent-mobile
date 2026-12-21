@@ -1,13 +1,14 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
-（仓根副本 `super-agent-mobile-debug.apk`，同字节），R4 修复集成产物
-（基线 `027983f` + N/O/P 未提交改动）25,926,501 字节（约 24.7 MiB，含
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），签名固定线产物
+（基线 `e456481` + 签名固定未提交改动）25,815,844 字节（约 24.6 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `4c756e424fe443ed3e2813041a2355c1e2e8356709b5527d9da2063f258b99c2`，
+sha256 `2f74ed973d09217be75fdb96db581495c9111fde00a03b66e6e7f9a9b62cba66`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
-debug 签名。clean 构建耗时 59 秒（86 tasks，首次验证时）。当前基线包真机 UI 全链路
-复验未走完，未验项总账见 `README.md`「未验项与残差」。
+debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
+（见下「签名固定」；两次重建含一次 clean 逐字节一致、证书一致）。
+当前基线包真机 UI 全链路复验未走完，未验项总账见 `README.md`「未验项与残差」。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
 
@@ -32,6 +33,7 @@ curl / python / node 经批准代理可达外网，所以工具链全部预取�
 | Gradle | 8.2.1（wrapper dist 预置） | `~/workspace/toolchain/gradle-home`（924 MB） |
 | 本地 Maven 仓 | AGP 8.2.1 + AndroidX 等约 390 个构件（含 .module 元数据） | `~/workspace/toolchain/maven-local`（284 MB） |
 | 下载缓存 | 上述全部原始包 | `~/workspace/toolchain/downloads`（644 MB） |
+| debug keystore（固定签名） | 证书 `1089c560…`，权限 600 | `~/workspace/toolchain/debug.keystore`（不进 git，丢失后果见「签名固定」） |
 
 Capacitor 6.2.4（`@capacitor/core/android/cli`），compileSdk 34 与之匹配。
 注意：`capacitor.config.ts` 需要 typescript，且最新版 TS 7.1.2 与 Cap 6 CLI 不兼容，
@@ -49,6 +51,61 @@ source ~/workspace/toolchain/env.sh
 
 `android/local.properties` 已写 `sdk.dir=/home/hatch/workspace/toolchain/android-sdk`
 （`android/` 在 .gitignore 内，换机器需重写）。
+
+## 签名固定（debug keystore，2026-12-21 起）
+
+病根：AGP 默认用 `~/.android/debug.keystore`，临时 HOME 丢失后自动生成新证书，
+证书漂移 → 手机上已装包与新包签名不一致 → `adb install -r` 失败（实发：
+已装包证书 `8a38516a…`，新包 `1089c560…`）。修法是把当前证书的 keystore
+固定到持久位置，工程显式指向它，自此不再漂移：
+
+| 项 | 值 |
+|---|---|
+| keystore 位置 | `~/workspace/toolchain/debug.keystore`（权限 600；由 `/root/.android/debug.keystore` 复制，文件 sha256 `fdb02274e5a49b5e159c0a1bd553337330347e1639c82c53b1f918124cffb023`） |
+| 证书 SHA-256 | `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`（CN=Android Debug，有效期至 2056-12-13） |
+| alias / 口令 | `androiddebugkey` / `android`（Android debug 标准值，非秘密，但 keystore 本体仍不外发） |
+| 工程指向 | `android/app/build.gradle` 的 `signingConfigs.debug`：`$SUPER_AGENT_DEBUG_KEYSTORE` 优先，否则 `$HOME/workspace/toolchain/debug.keystore`（用 `HOME` 环境变量，不用 Java `user.home`——本机是 `/root`）；`HOME` 缺失时退到相对仓布局 `../../../toolchain/debug.keystore` |
+| 进 git？ | **不进**。根 `.gitignore` 与 `android/.gitignore` 均覆盖 `*.keystore` / `*.jks`（`git check-ignore` 已验） |
+
+行为口径（fail-closed）：keystore 文件不存在时 Gradle 配置期显式报错停下，
+**绝不回退到 AGP 自动生成新证书**——静默生成就是再次漂移。换机器/重装时先把
+keystore 恢复到上表位置（或设 `SUPER_AGENT_DEBUG_KEYSTORE` 指向它）再构建。
+
+丢失后果（明说）：keystore 一旦丢失且无副本，证书不可再生——新打的包必然是
+新证书，已装包无法 `install -r` 升级，只能走下面「旧证书包数据迁移」
+（导出备份 → 卸载 → 装新包 → 导入）。所以请给
+`~/workspace/toolchain/debug.keystore` 留一份仓外私有备份（不要提交进任何
+git 仓、不要发到公开渠道）。
+
+验证记录（2026-12-21）：两次重建（增量 + clean）APK 逐字节一致
+（25,815,844 B，sha256 `2f74ed97…cba66`），证书均为 `1089c560…`；
+第二次构建时临时移走 `/root/.android/debug.keystore`，构建成功且未在
+`/root/.android` 重新生成——证明签名只认固定位置；
+`SUPER_AGENT_DEBUG_KEYSTORE` 指向不存在路径时构建显式失败、不生成文件。
+
+## 旧证书包数据迁移（8a38516a… → 1089c560…，只此一次）
+
+手机上若装的是旧证书（`8a38516a…`）签的包，`adb install -r` 新包会因签名
+不一致失败。唯一路径是先导出、再卸载、装新包、导入恢复——**顺序不可换，
+卸载即清数据**（`allowBackup=false`）：
+
+0. **前置确认（先看这条）**：导出/导入的引擎 API 已就绪且有测试
+   （`memory.exportBackup()` / `memory.importBackup()`，备份格式
+   `sa-memory-backup` schema 2 + checksum），但截至基线 `e456481`，
+   App 内**还没有接上导出/导入的 UI 入口**（`src/` 内无调用方）。
+   UI 入口上线前**不要卸载旧包**——卸了就没有恢复路径。入口上线后按下面走。
+1. 在旧包 App 内导出记忆备份，备份文件存到 App 外（下载目录/云盘/电脑），
+   确认文件存在且非空再继续。备份只含记忆库（事实/偏好/墓碑/图谱），
+   **不含凭据**（API key、主机 token 刻意剔除，secret 原文 redact 不可逆），
+   也不含聊天记录与秘书/提醒数据——这些卸载后需重新配置/不可恢复，明说。
+2. 卸载旧包：`adb uninstall top.caixuf.superagent`（或长按图标卸载）。
+   这一步清掉全部 App 数据，不可撤销。
+3. 装新包：`adb install super-agent-mobile-debug.apk`
+   （证书 `1089c560…`，装前可用 `apksigner verify --print-certs` 核对）。
+4. 打开新包，在 App 内导入第 1 步的备份文件恢复记忆；核对记忆面板条数/
+   抽查召回正常后，再重新填 API key / 主机连接配置。
+5. 此后所有 debug 包都由固定 keystore 签名（证书恒为 `1089c560…`），
+   后续升级直接 `adb install -r` 保留数据，不再需要这套迁移。
 
 ## 重打命令（日常）
 
@@ -104,6 +161,8 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 `gradle-home/wrapper/dists/gradle-8.2.1-all/<url-md5-base36>/` 并解压、touch `.ok`；
 跑 `python3 toolchain/prefetch-maven.py`（约 13 分钟，371+ 构件）再跑
 `python3 toolchain/fetch-module-metadata.py` 补 .module 元数据；
+**恢复固定 debug keystore 到 `~/workspace/toolchain/debug.keystore`（权限 600，
+见「签名固定」；没有它构建会显式失败，不会偷偷生成新证书）**；
 最后按上面「重打命令」构建，缺件由 loop 自动补。
 
 辅助脚本都在 `~/workspace/toolchain/`：`env.sh`、`gradle-inprocess.sh`、
@@ -115,10 +174,10 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 
 - 当前基线包真机 UI 全链路复验未走完（旧版真机证据见 `device-verify-20261221/`，
   不代表当前基线）。装机命令：`adb install -r super-agent-mobile-debug.apk`
-  （同包名同签名升级保留数据）。
-- release 包 / 正式签名未做；基线包 debug 签名证书 SHA-256
+  （同包名同签名升级保留数据；前提是手机上已是固定证书 `1089c560…` 的包）。
+- release 包 / 正式签名未做；debug 签名已固定（见「签名固定」），证书 SHA-256
   `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
-  （`apksigner verify --print-certs` 实测；与此前文档记录的 `8a38516a…` 不同——
-  若手机上装的是旧证书签的包，`adb install -r` 会因签名不一致失败，需先卸载
-  （清数据，重要记忆先导出备份）或找回原 debug keystore；换机器重打证书同样会变）。
+  （`apksigner verify --print-certs` 实测，两次重建一致）。手机上若还是旧证书
+  `8a38516a…` 的包，须走「旧证书包数据迁移」一次性切换；该迁移依赖 App 内
+  导出/导入 UI 入口，截至基线 `e456481` 入口未上线，入口就绪前不要卸载旧包。
 - 交付前按上面命令重打并重新验签/量字节，勿引用旧包数字（约 1 分钟）。

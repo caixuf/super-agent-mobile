@@ -13,7 +13,7 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
 | 量化锚点（R4 修复集成，基线 `027983f` + N/O/P 未提交改动） | 值 |
 |---|---|
 | 包名 / 版本 | `top.caixuf.superagent`，versionName 1.0 / versionCode 1，minSdk 22，target/compileSdk 34 |
-| debug APK | 25,926,501 B（约 24.7 MiB），其中本地 embedding 模型 24,010,842 B 占大头；sha256 `4c756e424fe443ed3e2813041a2355c1e2e8356709b5527d9da2063f258b99c2` |
+| debug APK | 25,815,844 B（约 24.6 MiB），其中本地 embedding 模型 24,010,842 B 占大头；sha256 `2f74ed973d09217be75fdb96db581495c9111fde00a03b66e6e7f9a9b62cba66`；签名证书固定 `1089c560…`（两次重建逐字节一致，见 [`docs/apk-build.md`](docs/apk-build.md)「签名固定」） |
 | 单元/集成测试 | `npm test` 503/503 通过 + smoke PASS + E2E gate 14 步 PASS（R4 P 集成线实跑） |
 | 真渲染 E2E | 14 步（已进 `npm test` 链 e2e-gate；需 Chromium + mock 模型，非真机、非真 key） |
 | 本地语义召回（构造集） | 36 事实 / 20 查询：recall@5 = 1.00，recall@1 = 0.95（小样本，见选型文档） |
@@ -128,6 +128,7 @@ App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机
 | Node.js | `package.json` 未钉 engines；本机实测 Node v24.22.1 / npm 10.9.4 | 依赖：Capacitor 6（core/android/cli）、onnxruntime-web 1.31.1；typescript 钉 `~5.6.0`（与 Capacitor 6 CLI 兼容，勿升 7.x） |
 | JDK | 17（本机 Temurin 17.0.21） | Gradle 8.2.1 wrapper、AGP 8.2.1 |
 | Android SDK | platform 34 + build-tools 34.0.0 + platform-tools | 路径写在 `android/local.properties` 的 `sdk.dir`（该文件不进 git，换机器重写） |
+| debug keystore（固定签名） | `~/workspace/toolchain/debug.keystore`（权限 600，不进 git；或环境变量 `SUPER_AGENT_DEBUG_KEYSTORE` 指向它） | 缺失时构建显式失败（不自动生成新证书）；丢失且无副本 = 证书不可再生、已装包无法 `install -r` 升级，见 [`docs/apk-build.md`](docs/apk-build.md)「签名固定」 |
 | embedding 模型 | `models/bge-small-zh-v1.5/onnx/model_quantized.onnx` + `vocab.txt` | **`models/` 不进 git**：全新克隆缺模型时构建会警告并降级为哈希向量（语义召回打折，UI 明说）；下载命令见 [`docs/embedding-selection.md`](docs/embedding-selection.md) 复现节 |
 
 本机（小小飞电脑）沙盒拦截 Java 直连 TCP，工具链全部预取在
@@ -160,19 +161,35 @@ cd android && ./gradlew assembleDebug                  # 普通开发机联网�
 ```bash
 # 验签（需 JDK 在 PATH；apksigner 在 SDK build-tools/34.0.0/）
 apksigner verify --print-certs super-agent-mobile-debug.apk
-# R4 修复集成包：25,926,501 B，sha256 4c756e424fe443ed3e2813041a2355c1e2e8356709b5527d9da2063f258b99c2
-# 签名证书 SHA-256：1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75（Android Debug；与此前文档记录的证书不同，
-# 若手机上装的是旧证书签的包，adb install -r 会因签名不一致失败，需先卸载（清数据）或找回原 debug keystore）
+# 签名固定包（基线 e456481 + 签名固定改动）：25,815,844 B，
+# sha256 2f74ed973d09217be75fdb96db581495c9111fde00a03b66e6e7f9a9b62cba66
+# 签名证书 SHA-256：1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75
+# （Android Debug，已固定不再漂移；keystore 在 ~/workspace/toolchain/debug.keystore，
+#   不进 git，工程 signingConfig 显式指向它，缺失时构建显式失败——见 docs/apk-build.md「签名固定」）
 
 adb install -r super-agent-mobile-debug.apk   # 升级安装，保留 App 数据（-r 不卸载不清数据）
+# 前提：手机上已是固定证书 1089c560… 的包；若还是旧证书 8a38516a… 的包，
+# install -r 会因签名不一致失败，须走下面的一次性数据迁移，不要直接卸载。
 ```
 
 - **debug 签名说明**：当前只有 debug 包，签名为 Android Debug 证书，
   适合自用/内测；release 包与正式签名未做，debug 包不要当正式发布渠道分发。
-  换机器重打 debug 包证书会变，`adb install -r` 升级会因签名不一致失败，
-  需先卸载（会清数据）或固定使用同一 debug keystore。
-- 升级保留数据的前提是同包名 + 同签名；`allowBackup=false`，卸载即清数据，
-  重要记忆请先在 App 内导出备份（备份不含凭据）。
+  签名自 2026-12-21 起固定：keystore 在 `~/workspace/toolchain/debug.keystore`
+  （权限 600、不进 git，可用环境变量 `SUPER_AGENT_DEBUG_KEYSTORE` 改指向），
+  换机器重打证书不变；keystore 丢失且无副本则证书不可再生、新包无法
+  `install -r` 升级已装包，请留仓外私有备份（细节见
+  [`docs/apk-build.md`](docs/apk-build.md)「签名固定」）。
+- **旧证书包一次性迁移（8a38516a… → 1089c560…）**：顺序不可换——
+  ① 在旧包 App 内导出记忆备份并存到 App 外、确认文件非空；
+  ② 卸载旧包（`allowBackup=false`，卸载即清数据）；
+  ③ `adb install super-agent-mobile-debug.apk` 装新包；
+  ④ 在新包 App 内导入备份恢复记忆，核对无误后重新填 API key / 主机配置
+  （备份只含记忆库，不含凭据、聊天记录与秘书/提醒数据）。
+  **前置条件明说**：导出/导入引擎 API（`memory.exportBackup/importBackup`）
+  已就绪且有测试，但截至基线 `e456481` App 内导出/导入 UI 入口尚未上线，
+  入口就绪前不要卸载旧包（卸了无恢复路径）。完整步骤见
+  [`docs/apk-build.md`](docs/apk-build.md)「旧证书包数据迁移」。
+  迁移完成后后续升级同包名 + 同签名，直接 `adb install -r` 保留数据。
 
 ## 隐私与数据流向
 
