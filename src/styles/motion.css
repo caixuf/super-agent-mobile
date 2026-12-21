@@ -1,0 +1,320 @@
+/* ============================================================================
+ * C13 动画转场与微交互 —— 组件只引用类名，不自写 keyframes
+ * 契约：docs/frontend-components-contract.md §3 C13
+ *
+ * 硬约束（tests/c01-c13.test.mjs 守门）：
+ * - 只动 transform / opacity，不触发布局（零 CLS）；骨架 shimmer 也用
+ *   ::after 位移实现，不动 background-position。
+ * - 转场时长 160-320ms（--dur-1/2/3）；循环动画仅限：中央钮呼吸（≤2px）、
+ *   打字三点、骨架 shimmer、流式光标、loading 旋转、在线点微脉冲。
+ * - prefers-reduced-motion 下全部静止且停在可读终态（base.css 另有全局兜底）。
+ * - 本文件零硬编码颜色，颜色全部走 token。
+ *
+ * 组件接法速查：
+ *   切页        目标屏加 .m-screen-enter（方向感用 --from-right/--from-left）
+ *   气泡入场    .m-bubble-in（自己发的加 .m-bubble-in--me，缩放原点靠右下）
+ *   卡片列表    容器 .m-stagger，子项自动错峰；或单卡 .m-card-in + style="--i:n"
+ *   可点元素    .m-press（卡片用 .m-press-soft，图标钮用 .m-press-icon）
+ *   徽标/弹层   .m-pop / .m-rise-in；toast 用 .m-rise-in，关闭加 .m-fade-out
+ *   tab         选中图标 .m-tab-pop；滑动指示块 .m-indicator（组件设 transform）
+ *   中央钮      .m-center-breathe；其光晕层单独 .m-glow-pulse（opacity 脉冲）
+ *   骨架        占位块加 .m-shimmer（形状/尺寸归组件）
+ *   打字中      .m-typing 内放三个 <i>；流式光标给文本容器加 .m-caret
+ *   表单报错    输入框加 .m-shake（动画结束移除类名以便再次触发）
+ *   主题切换    C02 切 data-theme 时给 body 加 .m-theme-switching，320ms 后移除
+ * 入场类须在元素显示的同一帧加上（先加类再取消 hidden），避免先闪后动。
+ * ========================================================================== */
+
+/* ---- 页面转场：淡入 + 轻位移，方向与 tab 顺序一致才不晕 ------------------- */
+@keyframes m-screen-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes m-screen-in-right {
+  from { opacity: 0; transform: translateX(18px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes m-screen-in-left {
+  from { opacity: 0; transform: translateX(-18px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes m-screen-out {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(-6px); }
+}
+.m-screen-enter {
+  animation: m-screen-in var(--dur-3) var(--ease-out) both;
+}
+.m-screen-enter--from-right {
+  animation-name: m-screen-in-right;
+}
+.m-screen-enter--from-left {
+  animation-name: m-screen-in-left;
+}
+.m-screen-exit {
+  animation: m-screen-out var(--dur-1) var(--ease-standard) both;
+  pointer-events: none;
+}
+
+/* ---- 气泡入场：从发送侧下方轻轻长出来，带一点回弹才灵动 ------------------- */
+@keyframes m-bubble-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.m-bubble-in {
+  transform-origin: 12% 100%;
+  animation: m-bubble-in var(--dur-2) var(--ease-spring) both;
+}
+.m-bubble-in--me {
+  transform-origin: 88% 100%;
+}
+
+/* ---- 卡片/列表错峰入场：间隔 36ms，总时长封顶不拖沓 ----------------------- */
+@keyframes m-card-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.m-card-in {
+  animation: m-card-in var(--dur-3) var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 36ms);
+}
+.m-stagger > * {
+  animation: m-card-in var(--dur-3) var(--ease-out) both;
+}
+.m-stagger > :nth-child(2) { animation-delay: 36ms; }
+.m-stagger > :nth-child(3) { animation-delay: 72ms; }
+.m-stagger > :nth-child(4) { animation-delay: 108ms; }
+.m-stagger > :nth-child(5) { animation-delay: 144ms; }
+.m-stagger > :nth-child(6) { animation-delay: 180ms; }
+.m-stagger > :nth-child(7) { animation-delay: 216ms; }
+.m-stagger > :nth-child(8) { animation-delay: 252ms; }
+.m-stagger > :nth-child(n + 9) { animation-delay: 288ms; }
+
+/* ---- 通用淡入 / 上浮 / 弹出 ----------------------------------------------- */
+@keyframes m-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes m-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes m-rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes m-pop {
+  from { opacity: 0; transform: scale(0.9); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.m-fade-in  { animation: m-fade-in var(--dur-2) var(--ease-out) both; }
+.m-fade-out { animation: m-fade-out var(--dur-1) var(--ease-standard) both; pointer-events: none; }
+.m-rise-in  { animation: m-rise-in var(--dur-3) var(--ease-spring) both; }
+.m-pop      { animation: m-pop var(--dur-2) var(--ease-spring) both; }
+
+/* ---- 按压反馈：缩一点点立刻回，幅度小才不塑料 ----------------------------- */
+.m-press,
+.m-press-soft,
+.m-press-icon {
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out);
+}
+.m-press:active       { transform: scale(0.97); }
+.m-press-soft:active  { transform: scale(0.985); }
+.m-press-icon:active  { transform: scale(0.92); }
+.m-press:disabled,
+.m-press-soft:disabled,
+.m-press-icon:disabled { transform: none; }
+
+/* 桌面 hover 轻抬（触屏不触发，避免粘滞 hover） */
+@media (hover: hover) and (pointer: fine) {
+  .m-hover-lift {
+    transition: transform var(--dur-2) var(--ease-out);
+  }
+  .m-hover-lift:hover {
+    transform: translateY(-2px);
+  }
+}
+
+/* ---- tab：选中图标小跳一下；滑动指示块只过渡 transform --------------------- */
+@keyframes m-tab-pop {
+  0%   { transform: scale(1); }
+  45%  { transform: scale(1.14) translateY(-1px); }
+  100% { transform: scale(1); }
+}
+.m-tab-pop > svg,
+.m-tab-pop > .m-tab-ic {
+  animation: m-tab-pop var(--dur-3) var(--ease-spring) both;
+}
+.m-indicator {
+  transition: transform var(--dur-2) var(--ease-spring);
+  will-change: transform;
+}
+
+/* ---- 中央钮呼吸：幅度 ≤2px 的慢浮动，克制不抢注意力 ----------------------- */
+@keyframes m-breathe {
+  from { transform: translateY(0); }
+  to   { transform: translateY(-2px); }
+}
+.m-center-breathe {
+  animation: m-breathe 2.8s var(--ease-in-out) infinite alternate;
+}
+@keyframes m-glow-pulse {
+  from { opacity: 0.55; }
+  to   { opacity: 1; }
+}
+.m-glow-pulse {
+  animation: m-glow-pulse 2.8s var(--ease-in-out) infinite alternate;
+}
+
+/* ---- 骨架 shimmer：高光层横移，形状由组件给（圆角/尺寸） ------------------ */
+@keyframes m-shimmer-slide {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+.m-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: var(--skeleton);
+}
+.m-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    var(--skeleton-shine) 50%,
+    transparent 80%
+  );
+  animation: m-shimmer-slide 1.4s var(--ease-in-out) infinite;
+}
+
+/* ---- 打字三点：依次起跳，静止时也可见（reduced-motion 终态） -------------- */
+@keyframes m-typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30%           { transform: translateY(-4px); opacity: 1; }
+}
+.m-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.m-typing > i {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-round);
+  background: var(--muted);
+  opacity: 0.4;
+  animation: m-typing-bounce 1.2s var(--ease-in-out) infinite;
+}
+.m-typing > i:nth-child(2) { animation-delay: 0.15s; }
+.m-typing > i:nth-child(3) { animation-delay: 0.3s; }
+
+/* ---- 流式光标：文本末尾的呼吸竖线 ----------------------------------------- */
+@keyframes m-caret-blink {
+  0%, 45%  { opacity: 1; }
+  55%, 100% { opacity: 0; }
+}
+.m-caret::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 1px;
+  background: var(--accent-text);
+  animation: m-caret-blink 1s step-end infinite;
+}
+
+/* ---- loading 旋转与在线点微脉冲 ------------------------------------------- */
+@keyframes m-spin {
+  to { transform: rotate(360deg); }
+}
+.m-spin {
+  animation: m-spin 0.8s linear infinite;
+}
+@keyframes m-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.25); opacity: 0.75; }
+}
+.m-pulse-dot {
+  animation: m-dot-pulse 2.4s var(--ease-in-out) infinite;
+}
+
+/* ---- 表单报错抖动：小幅度、一次过 ------------------------------------------ */
+@keyframes m-shake {
+  10%, 90%      { transform: translateX(-1px); }
+  20%, 80%      { transform: translateX(2px); }
+  30%, 50%, 70% { transform: translateX(-3px); }
+  40%, 60%      { transform: translateX(3px); }
+}
+.m-shake {
+  animation: m-shake var(--dur-3) var(--ease-standard) both;
+}
+
+/* ---- 主题切换过渡：只过渡颜色类属性，C02 临时给 body 加类 ------------------
+ * 不做全时 * transition：平时每个 hover/状态变化都会被拖慢且费电。 */
+.m-theme-switching,
+.m-theme-switching *,
+.m-theme-switching *::before,
+.m-theme-switching *::after {
+  transition:
+    background-color var(--dur-3) var(--ease-standard),
+    border-color var(--dur-3) var(--ease-standard),
+    color var(--dur-3) var(--ease-standard),
+    fill var(--dur-3) var(--ease-standard),
+    stroke var(--dur-3) var(--ease-standard) !important;
+}
+
+/* ---- reduced-motion：全部静止，停在可读终态 -------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .m-screen-enter,
+  .m-screen-exit,
+  .m-bubble-in,
+  .m-card-in,
+  .m-stagger > *,
+  .m-fade-in,
+  .m-fade-out,
+  .m-rise-in,
+  .m-pop,
+  .m-tab-pop > svg,
+  .m-tab-pop > .m-tab-ic,
+  .m-center-breathe,
+  .m-glow-pulse,
+  .m-spin,
+  .m-pulse-dot,
+  .m-shake {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .m-shimmer::after {
+    animation: none;
+    opacity: 0;
+  }
+  .m-typing > i {
+    animation: none;
+    opacity: 0.65;
+    transform: none;
+  }
+  .m-caret::after {
+    animation: none;
+    opacity: 1;
+  }
+  .m-press,
+  .m-press-soft,
+  .m-press-icon,
+  .m-indicator,
+  .m-hover-lift {
+    transition: none;
+  }
+  .m-press:active,
+  .m-press-soft:active,
+  .m-press-icon:active {
+    transform: none;
+  }
+}

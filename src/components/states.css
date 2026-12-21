@@ -1,0 +1,476 @@
+/* C12 状态体系样式 — 只引用 C01 token 与 C14 派生变量，零硬编码色值。
+   动效只动 transform/opacity，160–320ms；prefers-reduced-motion 全关。 */
+
+:root {
+  /* toast 抬升量：安全区 + tabbar/composer 预留，C02 壳落地后可按实际高度覆盖 */
+  --states-toast-bottom: calc(var(--safe-b, 0px) + 8.25rem);
+  --states-ease: var(--ease-out, cubic-bezier(0.22, 0.9, 0.28, 1));
+}
+
+/* ------------------------------------------------------------ empty */
+.states-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: var(--space-2, 0.5rem);
+  padding: var(--space-6, 2rem) var(--space-5, 1.5rem);
+  color: var(--text);
+}
+.states-empty--compact { padding: var(--space-5, 1.5rem) var(--space-4, 1rem); }
+.states-empty__img {
+  width: 7rem; height: 7rem;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid var(--prim-accent-tint);
+  box-shadow: var(--shadow);
+}
+.states-empty__medal {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 5.25rem;
+  height: 5.25rem;
+  margin-bottom: var(--space-1, 0.25rem);
+  border-radius: 50%;
+}
+.states-empty--compact .states-empty__medal { width: 4rem; height: 4rem; }
+.states-empty__medal--accent {
+  color: var(--prim-accent-strong);
+  background: radial-gradient(circle at 32% 28%,
+    color-mix(in srgb, var(--brand-2, var(--accent-2)) 42%, var(--surface)),
+    var(--prim-accent-tint) 68%);
+  box-shadow: inset 0 0 0 1px var(--prim-accent-line), var(--shadow);
+}
+.states-empty__medal--neutral {
+  color: var(--muted);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow);
+}
+.states-empty__ring {
+  position: absolute;
+  inset: -0.55rem;
+  border-radius: 50%;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 38%, transparent);
+  animation: states-ring-spin 26s linear infinite;
+}
+.states-empty__medal--neutral .states-empty__ring {
+  border-color: color-mix(in srgb, var(--muted) 34%, transparent);
+}
+@keyframes states-ring-spin { to { transform: rotate(360deg); } }
+.states-empty__title {
+  font-size: var(--fs-l, 1.0625rem);
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.states-empty__body {
+  max-width: 19rem;
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.states-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3, 0.75rem);
+  margin-top: var(--space-3, 0.75rem);
+}
+
+/* ------------------------------------------------------------ skeleton */
+.states-skel { display: grid; gap: var(--space-3, 0.75rem); }
+.states-skel__row, .states-skel__card, .states-skel__bubble {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.states-skel__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: var(--space-4, 1rem);
+  border-radius: var(--radius-l, 1.25rem);
+}
+.states-skel__card {
+  display: grid;
+  gap: 0.55rem;
+  padding: var(--space-4, 1rem);
+  border-radius: var(--radius-l, 1.25rem);
+}
+.states-skel__bubble {
+  display: grid;
+  gap: 0.5rem;
+  width: min(78%, 20rem);
+  padding: 0.85rem 1rem;
+  border-radius: 1.125rem 1.125rem 1.125rem 0.375rem;
+}
+.states-skel__bubble--me {
+  justify-self: end;
+  border-radius: 1.125rem 1.125rem 0.375rem 1.125rem;
+  background: var(--prim-accent-tint);
+  border-color: var(--prim-accent-line);
+}
+.states-skel__avatar {
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  background: var(--skeleton, color-mix(in srgb, var(--surface-2) 62%, var(--border)));
+}
+.states-skel__lines { flex: 1; display: grid; gap: 0.55rem; min-width: 0; }
+.states-skel__lines--solo {
+  position: relative;
+  overflow: hidden;
+  padding: var(--space-2, 0.5rem) 0;
+}
+.states-skel i {
+  display: block;
+  height: 0.8rem;
+  border-radius: 999px;
+  background: var(--skeleton, color-mix(in srgb, var(--surface-2) 62%, var(--border)));
+}
+.states-skel__card i:first-child { height: 0.95rem; }
+/* shimmer 高光带：伪元素平移扫过，只动 transform */
+.states-skel__row::after, .states-skel__card::after,
+.states-skel__bubble::after, .states-skel__lines--solo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 22%,
+    var(--skeleton-shine, color-mix(in srgb, var(--surface) 72%, transparent)) 50%, transparent 78%);
+  transform: translateX(-100%);
+  animation: states-shimmer 1.45s var(--states-ease) infinite;
+  pointer-events: none;
+}
+.states-skel__row:nth-child(2)::after, .states-skel__card:nth-child(2)::after,
+.states-skel__bubble:nth-child(2)::after { animation-delay: 140ms; }
+.states-skel__row:nth-child(3)::after, .states-skel__card:nth-child(3)::after,
+.states-skel__bubble:nth-child(3)::after { animation-delay: 280ms; }
+@keyframes states-shimmer { to { transform: translateX(100%); } }
+
+/* ------------------------------------------------------------ error 块 */
+.states-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: var(--space-4, 1rem);
+  background: var(--prim-danger-tint);
+  border: 1px solid color-mix(in srgb, var(--danger) 34%, var(--border));
+  border-radius: var(--radius-l, 1.25rem);
+  color: var(--text);
+}
+.states-error--compact { padding: var(--space-3, 0.75rem) var(--space-4, 1rem); }
+.states-error__medal {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  color: var(--prim-danger-text);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 30%, var(--border));
+}
+.states-error--compact .states-error__medal { width: 2.5rem; height: 2.5rem; }
+.states-error__text { flex: 1; min-width: 0; display: grid; gap: 0.15rem; }
+.states-error__text h3 {
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.states-error__text p {
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.states-error__again { color: var(--prim-danger-on-tint) !important; font-weight: 600; }
+.states-error .prim-btn { flex: none; }
+@media (max-width: 380px) {
+  .states-error { flex-wrap: wrap; }
+  .states-error .prim-btn { margin-left: 3.75rem; }
+  .states-error--compact .prim-btn { margin-left: 3.25rem; }
+}
+
+/* ------------------------------------------------------------ offline 横幅 */
+.states-offline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: 0.35rem var(--space-2, 0.5rem) 0.35rem var(--space-4, 1rem);
+  min-height: var(--tap, 44px);
+  background: var(--prim-warn-tint);
+  border: 1px solid color-mix(in srgb, var(--warn) 36%, var(--border));
+  border-radius: var(--radius-m, 0.875rem);
+  color: var(--text);
+}
+.states-offline__ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  color: var(--prim-warn-text);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 30%, var(--border));
+}
+.states-offline p {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 560;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.states-offline .prim-btn { flex: none; color: var(--prim-warn-on-tint); }
+
+/* ------------------------------------------------------------ toast */
+.states-toasts {
+  position: fixed;
+  left: 50%;
+  bottom: var(--states-toast-bottom);
+  transform: translateX(-50%);
+  z-index: var(--z-toast, 90);
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+  width: min(calc(100vw - 2rem), 24.875rem);
+  pointer-events: none;
+}
+.states-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  padding: 0.3rem 0.35rem 0.3rem 0.8rem;
+  min-height: 3.5rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l, 1.25rem);
+  box-shadow: var(--shadow-l, 0 14px 36px color-mix(in srgb, var(--text) 20%, transparent));
+  opacity: 0;
+  transform: translateY(0.9rem) scale(0.97);
+  transition: opacity 220ms var(--states-ease), transform 220ms var(--states-ease);
+}
+.states-toast.is-in { opacity: 1; transform: none; }
+.states-toast.is-out { opacity: 0; transform: translateY(0.55rem) scale(0.97); }
+.states-toast__ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+}
+.states-toast--success .states-toast__ic { color: var(--prim-ok-on-tint); background: var(--prim-ok-tint); }
+.states-toast--error .states-toast__ic { color: var(--prim-danger-on-tint); background: var(--prim-danger-tint); }
+.states-toast--info .states-toast__ic { color: var(--prim-accent-strong); background: var(--prim-accent-tint); }
+.states-toast__msg {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 580;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.states-toast__action, .states-toast__close {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.states-toast__action {
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  color: var(--prim-accent-text);
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 720;
+  transition: background-color 140ms var(--states-ease), transform 140ms var(--states-ease);
+}
+.states-toast__action:hover { background: var(--prim-accent-tint); }
+.states-toast__action:active { transform: scale(0.94); }
+.states-toast__close {
+  display: grid;
+  place-items: center;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border-radius: 50%;
+  color: var(--muted);
+  transition: background-color 140ms var(--states-ease), color 140ms var(--states-ease),
+    transform 140ms var(--states-ease);
+}
+.states-toast__close:hover { color: var(--prim-accent-text); background: var(--prim-accent-tint); }
+.states-toast__close:active { transform: scale(0.9); }
+.states-toast__action:focus-visible, .states-toast__close:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: -2px;
+}
+
+/* ------------------------------------------------------------ confirm dialog */
+.states-dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  max-width: min(calc(100vw - 2.5rem), 25rem);
+  width: 100%;
+  margin: auto;
+  color: var(--text);
+}
+.states-dialog::backdrop {
+  background: var(--overlay, color-mix(in srgb, var(--text) 44%, transparent));
+  backdrop-filter: blur(3px);
+}
+.states-dialog__card {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: var(--space-2, 0.5rem);
+  padding: var(--space-6, 2rem) var(--space-5, 1.5rem) var(--space-5, 1.5rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl, 1.5rem);
+  box-shadow: var(--shadow-l, 0 24px 56px color-mix(in srgb, var(--text) 26%, transparent));
+  animation: states-dialog-in 240ms var(--states-ease);
+}
+@keyframes states-dialog-in {
+  from { opacity: 0; transform: translateY(0.9rem) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+.states-dialog__medal {
+  display: grid;
+  place-items: center;
+  width: 3.75rem;
+  height: 3.75rem;
+  margin-bottom: var(--space-1, 0.25rem);
+  border-radius: 50%;
+  color: var(--prim-accent-strong);
+  background: var(--prim-accent-tint);
+  box-shadow: inset 0 0 0 1px var(--prim-accent-line);
+}
+.states-dialog__medal.is-danger {
+  color: var(--prim-danger-on-tint);
+  background: var(--prim-danger-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 32%, var(--border));
+}
+.states-dialog__title {
+  font-size: var(--fs-l, 1.0625rem);
+  font-weight: 720;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.states-dialog__body {
+  max-width: 18.5rem;
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.states-dialog__actions {
+  display: flex;
+  gap: var(--space-3, 0.75rem);
+  width: 100%;
+  margin-top: var(--space-4, 1rem);
+}
+.states-dialog__actions .prim-btn { flex: 1; min-height: 3.25rem; }
+
+/* ------------------------------------------------------------ errBar */
+.states-errbar {
+  position: fixed;
+  top: calc(var(--safe-t, 0px) + 0.75rem);
+  left: 50%;
+  transform: translate(-50%, -0.8rem);
+  z-index: calc(var(--z-toast, 90) + 5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  width: min(calc(100vw - 2rem), 24.875rem);
+  padding: 0.3rem 0.35rem 0.3rem 0.8rem;
+  min-height: 3.5rem;
+  background: var(--prim-danger-tint);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--border));
+  border-radius: var(--radius-l, 1.25rem);
+  box-shadow: var(--shadow-l, 0 14px 36px color-mix(in srgb, var(--text) 18%, transparent));
+  opacity: 0;
+  transition: opacity 220ms var(--states-ease), transform 220ms var(--states-ease);
+}
+.states-errbar.is-in { opacity: 1; transform: translate(-50%, 0); }
+.states-errbar__ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  color: var(--prim-danger-text);
+  background: var(--surface);
+}
+.states-errbar__msg {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.states-errbar__retry, .states-errbar__close {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.states-errbar__retry {
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  color: var(--prim-danger-on-tint);
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 720;
+  transition: background-color 140ms var(--states-ease), transform 140ms var(--states-ease);
+}
+.states-errbar__retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+}
+.states-errbar__retry:active:not(:disabled) { transform: scale(0.94); }
+.states-errbar__retry:disabled { cursor: progress; opacity: 0.7; }
+.states-errbar__close {
+  display: grid;
+  place-items: center;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border-radius: 50%;
+  color: var(--muted);
+  transition: background-color 140ms var(--states-ease), transform 140ms var(--states-ease);
+}
+.states-errbar__close:active { transform: scale(0.9); }
+.states-errbar__retry:focus-visible, .states-errbar__close:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: -2px;
+}
+
+/* ------------------------------------------------------------ 动效降级 */
+@media (prefers-reduced-motion: reduce) {
+  .states-toast, .states-errbar, .states-toast__action, .states-toast__close,
+  .states-errbar__retry, .states-errbar__close { transition: none; }
+  .states-toast, .states-toast.is-out { transform: none; }
+  .states-errbar { transform: translate(-50%, 0); }
+  .states-dialog__card { animation: none; }
+  .states-empty__ring { animation: none; }
+  .states-skel__row::after, .states-skel__card::after,
+  .states-skel__bubble::after, .states-skel__lines--solo::after { animation: none; opacity: 0; }
+}

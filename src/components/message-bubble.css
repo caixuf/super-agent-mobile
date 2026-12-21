@@ -1,0 +1,239 @@
+/* C05 消息气泡 — 只引用 C01 token（契约 §2.5），禁止硬编码颜色；
+   双主题差异全部来自 token 重定义，本文件无 data-theme 分支。 */
+
+.message-bubble {
+  display: flex;
+  gap: var(--space-2, 8px);
+  align-items: flex-start;
+  /* 入场动画本地定义（C13 motion.css 落地后迁入，只动 transform/opacity） */
+  animation: message-bubble-in var(--dur-2, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.message-bubble--user {
+  flex-direction: row-reverse;
+}
+
+@keyframes message-bubble-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.message-bubble__avatar {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin-top: 2px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid var(--border);
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+}
+.message-bubble__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.message-bubble__avatar-fallback {
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 700;
+  color: var(--accent-text, var(--accent));
+}
+
+.message-bubble__col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 84%;
+}
+.message-bubble--user .message-bubble__col {
+  align-items: flex-end;
+}
+
+.message-bubble__body {
+  padding: 11px 14px;
+  font-size: var(--fs-m, 0.9375rem);
+  line-height: 1.62;
+  letter-spacing: 0.01em;
+  /* 长英文词 / URL 不溢出（C05 验收项） */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.message-bubble--assistant .message-bubble__body {
+  background: var(--bubble-other-bg, var(--surface));
+  color: var(--text);
+  border: 1px solid var(--bubble-other-border, var(--border));
+  /* 设计稿不对称圆角：靠头像一侧收小 */
+  border-radius: 6px var(--radius-bubble, 18px) var(--radius-bubble, 18px) var(--radius-bubble, 18px);
+  box-shadow: var(--shadow);
+}
+.message-bubble--user .message-bubble__body {
+  /* C01 --bubble-me-bg/--grad-accent 已按白字 ≥4.5:1 加深（设计稿原粉白字 2.68:1，
+     AB 差距表登记此取舍）；兜底公式同口径。 */
+  background: var(--bubble-me-bg, linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 82%, black),
+    color-mix(in srgb, var(--accent) 94%, black)
+  ));
+  color: var(--bubble-me-text, var(--on-accent));
+  border-radius: var(--radius-bubble, 18px) 6px var(--radius-bubble, 18px) var(--radius-bubble, 18px);
+  box-shadow: var(--shadow);
+}
+.message-bubble__body.is-error {
+  background: var(--danger-soft, color-mix(in srgb, var(--danger) 7%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border));
+  color: var(--text);
+}
+
+.message-bubble__text {
+  white-space: pre-wrap;
+}
+
+/* 流式光标 */
+.message-bubble__cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 2px;
+  background: var(--accent-text, var(--accent));
+  animation: message-bubble-blink 900ms steps(2, start) infinite;
+}
+@keyframes message-bubble-blink {
+  to { visibility: hidden; }
+}
+
+/* 打字三点 */
+.message-bubble__typing {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 1.62em;
+  padding: 0 2px;
+}
+.message-bubble__typing i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: message-bubble-typing 1.2s ease-in-out infinite;
+}
+.message-bubble__typing i:nth-child(2) { animation-delay: 0.15s; }
+.message-bubble__typing i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes message-bubble-typing {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+.message-bubble__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--space-2, 8px);
+  padding: 0 4px;
+  min-height: 22px;
+}
+.message-bubble--user .message-bubble__meta {
+  flex-direction: row-reverse;
+}
+.message-bubble__time {
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 操作钮：视觉小、热区经 ::after 扩到 ≥44px（契约 C14 约束） */
+.message-bubble__op {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: 99px;
+  font: inherit;
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.message-bubble__op::after {
+  content: "";
+  position: absolute;
+  inset: -11px -4px;
+}
+.message-bubble__op svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.message-bubble__op:active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text, var(--accent));
+}
+.message-bubble__op.is-done {
+  color: var(--ok);
+}
+.message-bubble__op--retry {
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: var(--surface);
+  padding: 4px 12px;
+  font-weight: 600;
+}
+.message-bubble__op--retry:active {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--danger);
+}
+.message-bubble__op:focus-visible,
+.message-bubble__footnote:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+/* 记忆脚注 chip：新学到候选 / 已记住 / 已召回，明示可跳记忆面板 */
+.message-bubble__footnote {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  color: var(--text);
+  padding: 4px 10px;
+  border-radius: 99px;
+  font: inherit;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.message-bubble__footnote::after {
+  content: "";
+  position: absolute;
+  inset: -10px -2px;
+}
+.message-bubble__footnote svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--accent-text, var(--accent));
+}
+.message-bubble__footnote:active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+.message-bubble__footnote.is-static {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-bubble { animation: none; }
+  .message-bubble__cursor { animation: none; }
+  .message-bubble__typing i { animation: none; opacity: 0.7; }
+}

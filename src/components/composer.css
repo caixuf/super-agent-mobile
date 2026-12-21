@@ -1,0 +1,236 @@
+/* C06 输入栏 — 只引用 C01 token，无硬编码颜色、无 data-theme 分支。
+   安全区由壳层 footer/tabbar 统一负责（composer 在 tabbar 上方时不重复加
+   env(safe-area-inset-bottom)，装配口径见报告残差）。 */
+
+.composer {
+  position: relative;
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+}
+.composer__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.composer__form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2, 8px);
+  background: var(--input-bg, var(--surface));
+  /* 输入框边界须可识别：--input-border 为 C01 强边界（≥3:1） */
+  border: 1px solid var(--input-border, var(--border));
+  border-radius: 26px;
+  padding: 5px 5px 5px 6px;
+  box-shadow: var(--shadow);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+.composer__form:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow);
+}
+
+.composer__plus {
+  flex: none;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent-text, var(--accent));
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease, opacity 180ms ease;
+}
+.composer__plus svg {
+  width: 22px;
+  height: 22px;
+}
+.composer__plus.is-open {
+  transform: rotate(45deg);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.composer__plus:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.composer__plus.is-open:active {
+  transform: rotate(45deg) scale(0.92);
+}
+.composer__plus:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.composer__field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.composer__field textarea {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  /* ≥16px 防 iOS 聚焦自动缩放；行高与 autosize 的 padding 口径一致 */
+  font: inherit;
+  font-size: max(1rem, var(--fs-m, 0.9375rem));
+  line-height: 1.5;
+  padding: 10px 4px;
+  max-height: calc(1.5em * 4 + 20px);
+  scrollbar-width: none;
+}
+.composer__field textarea::-webkit-scrollbar {
+  display: none;
+}
+.composer__field textarea::placeholder {
+  color: var(--placeholder, var(--muted));
+}
+.composer__field.has-counter textarea {
+  padding-bottom: 24px;
+}
+.composer__counter {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.composer__counter.is-limit {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.composer__send {
+  flex: none;
+  position: relative;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--on-accent);
+  background: var(--grad-accent, linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 82%, black),
+    color-mix(in srgb, var(--accent) 94%, black)
+  ));
+  box-shadow: var(--glow, 0 6px 16px color-mix(in srgb, var(--accent) 38%, transparent));
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 160ms ease, opacity 180ms ease, background 180ms ease;
+}
+.composer__send svg {
+  width: 21px;
+  height: 21px;
+}
+.composer__send:active:not(:disabled) {
+  transform: scale(0.9);
+}
+.composer__send:disabled {
+  background: var(--surface-2);
+  color: var(--muted);
+  box-shadow: none;
+  cursor: default;
+}
+/* 忙碌态：箭头换 spinner，发送钮禁用防重复发送（chatBusy 由 C04 驱动） */
+.composer__spinner {
+  display: none;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 2.5px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent-text, var(--accent));
+  animation: composer-spin 700ms linear infinite;
+}
+.composer__send.is-busy {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.composer__send.is-busy svg {
+  display: none;
+}
+.composer__send.is-busy .composer__spinner {
+  display: block;
+}
+@keyframes composer-spin {
+  to { transform: rotate(360deg); }
+}
+
+.composer__plus:focus-visible,
+.composer__send:focus-visible,
+.composer__pop-item:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+/* 快捷指令弹层：真实动作（预填/发送），替代旧版死 ＋ */
+.composer__pop {
+  position: absolute;
+  left: var(--space-3, 12px);
+  bottom: calc(100% + 2px);
+  width: min(300px, calc(100vw - 48px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl, 24px);
+  box-shadow: var(--shadow-l, var(--shadow));
+  padding: 6px;
+  z-index: var(--z-pop, 40);
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+  transform-origin: bottom left;
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.composer__pop.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.composer__pop-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  min-height: var(--tap, 44px);
+  justify-content: center;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-m, 14px);
+  padding: 8px 12px;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.composer__pop-item b {
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: 600;
+}
+.composer__pop-item small {
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+}
+.composer__pop-item:active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer__form,
+  .composer__plus,
+  .composer__send,
+  .composer__pop {
+    transition: none;
+  }
+  .composer__spinner {
+    animation-duration: 1.6s;
+  }
+}

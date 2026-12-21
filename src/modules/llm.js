@@ -1,0 +1,1013 @@
+// M6 llm —— BYOK 接入（契约 docs/backend-modules-contract.md §M6，冻结 v1）
+//
+// 职责：用户自备模型 API（OpenAI 兼容 /chat/completions）的配置、流式聊天、
+// 错误分类、首 delta 前重试、中断带 partial 恢复。记忆库本体不出手机，
+// 发给模型的只有当次对话 + 调用方拼好的召回片段（组装归门面/前端）。
+//
+// 依赖（契约 §5 依赖图，无环）：errors（SaError/ERR）、security（secureStore/
+// redact/validateEndpoint）。并行线未落地时本模块以等价的本地兜底独立运行，
+// 兜底状态在 llm.dependencyFallback / llm.storageBackend 明说，绝不假装
+// 已进 Keystore：浏览器兜底后端叫 'localstorage-plain'，无 localStorage 时
+// 'memory-test'。契约模块在场后自动改走契约接口，本文件签名不变。
+//
+// 产品隐私原则（用户 2026-12-21 15:14，进安全席账）：
+//   - App 层不加额外内容审查/说教层：本模块对 messages 与模型回复逐字透传，
+//     不做内容过滤、不改写拒答、不把拒答转成错误。限制只来自用户所选的
+//     模型提供方，App 不叠加。错误分类只描述传输/鉴权/限流等通道状态，
+//     永不评判内容。
+//   - 私密模式（llm.setPrivateMode）：可切本地模型端点（localBase 强制
+//     本机/局域网，本地端点可免 key），并置 memoryWritePaused 信号——
+//     门面/抽取层写入记忆前须查 llm.memoryWritePaused / isMemoryWritePaused()
+//     或订阅 onPrivateModeChange；本模块只提供信号，不越界改记忆模块。
+//
+// 安全纪律：
+//   - key 只经 secureStore 落盘；旧 localStorage 明文 key（sa_llm_v1）迁移
+//     成功后抹除，迁移失败保留旧值并在 llm.lastError 明说（不毁用户配置）。
+//   - 本模块不写任何 console 日志；所有错误信息过 redact + 精确 key 替换，
+//     服务端回显 key 也进不了 error / lastError。
+//   - 公网 http 端点 fail-closed：save 拒绝、chatStream 拒绝，key 永不明文
+//     发往公网；https 正常，http 仅 localhost/局域网且带 warning（契约 M8）。
+//   - 真 key 不索要、不硬编码；验收全走本地 mock（tests/llm.test.mjs）。
+//
+// 流式状态机：
+//   attempt ──首 delta 前可重试错误(429/5xx/网络/idle 超时/空响应)──▶ 退避重试
+//           ──首 delta 后任何中断──▶ 抛 LLM_STREAM_BROKEN 带 partial，永不重发
+//           ──外部 AbortSignal──▶ LLM_ABORTED 带 partial（用户取消，不重试）
+//           ──总超时──▶ LLM_TIMEOUT 带 partial（deadline 覆盖重试与退避）
+//   idle 超时（无字节到达）与总超时分离：慢速滴流能重置 idle，但逃不过总超时。
+
+const LEGACY_KEY = 'sa_llm_v1'; // 旧版明文配置（迁移源，迁移后抹除）
+// secureStore 内的配置键：与 M8 SECURE_KEYS.LLM_CFG 对齐（其水合 knownKeys
+// 与旧明文自动迁移都认这个键，换名会导致重启后读不到已保存配置）。
+let SECURE_KEY = 'llm_cfg';
+
+// ---------------------------------------------------------------- 依赖装载
+// 只在「模块不存在」时兜底；模块在场但导出不符合契约、或自身抛错，一律
+// 原样抛出——兜底不能掩盖并行线的真 bug。
+const dependencyFallback = [];
+
+class FallbackSaError extends Error {
+  constructor(code, message, { retryable = false, cause, partial } = {}) {
+    super(message);
+    this.name = 'SaError';
+    this.code = code;
+    this.retryable = retryable;
+    if (cause !== undefined) this.cause = cause;
+    if (partial !== undefined) this.partial = partial;
+  }
+}
+// 与契约 §3 冻结枚举逐字一致（errors.js 落地后以其为准，此处仅兜底）。
+const FALLBACK_ERR = Object.freeze({
+  STORAGE_CORRUPT: 'storage/corrupt', STORAGE_QUOTA: 'storage/quota',
+  STORAGE_UNAVAILABLE: 'storage/unavailable', MIGRATION_FAILED: 'storage/migration-failed',
+  IMPORT_INVALID: 'storage/import-invalid',
+  EMBED_LOAD_FAILED: 'embed/load-failed', EMBED_INFER_FAILED: 'embed/infer-failed',
+  LLM_NOT_CONFIGURED: 'llm/not-configured', LLM_AUTH: 'llm/auth',
+  LLM_RATE_LIMIT: 'llm/rate-limit', LLM_SERVER: 'llm/server',
+  LLM_NETWORK: 'llm/network', LLM_TIMEOUT: 'llm/timeout', LLM_ABORTED: 'llm/aborted',
+  LLM_BAD_RESPONSE: 'llm/bad-response', LLM_STREAM_BROKEN: 'llm/stream-broken',
+  SYNC_NOT_CONFIGURED: 'sync/not-configured', SYNC_AUTH: 'sync/auth',
+  SYNC_OFFLINE: 'sync/offline', SYNC_CONFLICT: 'sync/conflict', SYNC_SERVER: 'sync/server',
+  GOV_REJECTED: 'gov/rejected', SEC_INSECURE_URL: 'security/insecure-url',
+});
+
+function isModuleMissing(e) {
+  return e?.code === 'ERR_MODULE_NOT_FOUND'
+    || /failed to fetch dynamically imported module|error loading dynamically imported module/i
+      .test(String(e?.message || ''));
+}
+
+let SaError = FallbackSaError;
+let ERR = FALLBACK_ERR;
+try {
+  const m = await import('./errors.js');
+  if (typeof m.SaError !== 'function' || !m.ERR || typeof m.ERR !== 'object') {
+    throw new Error('errors.js 未按契约导出 SaError/ERR');
+  }
+  SaError = m.SaError;
+  ERR = Object.freeze({ ...FALLBACK_ERR, ...m.ERR });
+} catch (e) {
+  if (!isModuleMissing(e)) throw e;
+  dependencyFallback.push('errors');
+}
+
+// --- security 兜底（M8 落地后整段让位） ---
+const memStore = new Map();
+const fallbackSecureStore = {
+  get backend() { return globalThis.localStorage ? 'localstorage-plain' : 'memory-test'; },
+  ready: Promise.resolve(),
+  get(k) {
+    try {
+      const ls = globalThis.localStorage;
+      return ls ? ls.getItem(k) : (memStore.get(k) ?? null);
+    } catch { return memStore.get(k) ?? null; }
+  },
+  async set(k, v) {
+    const ls = globalThis.localStorage;
+    if (ls) ls.setItem(k, String(v)); else memStore.set(k, String(v));
+  },
+  async remove(k) {
+    const ls = globalThis.localStorage;
+    if (ls) ls.removeItem(k); else memStore.delete(k);
+  },
+};
+
+function fallbackRedact(text) {
+  return String(text ?? '')
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-•••')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1•••')
+    .replace(/((?:api[_-]?key|apikey|token|secret|password)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1•••');
+}
+
+function isPrivateHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1' || h.endsWith('.local')) return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+function fallbackValidateEndpoint(url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch {
+    return { ok: false, warnings: ['地址不是合法 URL'], scheme: null, normalized: null };
+  }
+  const scheme = u.protocol.replace(/:$/, '');
+  // normalized 剥 userinfo/query/fragment，凭据不留在 base 里被日志带走
+  const normalized = `${scheme}://${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  if (u.protocol === 'https:') return { ok: true, warnings: [], scheme, normalized };
+  if (u.protocol === 'http:' && isPrivateHost(u.hostname)) {
+    return {
+      ok: true, scheme, normalized,
+      warnings: ['http 明文端点（仅限本机/局域网），key 在局域网内明文传输'],
+    };
+  }
+  if (u.protocol === 'http:') {
+    return { ok: false, scheme, normalized: null, warnings: ['公网 http 明文端点会泄露 key，请改用 https'] };
+  }
+  return { ok: false, scheme, normalized: null, warnings: [`不支持的协议 ${u.protocol}，请用 https`] };
+}
+
+let secureStore = fallbackSecureStore;
+let redactFn = fallbackRedact;
+let validateEndpointFn = fallbackValidateEndpoint;
+try {
+  const m = await import('./security.js');
+  if (!m.secureStore || typeof m.secureStore.get !== 'function'
+    || typeof m.secureStore.set !== 'function' || typeof m.secureStore.remove !== 'function') {
+    throw new Error('security.js 未按契约导出 secureStore{get,set,remove}');
+  }
+  secureStore = m.secureStore;
+  if (typeof m.SECURE_KEYS?.LLM_CFG === 'string') SECURE_KEY = m.SECURE_KEYS.LLM_CFG;
+  if (typeof m.redact === 'function') redactFn = m.redact;
+  if (typeof m.validateEndpoint === 'function') validateEndpointFn = m.validateEndpoint;
+} catch (e) {
+  if (!isModuleMissing(e)) throw e;
+  dependencyFallback.push('security');
+}
+
+// ---------------------------------------------------------------- 配置状态
+// cache 是同步读的真相源（前端 llm.cfg / configured 同步语义，契约 §M6）：
+// save/clear 先同步改 cache 再异步落盘，前端不 await 也能立刻读到新值。
+let cache = {};
+let lastError = null;
+let generation = 0; // save/clear 自增，水合不得覆盖更新的用户操作
+
+function stripEndpointSuffix(url) {
+  // 用户常把完整 endpoint 粘进来，剥掉后缀避免 /chat/completions/chat/completions
+  return url.replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/+$/, '');
+}
+
+function normalizeCfg(input, base = {}) {
+  const out = { ...base };
+  if (!input || typeof input !== 'object') return out;
+  for (const field of ['base', 'key', 'model', 'localBase', 'localModel']) {
+    if (input[field] === undefined) continue; // 未传 = 保持原值；传 '' = 明确清空
+    out[field] = typeof input[field] === 'string' ? input[field].trim() : '';
+  }
+  if (input.privateMode !== undefined) out.privateMode = !!input.privateMode;
+  // 前端掩码回填（••••）不是真 key，保留已存 key（门面也处理，这里双保险）
+  if (typeof out.key === 'string' && /^•+$/.test(out.key)) out.key = base.key || '';
+  if (out.base) out.base = stripEndpointSuffix(out.base);
+  if (out.localBase) out.localBase = stripEndpointSuffix(out.localBase);
+  // 只保留已知字段，未知字段不落盘（防把杂物/凭据副本带进安全区）
+  return {
+    base: out.base || '', key: out.key || '', model: out.model || '',
+    localBase: out.localBase || '', localModel: out.localModel || '',
+    privateMode: !!out.privateMode,
+  };
+}
+
+// 私密模式生效配置：privateMode 且设了 localBase 时切本地端点，
+// 否则仍走远程 base（endpointWarnings 会明说，记忆写入照样暂停）。
+function effectiveCfg() {
+  const local = !!(cache.privateMode && cache.localBase);
+  return {
+    base: (local ? cache.localBase : cache.base) || '',
+    model: (local ? (cache.localModel || cache.model) : cache.model) || '',
+    key: cache.key || '',
+    privateMode: !!cache.privateMode,
+    local,
+  };
+}
+
+function isLocalEndpoint(url) {
+  try { return isPrivateHost(new URL(url).hostname); } catch { return false; }
+}
+
+function readLegacy() {
+  try {
+    const raw = globalThis.localStorage?.getItem(LEGACY_KEY);
+    if (!raw) return null;
+    const cfg = normalizeCfg(JSON.parse(raw));
+    return (cfg.base || cfg.key || cfg.model) ? cfg : null;
+  } catch { return null; }
+}
+function eraseLegacy() {
+  try { globalThis.localStorage?.removeItem(LEGACY_KEY); } catch { /* 抹除失败不阻断主流程 */ }
+}
+
+// 同步种子：旧明文配置先顶上（水合完成前 configured 以缓存为准，契约 §M6）；
+// secureStore 若能同步返回（浏览器兜底）也直接种子，保持旧版同步读体验。
+const legacyAtLoad = readLegacy();
+if (legacyAtLoad) cache = legacyAtLoad;
+let secureRawPromise = null;
+try {
+  const r = secureStore.get(SECURE_KEY);
+  if (typeof r === 'string' && r) {
+    try { cache = normalizeCfg(JSON.parse(r)); } catch { /* 损坏由水合显式报错 */ }
+  } else if (r && typeof r.then === 'function') {
+    secureRawPromise = r;
+    secureRawPromise.catch(() => {}); // 水合会再 await 并处理，这里只防 unhandled
+  }
+} catch { /* 同步读失败由水合显式报错 */ }
+
+// 落盘串行队列：save/clear/迁移的 secureStore 写按序执行，防竞态互相覆盖。
+let persistQueue = Promise.resolve();
+function enqueuePersist(fn) {
+  const run = persistQueue.then(fn, fn);
+  persistQueue = run.catch(() => {});
+  return run;
+}
+
+function redactText(text) {
+  let s = String(text ?? '');
+  const key = cache.key;
+  if (key && key.length >= 4) s = s.split(key).join('•••'); // 精确 key 先抹，格式再怪也不漏
+  try { return String(redactFn(s)); } catch { return fallbackRedact(s); }
+}
+
+function sanitizeCause(cause) {
+  if (cause === undefined || cause === null) return undefined;
+  if (cause instanceof Error) {
+    const clean = new Error(redactText(cause.message));
+    clean.name = cause.name;
+    if (cause.code !== undefined) clean.code = cause.code;
+    return clean;
+  }
+  return new Error(redactText(String(cause)));
+}
+
+function makeError(code, message, { retryable = false, cause, partial, ...extra } = {}) {
+  const err = new SaError(code, redactText(message), {
+    retryable, cause: sanitizeCause(cause), partial,
+  });
+  if (!err.code) err.code = code;
+  if (typeof err.retryable !== 'boolean') err.retryable = retryable;
+  if (partial !== undefined && err.partial === undefined) err.partial = partial;
+  Object.assign(err, extra);
+  return err;
+}
+
+function validateEndpointSafe(url) {
+  try {
+    const v = validateEndpointFn(url);
+    return {
+      ok: !!v?.ok,
+      warnings: Array.isArray(v?.warnings) ? v.warnings.map(String) : [],
+      scheme: v?.scheme ?? null,
+      hostClass: v?.hostClass ?? null,
+      normalized: typeof v?.normalized === 'string' ? v.normalized : null,
+    };
+  } catch {
+    return fallbackValidateEndpoint(url);
+  }
+}
+
+// LLM 端点只接受 http/https（M8 校验放行 ws/wss 是给同步等其它用途的）
+function endpointRejection(url) {
+  const v = validateEndpointSafe(url);
+  if (v.ok && v.scheme && !['http', 'https'].includes(v.scheme)) {
+    return { ...v, ok: false, warnings: [...v.warnings, `模型 API 不支持 ${v.scheme}:// 协议，请用 https`] };
+  }
+  return v;
+}
+
+async function hydrate() {
+  const gen = generation;
+  try {
+    if (secureStore.ready) await secureStore.ready;
+    // getAsync（M8 权威读）优先：同步 get 只读水合缓存，未知键/未水合会误报不存在
+    const raw = secureRawPromise ? await secureRawPromise
+      : typeof secureStore.getAsync === 'function'
+        ? await secureStore.getAsync(SECURE_KEY)
+        : await secureStore.get(SECURE_KEY);
+    if (gen !== generation) return; // 用户已 save/clear，水合让位
+    if (raw) {
+      let parsed;
+      try { parsed = normalizeCfg(JSON.parse(raw)); } catch {
+        // 损坏显式报错且不覆盖原数据（契约：禁止静默吞错返回空）
+        lastError = makeError(ERR.STORAGE_CORRUPT, '已保存的模型配置损坏，未覆盖原数据，请在「我的 → 模型 API」重新填写');
+        return;
+      }
+      cache = parsed;
+      eraseLegacy(); // 安全区已有配置，旧明文残留一律抹除
+      return;
+    }
+    const legacy = readLegacy();
+    if (legacy) {
+      cache = legacy;
+      await enqueuePersist(async () => {
+        if (gen !== generation) return; // 排队期间用户已改配置，不许迁移覆盖
+        await secureStore.set(SECURE_KEY, JSON.stringify(legacy));
+        eraseLegacy(); // 迁移成功后才抹除明文
+      });
+    }
+  } catch (e) {
+    // ready 永不 reject（前端 await 它不该炸），失败进 lastError 明说；
+    // 旧明文保留，用户配置不丢，下次启动再迁。
+    lastError = makeError(ERR.STORAGE_UNAVAILABLE,
+      `模型配置安全存储不可用（${e?.message || e}），旧配置未删除`, { cause: e });
+  }
+}
+const ready = hydrate();
+
+const privateModeListeners = new Set();
+function notifyPrivateMode() {
+  for (const cb of [...privateModeListeners]) {
+    try { cb(!!cache.privateMode); } catch { /* 监听者错误不阻断模式切换 */ }
+  }
+}
+
+export const llm = {
+  get cfg() { return { ...cache }; }, // 副本：外部改返回值不污染内部状态
+  // 生效配置（私密模式切本地端点后的实际去向），前端展示实际模型用
+  get effectiveCfg() { return effectiveCfg(); },
+  get configured() {
+    const eff = effectiveCfg();
+    // 本地端点可免 key（Ollama 等本机服务常无鉴权）；远程必须有 key
+    return !!(eff.base && eff.model && (eff.key || isLocalEndpoint(eff.base)));
+  },
+  get privateMode() { return !!cache.privateMode; },
+  // 暂停记忆写入信号：门面/抽取层写记忆前必须查它（私密模式不落记忆）
+  get memoryWritePaused() { return !!cache.privateMode; },
+  onPrivateModeChange(cb) {
+    if (typeof cb !== 'function') throw new TypeError('onPrivateModeChange 需要函数');
+    privateModeListeners.add(cb);
+    return () => privateModeListeners.delete(cb);
+  },
+  get storageBackend() {
+    try { return secureStore.backend || 'unknown'; } catch { return 'unknown'; }
+  },
+  get endpointWarnings() {
+    const eff = effectiveCfg();
+    const warnings = eff.base ? validateEndpointSafe(eff.base).warnings : [];
+    if (cache.privateMode && !cache.localBase) {
+      warnings.push('私密模式已开但未设置本地模型端点：聊天仍发往远程模型提供方，记忆写入已暂停');
+    }
+    return warnings;
+  },
+  get dependencyFallback() { return [...dependencyFallback]; },
+  ready,
+  get lastError() { return lastError; },
+
+  // 同步更新缓存（前端不 await 立刻 fillCfg 的语义），再异步落安全区；
+  // 落盘失败 reject + lastError，缓存保留本会话可用，明说不假装已保存。
+  async save(input = {}) {
+    if (!input || typeof input !== 'object') throw new TypeError('llm.save 需要配置对象');
+    const next = normalizeCfg(input, cache);
+    if (next.base) {
+      const v = endpointRejection(next.base);
+      if (!v.ok) {
+        const err = makeError(ERR.SEC_INSECURE_URL,
+          `模型 API 地址不安全，未保存：${v.warnings.join('；') || '请使用 https'}`);
+        lastError = err;
+        throw err;
+      }
+      // 落盘用 normalized：剥 userinfo/query/fragment，凭据不进 base
+      if (v.normalized) next.base = normalizeCfg({ base: v.normalized }, next).base;
+    }
+    if (next.localBase) {
+      const v = endpointRejection(next.localBase);
+      // 私密模式的本地端点必须真本地：公网地址冒充本地会让私密承诺落空
+      const trulyLocal = ['loopback', 'private', 'link-local'].includes(v.hostClass)
+        || isLocalEndpoint(next.localBase);
+      if (!v.ok || !trulyLocal) {
+        const err = makeError(ERR.SEC_INSECURE_URL,
+          '私密模式本地端点必须是本机/局域网地址，未保存'
+          + (v.warnings.length ? `：${v.warnings.join('；')}` : ''));
+        lastError = err;
+        throw err;
+      }
+      if (v.normalized) next.localBase = normalizeCfg({ localBase: v.normalized }, next).localBase;
+    }
+    cache = next;
+    generation += 1;
+    lastError = null;
+    const snapshot = { ...next };
+    try {
+      await enqueuePersist(async () => {
+        await secureStore.set(SECURE_KEY, JSON.stringify(snapshot));
+        eraseLegacy();
+      });
+    } catch (e) {
+      const err = makeError(ERR.STORAGE_UNAVAILABLE,
+        `模型配置未能落盘（${e?.message || e}），本会话可用，重启后需重新填写`, { cause: e });
+      lastError = err;
+      throw err;
+    }
+  },
+
+  async clear() {
+    cache = {};
+    generation += 1;
+    lastError = null;
+    try {
+      await enqueuePersist(async () => {
+        await secureStore.remove(SECURE_KEY);
+        eraseLegacy();
+      });
+    } catch (e) {
+      const err = makeError(ERR.STORAGE_UNAVAILABLE,
+        `模型配置未能从安全存储删除（${e?.message || e}）`, { cause: e });
+      lastError = err;
+      throw err;
+    }
+  },
+
+  // 私密模式开关：同步生效（记忆暂停信号与端点切换立即成立）再落盘。
+  // 可同时传 {localBase, localModel} 设置本地端点。切换通知订阅者，
+  // 门面据此暂停/恢复记忆写入与抽取落盘。
+  async setPrivateMode(on, localCfg) {
+    const was = !!cache.privateMode;
+    const pending = llm.save({ ...(localCfg || {}), privateMode: !!on });
+    // save 同步段已更新缓存（校验失败则缓存不变）；先通知再等落盘，
+    // 记忆暂停不被落盘延迟拖住
+    if (was !== !!cache.privateMode) notifyPrivateMode();
+    await pending;
+  },
+};
+
+// 门面/抽取层便捷查询：私密模式下禁止把对话写入记忆（规则/LLM 抽取都停）
+export function isMemoryWritePaused() {
+  return !!cache.privateMode;
+}
+
+// ---------------------------------------------------------------- 错误分类
+function getHeader(headers, name) {
+  if (!headers) return null;
+  try {
+    if (typeof headers.get === 'function') return headers.get(name);
+  } catch { /* 落到普通对象路径 */ }
+  if (headers instanceof Map) {
+    for (const [k, v] of headers) if (String(k).toLowerCase() === name) return v;
+    return null;
+  }
+  if (Array.isArray(headers)) {
+    for (const pair of headers) {
+      if (Array.isArray(pair) && String(pair[0]).toLowerCase() === name) return pair[1];
+    }
+    return null;
+  }
+  if (typeof headers === 'object') {
+    for (const k of Object.keys(headers)) if (k.toLowerCase() === name) return headers[k];
+  }
+  return null;
+}
+
+// Retry-After：秒数或 HTTP-date（RFC 9110）。返回 ms，无法解析返回 undefined。
+export function parseRetryAfterMs(value, nowMs = Date.now()) {
+  if (value === null || value === undefined || value === '') return undefined;
+  const s = String(value).trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.round(Number(s) * 1000);
+  const t = Date.parse(s);
+  if (!Number.isNaN(t)) return Math.max(0, t - nowMs);
+  return undefined;
+}
+
+function retryAfterFromHeaders(headers, nowMs) {
+  const ms = getHeader(headers, 'retry-after-ms');
+  if (ms !== null && ms !== undefined && /^\d+(\.\d+)?$/.test(String(ms).trim())) {
+    return Math.round(Number(ms));
+  }
+  return parseRetryAfterMs(getHeader(headers, 'retry-after'), nowMs);
+}
+
+// 六类主分类（401/403 auth、429 rate-limit、5xx server、408 timeout、
+// 其余 4xx/3xx bad-response）+ status/retryAfterMs 可观测字段。
+// detail 为服务端错误摘要（调用方已截断），此处再过 redact。
+export function classifyHttpError(status, headers, detail = '', nowMs = Date.now()) {
+  const suffix = detail ? `（${String(detail).slice(0, 240)}）` : '';
+  const retryAfterMs = retryAfterFromHeaders(headers, nowMs);
+  const extra = { status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+  if (status === 401 || status === 403) {
+    return makeError(ERR.LLM_AUTH,
+      `模型 API 鉴权失败（${status}），检查 key 是否正确/有权限${suffix}`, { ...extra });
+  }
+  if (status === 429) {
+    return makeError(ERR.LLM_RATE_LIMIT,
+      `模型 API 限流（429），稍后自动重试${suffix}`, { retryable: true, ...extra });
+  }
+  if (status === 408) {
+    return makeError(ERR.LLM_TIMEOUT,
+      `模型 API 请求超时（408）${suffix}`, { retryable: true, timeoutKind: 'server', ...extra });
+  }
+  if (status >= 500 && status <= 599) {
+    const retryable = [500, 502, 503, 504].includes(status);
+    return makeError(ERR.LLM_SERVER,
+      `模型服务暂时不可用（${status}）${retryable ? '，稍后自动重试' : ''}${suffix}`,
+      { retryable, ...extra });
+  }
+  return makeError(ERR.LLM_BAD_RESPONSE,
+    `模型 API 拒绝请求（${status}），检查模型名与接口地址${suffix}`, { ...extra });
+}
+
+// 流内 error 事件 / 非流式 error 体：尽量映射回同一套分类。
+function classifyProviderError(errorObj) {
+  const message = typeof errorObj?.message === 'string' ? errorObj.message : '';
+  const rawCode = errorObj?.code ?? errorObj?.type ?? '';
+  const numeric = Number(errorObj?.status ?? errorObj?.status_code ?? rawCode);
+  if (Number.isInteger(numeric) && numeric >= 400 && numeric <= 599) {
+    return classifyHttpError(numeric, null, message);
+  }
+  const codeStr = String(rawCode).toLowerCase();
+  if (/rate.?limit|too_many_requests|quota/.test(codeStr)) {
+    return makeError(ERR.LLM_RATE_LIMIT, `模型 API 限流${message ? `（${message.slice(0, 240)}）` : ''}`,
+      { retryable: true, status: 429 });
+  }
+  if (/invalid_api_key|authentication|unauthorized|permission/.test(codeStr)) {
+    return makeError(ERR.LLM_AUTH, `模型 API 鉴权失败${message ? `（${message.slice(0, 240)}）` : ''}`,
+      { status: 401 });
+  }
+  if (/server_error|overloaded|service_unavailable/.test(codeStr)) {
+    return makeError(ERR.LLM_SERVER, `模型服务暂时不可用${message ? `（${message.slice(0, 240)}）` : ''}`,
+      { retryable: true, status: 503 });
+  }
+  if (/context_length|invalid_request|model_not_found/.test(codeStr)) {
+    return makeError(ERR.LLM_BAD_RESPONSE,
+      `模型 API 拒绝请求${message ? `（${message.slice(0, 240)}）` : ''}`, { status: 400 });
+  }
+  // 未知流内错误：首 delta 前允许有界重试（瞬时故障常见），之后由上层转 stream-broken
+  return makeError(ERR.LLM_BAD_RESPONSE,
+    `模型返回错误${message ? `（${message.slice(0, 240)}）` : ''}`, { retryable: true });
+}
+
+// ---------------------------------------------------------------- SSE 解析
+// 容忍 \r\n、多行 data、注释 keepalive、chunk 任意切分；同时容忍不发空行
+// 分隔的非标准服务端（data 一旦构成完整 JSON 立即派发）。
+class SseParser {
+  constructor(onEvent) {
+    this.onEvent = onEvent;
+    this.buf = '';
+    this.dataLines = [];
+    this.eventType = '';
+  }
+
+  push(text) {
+    this.buf += text;
+    let idx;
+    while ((idx = this.buf.indexOf('\n')) >= 0) {
+      let line = this.buf.slice(0, idx);
+      this.buf = this.buf.slice(idx + 1);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      this.line(line);
+    }
+  }
+
+  line(line) {
+    if (line === '') { this.dispatch(); return; }
+    if (line.startsWith(':')) return; // keepalive 注释
+    const colon = line.indexOf(':');
+    const field = colon < 0 ? line : line.slice(0, colon);
+    let value = colon < 0 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'data') {
+      this.dataLines.push(value);
+      const joined = this.dataLines.join('\n').trim();
+      if (joined === '[DONE]') this.dispatch();
+      else if (joined.startsWith('{')) {
+        // 只用 parse 成功与否判断多行 data 是否凑齐；dispatch 的错误
+        // （流内 error 事件、onDelta 抛错）必须原样上抛，绝不能被吞。
+        let complete = true;
+        try { JSON.parse(joined); } catch { complete = false; }
+        if (complete) this.dispatch();
+      }
+    } else if (field === 'event') {
+      this.eventType = value.trim();
+    }
+    // id/retry 等字段与聊天无关，忽略
+  }
+
+  dispatch() {
+    if (!this.dataLines.length) { this.eventType = ''; return; }
+    const data = this.dataLines.join('\n');
+    const eventType = this.eventType;
+    this.dataLines = [];
+    this.eventType = '';
+    this.onEvent(data, eventType);
+  }
+
+  flush() {
+    if (this.buf) { const rest = this.buf; this.buf = ''; this.line(rest.replace(/\r$/, '')); }
+    this.dispatch();
+  }
+}
+
+function contentToText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+  }
+  return '';
+}
+
+function deltaTextOf(json) {
+  const choice = json?.choices?.[0];
+  if (!choice) return '';
+  // reasoning_content 是思考链，不混进回答正文
+  return contentToText(choice.delta?.content)
+    || contentToText(choice.message?.content)
+    || (typeof choice.text === 'string' ? choice.text : '');
+}
+
+// ---------------------------------------------------------------- 请求引擎
+const CONSUMER_ERROR = Symbol('llm-consumer-error');
+
+function validateMessages(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    throw new TypeError('messages 必须是非空数组');
+  }
+  for (const m of messages) {
+    if (!m || typeof m.role !== 'string' || !m.role
+      || (typeof m.content !== 'string' && !Array.isArray(m.content))) {
+      throw new TypeError('每条 message 需要 role 与 content（string 或 parts 数组）');
+    }
+  }
+}
+
+function validateOptions(options) {
+  const o = {
+    timeoutMs: 60000, idleTimeoutMs: 30000, retries: 2,
+    baseRetryDelayMs: 500, maxRetryDelayMs: 30000,
+    ...options,
+  };
+  for (const k of ['timeoutMs', 'idleTimeoutMs']) {
+    if (!(o[k] > 0) && o[k] !== Infinity) throw new TypeError(`${k} 必须为正数`);
+  }
+  if (!Number.isInteger(o.retries) || o.retries < 0) {
+    throw new TypeError('retries 必须是非负整数');
+  }
+  o.retries = Math.min(o.retries, 5); // 有界重试，防调用方误传把请求放大
+  if (!(o.baseRetryDelayMs >= 0) || !(o.maxRetryDelayMs >= 0)) {
+    throw new TypeError('重试退避参数必须是非负数');
+  }
+  return o;
+}
+
+async function readErrorDetail(res) {
+  try {
+    const text = typeof res.text === 'function' ? await res.text() : '';
+    if (!text) return '';
+    const clipped = String(text).slice(0, 8192);
+    try {
+      const j = JSON.parse(clipped);
+      const msg = j?.error?.message || j?.message || '';
+      if (msg) return redactText(String(msg)).slice(0, 240);
+    } catch { /* 非 JSON 错误体走原文摘要 */ }
+    return redactText(clipped.replace(/\s+/g, ' ').trim()).slice(0, 240);
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e; // 交给上层按 abort 原因分类
+    return '';
+  }
+}
+
+async function consumeStream(res, state, emit, resetIdle) {
+  let sawDone = false;
+  const parser = new SseParser((data, eventType) => {
+    const trimmed = data.trim();
+    if (trimmed === '[DONE]') { sawDone = true; return; }
+    if (!trimmed.startsWith('{')) {
+      // 非 JSON data 视为 keepalive 噪声；但显式 error 事件要报错
+      if (eventType === 'error') {
+        throw makeError(ERR.LLM_BAD_RESPONSE,
+          `模型返回错误（${trimmed.slice(0, 240)}）`, { retryable: true });
+      }
+      return;
+    }
+    let json;
+    try { json = JSON.parse(trimmed); } catch (e) {
+      throw makeError(ERR.LLM_BAD_RESPONSE, '模型流式响应不是合法 JSON', {
+        retryable: true, cause: e,
+      });
+    }
+    if (json?.error) throw classifyProviderError(json.error);
+    const text = deltaTextOf(json);
+    if (text) emit(text);
+  });
+
+  const decoder = new TextDecoder();
+  const feed = (chunk) => {
+    resetIdle();
+    const text = typeof chunk === 'string'
+      ? chunk
+      : decoder.decode(chunk, { stream: true });
+    if (text) parser.push(text);
+  };
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) feed(value);
+      }
+    } catch (e) {
+      try { await reader.cancel(); } catch { /* 已断开 */ }
+      throw e;
+    } finally {
+      try { reader.releaseLock(); } catch { /* 已释放 */ }
+    }
+  } else if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of res.body) feed(chunk);
+  } else if (typeof res.text === 'function') {
+    feed(await res.text()); // 无流式 body 的环境兜底：整包按 SSE 解析
+  } else {
+    throw makeError(ERR.LLM_BAD_RESPONSE, '模型响应没有可读的流式 body', { retryable: true });
+  }
+  const tail = decoder.decode();
+  if (tail) parser.push(tail);
+  parser.flush();
+  if (!state.full) {
+    throw makeError(ERR.LLM_BAD_RESPONSE,
+      sawDone ? '模型返回了空回复' : '模型流式响应提前结束且无内容', { retryable: true });
+  }
+  return state.full;
+}
+
+async function consumeJson(res, resetIdle) {
+  const text = typeof res.text === 'function' ? await res.text() : '';
+  resetIdle();
+  let json;
+  try { json = JSON.parse(text); } catch (e) {
+    throw makeError(ERR.LLM_BAD_RESPONSE, '模型响应不是合法 JSON', { retryable: true, cause: e });
+  }
+  if (json?.error) throw classifyProviderError(json.error);
+  const content = contentToText(json?.choices?.[0]?.message?.content)
+    || deltaTextOf(json);
+  if (!content) {
+    throw makeError(ERR.LLM_BAD_RESPONSE, '模型返回了空回复', { retryable: true });
+  }
+  return content;
+}
+
+function normalizeAttemptError(e, { abortKind, state, externalSignal }) {
+  if (e?.[CONSUMER_ERROR]) return e.original; // onDelta 自身抛错，原样透传不分类不重试
+  const partial = state.full || undefined;
+  const hasPartial = state.deltaCount > 0;
+
+  if (abortKind === 'external' || (e?.name === 'AbortError' && externalSignal?.aborted)) {
+    return makeError(ERR.LLM_ABORTED, '已取消本次模型请求', { partial });
+  }
+  if (abortKind === 'total') {
+    return makeError(ERR.LLM_TIMEOUT, '模型请求总超时，已保留已生成内容', {
+      partial, timeoutKind: 'total',
+    });
+  }
+  if (abortKind === 'idle') {
+    if (hasPartial) {
+      return makeError(ERR.LLM_STREAM_BROKEN, '模型流式响应长时间无数据，已中断并保留已生成内容', {
+        partial, timeoutKind: 'idle',
+        cause: makeError(ERR.LLM_TIMEOUT, 'idle 超时', { timeoutKind: 'idle' }),
+      });
+    }
+    return makeError(ERR.LLM_TIMEOUT, '模型长时间无响应（idle 超时）', {
+      retryable: true, timeoutKind: 'idle',
+    });
+  }
+
+  const isClassified = e && typeof e.code === 'string'
+    && (e.code.startsWith('llm/') || e.code.startsWith('security/'));
+  if (isClassified) {
+    if (hasPartial && e.code !== ERR.LLM_STREAM_BROKEN
+      && e.code !== ERR.LLM_ABORTED && e.code !== ERR.LLM_TIMEOUT) {
+      // 首 delta 后一切失败统一 stream-broken 带 partial，原始分类进 cause
+      return makeError(ERR.LLM_STREAM_BROKEN,
+        `模型流式响应中断，已保留已生成内容（${e.message}）`,
+        { partial, cause: e, ...(e.status ? { status: e.status } : {}) });
+    }
+    if (partial && e.partial === undefined) e.partial = partial;
+    return e;
+  }
+
+  // fetch/reader 的裸异常：断网、DNS、连接重置、半截流都落这里
+  const networkErr = makeError(ERR.LLM_NETWORK,
+    `连不上模型 API（${e?.message || e}），检查网络与接口地址`,
+    { retryable: true, cause: e });
+  if (hasPartial) {
+    return makeError(ERR.LLM_STREAM_BROKEN,
+      '模型流式响应中断，已保留已生成内容', { partial, cause: networkErr });
+  }
+  return networkErr;
+}
+
+async function runChat({ messages, onDelta, options, stream }) {
+  validateMessages(messages);
+  if (onDelta !== null && typeof onDelta !== 'function') {
+    throw new TypeError('onDelta 必须是函数');
+  }
+  const opts = validateOptions(options || {});
+  const fetchImpl = opts.fetchImpl || ((...args) => globalThis.fetch(...args));
+  const now = typeof opts.now === 'function' ? opts.now : Date.now;
+  const random = typeof opts.random === 'function' ? opts.random : Math.random;
+  const sleepImpl = typeof opts.sleep === 'function'
+    ? opts.sleep
+    : (ms) => new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      t.unref?.();
+    });
+
+  if (!llm.configured) {
+    const err = makeError(ERR.LLM_NOT_CONFIGURED,
+      '未配置模型 API：去「我的 → 模型 API」填 base / key / model');
+    lastError = err;
+    throw err;
+  }
+  const eff = effectiveCfg();
+  const endpointCheck = endpointRejection(eff.base);
+  if (!endpointCheck.ok) {
+    const err = makeError(ERR.SEC_INSECURE_URL,
+      `模型 API 地址不安全，已拒绝发送 key：${endpointCheck.warnings.join('；') || '请使用 https'}`);
+    lastError = err;
+    throw err;
+  }
+  if (opts.signal?.aborted) {
+    const err = makeError(ERR.LLM_ABORTED, '已取消本次模型请求');
+    lastError = err;
+    throw err;
+  }
+
+  const baseForUrl = endpointCheck.normalized
+    ? normalizeCfg({ base: endpointCheck.normalized }, cache).base
+    : eff.base;
+  const url = `${baseForUrl}/chat/completions`;
+  const extras = { ...(opts.requestExtras || {}) };
+  delete extras.model; delete extras.messages; delete extras.stream; // 核心字段不可被覆盖
+  // messages 逐字透传：App 不做内容审查/改写（隐私原则），限制只来自提供方
+  const body = JSON.stringify({ model: eff.model, messages, stream, ...extras });
+
+  const state = { full: '', deltaCount: 0 };
+  const emit = (text) => {
+    state.full += text;
+    state.deltaCount += 1;
+    if (onDelta) {
+      try { onDelta(text); } catch (e) {
+        const wrapped = new Error('onDelta consumer error');
+        wrapped[CONSUMER_ERROR] = true;
+        wrapped.original = e;
+        throw wrapped;
+      }
+    }
+  };
+
+  const deadline = now() + opts.timeoutMs;
+  let currentAbort = null;
+  let totalFired = false;
+  const totalTimer = opts.timeoutMs === Infinity ? null : setTimeout(() => {
+    totalFired = true;
+    currentAbort?.('total');
+  }, Math.min(opts.timeoutMs, 2147483647));
+  totalTimer?.unref?.();
+
+  const sleepAbortable = async (delay) => {
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      throw makeError(ERR.LLM_TIMEOUT, '模型请求总超时', { timeoutKind: 'total' });
+    }
+    const truncated = delay > remaining;
+    const wait = Math.min(delay, remaining);
+    let onAbort;
+    try {
+      await Promise.race([
+        sleepImpl(wait),
+        new Promise((_, reject) => {
+          if (!opts.signal) return; // 无外部信号时此 promise 永不 settle，race 靠 sleep
+          onAbort = () => reject(makeError(ERR.LLM_ABORTED, '已取消本次模型请求'));
+          opts.signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort) opts.signal.removeEventListener('abort', onAbort);
+    }
+    if (opts.signal?.aborted) throw makeError(ERR.LLM_ABORTED, '已取消本次模型请求');
+    if (truncated || totalFired || now() >= deadline) {
+      throw makeError(ERR.LLM_TIMEOUT, '模型请求总超时', { timeoutKind: 'total' });
+    }
+  };
+
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      const ctrl = new AbortController();
+      let abortKind = null;
+      const abortWith = (kind) => {
+        if (!abortKind) {
+          abortKind = kind;
+          try { ctrl.abort(); } catch { /* 已中止 */ }
+        }
+      };
+      currentAbort = abortWith;
+      if (totalFired) abortWith('total');
+      const onExternal = () => abortWith('external');
+      opts.signal?.addEventListener?.('abort', onExternal, { once: true });
+      if (opts.signal?.aborted) abortWith('external');
+
+      let idleTimer = null;
+      const resetIdle = () => {
+        if (opts.idleTimeoutMs === Infinity) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => abortWith('idle'), Math.min(opts.idleTimeoutMs, 2147483647));
+        idleTimer.unref?.();
+      };
+      resetIdle(); // 等首字节也算 idle
+
+      try {
+        const res = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: stream ? 'text/event-stream' : 'application/json',
+            // 本地端点免 key 时不发鉴权头；有 key 才发（远程必填，见 configured）
+            ...(eff.key ? { Authorization: `Bearer ${eff.key}` } : {}),
+          },
+          body,
+          signal: ctrl.signal,
+        });
+        resetIdle();
+        if (!res.ok) {
+          const detail = await readErrorDetail(res);
+          throw classifyHttpError(res.status, res.headers, detail, now());
+        }
+        const full = stream
+          ? await consumeStream(res, state, emit, resetIdle)
+          : await consumeJson(res, resetIdle);
+        lastError = null;
+        return full;
+      } catch (e) {
+        const err = normalizeAttemptError(e, {
+          abortKind, state, externalSignal: opts.signal,
+        });
+        if (err && typeof err === 'object') err.attempts = attempt;
+        // 重试铁律：首 delta 前 + 可重试 + 有余量 + 非用户取消/总超时
+        const canRetry = state.deltaCount === 0
+          && err?.retryable === true
+          && attempt <= opts.retries
+          && abortKind !== 'external'
+          && abortKind !== 'total';
+        if (!canRetry) {
+          lastError = err instanceof Error && err.code ? err : lastError;
+          throw err;
+        }
+        const jitter = Math.min(1, Math.max(0, Number(random()) || 0)) * 250;
+        const delay = err.retryAfterMs !== undefined
+          ? Math.min(opts.maxRetryDelayMs, err.retryAfterMs + jitter)
+          : Math.min(opts.maxRetryDelayMs, opts.baseRetryDelayMs * 2 ** (attempt - 1) + jitter);
+        await sleepAbortable(delay); // 退避期取消/总超时在此抛出，不再发请求
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+        opts.signal?.removeEventListener?.('abort', onExternal);
+        if (currentAbort === abortWith) currentAbort = null;
+      }
+    }
+  } catch (e) {
+    if (e && typeof e === 'object' && e.code && lastError !== e) lastError = e;
+    throw e;
+  } finally {
+    if (totalTimer) clearTimeout(totalTimer);
+  }
+}
+
+// 契约签名：chatStream(messages, onDelta, {signal, timeoutMs, idleTimeoutMs, retries})
+// 附加可注入项（测试/抽取用，不破坏契约）：fetchImpl/sleep/now/random/
+// baseRetryDelayMs/maxRetryDelayMs/requestExtras。
+export async function chatStream(messages, onDelta = () => {}, options = {}) {
+  return runChat({ messages, onDelta, options, stream: true });
+}
+
+// 非流式补全（M5 抽取等结构化场景）：同一套分类/重试/超时；无 delta 概念，
+// 失败可重试不产生用户可见 partial。契约外附加导出，不影响冻结签名。
+export async function chatComplete(messages, options = {}) {
+  return runChat({ messages, onDelta: null, options, stream: false });
+}

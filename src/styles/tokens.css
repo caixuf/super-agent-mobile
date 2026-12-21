@@ -1,0 +1,279 @@
+/* ============================================================================
+ * C01 主题系统与 design token —— 全 App 唯一颜色/间距/圆角/字号来源
+ * 契约：docs/frontend-components-contract.md §2.5 / §3 C01
+ * 设计稿锚点：小桃 #FF6B9D/#FFB3C6/#FFD6E0/#FFF5F7/#3D2C35（默认）
+ *             Nova  #070D22/#1A214E/#6C5CE7/#7DD8FF/#E6E9FF
+ *
+ * 组件使用纪律（评审 grep 审计：components/*.css 出现 hex 即打回）：
+ * 1. 组件 CSS 禁止硬编码颜色、禁止 body[data-theme=...] 分支；
+ *    双主题差异全部收敛在本文件，图片/文案差异由 props 传入。
+ * 2. --brand* 是设计稿原色，只做大面积装饰填充（hero 渐变、头像环、
+ *    选中洗色）。原粉 #FF6B9D 配白字对比度仅 2.68:1，禁止在其上放小字。
+ * 3. --accent 是「填充色」：作按钮/徽标底色，配 --on-accent 文字（≥4.5:1）。
+ *    --accent-text 是「文字/图标色」：在 --bg/--surface 上 ≥4.5:1。
+ *    两者不可混用——Nova 的 #6C5CE7 作填充配白字 4.86:1 合格，
+ *    但作小字压深空底只有 3.97:1，所以文字版单独加亮为 #8B7FFF。
+ * 4. 小字（≤13px）一律用 --text/--muted/--accent-text/语义色，
+ *    全部实测 ≥4.5:1（比值见文件末尾对照表，tests/c01-c13.test.mjs 守门）。
+ *    --border 只做装饰分隔；输入框等需被识别的边界用 --border-strong（≥3:1）。
+ * 5. 主题切换由 C02 写 body[data-theme] 与 <meta name=theme-color>
+ *    （小桃 #FFF5F7 / Nova #070D22，即各自 --bg）。
+ * ========================================================================== */
+
+/* ---- 共享尺度（与主题无关）：4pt 间距网格 / 圆角阶梯 / rem 字号 ---------- */
+:root {
+  /* 字体：系统栈零依赖；中文优先苹方/思源，数字用 tabular 防跳动（.tnum） */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-num: "SF Mono", ui-monospace, "Roboto Mono", monospace;
+
+  /* 字号 rem 跟随系统大字体；阶梯对齐设计稿：辅助 12 / 正文 14-15 / 标题 17-20 / hero 26 */
+  --fs-xs: 0.75rem;    /* 12px 辅助说明、角标、tab 标签 */
+  --fs-s: 0.8125rem;   /* 13px 次要正文、chip */
+  --fs-m: 0.9375rem;   /* 15px 正文、气泡、卡片标题 */
+  --fs-l: 1.0625rem;   /* 17px 对话标题、顶栏名字 */
+  --fs-xl: 1.25rem;    /* 20px 页面标题 */
+  --fs-2xl: 1.625rem;  /* 26px hero 问候 */
+  --lh-tight: 1.3;
+  --lh-normal: 1.55;
+  --lh-loose: 1.7;
+  --fw-normal: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* 间距 4pt 网格 */
+  --space-1: 0.25rem;  /* 4 */
+  --space-2: 0.5rem;   /* 8 */
+  --space-3: 0.75rem;  /* 12 */
+  --space-4: 1rem;     /* 16 页面左右边距 */
+  --space-5: 1.25rem;  /* 20 */
+  --space-6: 1.5rem;   /* 24 区块间距 */
+  --page-pad: var(--space-4);
+
+  /* 圆角阶梯与设计稿一致：小控件 12 / 卡片 20-24 / 气泡 18 / pill 99 */
+  --radius-s: 0.75rem;   /* 12 输入框、小卡 */
+  --radius-m: 1rem;      /* 16 列表行 */
+  --radius-l: 1.25rem;   /* 20 功能卡 */
+  --radius-xl: 1.5rem;   /* 24 hero、弹层 */
+  --radius-bubble: 1.125rem; /* 18 气泡（不对称角由组件拼） */
+  --radius-pill: 99rem;
+  --radius-round: 50%;
+
+  /* 触控与安全区 */
+  --tap: 44px;           /* 最小触控目标，视觉可小、热区须够 */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --app-h: 100dvh;       /* C02 用 visualViewport 覆写处理键盘顶起 */
+
+  /* 动效尺度（C13 统一引用）：时长 160-320ms，缓动带一点回弹但不塑料 */
+  --dur-1: 160ms;  /* 按压反馈、颜色切换 */
+  --dur-2: 220ms;  /* 气泡入场、tab 指示 */
+  --dur-3: 320ms;  /* 页面转场、弹层、主题切换 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);        /* 利落收尾 */
+  --ease-spring: cubic-bezier(0.34, 1.35, 0.64, 1);  /* 轻回弹：气泡/徽标/中央钮 */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* 层级：内容 < 顶栏/tabbar < 弹层菜单 < toast < dialog */
+  --z-header: 20;
+  --z-tabbar: 20;
+  --z-pop: 40;
+  --z-toast: 60;
+  --z-dialog: 80;
+}
+
+/* ---- 小桃粉白（默认主题，:root 兜底保证无 data-theme 时也可读） ---------- */
+:root,
+body[data-theme="xiaotao"] {
+  color-scheme: light;
+
+  --bg: #fff5f7;            /* 设计稿底色 */
+  --bg-2: #ffeef3;          /* 页面渐变下端 / 外层底 */
+  --bg-outer: #f7e3eb;      /* 宽屏时手机壳外侧 */
+  /* 背景装饰：两团柔粉光晕，克制不抢内容；Nova 换星点 */
+  --bg-image:
+    radial-gradient(420px 300px at 88% -4%, rgb(255 179 198 / 0.35), transparent 65%),
+    radial-gradient(360px 280px at -12% 32%, rgb(255 214 224 / 0.45), transparent 65%),
+    linear-gradient(180deg, var(--bg), var(--bg-2));
+
+  --surface: #ffffff;       /* 卡片、气泡（对方）、输入框 */
+  --surface-2: #fff0f4;     /* 次级面：chip、选中洗色、模式条 */
+  --surface-3: #ffe0ea;     /* 按压/强选中面 */
+  --surface-glass: rgb(255 255 255 / 0.82); /* tabbar/composer 毛玻璃 */
+
+  --text: #3d2c35;          /* 设计稿墨色，on bg 12.21:1 */
+  --muted: #7c4a5e;         /* 小字灰粉，on bg 6.56 / on surface 7.00 / on surface-2 6.34 */
+  --placeholder: #7c4a5e;   /* 占位符也是文字，同 muted 达线 */
+
+  --brand: #ff6b9d;         /* 设计稿原粉，仅装饰填充 */
+  --brand-2: #ffb3c6;
+  --brand-3: #ffd6e0;
+  --on-brand: #3d0a1e;      /* 压原粉的深梅字，6.22:1 */
+
+  --accent: #d81b60;        /* 填充粉：配白字 4.95:1（原粉 2.68 不合格故加深） */
+  --accent-2: #c2185b;      /* 渐变深端 */
+  --on-accent: #ffffff;
+  --accent-text: #c2185b;   /* 文字/图标粉：on surface 5.87 / on bg 5.50 */
+  --accent-soft: #ffe6ee;   /* 徽标/chip 浅底 */
+  --on-accent-soft: #b0124f;/* on accent-soft 5.85:1 */
+  --grad-accent: linear-gradient(120deg, #d6336c, var(--accent-2)); /* 两端配白字 ≥4.62 */
+  --grad-brand: linear-gradient(120deg, var(--brand-2), var(--brand)); /* 仅大面积装饰 */
+  --grad-hero: linear-gradient(120deg, var(--brand-3), var(--brand-2));
+  --hero-text: #a4134f;     /* on brand-3 5.73:1（hero 大标题） */
+  --hero-muted: #7a3b55;    /* on brand-3 6.17:1（hero 小字） */
+
+  --border: #ffe0ea;        /* 装饰分隔（不承担识别功能） */
+  --border-strong: #b57a92; /* 输入框边界，on surface 3.41:1 */
+  --focus: #d81b60;         /* 焦点环，on bg 4.63:1 */
+
+  --danger: #b3261e;        /* on surface 6.54:1 */
+  --danger-soft: #fdecea;
+  --on-danger-soft: #8c1d18;/* 7.97:1 */
+  --on-danger: #ffffff;     /* danger 作填充时 */
+  --ok: #1b7a43;            /* on surface 5.37 / on bg 5.03，在线点与成功字 */
+  --ok-soft: #e6f4ea;
+  --on-ok-soft: #146c2e;    /* 5.75:1 */
+  --on-ok: #ffffff;
+  --warn: #8a5a00;          /* on surface 5.93:1 */
+  --warn-soft: #fff4d6;
+  --on-warn-soft: #7a4d00;  /* 6.63:1 */
+  --on-warn: #ffffff;
+
+  --bubble-me-bg: var(--grad-accent);
+  --bubble-me-text: #ffffff;
+  --bubble-other-bg: var(--surface);
+  --bubble-other-border: var(--border);
+
+  --tabbar-bg: var(--surface-glass);
+  --tab-inactive: var(--muted);
+  --tab-active: var(--accent-text);
+  --input-bg: var(--surface);
+  --input-border: var(--border-strong);
+  --badge-bg: var(--accent);
+  --badge-text: var(--on-accent);
+  --overlay: rgb(61 28 43 / 0.44);       /* dialog 遮罩 */
+  --skeleton: #f6dde6;
+  --skeleton-shine: rgb(255 255 255 / 0.65);
+  --selection-bg: var(--brand-3);
+  --selection-text: var(--text);
+
+  --shadow: 0 6px 18px rgb(255 107 157 / 0.10);
+  --shadow-s: 0 2px 8px rgb(194 24 91 / 0.08);
+  --shadow-m: 0 6px 18px rgb(255 107 157 / 0.12);
+  --shadow-l: 0 12px 32px rgb(194 24 91 / 0.18);
+  --glow: 0 8px 22px rgb(255 107 157 / 0.38); /* 中央钮/主 CTA 光晕 */
+}
+
+/* ---- 深空 Nova ------------------------------------------------------------ */
+body[data-theme="nova"] {
+  color-scheme: dark;
+
+  --bg: #070d22;            /* 设计稿深空 */
+  --bg-2: #0a1230;
+  --bg-outer: #04061a;
+  /* 星云光晕 + 稀疏星点：只做背景氛围，星点 alpha 低不干扰阅读 */
+  --bg-image:
+    radial-gradient(520px 380px at 82% -6%, rgb(108 92 231 / 0.34), transparent 65%),
+    radial-gradient(420px 320px at -14% 30%, rgb(64 96 255 / 0.20), transparent 65%),
+    radial-gradient(1.5px 1.5px at 18% 12%, rgb(230 233 255 / 0.75), transparent 100%),
+    radial-gradient(1px 1px at 72% 22%, rgb(125 216 255 / 0.65), transparent 100%),
+    radial-gradient(1.5px 1.5px at 44% 6%, rgb(230 233 255 / 0.55), transparent 100%),
+    radial-gradient(1px 1px at 88% 44%, rgb(230 233 255 / 0.5), transparent 100%),
+    radial-gradient(1px 1px at 8% 58%, rgb(125 216 255 / 0.45), transparent 100%),
+    linear-gradient(180deg, var(--bg), var(--bg-2));
+
+  --surface: #121a3d;       /* 卡片面：比 bg 亮一档、比靛蓝暗一档 */
+  --surface-2: #1a214e;     /* 设计稿靛蓝：次级面/选中 */
+  --surface-3: #232b5e;     /* 按压/强选中 */
+  --surface-glass: rgb(10 16 42 / 0.82);
+
+  --text: #e6e9ff;          /* 设计稿月尘，on bg 16.03 / on surface 14.07 */
+  --muted: #aab4e8;         /* on bg 9.55 / on surface 8.38 / on surface-2 7.59 */
+  --placeholder: #aab4e8;
+
+  --brand: #6c5ce7;         /* 设计稿星云紫 */
+  --brand-2: #7dd8ff;       /* 设计稿星光 */
+  --brand-3: #2a1e6e;       /* 星云深端 */
+  --on-brand: #ffffff;      /* on 星云紫 4.86:1 */
+
+  --accent: #6c5ce7;        /* 填充紫：配白字 4.86:1 */
+  --accent-2: #4361ee;      /* 渐变蓝端：配白字 5.02:1 */
+  --on-accent: #ffffff;
+  --accent-text: #8b7fff;   /* 文字紫加亮：on bg 6.04 / on surface 5.30 */
+  --accent-soft: #232b5e;
+  --on-accent-soft: #c6cdf5;/* 8.52:1 */
+  --grad-accent: linear-gradient(120deg, var(--accent-2), var(--accent));
+  --grad-brand: linear-gradient(120deg, var(--accent-2), var(--brand));
+  --grad-hero: linear-gradient(120deg, var(--surface-2), var(--brand-3));
+  --hero-text: #ffffff;     /* on brand-3 13.91:1 */
+  --hero-muted: #aab4e8;    /* on brand-3 6.89:1 */
+
+  --border: #2a3570;
+  --border-strong: #5a6bb8; /* on surface 3.41 / on bg 3.88 */
+  --focus: #7dd8ff;         /* 星光焦点环，on bg 12.06:1 */
+
+  --danger: #ff8a80;        /* on bg 8.44:1 */
+  --danger-soft: #3a1420;
+  --on-danger-soft: #ffb4ab;/* 9.51:1 */
+  --on-danger: #330d0b;     /* danger 作填充时配深字 7.65:1 */
+  --ok: #4ade80;            /* on bg 11.06 / on surface 9.71 */
+  --ok-soft: #0e2a1a;
+  --on-ok-soft: #4ade80;    /* 8.83:1 */
+  --on-ok: #0b2417;
+  --warn: #ffc46b;          /* on bg 12.26:1 */
+  --warn-soft: #2e2107;
+  --on-warn-soft: #ffc46b;  /* 9.99:1 */
+  --on-warn: #2e2107;
+
+  --bubble-me-bg: var(--grad-accent);
+  --bubble-me-text: #ffffff;
+  --bubble-other-bg: var(--surface);
+  --bubble-other-border: var(--border);
+
+  --tabbar-bg: var(--surface-glass);
+  --tab-inactive: var(--muted);
+  --tab-active: #7dd8ff;    /* 设计稿选中 tab 星光色，on bg 12.06:1 */
+  --input-bg: #0b1230;      /* 输入面比卡片再沉一档，on 其上 muted 9.10:1 */
+  --input-border: var(--border-strong);
+  --badge-bg: var(--accent);
+  --badge-text: var(--on-accent);
+  --overlay: rgb(2 4 16 / 0.62);
+  --skeleton: #1c2652;
+  --skeleton-shine: rgb(125 216 255 / 0.16);
+  --selection-bg: #2a3570;
+  --selection-text: var(--text);
+
+  --shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+  --shadow-s: 0 2px 8px rgb(0 0 0 / 0.30);
+  --shadow-m: 0 8px 22px rgb(0 0 0 / 0.38);
+  --shadow-l: 0 14px 36px rgb(0 0 0 / 0.48);
+  --glow: 0 8px 24px rgb(108 92 231 / 0.45);
+}
+
+/* ============================================================================
+ * 双主题 token 对照 + 对比度实测（WCAG 2.x 相对亮度公式，脚本复算守门）
+ *
+ * token            小桃            Nova           用途
+ * --bg             #FFF5F7         #070D22        页面底 / theme-color
+ * --surface        #FFFFFF         #121A3D        卡片、对方气泡
+ * --surface-2      #FFF0F4         #1A214E        chip、选中洗色
+ * --text           #3D2C35         #E6E9FF        正文
+ * --muted          #7C4A5E         #AAB4E8        小字（旧 #B08A98 仅 2.6:1 已废弃）
+ * --accent(填充)   #D81B60         #6C5CE7        主按钮/徽标底，配 --on-accent
+ * --accent-text    #C2185B         #8B7FFF        链接/图标/强调小字
+ * --brand(装饰)    #FF6B9D         #6C5CE7        hero 渐变、头像环，不放小字
+ *
+ * 文字对比度（前景 on 背景，两主题均 ≥4.5:1）：
+ *   text   on bg/surface      小桃 12.21/13.04   Nova 16.03/14.07
+ *   muted  on bg/surface/-2   小桃 6.56/7.00/6.34 Nova 9.55/8.38/7.59
+ *   accent-text on bg/surface 小桃 5.50/5.87     Nova 6.04/5.30
+ *   on-accent on accent       小桃 4.95          Nova 4.86
+ *   白字 on grad-accent 两端  小桃 ≥4.62         Nova ≥4.86
+ *   hero-muted on grad-hero   小桃 6.17          Nova 6.89
+ *   danger/ok/warn on bg      小桃 6.54/5.03/5.93(对 surface) Nova 8.44/11.06/12.26
+ *   on-*-soft on *-soft       小桃 ≥5.75         Nova ≥8.83
+ * 非文字 ≥3:1：border-strong on surface 小桃 3.41 / Nova 3.41；focus on bg 4.63 / 12.06
+ * ========================================================================== */

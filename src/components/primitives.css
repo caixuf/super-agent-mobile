@@ -1,0 +1,393 @@
+/* C14 基础件样式 — 只引用 C01 token 变量，零硬编码色值（grep hex 应为空）。
+   颜色纪律（与 C01 tokens.css 头注释一致）：--accent 只做填充配 --on-accent，
+   文字/图标用 --accent-text，浅底徽标用 --accent-soft + --on-accent-soft，
+   语义色同理（--danger 文字 / --danger-soft 底 + --on-danger-soft 字）。
+   设计稿原粉在 --brand，只做装饰、本文件不拿它放字。
+   注意派生变量必须声明在 body 而非 :root：自定义属性在声明元素处求值，
+   主题 token 定义在 body[data-theme] 上，挂 :root 会冻结成默认主题色。 */
+
+body {
+  /* 优先用 C01 语义 token（accent-text/accent-soft/on-*-soft 已实测达标），
+     fallback 派生公式保证 C01 未注入时也不挂对比度。 */
+  --prim-accent-text: var(--accent-text, color-mix(in srgb, var(--accent) 58%, var(--text)));
+  --prim-accent-strong: var(--on-accent-soft, color-mix(in srgb, var(--accent) 50%, var(--text)));
+  --prim-accent-tint: var(--accent-soft, color-mix(in srgb, var(--accent) 13%, var(--surface)));
+  --prim-accent-line: color-mix(in srgb, var(--prim-accent-text) 38%, var(--border));
+  --prim-danger-text: var(--danger);
+  --prim-danger-on-tint: var(--on-danger-soft, color-mix(in srgb, var(--danger) 78%, var(--text)));
+  --prim-danger-tint: var(--danger-soft, color-mix(in srgb, var(--danger) 12%, var(--surface)));
+  --prim-ok-text: var(--ok);
+  --prim-ok-on-tint: var(--on-ok-soft, color-mix(in srgb, var(--ok) 78%, var(--text)));
+  --prim-ok-tint: var(--ok-soft, color-mix(in srgb, var(--ok) 13%, var(--surface)));
+  --prim-warn-text: var(--warn);
+  --prim-warn-on-tint: var(--on-warn-soft, color-mix(in srgb, var(--warn) 78%, var(--text)));
+  --prim-warn-tint: var(--warn-soft, color-mix(in srgb, var(--warn) 14%, var(--surface)));
+  --prim-field-line: var(--border-strong, color-mix(in srgb, var(--border) 45%, var(--muted)));
+  --prim-focus: var(--focus, var(--prim-accent-text));
+  --prim-ring: color-mix(in srgb, var(--prim-focus) 30%, transparent);
+  --prim-ease: var(--ease-out, cubic-bezier(0.22, 0.9, 0.28, 1));
+}
+
+.prim-icon { flex: none; display: inline-block; vertical-align: middle; }
+
+/* ------------------------------------------------------------ 按钮 */
+.prim-btn {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 0.5rem);
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  padding: 0.55rem 1.15rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: inherit;
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 160ms var(--prim-ease), box-shadow 160ms var(--prim-ease),
+    background-color 160ms var(--prim-ease), border-color 160ms var(--prim-ease),
+    color 160ms var(--prim-ease), opacity 160ms var(--prim-ease);
+}
+.prim-btn--block { display: flex; width: 100%; }
+.prim-btn:active:not(:disabled) { transform: scale(0.97); }
+.prim-btn:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--prim-ring);
+}
+.prim-btn:disabled { cursor: not-allowed; opacity: 0.48; box-shadow: none; }
+.prim-btn.is-busy { cursor: progress; opacity: 0.85; }
+
+.prim-btn--primary {
+  color: var(--on-accent);
+  background: var(--grad-accent,
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 74%, black),
+      color-mix(in srgb, var(--accent) 63%, black)));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 28%, transparent),
+    var(--glow, 0 8px 20px color-mix(in srgb, var(--accent) 38%, transparent));
+}
+.prim-btn--primary:active:not(:disabled) {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 20%, transparent),
+    0 4px 12px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.prim-btn--danger {
+  color: var(--on-danger, var(--on-accent));
+  background: var(--danger);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 24%, transparent),
+    0 8px 20px color-mix(in srgb, var(--danger) 32%, transparent);
+}
+.prim-btn--soft {
+  color: var(--prim-accent-strong);
+  background: var(--prim-accent-tint);
+  border-color: var(--prim-accent-line);
+}
+.prim-btn--ghost {
+  color: var(--prim-accent-text);
+  background: var(--surface);
+  border-color: var(--prim-accent-line);
+  box-shadow: var(--shadow);
+}
+.prim-btn--pill {
+  color: var(--on-accent);
+  background: var(--grad-accent,
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 74%, black),
+      color-mix(in srgb, var(--accent) 63%, black)));
+  padding-inline: 1.05rem;
+  font-size: var(--fs-s, 0.8125rem);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.prim-btn--danger-soft {
+  color: var(--prim-danger-on-tint);
+  background: var(--prim-danger-tint);
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
+}
+.prim-btn--text {
+  color: var(--prim-accent-text);
+  background: transparent;
+  padding-inline: 0.6rem;
+}
+.prim-btn--icon {
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  padding: 0;
+  color: var(--prim-accent-text);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--shadow);
+}
+.prim-btn--icon-plain {
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+}
+
+/* spinner：描边圆环旋转，只动 transform；reduced-motion 下静止但仍可见 */
+.prim-spinner {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: prim-spin 720ms linear infinite;
+}
+@keyframes prim-spin { to { transform: rotate(360deg); } }
+
+/* ------------------------------------------------------------ 徽标 */
+.prim-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.36rem;
+  border-radius: 999px;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.prim-badge--accent { color: var(--prim-accent-strong); background: var(--prim-accent-tint); }
+.prim-badge--ok { color: var(--prim-ok-on-tint); background: var(--prim-ok-tint); }
+.prim-badge--warn { color: var(--prim-warn-on-tint); background: var(--prim-warn-tint); }
+.prim-badge--danger { color: var(--prim-danger-on-tint); background: var(--prim-danger-tint); }
+.prim-badge--solid { color: var(--badge-text, var(--on-accent)); background: var(--badge-bg, var(--accent)); }
+.prim-badge--neutral { color: var(--muted); background: var(--surface-2); }
+.prim-badge--dot { min-width: 0.55rem; width: 0.55rem; height: 0.55rem; padding: 0; }
+.prim-badge__dot {
+  width: 0.45rem; height: 0.45rem; border-radius: 50%;
+  background: currentColor;
+}
+
+/* ------------------------------------------------------------ 芯片 */
+.prim-chip {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: var(--tap, 44px);
+  padding: 0.45rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 550;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 150ms var(--prim-ease), background-color 150ms var(--prim-ease),
+    border-color 150ms var(--prim-ease), color 150ms var(--prim-ease);
+}
+.prim-chip:active:not(:disabled) { transform: scale(0.96); }
+.prim-chip:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--prim-ring);
+}
+.prim-chip.is-selected {
+  color: var(--prim-accent-strong);
+  background: var(--prim-accent-tint);
+  border-color: var(--prim-accent-line);
+  font-weight: 650;
+}
+.prim-chip:disabled { cursor: not-allowed; opacity: 0.48; }
+
+/* ------------------------------------------------------------ 卡片 */
+.prim-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l, 1.25rem);
+  box-shadow: var(--shadow);
+  padding: var(--space-4, 1rem);
+  color: var(--text);
+}
+.prim-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  margin-bottom: var(--space-3, 0.75rem);
+}
+.prim-card__ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-m, 0.875rem);
+}
+.prim-card__ic--accent { color: var(--prim-accent-strong); background: var(--prim-accent-tint); }
+.prim-card__ic--ok { color: var(--prim-ok-on-tint); background: var(--prim-ok-tint); }
+.prim-card__ic--warn { color: var(--prim-warn-on-tint); background: var(--prim-warn-tint); }
+.prim-card__ic--danger { color: var(--prim-danger-on-tint); background: var(--prim-danger-tint); }
+.prim-card__ic--neutral { color: var(--muted); background: var(--surface-2); }
+.prim-card__titles { min-width: 0; display: grid; gap: 0.1rem; }
+.prim-card__titles b {
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.prim-card__titles small {
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ 输入字段 */
+.prim-field { display: grid; gap: 0.4rem; }
+.prim-field__label {
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 620;
+  color: var(--text);
+  line-height: 1.4;
+}
+.prim-field__req { color: var(--prim-danger-text); margin-left: 0.15rem; }
+.prim-field__box {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.25rem;
+  padding: 0 0.35rem 0 0.95rem;
+  background: var(--surface);
+  border: 1.5px solid var(--prim-field-line);
+  border-radius: var(--radius-m, 0.875rem);
+  transition: border-color 150ms var(--prim-ease), box-shadow 150ms var(--prim-ease);
+}
+.prim-field__box:focus-within {
+  border-color: var(--prim-accent-text);
+  box-shadow: 0 0 0 4px var(--prim-ring);
+}
+.prim-field.is-error .prim-field__box {
+  border-color: var(--prim-danger-text);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+.prim-field__ic { flex: none; display: grid; place-items: center; color: var(--muted); margin-right: 0.35rem; }
+.prim-field__input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap, 44px);
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  /* ≥16px 防 iOS 聚焦自动缩放；用 max() 跟随大字体又不低于 16px */
+  font-size: max(1rem, var(--fs-m, 0.9375rem));
+  line-height: 1.4;
+}
+.prim-field__input::placeholder { color: var(--placeholder, var(--muted)); opacity: 0.92; }
+.prim-field__input:disabled { color: var(--muted); cursor: not-allowed; }
+.prim-field__clear {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  margin-right: -0.2rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 140ms var(--prim-ease), color 140ms var(--prim-ease),
+    background-color 140ms var(--prim-ease);
+}
+.prim-field__clear:hover { color: var(--prim-accent-text); background: var(--prim-accent-tint); }
+.prim-field__clear:active { transform: scale(0.9); }
+.prim-field__clear:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: -2px;
+}
+.prim-field__hint {
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.5;
+}
+.prim-field__err {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: var(--prim-danger-text);
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 580;
+  line-height: 1.5;
+}
+.prim-field__err .prim-icon { margin-top: 0.12rem; }
+.prim-field__hint[hidden], .prim-field__err[hidden], .prim-field__clear[hidden] { display: none; }
+
+/* ------------------------------------------------------------ 分段选择 */
+.prim-seg {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.prim-seg__item {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: var(--tap, 44px);
+  min-width: 0;
+  padding: 0.45rem 0.7rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 150ms var(--prim-ease), background-color 150ms var(--prim-ease),
+    color 150ms var(--prim-ease), box-shadow 150ms var(--prim-ease);
+}
+.prim-seg__item:active:not(:disabled) { transform: scale(0.97); }
+.prim-seg__item.is-on {
+  color: var(--prim-accent-text);
+  background: var(--surface);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--prim-accent-line);
+  font-weight: 700;
+}
+.prim-seg__item:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--prim-ring);
+}
+.prim-seg__item:disabled { cursor: not-allowed; opacity: 0.48; }
+.prim-seg__label { overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------ 动效降级 */
+@media (prefers-reduced-motion: reduce) {
+  .prim-btn, .prim-chip, .prim-seg__item, .prim-field__box, .prim-field__clear {
+    transition: none;
+  }
+  .prim-btn:active:not(:disabled), .prim-chip:active:not(:disabled),
+  .prim-seg__item:active:not(:disabled), .prim-field__clear:active { transform: none; }
+  .prim-spinner { animation: none; border-top-color: color-mix(in srgb, currentColor 55%, transparent); }
+}

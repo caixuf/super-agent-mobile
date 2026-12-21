@@ -1,0 +1,983 @@
+// M1 storage —— 存储与迁移（契约 docs/backend-modules-contract.md §4 M1，冻结版 v1）
+//
+// 后端选择：
+//   Capacitor 原生插件 SecureStore 在场 → SQLite + 字段级 AES-256-GCM（Android Keystore 托管密钥）
+//     backend = 'sqlite-aesgcm-keystore'
+//   浏览器/无插件 → localStorage 明文，backend = 'localstorage-plain'（明说，不假装加密）
+//   Node/无 localStorage → 内存 Map，backend = 'memory-test'（测试与降级兜底）
+// 取舍依据（契约）：SQLCipher AAR 6.3MB 全 ABI、离线预取成本高；本应用为单信封 JSON + KV，
+// 整包字段级加密与页级加密保密等价，残差仅 DB 元数据（行数/大小/时间戳）可见。
+//
+// 可靠性：DB 双槽轮换（main/bak）+ 信封 checksum（cyrb53，非密码学，明说）+ item.hash 校验；
+// 主槽损坏 → 备份槽恢复并在 stats/audit 明说；双槽全坏 → 隔离损坏原文、空库 + 显式 error 状态，
+// 绝不静默返回空库（旧 load() 的病）。容量：items(active+candidate) 上限 2000、信封软上限 4MB；
+// 超限经 prune hook（M4/门面注入，避免 M1→M4 依赖）回收后重试一次，再失败抛 STORAGE_QUOTA。
+//
+// 原生写路径：同步缓存 + write-through 防抖 300ms 合并（最长滞留 2s）；flush() 强制落盘。
+// 切后台/进程被杀前未 flush 的写入可能丢失最近 ≤2s 的变更——门面应在 visibilitychange 时 flush。
+import { SaError, ERR } from './errors.js';
+
+export const STORAGE_LIMITS = Object.freeze({
+  maxItems: 2000, // active + candidate
+  maxBytes: 4 * 1024 * 1024, // 信封软上限（localStorage 实际配额约 5MB）
+  maxTextChars: 2000,
+  auditCap: 200,
+  historyCap: 5,
+});
+
+const KEY_MAIN = 'sa_mem_v2';
+const KEY_BAK = 'sa_mem_v2_bak';
+const KEY_QUARANTINE = 'sa_mem_v2_quarantine';
+const KEY_V1 = 'sa_mem_v1';
+const KEY_V1_BACKUP = 'sa_mem_v1_backup';
+const KEY_DEVICE = 'sa_device_id';
+const KNOWN_KEYS = [KEY_MAIN, KEY_BAK, KEY_V1, KEY_V1_BACKUP, KEY_DEVICE];
+const DEBOUNCE_MS = 300;
+const MAX_PENDING_MS = 2000;
+
+// ---------------- 基础工具 ----------------
+
+/** cyrb53（非密码学哈希，完整性/墓碑比对用）。返回 14 位 hex 字符串。 */
+export function cyrb53(str, seed = 0) {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  const s = String(str);
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const n = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return n.toString(16).padStart(14, '0');
+}
+
+/** item/tombstone 完整性哈希：cyrb53(text + id)（契约 §2）。 */
+export function itemHash(text, id) {
+  return cyrb53(String(text) + String(id));
+}
+
+const utf8Len = (s) => {
+  // TextEncoder 在浏览器与 Node ≥11 均可用；兜底按 UTF-16 长度估算
+  try { return new TextEncoder().encode(s).length; } catch { return s.length; }
+};
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function bytesToBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+    out += B64[a >> 2];
+    out += B64[((a & 3) << 4) | (b === undefined ? 0 : b >> 4)];
+    out += b === undefined ? '=' : B64[((b & 15) << 2) | (c === undefined ? 0 : c >> 6)];
+    out += c === undefined ? '=' : B64[c & 63];
+  }
+  return out;
+}
+
+/**
+ * 旧版 vec 浮点数组 → int8 量化（契约 §2 vec 形状，与 M2 quantizeVec 同格式）。
+ * 约定：分量 clamp 到 [-1,1] 后 ×127 取整（L2 归一化向量分量 ≤1）；
+ * 余弦对正标量缩放不变，M2 dequantizeVec 口径即使差一个常数因子也不影响排序。
+ */
+function quantizeVecArray(vec) {
+  if (!Array.isArray(vec) || vec.length === 0) return null;
+  const bytes = new Uint8Array(vec.length);
+  for (let i = 0; i < vec.length; i++) {
+    const x = Number(vec[i]);
+    if (!Number.isFinite(x)) return null;
+    const q = Math.max(-127, Math.min(127, Math.round(Math.max(-1, Math.min(1, x)) * 127)));
+    bytes[i] = q & 0xff;
+  }
+  const dim = vec.length;
+  const model = dim === 512 ? 'bge-small-zh-v1.5-quantized'
+    : dim === 256 ? 'hash-256' : `unknown-${dim}`;
+  return { model, dim, q: 'i8', d: bytesToBase64(bytes) };
+}
+
+function newDeviceId(now) {
+  return 'dev-' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function pushAudit(db, op, id, detail, now) {
+  db.audit.push({ at: now, op, id: id ?? null, detail: detail ?? null });
+  if (db.audit.length > STORAGE_LIMITS.auditCap) {
+    db.audit.splice(0, db.audit.length - STORAGE_LIMITS.auditCap);
+  }
+}
+
+/** 空信封（契约 §2 DB 信封）。 */
+export function emptyDb(deviceId, now = Date.now()) {
+  return {
+    schema: 2,
+    device_id: deviceId || newDeviceId(now),
+    lamport: 0,
+    items: [],
+    tombstones: [],
+    edges: [],
+    audit: [],
+    meta: { created_at: now, migrated_from: null, last_govern_at: null },
+  };
+}
+
+// ---------------- 信封序列化 / 校验 ----------------
+// 落盘格式：{"checksum":"<cyrb53>","schema":2,...}，checksum 覆盖去掉 checksum 字段后的
+// 精确字节串，校验时按原文重构比对——不依赖键序规范化，无 JSON-in-JSON 膨胀。
+
+export function serializeEnvelope(db) {
+  const { checksum: _drop, ...body } = db;
+  const bodyJson = JSON.stringify(body);
+  const checksum = cyrb53(bodyJson);
+  db.checksum = checksum;
+  return `{"checksum":"${checksum}",` + bodyJson.slice(1);
+}
+
+const CHECKSUM_RE = /^\{"checksum":"([0-9a-f]{14})",/;
+
+/**
+ * 解析并校验信封原文。成功返回 db；失败抛 SaError(STORAGE_CORRUPT) 并说明原因。
+ * 校验项：JSON 可解析、checksum 匹配、schema=2、四数组齐全、每条 item.hash 匹配。
+ * 墓碑若带明文 text（旧版/外来数据）当场抹除并记 audit（隐私优先于原文一致性，
+ * 下一次 saveDb 后 checksum 重新对齐）。
+ */
+export function parseEnvelope(raw, now = Date.now()) {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    throw new SaError(ERR.STORAGE_CORRUPT, '存储槽为空');
+  }
+  const m = CHECKSUM_RE.exec(raw);
+  if (!m) throw new SaError(ERR.STORAGE_CORRUPT, '信封缺 checksum');
+  const bodyJson = '{' + raw.slice(m[0].length);
+  if (cyrb53(bodyJson) !== m[1]) {
+    throw new SaError(ERR.STORAGE_CORRUPT, '信封 checksum 不匹配（数据损坏或被篡改）');
+  }
+  let db;
+  try { db = JSON.parse(raw); } catch (e) {
+    throw new SaError(ERR.STORAGE_CORRUPT, '信封 JSON 解析失败', { cause: e });
+  }
+  if (!db || typeof db !== 'object' || db.schema !== 2
+      || !Array.isArray(db.items) || !Array.isArray(db.tombstones)
+      || !Array.isArray(db.edges) || !Array.isArray(db.audit)) {
+    throw new SaError(ERR.STORAGE_CORRUPT, '信封结构非法（schema/数组字段）');
+  }
+  if (typeof db.device_id !== 'string' || !db.device_id) db.device_id = newDeviceId(now);
+  if (!Number.isFinite(db.lamport)) db.lamport = 0;
+  if (!db.meta || typeof db.meta !== 'object') {
+    db.meta = { created_at: now, migrated_from: null, last_govern_at: null };
+  }
+  for (const it of db.items) {
+    if (!it || typeof it.id !== 'string' || typeof it.text !== 'string'
+        || it.hash !== itemHash(it.text, it.id)) {
+      throw new SaError(ERR.STORAGE_CORRUPT, `记忆条目完整性校验失败（id=${it?.id ?? '?'}）`);
+    }
+  }
+  let scrubbed = 0;
+  for (const t of db.tombstones) {
+    if (t && 'text' in t) { delete t.text; scrubbed++; }
+  }
+  if (scrubbed > 0) pushAudit(db, 'tombstone-plaintext-scrubbed', null, `count=${scrubbed}`, now);
+  return db;
+}
+
+function assertEnvelopeShape(db) {
+  if (!db || typeof db !== 'object' || db.schema !== 2
+      || !Array.isArray(db.items) || !Array.isArray(db.tombstones)
+      || !Array.isArray(db.edges) || !Array.isArray(db.audit)) {
+    throw new SaError(ERR.STORAGE_CORRUPT, 'saveDb 入参不是合法 v2 信封（schema/数组字段）');
+  }
+}
+
+// ---------------- 存储后端实例 ----------------
+
+function mapNativeError(e, fallbackMsg) {
+  const code = e?.code || e?.errorCode;
+  const msg = e?.message || fallbackMsg;
+  if (code === ERR.STORAGE_CORRUPT) return new SaError(ERR.STORAGE_CORRUPT, `原生存储数据损坏：${msg}`, { cause: e });
+  if (code === ERR.STORAGE_QUOTA) return new SaError(ERR.STORAGE_QUOTA, `原生存储空间不足：${msg}`, { cause: e });
+  if (code === ERR.STORAGE_UNAVAILABLE) {
+    return new SaError(ERR.STORAGE_UNAVAILABLE, `原生安全存储不可用：${msg}`, { cause: e, retryable: true });
+  }
+  return new SaError(ERR.STORAGE_UNAVAILABLE, `${fallbackMsg}：${msg}`, { cause: e, retryable: true });
+}
+
+function mapLocalError(e) {
+  const name = e?.name || '';
+  if (name === 'QuotaExceededError' || e?.code === 22 || e?.code === 1014) {
+    return new SaError(ERR.STORAGE_QUOTA, 'localStorage 配额已满（约 5MB 上限）', { cause: e });
+  }
+  return new SaError(ERR.STORAGE_UNAVAILABLE, `localStorage 写入失败：${e?.message || e}`, { cause: e, retryable: true });
+}
+
+/**
+ * 创建存储实例（默认单例 `storage` 自动探测环境；测试注入假后端）。
+ * @param {{nativePlugin?: object|null, localStorage?: object|null, debounceMs?: number}} [env]
+ *   nativePlugin: Capacitor SecureStore 插件（get/set/remove/info[/keys]）
+ *   两者都传时原生优先；都不传且无全局 localStorage 时落 memory-test。
+ */
+export function createStorage(env = {}) {
+  const plugin = env.nativePlugin ?? null;
+  const ls = env.localStorage ?? null;
+  const debounceMs = env.debounceMs ?? DEBOUNCE_MS;
+  const mem = new Map();
+  const cache = new Map(); // key -> string（已水合/已写入的同步读缓存）
+  const slotErrors = new Map(); // key -> SaError（水合时解密/读取失败，明说不吞）
+  let backend = plugin ? 'sqlite-aesgcm-keystore' : ls ? 'localstorage-plain' : 'memory-test';
+  let hydrated = !plugin;
+  let lastError = null;
+  let nativeDbBytes = null;
+
+  const noteError = (err) => { lastError = `${err.code}: ${err.message}`; };
+
+  // ---- 原生 write-through 防抖合并 ----
+  const pending = new Map(); // key -> {value: string|null, waiters: [{resolve,reject}]}
+  let flushTimer = null;
+  let firstPendingAt = 0;
+  let flushing = null;
+
+  function scheduleFlush() {
+    const now = Date.now();
+    if (!firstPendingAt) firstPendingAt = now;
+    if (flushTimer) clearTimeout(flushTimer);
+    const wait = Math.min(debounceMs, Math.max(0, MAX_PENDING_MS - (now - firstPendingAt)));
+    flushTimer = setTimeout(() => { flushTimer = null; void doFlush().catch(() => {}); }, wait);
+    if (typeof flushTimer.unref === 'function') flushTimer.unref();
+  }
+
+  async function doFlush() {
+    if (flushing) return flushing;
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    firstPendingAt = 0;
+    flushing = (async () => {
+      let firstErr = null;
+      // 按插入序顺序落盘：保证 saveDb 的 bak→main 轮换顺序不被打乱。
+      // flush 期间新入队的写入一并落盘（循环到 pending 清空或首个错误）。
+      while (pending.size > 0 && !firstErr) {
+        for (const [key, entry] of [...pending]) {
+          const value = entry.value;
+          const waiters = entry.waiters.splice(0);
+          try {
+            if (value === null) await plugin.remove({ key });
+            else await plugin.set({ key, value });
+            // 落盘期间该键又被改写（新值/新 waiter）：保留条目下一轮再写，不误删
+            if (entry.value === value && entry.waiters.length === 0) pending.delete(key);
+            for (const w of waiters) w.resolve();
+          } catch (e) {
+            const err = mapNativeError(e, '原生存储写入失败');
+            noteError(err);
+            if (!firstErr) firstErr = err;
+            for (const w of waiters) w.reject(err);
+            // 条目保留在 pending，flush()/下次 set 可重试
+          }
+        }
+      }
+      if (firstErr) throw firstErr;
+    })();
+    try { await flushing; } finally { flushing = null; }
+  }
+
+  function queueNative(key, value) {
+    cacheWrite(key, value);
+    let entry = pending.get(key);
+    if (!entry) { entry = { value, waiters: [] }; pending.set(key, entry); }
+    entry.value = value;
+    const p = new Promise((resolve, reject) => entry.waiters.push({ resolve, reject }));
+    p.catch(() => {}); // 调用方不 await 也不产生 unhandled rejection；await 者仍收到拒绝
+    scheduleFlush();
+    return p;
+  }
+
+  function cacheWrite(key, value) {
+    if (value === null) cache.delete(key); else cache.set(key, value);
+    slotErrors.delete(key);
+  }
+
+  // 同步后端写入：成功才更新缓存（缓存不与磁盘分叉），失败抛 SaError
+  function writeSync(key, value) {
+    try {
+      if (backend === 'localstorage-plain') {
+        if (value === null) ls.removeItem(key); else ls.setItem(key, value);
+      } else { // memory-test
+        if (value === null) mem.delete(key); else mem.set(key, value);
+      }
+    } catch (e) {
+      const err = mapLocalError(e);
+      noteError(err);
+      throw err;
+    }
+    cacheWrite(key, value);
+  }
+
+  const instance = {
+    get backend() { return backend; },
+    ready: null, // 下方赋值
+    _hydrated: () => hydrated,
+    _slotError: (key) => slotErrors.get(key) || null,
+    _noteError: noteError,
+
+    /** 同步读缓存。原生后端水合完成前未知键返回 null——调用方应先 await ready。 */
+    get(key) {
+      if (cache.has(key)) return cache.get(key);
+      if (backend === 'localstorage-plain') {
+        let v = null;
+        try { v = ls.getItem(key); } catch (e) { noteError(mapLocalError(e)); }
+        if (v !== null && v !== undefined) cache.set(key, v);
+        return v ?? null;
+      }
+      if (backend === 'memory-test') return mem.get(key) ?? null;
+      return null;
+    },
+
+    /** 异步读：缓存未命中时向原生插件取并回填（M6/M7 配置键水合外读取用）。 */
+    async getAsync(key) {
+      const hit = instance.get(key);
+      if (hit !== null) return hit;
+      if (backend !== 'sqlite-aesgcm-keystore') return null;
+      try {
+        const res = await plugin.get({ key });
+        const v = res?.value ?? null;
+        if (v !== null) cache.set(key, v);
+        return v;
+      } catch (e) {
+        const err = mapNativeError(e, '原生存储读取失败');
+        noteError(err);
+        throw err;
+      }
+    },
+
+    /**
+     * 写缓存 + 落盘。同步后端在返回前已落盘（失败以 rejected promise 报告）；
+     * 原生后端防抖合并后落盘，promise 在真正落盘后 resolve、失败 reject 且条目保留待重试。
+     */
+    set(key, value) {
+      if (typeof value !== 'string') {
+        const p = Promise.reject(new SaError(ERR.IMPORT_INVALID, `storage.set 值必须是 string（key=${key}）`));
+        p.catch(() => {});
+        return p;
+      }
+      if (backend === 'sqlite-aesgcm-keystore') return queueNative(key, value);
+      try { writeSync(key, value); return Promise.resolve(); }
+      catch (e) { const p = Promise.reject(e); p.catch(() => {}); return p; }
+    },
+
+    remove(key) {
+      if (backend === 'sqlite-aesgcm-keystore') return queueNative(key, null);
+      try { writeSync(key, null); return Promise.resolve(); }
+      catch (e) { const p = Promise.reject(e); p.catch(() => {}); return p; }
+    },
+
+    // saveDb 内部用：同步后端同步抛错（供 quota 重试逻辑），原生后端入队返回 promise
+    _setOrThrow(key, value) {
+      if (backend === 'sqlite-aesgcm-keystore') return queueNative(key, value);
+      writeSync(key, value);
+      return null;
+    },
+
+    /** 强制落盘所有待写条目（切后台/测试用）。失败抛首个错误，失败条目保留可重试。 */
+    async flush() {
+      if (backend !== 'sqlite-aesgcm-keystore') return;
+      await doFlush();
+    },
+
+    stats() {
+      let bytes = 0;
+      for (const v of cache.values()) bytes += utf8Len(v);
+      return {
+        backend,
+        bytes,
+        keys: cache.size,
+        last_error: lastError,
+        pending: pending.size,
+        ...(nativeDbBytes !== null ? { native_db_bytes: nativeDbBytes } : {}),
+      };
+    },
+  };
+
+  // ---- 原生水合 ----
+  if (plugin) {
+    instance.ready = (async () => {
+      let info;
+      try {
+        info = await plugin.info();
+      } catch (e) {
+        const err = mapNativeError(e, '原生安全存储探测失败');
+        if (err.code === ERR.STORAGE_UNAVAILABLE) {
+          // 插件明确不可用（如 API<23 无 Keystore AES）：显式降级到明文后端并明说，
+          // 此前从未成功写过原生库，不存在数据分叉。
+          backend = ls ? 'localstorage-plain' : 'memory-test';
+          noteError(new SaError(ERR.STORAGE_UNAVAILABLE,
+            `原生安全存储不可用，已降级为 ${backend}（明文）：${err.message}`));
+          hydrated = true;
+          return;
+        }
+        noteError(err);
+        hydrated = true; // 保持原生后端，loadDb 走显式 error 状态，不静默切明文
+        slotErrors.set(KEY_MAIN, err);
+        return;
+      }
+      if (Number.isFinite(info?.db_bytes)) nativeDbBytes = info.db_bytes;
+      let keys = KNOWN_KEYS;
+      if (typeof plugin.keys === 'function') {
+        try {
+          const res = await plugin.keys();
+          if (Array.isArray(res?.keys)) keys = [...new Set([...res.keys, ...KNOWN_KEYS])];
+        } catch (e) { noteError(mapNativeError(e, '原生存储键枚举失败')); }
+      }
+      for (const key of keys) {
+        try {
+          const res = await plugin.get({ key });
+          const v = res?.value ?? null;
+          if (v !== null) cache.set(key, v);
+        } catch (e) {
+          // 解密失败（密钥失效/数据损坏）：记 slot error 明说，绝不返回空串冒充无数据
+          const err = mapNativeError(e, `原生存储读取失败（key=${key}）`);
+          slotErrors.set(key, err);
+          noteError(err);
+        }
+      }
+      hydrated = true;
+    })();
+  } else {
+    instance.ready = Promise.resolve();
+  }
+  return instance;
+}
+
+function detectEnv() {
+  const plugin = globalThis.Capacitor?.Plugins?.SecureStore;
+  let ls = null;
+  try { ls = globalThis.localStorage ?? null; } catch { ls = null; }
+  return {
+    nativePlugin: plugin && typeof plugin.get === 'function' && typeof plugin.set === 'function'
+      ? plugin : null,
+    localStorage: ls,
+  };
+}
+
+/** 默认单例（自动探测原生插件 / localStorage / 内存）。 */
+export const storage = createStorage(detectEnv());
+
+function getOrCreateDeviceId(store, now) {
+  let id = store.get(KEY_DEVICE);
+  if (!id) {
+    id = newDeviceId(now);
+    void store.set(KEY_DEVICE, id).catch(() => {});
+  }
+  return id;
+}
+
+// ---------------- v1 → v2 迁移 ----------------
+
+const SOURCE_MAP = {
+  '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
+  chat: 'chat-rule', manual: 'manual', 'chat-rule': 'chat-rule',
+  'llm-extract': 'llm-extract', dream: 'dream', import: 'import',
+  sync: 'sync', test: 'test',
+};
+// confidence 按 source 标定（契约 M4 上限表；迁移不通胀）
+const CONF_BY_SOURCE = {
+  manual: 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
+  'llm-extract': 0.60, dream: 0.60, sync: 0.60,
+};
+const KINDS = new Set(['fact', 'preference', 'relation', 'state', 'rule']);
+const STATUSES = new Set(['candidate', 'active', 'superseded', 'expired']);
+
+function dayStr(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function migrateItem(raw, deviceId, now) {
+  const text0 = typeof raw?.text === 'string' ? raw.text : '';
+  if (!text0.trim()) return null;
+  const flags = [];
+  let text = text0;
+  if (text.length > STORAGE_LIMITS.maxTextChars) {
+    text = text.slice(0, STORAGE_LIMITS.maxTextChars);
+    flags.push('truncated');
+  }
+  const id = typeof raw.id === 'string' && raw.id
+    ? raw.id : 'm' + cyrb53(text + (raw.created || now)).slice(0, 10);
+  const source = SOURCE_MAP[raw.source] || (typeof raw.source === 'string' ? raw.source : 'import');
+  const created = Number.isFinite(raw.created) ? raw.created : now;
+  const updated = Number.isFinite(raw.updated) ? raw.updated : created;
+  return {
+    id,
+    text,
+    kind: KINDS.has(raw.kind) ? raw.kind : 'fact',
+    source,
+    status: STATUSES.has(raw.status) ? raw.status : 'candidate',
+    confidence: CONF_BY_SOURCE[source] ?? 0.50,
+    verified: source === 'manual',
+    cluster: null,
+    created,
+    updated,
+    valid_from: created,
+    valid_until: null,
+    supersedes: null,
+    superseded_by: null,
+    conflict_with: [],
+    evidence: 1,
+    evidence_days: [dayStr(created)],
+    hits: Number.isFinite(raw.hits) ? raw.hits : 0,
+    last_recalled: null,
+    vec: quantizeVecArray(raw.vec),
+    flags,
+    history: [],
+    version: 0, // 下方按 updated 顺序统一赋 Lamport 版本
+    origin: deviceId,
+    hash: itemHash(text, id),
+  };
+}
+
+/**
+ * v1 原文 → v2 信封（纯变换，不落盘）。墓碑明文在此抹除、只留 hash。
+ * 解析失败抛 MIGRATION_FAILED，调用方保证不毁原数据。
+ */
+export function migrateV1(rawV1, { deviceId, now = Date.now() } = {}) {
+  let v1;
+  try { v1 = JSON.parse(rawV1); } catch (e) {
+    throw new SaError(ERR.MIGRATION_FAILED, 'v1 记忆数据 JSON 解析失败，原数据已保留未动', { cause: e });
+  }
+  if (!v1 || typeof v1 !== 'object' || !Array.isArray(v1.items)) {
+    throw new SaError(ERR.MIGRATION_FAILED, 'v1 记忆数据结构非法（缺 items 数组），原数据已保留未动');
+  }
+  const db = emptyDb(deviceId || newDeviceId(now), now);
+  db.meta.migrated_from = KEY_V1;
+
+  const seen = new Set();
+  const tombById = new Map();
+  const addTombstone = (id, text, at) => {
+    if (!id || tombById.has(id)) return;
+    // thash 与 M4 governance textHash 同口径 cyrb53('t:'+normalizeText(text))，
+    // 规范化正则须与 governance.normalizeText 逐字一致（集成测试交叉守卫）；
+    // 迁移时明文还在，算完 thash 后明文不落盘，防换 id 再蒸馏。
+    const thash = text ? cyrb53('t:' + String(text).toLowerCase()
+      .replace(/[\s，。、；：？！·…—\-_~`'\"“”‘’《》〈〉【】\[\]（）(){}<>|\\/@#$%^&*+=]+/g, '')) : null;
+    tombById.set(id, {
+      id, hash: text ? itemHash(text, id) : cyrb53(id),
+      ...(thash ? { thash } : {}),
+      at: Number.isFinite(at) ? at : now, version: 0, origin: db.device_id,
+    });
+  };
+  for (const t of Array.isArray(v1.tombstones) ? v1.tombstones : []) {
+    if (t && typeof t.id === 'string') addTombstone(t.id, typeof t.text === 'string' ? t.text : null, t.at);
+  }
+
+  let skipped = 0;
+  for (const raw of v1.items) {
+    if (raw?.status === 'forgotten') { // forgotten 不落 item，只留墓碑
+      addTombstone(raw.id, typeof raw.text === 'string' ? raw.text : null, raw.updated);
+      continue;
+    }
+    const item = migrateItem(raw, db.device_id, now);
+    if (!item) { skipped++; continue; }
+    if (seen.has(item.id)) { skipped++; continue; }
+    seen.add(item.id);
+    db.items.push(item);
+  }
+  // 墓碑胜过同 id item（防复活）
+  const before = db.items.length;
+  db.items = db.items.filter((i) => !tombById.has(i.id));
+  db.tombstones = [...tombById.values()];
+
+  // Lamport 版本按时间序赋予，db.lamport 为最大值
+  const ordered = [
+    ...db.items.map((i) => ({ ref: i, t: i.updated })),
+    ...db.tombstones.map((t) => ({ ref: t, t: t.at })),
+  ].sort((a, b) => a.t - b.t);
+  ordered.forEach((e, idx) => { e.ref.version = idx + 1; });
+  db.lamport = ordered.length;
+
+  pushAudit(db, 'migrate-v1-v2', null,
+    `items=${db.items.length} tombstones=${db.tombstones.length} skipped=${skipped} tombstoned_items=${before - db.items.length}`,
+    now);
+  return db;
+}
+
+// ---------------- loadDb / saveDb ----------------
+
+let pruneHook = null;
+/**
+ * 注册容量回收钩子（M4 prune / 门面组装时注入，避免 M1→M4 循环依赖）。
+ * saveDb 超限/quota 时调用一次：hook(db, {maxItems, maxBytes}) 应就地删条目并返回 {removed}。
+ */
+export function setPruneHook(fn) { pruneHook = typeof fn === 'function' ? fn : null; }
+
+function tryParseSlot(store, key, now) {
+  const slotErr = store._slotError(key);
+  if (slotErr) return { db: null, raw: null, error: slotErr };
+  const raw = store.get(key);
+  if (raw === null) return { db: null, raw: null, error: null };
+  try { return { db: parseEnvelope(raw, now), raw, error: null }; }
+  catch (e) { return { db: null, raw, error: e }; }
+}
+
+/**
+ * 读 DB：校验 checksum；主槽坏 → 备份槽恢复 → v1 迁移 → 空库 + 显式 error 状态。
+ * 原生后端水合未完成时抛 STORAGE_UNAVAILABLE（retryable），防止拿空缓存覆盖真数据；
+ * 调用方应先 await storage.ready。
+ * @param {{store?: object, now?: number}} [opts] store 仅测试注入用
+ */
+export function loadDb(opts = {}) {
+  const store = opts.store || storage;
+  const now = opts.now ?? Date.now();
+  if (store.backend === 'sqlite-aesgcm-keystore' && !store._hydrated()) {
+    throw new SaError(ERR.STORAGE_UNAVAILABLE,
+      '原生安全存储水合未完成，请先 await storage.ready 再读库', { retryable: true });
+  }
+
+  const main = tryParseSlot(store, KEY_MAIN, now);
+  if (main.db) return main.db;
+
+  const bak = tryParseSlot(store, KEY_BAK, now);
+  if (bak.db) {
+    const detail = main.error ? `main: ${main.error.code} ${main.error.message}` : 'main missing';
+    store._noteError(new SaError(ERR.STORAGE_CORRUPT, `主存储槽损坏，已从备份槽恢复（${detail}）`));
+    pushAudit(bak.db, 'storage-recover-backup', null, detail, now);
+    void store.set(KEY_MAIN, bak.raw).catch(() => {}); // 修复主槽，失败已记 last_error
+    return bak.db;
+  }
+
+  // v1 迁移（主/备槽均无可用 v2 时）
+  const rawV1 = store.get(KEY_V1);
+  if (rawV1 !== null) {
+    // 迁移前原样备份（已有备份不覆盖，保留最早一份）
+    if (store.get(KEY_V1_BACKUP) === null) {
+      try { store._setOrThrow(KEY_V1_BACKUP, rawV1); }
+      catch (e) {
+        throw new SaError(ERR.MIGRATION_FAILED, '迁移前备份 v1 数据失败，已中止迁移且未动原数据', { cause: e });
+      }
+    }
+    const db = migrateV1(rawV1, { deviceId: getOrCreateDeviceId(store, now), now });
+    try {
+      saveDb(db, { store, now });
+    } catch (e) {
+      throw new SaError(ERR.MIGRATION_FAILED, '迁移后写入 v2 存储失败，v1 原数据已保留', { cause: e });
+    }
+    // v2 已落盘：删除 v1 明文（含墓碑明文），并抹除备份里的墓碑明文与 forgotten 条目
+    // （被用户忘掉的内容不得以任何槽位残留；其余条目保留供回滚）
+    void store.remove(KEY_V1).catch(() => {});
+    try {
+      const backup = JSON.parse(store.get(KEY_V1_BACKUP) || 'null');
+      if (backup && typeof backup === 'object') {
+        if (Array.isArray(backup.tombstones)) {
+          for (const t of backup.tombstones) if (t) delete t.text;
+        }
+        if (Array.isArray(backup.items)) {
+          backup.items = backup.items.filter((i) => i?.status !== 'forgotten');
+        }
+        void store.set(KEY_V1_BACKUP, JSON.stringify(backup)).catch(() => {});
+      }
+    } catch { /* 备份解析失败不阻断迁移完成，原文仍在 */ }
+    return db;
+  }
+
+  // 全新安装 vs 双槽全坏：后者显式 error + 隔离损坏原文，绝不静默空库
+  const db = emptyDb(getOrCreateDeviceId(store, now), now);
+  const corruptRaw = main.raw ?? bak.raw;
+  const slotErr = main.error || bak.error;
+  if (corruptRaw !== null || slotErr) {
+    const msg = slotErr ? `${slotErr.code}: ${slotErr.message}` : 'storage/corrupt: 双槽均不可读';
+    db.meta.load_error = msg;
+    store._noteError(new SaError(ERR.STORAGE_CORRUPT, `存储损坏且无可用备份，已隔离原文并以空库启动：${msg}`));
+    pushAudit(db, 'storage-corrupt-empty', null, msg, now);
+    if (corruptRaw !== null) void store.set(KEY_QUARANTINE, corruptRaw).catch(() => {});
+  }
+  return db;
+}
+
+/**
+ * 写 DB：双槽轮换（bak=上一版完好主槽），audit 滚动上限 200。
+ * 容量超限（items>2000 或信封>4MB）或后端 quota 时触发 prune hook 回收后重试一次，
+ * 再失败抛 STORAGE_QUOTA。原生后端为防抖 write-through，落盘确认用 storage.flush()。
+ * @param {object} db v2 信封（就地更新 db.checksum / db.audit 截断）
+ * @param {{store?: object, now?: number, limits?: {maxItems?: number, maxBytes?: number}}} [opts]
+ */
+export function saveDb(db, opts = {}) {
+  const store = opts.store || storage;
+  const now = opts.now ?? Date.now();
+  const limits = { ...STORAGE_LIMITS, ...(opts.limits || {}) };
+  assertEnvelopeShape(db);
+  if (store.backend === 'sqlite-aesgcm-keystore' && !store._hydrated()) {
+    throw new SaError(ERR.STORAGE_UNAVAILABLE,
+      '原生安全存储水合未完成，拒绝写库以防覆盖真数据', { retryable: true });
+  }
+  if (db.audit.length > limits.auditCap) db.audit.splice(0, db.audit.length - limits.auditCap);
+
+  let pruned = false;
+  const tryPrune = () => {
+    if (pruned || !pruneHook) return false;
+    pruned = true;
+    const r = pruneHook(db, { maxItems: limits.maxItems, maxBytes: limits.maxBytes });
+    pushAudit(db, 'storage-prune', null, `removed=${r?.removed ?? '?'}`, now);
+    return true;
+  };
+
+  for (;;) {
+    const raw = serializeEnvelope(db);
+    const liveCount = db.items.reduce(
+      (n, i) => n + (i.status === 'active' || i.status === 'candidate' ? 1 : 0), 0);
+    const bytes = utf8Len(raw);
+    if (liveCount > limits.maxItems || bytes > limits.maxBytes) {
+      if (tryPrune()) continue;
+      throw new SaError(ERR.STORAGE_QUOTA,
+        `记忆库超容量上限（active+candidate=${liveCount}/${limits.maxItems}，信封=${bytes}/${limits.maxBytes}B），`
+        + (pruneHook ? 'prune 回收后仍超限' : '未注册 prune hook 无法自动回收'));
+    }
+    try {
+      // 轮换：仅当现主槽完好时才覆盖 bak（主槽已坏时保留旧 bak 这个最后完好版本）。
+      // bak 写入失败（配额紧时双槽翻倍占用）不拖死主槽保存：降级明说，主槽优先落盘。
+      const curMain = tryParseSlot(store, KEY_MAIN, now);
+      if (curMain.db && curMain.raw !== raw) {
+        try { store._setOrThrow(KEY_BAK, curMain.raw); }
+        catch (e) {
+          store._noteError(new SaError(e.code || ERR.STORAGE_UNAVAILABLE,
+            `备份槽轮换失败（主槽继续保存，bak 保持旧版）：${e.message}`));
+        }
+      }
+      store._setOrThrow(KEY_MAIN, raw);
+      return;
+    } catch (e) {
+      if (e instanceof SaError && e.code === ERR.STORAGE_QUOTA && tryPrune()) continue;
+      throw e;
+    }
+  }
+}
+
+// ---------------- 导出 / 导入 ----------------
+
+const SECRET_KEY_RE = /key|token|secret|password|credential/i;
+
+/** 深拷贝并剔除任何疑似凭据字段（导出备份绝不含 key/token，契约 M1/M8）。 */
+function stripSecrets(value) {
+  if (Array.isArray(value)) return value.map(stripSecrets);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SECRET_KEY_RE.test(k)) continue;
+      out[k] = stripSecrets(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * 导出备份：JSON + schema + checksum，不含 key/token（凭据字段深剔除，墓碑无明文）。
+ * 格式：{kind:'sa-memory-backup', schema:2, exported_at, checksum, payload:<信封JSON串>}
+ */
+export function exportBackup(db, opts = {}) {
+  assertEnvelopeShape(db);
+  const now = opts.now ?? Date.now();
+  const clean = stripSecrets(JSON.parse(JSON.stringify(db)));
+  delete clean.checksum;
+  for (const t of clean.tombstones) delete t.text;
+  const payload = JSON.stringify(clean);
+  return JSON.stringify({
+    kind: 'sa-memory-backup',
+    schema: 2,
+    exported_at: now,
+    checksum: cyrb53(payload),
+    payload,
+  });
+}
+
+const CONF_CAP = {
+  manual: 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
+  'llm-extract': 0.60, dream: 0.60, sync: 0.60,
+};
+const UNTRUSTED_SOURCES = new Set(['llm-extract', 'dream', 'sync', 'import']);
+
+/**
+ * 导入条目白名单清洗：字段逐个校验、confidence 按 source 钳制、不可信来源强制 candidate
+ * （导入文件不得成为绕过治理的后门；manual/chat-rule/test 的 active 恢复保留）。
+ * hash 重算不信任文件。非法条目返回 null。
+ */
+function sanitizeImportedItem(raw, now) {
+  if (!raw || typeof raw.id !== 'string' || !raw.id
+      || typeof raw.text !== 'string' || !raw.text.trim()) return null;
+  const flags = Array.isArray(raw.flags)
+    ? raw.flags.filter((f) => typeof f === 'string').slice(0, 8) : [];
+  let text = raw.text;
+  if (text.length > STORAGE_LIMITS.maxTextChars) {
+    text = text.slice(0, STORAGE_LIMITS.maxTextChars);
+    if (!flags.includes('truncated')) flags.push('truncated');
+  }
+  const source = SOURCE_MAP[raw.source] || (typeof raw.source === 'string' ? raw.source : 'import');
+  let status = STATUSES.has(raw.status) ? raw.status : 'candidate';
+  if (UNTRUSTED_SOURCES.has(source) && status === 'active') status = 'candidate';
+  const cap = CONF_CAP[source] ?? 0.50;
+  const created = Number.isFinite(raw.created) ? raw.created : now;
+  const vec = raw.vec && typeof raw.vec === 'object'
+    && typeof raw.vec.model === 'string' && Number.isInteger(raw.vec.dim) && raw.vec.dim > 0
+    && raw.vec.q === 'i8' && typeof raw.vec.d === 'string'
+    && /^[A-Za-z0-9+/=]+$/.test(raw.vec.d)
+    ? { model: raw.vec.model, dim: raw.vec.dim, q: 'i8', d: raw.vec.d } : null;
+  const num = (v, dflt) => (Number.isFinite(v) ? v : dflt);
+  return {
+    id: raw.id,
+    text,
+    kind: KINDS.has(raw.kind) ? raw.kind : 'fact',
+    source,
+    status,
+    confidence: Math.min(cap, Math.max(0, num(raw.confidence, cap))),
+    verified: source === 'manual' && raw.verified === true,
+    cluster: typeof raw.cluster === 'string' ? raw.cluster : null,
+    created,
+    updated: num(raw.updated, created),
+    valid_from: num(raw.valid_from, created),
+    valid_until: Number.isFinite(raw.valid_until) ? raw.valid_until : null,
+    supersedes: typeof raw.supersedes === 'string' ? raw.supersedes : null,
+    superseded_by: typeof raw.superseded_by === 'string' ? raw.superseded_by : null,
+    conflict_with: Array.isArray(raw.conflict_with)
+      ? raw.conflict_with.filter((x) => typeof x === 'string').slice(0, 16) : [],
+    evidence: Math.max(0, Math.floor(num(raw.evidence, 0))),
+    evidence_days: Array.isArray(raw.evidence_days)
+      ? raw.evidence_days.filter((x) => typeof x === 'string').slice(0, 64) : [],
+    hits: Math.max(0, Math.floor(num(raw.hits, 0))),
+    last_recalled: Number.isFinite(raw.last_recalled) ? raw.last_recalled : null,
+    vec,
+    flags,
+    history: Array.isArray(raw.history)
+      ? raw.history.filter((h) => h && typeof h.text === 'string')
+        .slice(-STORAGE_LIMITS.historyCap)
+        .map((h) => ({ text: h.text.slice(0, STORAGE_LIMITS.maxTextChars), at: num(h.at, now), by: String(h.by ?? 'import') }))
+      : [],
+    version: Math.max(0, Math.floor(num(raw.version, 0))),
+    origin: typeof raw.origin === 'string' ? raw.origin : 'import',
+    hash: itemHash(text, raw.id),
+  };
+}
+
+function sanitizeImportedTombstone(raw, now) {
+  if (!raw || typeof raw.id !== 'string' || !raw.id) return null;
+  return {
+    id: raw.id,
+    hash: typeof raw.hash === 'string' && raw.hash
+      ? raw.hash
+      : (typeof raw.text === 'string' ? itemHash(raw.text, raw.id) : cyrb53(raw.id)),
+    at: Number.isFinite(raw.at) ? raw.at : now,
+    version: Math.max(0, Math.floor(Number.isFinite(raw.version) ? raw.version : 0)),
+    origin: typeof raw.origin === 'string' ? raw.origin : 'import',
+    ...(typeof raw.thash === 'string' && /^[0-9a-f]{8,64}$/.test(raw.thash)
+      ? { thash: raw.thash } : {}),
+    // 明文 text 永不落盘
+  };
+}
+
+function parseBackup(str) {
+  let outer;
+  try { outer = JSON.parse(str); } catch (e) {
+    throw new SaError(ERR.IMPORT_INVALID, '备份文件不是合法 JSON', { cause: e });
+  }
+  if (!outer || outer.kind !== 'sa-memory-backup' || outer.schema !== 2
+      || typeof outer.payload !== 'string' || typeof outer.checksum !== 'string') {
+    throw new SaError(ERR.IMPORT_INVALID, '备份文件格式不符（kind/schema/payload）');
+  }
+  if (cyrb53(outer.payload) !== outer.checksum) {
+    throw new SaError(ERR.IMPORT_INVALID, '备份文件 checksum 不匹配（已损坏或被篡改）');
+  }
+  let db;
+  try { db = JSON.parse(outer.payload); } catch (e) {
+    throw new SaError(ERR.IMPORT_INVALID, '备份 payload 解析失败', { cause: e });
+  }
+  if (!db || !Array.isArray(db.items) || !Array.isArray(db.tombstones)) {
+    throw new SaError(ERR.IMPORT_INVALID, '备份 payload 结构非法（缺 items/tombstones）');
+  }
+  return db;
+}
+
+/**
+ * 导入备份。
+ * mode='replace'：整库替换（保留本机 device_id 防身份克隆，条目仍过清洗/钳制）。
+ * mode='merge'：按 id 合并——墓碑先行（version≥item 时删条目且防复活），
+ *   同 id 比 version、再比 updated，本地胜出计 skipped；added 含新增与被更新版本替换数。
+ * @returns {{added: number, skipped: number, tombstoned: number}}
+ */
+export function importBackup(str, opts = {}) {
+  const store = opts.store || storage;
+  const now = opts.now ?? Date.now();
+  const mode = opts.mode || 'merge';
+  if (mode !== 'merge' && mode !== 'replace') {
+    throw new SaError(ERR.IMPORT_INVALID, `未知导入模式：${mode}`);
+  }
+  const incoming = parseBackup(str);
+  const inItems = incoming.items.map((i) => sanitizeImportedItem(i, now)).filter(Boolean);
+  const inTombs = incoming.tombstones.map((t) => sanitizeImportedTombstone(t, now)).filter(Boolean);
+  const invalidCount = (incoming.items.length - inItems.length)
+    + (incoming.tombstones.length - inTombs.length);
+
+  if (mode === 'replace') {
+    const local = loadDb({ store, now });
+    const tombIds = new Set(inTombs.map((t) => t.id));
+    const items = inItems.filter((i) => !tombIds.has(i.id));
+    const db = emptyDb(local.device_id, now);
+    db.items = items;
+    db.tombstones = inTombs;
+    db.edges = Array.isArray(incoming.edges)
+      ? incoming.edges.filter((e) => e && typeof e.from === 'string' && typeof e.to === 'string'
+          && !tombIds.has(e.from) && !tombIds.has(e.to))
+      : [];
+    db.lamport = Math.max(local.lamport || 0,
+      ...items.map((i) => i.version), ...inTombs.map((t) => t.version), 0);
+    db.meta = { created_at: local.meta?.created_at ?? now, migrated_from: 'import-replace', last_govern_at: null };
+    pushAudit(db, 'import-replace', null,
+      `items=${items.length} tombstones=${inTombs.length} invalid=${invalidCount}`, now);
+    saveDb(db, { store, now });
+    return { added: items.length, skipped: invalidCount, tombstoned: inTombs.length };
+  }
+
+  // merge
+  const db = loadDb({ store, now });
+  let added = 0, skipped = invalidCount, tombstoned = 0;
+  const tombById = new Map(db.tombstones.map((t) => [t.id, t]));
+  const itemById = new Map(db.items.map((i) => [i.id, i]));
+
+  for (const t of inTombs) {
+    const localTomb = tombById.get(t.id);
+    if (!localTomb || t.version > localTomb.version) tombById.set(t.id, t);
+    const victim = itemById.get(t.id);
+    if (victim && t.version >= victim.version) {
+      itemById.delete(t.id);
+      tombstoned++;
+    }
+  }
+  for (const item of inItems) {
+    const tomb = tombById.get(item.id);
+    if (tomb && tomb.version >= item.version) { skipped++; continue; } // 墓碑防复活
+    const local = itemById.get(item.id);
+    if (!local) { itemById.set(item.id, item); added++; continue; }
+    if (item.version > local.version
+        || (item.version === local.version && item.updated > local.updated)) {
+      itemById.set(item.id, item);
+      added++;
+    } else {
+      skipped++;
+    }
+  }
+  db.items = [...itemById.values()];
+  db.tombstones = [...tombById.values()];
+  const liveIds = new Set(db.items.map((i) => i.id));
+  const edgeKey = (e) => `${e.from}\0${e.to}\0${e.rel}`;
+  const edgeMap = new Map(db.edges.filter((e) => liveIds.has(e.from) && liveIds.has(e.to))
+    .map((e) => [edgeKey(e), e]));
+  if (Array.isArray(incoming.edges)) {
+    for (const e of incoming.edges) {
+      if (e && liveIds.has(e.from) && liveIds.has(e.to)
+          && ['supersedes', 'conflicts', 'same-cluster', 'related'].includes(e.rel)) {
+        edgeMap.set(edgeKey(e), {
+          from: e.from, to: e.to, rel: e.rel,
+          created: Number.isFinite(e.created) ? e.created : now,
+        });
+      }
+    }
+  }
+  db.edges = [...edgeMap.values()];
+  db.lamport = Math.max(db.lamport || 0,
+    ...db.items.map((i) => i.version), ...db.tombstones.map((t) => t.version), 0);
+  pushAudit(db, 'import-merge', null,
+    `added=${added} skipped=${skipped} tombstoned=${tombstoned}`, now);
+  saveDb(db, { store, now });
+  return { added, skipped, tombstoned };
+}

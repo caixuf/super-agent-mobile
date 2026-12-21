@@ -1,0 +1,191 @@
+// 集成真渲染 E2E：headless Chromium 加载 dist 真页面，走完整链路
+// 记住→记忆面板→reload 持久→本地召回→mock LLM 流式→双主题→秘书/连接二级屏。
+// 运行：npm run build && node tests/integration-e2e.mjs
+// 产物：report/integration-20261221/*.png；控制台 error 非零即失败。
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, globSync, rmSync } from 'node:fs';
+import { join, dirname, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpdir, homedir } from 'node:os';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const dist = join(root, 'dist');
+const outDir = join(root, 'report/integration-20261221');
+mkdirSync(outDir, { recursive: true });
+if (!existsSync(join(dist, 'index.html'))) { console.error('dist 缺失，先 npm run build'); process.exit(1); }
+
+const CHROME = process.env.CHROME
+  || globSync(join(homedir(), '.cache/puppeteer/chrome-headless-shell/*/chrome-headless-shell-linux64/chrome-headless-shell'))[0]
+  || '/opt/meta-chromium/chrome';
+
+// ---- 静态服务 + mock LLM（OpenAI 兼容 SSE，抽取请求返回 []） ----
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.png': 'image/png', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.txt': 'text/plain', '.json': 'application/json' };
+const server = createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/mock/v1/chat/completions' && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      const isExtract = body.includes('抽取');
+      const text = isExtract ? '[]' : '你好，我是模拟模型回复，流式输出正常。';
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      const chunks = [text.slice(0, 6), text.slice(6, 12), text.slice(12)];
+      let i = 0;
+      const timer = setInterval(() => {
+        if (i < chunks.length) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunks[i++] } }] })}\n\n`);
+        } else { res.write('data: [DONE]\n\n'); res.end(); clearInterval(timer); }
+      }, 60);
+    });
+    return;
+  }
+  if (url.pathname === '/mock/v1/models') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'mock-1' }] }));
+    return;
+  }
+  let p = join(dist, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
+  if (!p.startsWith(dist) || !existsSync(p)) { res.writeHead(404); res.end('nf'); return; }
+  res.writeHead(200, { 'content-type': MIME[extname(p)] || 'application/octet-stream' });
+  res.end(readFileSync(p));
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+// ---- 启动 Chromium + CDP ----
+const port = 9300 + Math.floor(Math.random() * 500);
+const profile = join(tmpdir(), `sa-e2e-${Date.now()}`);
+const chrome = spawn(CHROME, [
+  '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
+  `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
+], { stdio: 'ignore' });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let wsUrl = null;
+for (let i = 0; i < 50 && !wsUrl; i++) {
+  try {
+    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    wsUrl = list.find(t => t.type === 'page')?.webSocketDebuggerUrl;
+  } catch { await sleep(200); }
+}
+if (!wsUrl) { console.error('Chromium CDP 未起来'); chrome.kill(); server.close(); process.exit(1); }
+const ws = new WebSocket(wsUrl);
+await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+let seq = 0;
+const pending = new Map();
+const consoleErrors = [];
+ws.onmessage = (ev) => {
+  const m = JSON.parse(ev.data);
+  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
+    consoleErrors.push(m.params.args.map(a => a.value || a.description || '').join(' '));
+  }
+  if (m.method === 'Runtime.exceptionThrown') {
+    consoleErrors.push('exception: ' + (m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text));
+  }
+};
+const cdp = (method, params = {}) => new Promise(res => {
+  const id = ++seq; pending.set(id, res);
+  ws.send(JSON.stringify({ id, method, params }));
+});
+async function evaluate(expr) {
+  const m = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (m.result?.exceptionDetails) throw new Error('evaluate 失败: ' + JSON.stringify(m.result.exceptionDetails).slice(0, 400));
+  return m.result?.result?.value;
+}
+async function waitFor(desc, expr, timeout = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    if (await evaluate(expr)) return;
+    await sleep(250);
+  }
+  const body = await evaluate('document.body.innerText.slice(0,600)');
+  throw new Error(`等待超时: ${desc}\n页面文本: ${body}\nconsole: ${consoleErrors.join(' | ')}`);
+}
+async function shot(name) {
+  const m = await cdp('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(outDir, name), Buffer.from(m.result.data, 'base64'));
+  console.log('shot', name);
+}
+const click = sel => evaluate(`document.querySelector(${JSON.stringify(sel)})?.click(), !!document.querySelector(${JSON.stringify(sel)})`);
+async function sendChat(text) {
+  await evaluate(`document.querySelector('#composerMount textarea')?.focus()`);
+  await cdp('Input.insertText', { text });
+  await sleep(150);
+  await click('#composerMount .composer__send, #composerMount button[type=submit]');
+}
+
+const steps = [];
+const step = (name) => { steps.push(name); console.log('✔', name); };
+try {
+  await cdp('Page.enable');
+  await cdp('Runtime.enable');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 430, height: 932, deviceScaleFactor: 2, mobile: true });
+  await cdp('Page.navigate', { url: origin + '/' });
+  await waitFor('boot', `window.__saBooted === true && document.body.innerText.includes('小桃')`);
+  await waitFor('home 组件', `document.querySelector('#screen-home')?.innerText.length > 30`);
+  step('首页真渲染（小桃主题）');
+  await shot('xiaotao-home-430x932.png');
+
+  await click('#tab-chat');
+  await waitFor('chat 屏', `!document.querySelector('#screen-chat').hidden`);
+  await sendChat('记住我喜欢喝冰美式');
+  await waitFor('记下来啦回执', `document.querySelector('#screen-chat').innerText.includes('记下来啦')`);
+  step('记住→回执（规则抽取落盘）');
+  await shot('xiaotao-chat-remember.png');
+
+  await click('#tab-memory');
+  await waitFor('记忆面板可见', `document.querySelector('#screen-memory').innerText.includes('冰美式')`);
+  step('记忆面板可见真数据');
+  await shot('xiaotao-memory.png');
+
+  await cdp('Page.reload');
+  await waitFor('reload boot', `window.__saBooted === true`);
+  await click('#tab-chat');
+  await sendChat('我喜欢喝什么？');
+  await waitFor('本地召回命中', `document.querySelector('#screen-chat').innerText.includes('冰美式')`);
+  step('reload 持久 + 本地召回命中');
+
+  // mock LLM：旧键种子走迁移路径（sa_llm_v1 -> 安全区）
+  await evaluate(`localStorage.setItem('sa_llm_v1', JSON.stringify({base:${JSON.stringify(origin + '/mock/v1')},key:'test-key',model:'mock-1'}))`);
+  await cdp('Page.reload');
+  await waitFor('reload2 boot', `window.__saBooted === true`);
+  await click('#tab-chat');
+  await sendChat('你好，介绍一下你自己');
+  await waitFor('mock 流式回复', `document.querySelector('#screen-chat').innerText.includes('模拟模型回复')`, 30000);
+  step('聊天流式 mock（SSE 增量渲染）');
+  await shot('xiaotao-chat-stream-mock.png');
+
+  // 双主题
+  await evaluate(`document.querySelector('[aria-label="切换到深空 Nova 主题"]')?.click()`);
+  await waitFor('nova 主题', `document.body.dataset.theme === 'nova'`);
+  await click('#tab-home');
+  await sleep(600);
+  await shot('nova-home-430x932.png');
+  step('Nova 主题切换');
+  await evaluate(`document.querySelector('[aria-label="切换到小桃粉白主题"]')?.click()`);
+  await waitFor('回小桃', `document.body.dataset.theme === 'xiaotao'`);
+
+  // 二级屏：秘书 / 连接
+  await evaluate(`location.hash = '#/secretary'`);
+  await waitFor('秘书屏', `!document.querySelector('#screen-secretary').hidden && document.querySelector('#screen-secretary').innerText.includes('快速捕获')`);
+  await sleep(500);
+  await shot('xiaotao-secretary.png');
+  step('贴身秘书二级屏装配');
+  await evaluate(`location.hash = '#/connect'`);
+  await waitFor('连接屏', `!document.querySelector('#screen-connect').hidden && document.querySelector('#screen-connect').innerText.includes('选一档开始')`);
+  await sleep(500);
+  await shot('xiaotao-connect.png');
+  step('连接中心二级屏装配（未配置诚实态）');
+
+  const embed = await evaluate(`window.__sa ? document.body.innerText.slice(0,80) : ''`);
+  console.log('embed/page head:', embed.replace(/\n/g, ' '));
+  if (consoleErrors.length) throw new Error('控制台 error 非零:\n' + consoleErrors.join('\n'));
+  step('控制台零 error');
+  console.log(`E2E PASS ${steps.length} 步，截图 -> ${outDir}`);
+} finally {
+  ws.close();
+  chrome.kill();
+  server.close();
+  rmSync(profile, { recursive: true, force: true });
+}

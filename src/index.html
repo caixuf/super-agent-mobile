@@ -1,91 +1,81 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Super Agent</title><link rel="stylesheet" href="style.css"></head>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#fff5f7">
+<title>Super Agent · 小桃</title>
+<link rel="stylesheet" href="style.css">
+</head>
 <body data-theme="xiaotao">
-<div class="phone">
-  <header>
-    <img class="avatar" id="avatar" src="assets/xiaotao-avatar.jpg" alt="">
-    <div class="who"><b id="botName">小桃 <span class="v">✓</span></b><small><i class="dot"></i><span id="botSub">在线 · 随时陪你</span></small></div>
-    <button id="themeBtn" title="切换主题">🌙</button><button>⋯</button>
-  </header>
-  <div id="modeBar" class="modebar"></div>
+<!-- 内联 SVG 图标库（C02 维护符号表，C14 icon() 引用）：零依赖、currentColor 跟随双主题 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.5 12 4l8 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H9l-5 4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-brain" viewBox="0 0 24 24"><path d="M9 4a3.5 3.5 0 0 0-3.4 4.3A4 4 0 0 0 7 15.8V18a2 2 0 0 0 2 2h1V5.2A3.6 3.6 0 0 0 9 4Zm6 0a3.5 3.5 0 0 1 3.4 4.3A4 4 0 0 1 17 15.8V18a2 2 0 0 1-2 2h-1V5.2A3.6 3.6 0 0 1 15 4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+<symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S4 15.6 4 9.9A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.9c0 5.7-8 10.6-8 10.6Z" fill="currentColor"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5m0 0-6 6m6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m20.5 20.5-4.6-4.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Zm4 3.5a2.2 2.2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4Z" fill="currentColor"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v13m0 0 6-6m-6 6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6.5h16M9.5 6V4.5A1.5 1.5 0 0 1 11 3h2a1.5 1.5 0 0 1 1.5 1.5V6M6.5 6.5l.8 13A2 2 0 0 0 9.3 21h5.4a2 2 0 0 0 2-1.5l.8-13M10 10.5v6M14 10.5v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-pencil" viewBox="0 0 24 24"><path d="M16.8 4.2a2.4 2.4 0 0 1 3.4 3.4L8.5 19.3 4 20.5l1.2-4.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 8.5v-2A2 2 0 0 0 13.5 4.5h-7A2 2 0 0 0 4.5 6.5v9A2 2 0 0 0 6.5 17.5h2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 20h18.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.4v.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5.5M12 7.6v.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="m3 3 18 18M8.5 16.5a5 5 0 0 1 7 0M5.6 12.9a10 10 0 0 1 3-2M12.4 10.4a10 10 0 0 1 6 2.5M12 20h.1" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/></symbol>
+</defs></svg>
 
-  <main id="screen-home" class="screen on">
-    <section class="hero">
-      <div class="hero-text"><h1 id="heroTitle">下午好呀，<br>我是小桃 ♡</h1><p id="heroSub">今天也要一起把生活<br>变得更美好哦～</p><span class="date" id="dateChip"></span></div>
-      <img id="heroImg" src="assets/xiaotao-card-crop.jpg" alt="">
-    </section>
-    <div class="bubble-row"><img class="mini" src="assets/xiaotao-avatar.jpg" alt=""><p class="bubble" id="homeBubble">有什么想让我帮忙的吗？可以陪你聊天、记住你的喜好、安排日程哦～</p></div>
-    <div class="chips"><button>记住我喜欢喝冰美式</button><button>📅 今日日程</button><button>🧠 你记得我什么</button><button>💬 陪我聊天</button></div>
-    <section class="grid">
-      <article data-goto="tasks"><span class="ic">📅</span><b>日程提醒</b><small>帮你不迟到 ♡</small></article>
-      <article data-goto="memory"><span class="ic">🧠</span><b>我的记忆</b><small id="memCount">本地记忆 · 不出手机</small></article>
-      <article data-goto="chat"><span class="ic">💬</span><b>陪我聊天</b><small>记得住你的助理</small></article>
-      <article data-goto="me"><span class="ic">🎁</span><b>生活灵感</b><small>每日惊喜</small></article>
-    </section>
-    <p class="hint">✦ 猜你想问</p>
-    <div class="chips"><button>我喜欢喝什么？</button><button>帮我安排周末</button><button>推荐一首歌</button></div>
-  </main>
+<!-- C02 AppShell 壳：顶栏/tabbar/状态条由 app-shell.js 渲染进挂载点；
+     五屏 main 是各组件的 mount 点，组件未到齐时由壳渲染优雅占位，绝不白屏 -->
+<div class="phone" id="phone">
+  <header id="topbarMount"></header>
+  <div id="modeBarMount"></div>
+  <div id="errBarMount"></div>
 
-  <main id="screen-chat" class="screen">
-    <div id="msgs"></div>
-  </main>
+  <main id="screen-home" class="screen" data-route="home" aria-label="首页" tabindex="-1"></main>
+  <main id="screen-chat" class="screen" data-route="chat" aria-label="对话" tabindex="-1" hidden></main>
+  <main id="screen-memory" class="screen" data-route="memory" aria-label="我的记忆" tabindex="-1" hidden></main>
+  <main id="screen-tasks" class="screen" data-route="tasks" aria-label="今日待办" tabindex="-1" hidden></main>
+  <main id="screen-me" class="screen" data-route="me" aria-label="我的" tabindex="-1" hidden></main>
+  <main id="screen-secretary" class="screen" data-route="secretary" aria-label="贴身秘书" tabindex="-1" hidden></main>
+  <main id="screen-connect" class="screen" data-route="connect" aria-label="连接主机" tabindex="-1" hidden></main>
 
-  <main id="screen-memory" class="screen">
-    <h2>🧠 我的记忆</h2><p class="sub" id="memStats">本地记忆引擎 · 数据不出手机</p>
-    <div class="mem-search"><input id="memQuery" placeholder="搜记忆，如：咖啡"><button id="memSearchBtn">召回</button></div>
-    <div class="mem-add"><input id="memNew" placeholder="手动记一条，如：妈妈生日是3月5号"><button id="memAddBtn">记住</button></div>
-    <div id="memList"></div>
-    <h3 class="mem-h" id="candH" hidden>待确认候选</h3>
-    <div id="candList"></div>
-  </main>
-
-  <main id="screen-tasks" class="screen">
-    <h2>今日待办</h2><p class="sub" id="taskDate"></p>
-    <div id="taskList"></div>
-    <div class="mem-add"><input id="taskNew" placeholder="加一条待办，如：18:30 健身"><button id="taskAddBtn">添加</button></div>
-    <section class="remind"><b>🔔 提醒</b><small>本地待办保存在手机里，杀进程不丢哦～</small><span class="switch on"></span></section>
-  </main>
-
-  <main id="screen-me" class="screen">
-    <section class="me-hero"><img src="assets/xiaotao-hero-crop.jpg" alt=""><div><h2>小桃 <span class="pro">PRO</span></h2><p>你的甜美专属助理 ♡</p></div></section>
-    <section class="cfg">
-      <h3>🤖 模型 API（BYOK）</h3>
-      <p class="sub">填你自己的模型 API 就能真聊真记；记忆库本体不出手机。</p>
-      <input id="llmBase" placeholder="API 地址，如 https://api.example.com/v1">
-      <input id="llmKey" type="password" placeholder="API Key（只存本机）">
-      <input id="llmModel" placeholder="模型名，如 gpt-4o-mini">
-      <button class="cta small" id="llmSave">保存模型配置</button>
-      <p class="sub" id="llmState"></p>
-    </section>
-    <section class="cfg">
-      <h3>🔌 主机同步（可选增强）</h3>
-      <p class="sub">不连主机 App 也全功能独立运行；连了可同步记忆、把重活外包主机。</p>
-      <input id="syncBase" placeholder="主机地址，如 http://100.x.x.x:8765">
-      <input id="syncToken" type="password" placeholder="admin token（只存本机，可选）">
-      <button class="cta small" id="syncSave">保存同步配置</button>
-      <p class="sub" id="syncState"></p>
-    </section>
-    <div class="menu">
-      <button id="menuTheme">🎨 主题装扮<small>粉白 · 深空 Nova</small></button>
-      <button data-goto="memory">🧠 记忆管理<small>纠正 · 忘掉 · 溯源</small></button>
-      <button>🎙 声音设置<small>甜美音色 · 语音回复</small><em>已开启</em></button>
-      <button>💗 亲密度<small>Lv.5 · 再聊 120 次升级哦</small></button>
-    </div>
-    <button class="cta" id="goodnight">和 小 桃 说 晚 安</button>
-  </main>
-
-  <footer>
-    <div class="composer"><button>＋</button><input id="input" placeholder="和 小桃 说点什么…"><button>🎙</button><button id="send">➤</button></div>
-    <nav>
-      <button data-tab="home" class="on">⌂<small>首页</small></button>
-      <button data-tab="chat">💬<small>对话</small></button>
-      <button class="bow" data-tab="memory">🎀<small>记忆</small></button>
-      <button data-tab="tasks">📅<small>日程</small></button>
-      <button data-tab="me">👤<small>我的</small></button>
-    </nav>
+  <footer id="footerMount">
+    <div id="composerMount"></div>
+    <nav id="tabbarMount" aria-label="主导航"></nav>
   </footer>
+
+  <div id="toastMount" aria-live="polite"></div>
+  <div id="bootFallback" class="boot-fallback" hidden>
+    <p><b>小桃没能启动起来</b></p>
+    <p>装配层加载失败，本地记忆和待办都还在手机里，没有丢。</p>
+    <button type="button" onclick="location.reload()">重新加载</button>
+  </div>
+  <noscript><p style="padding:24px">需要开启 JavaScript 才能使用 Super Agent。</p></noscript>
 </div>
+<script>
+  // 启动看门狗：app.js 装配成功后置 __saBooted；超时则显式报错而非白屏（错误边界最外层）
+  setTimeout(function () {
+    if (!window.__saBooted) document.getElementById('bootFallback').hidden = false;
+  }, 8000);
+</script>
 <script type="module" src="app.js"></script>
-</body></html>
+</body>
+</html>

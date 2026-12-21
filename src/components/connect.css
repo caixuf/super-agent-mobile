@@ -1,0 +1,1273 @@
+/* C15 连接中心 — 只引用 C01 token 变量，零硬编码色值，无 body[data-theme] 分支。
+   双主题差异全部来自 token 重定义；按钮/字段/徽标复用 C14 primitives。
+   全量重渲染下不做入场动画（进度推送 update 不闪烁），动效只给连接中
+   的链路点与状态点，且只动 transform/opacity，reduced-motion 全关。 */
+
+.connect {
+  box-sizing: border-box;
+  max-width: 35rem;
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  color: var(--text);
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.connect *,
+.connect *::before,
+.connect *::after {
+  box-sizing: border-box;
+}
+.connect button {
+  font: inherit;
+}
+.connect :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.connect__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ 头部 */
+.connect__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.connect__title {
+  font-size: var(--fs-xl);
+  line-height: var(--lh-tight);
+}
+.connect__sub {
+  margin-top: var(--space-1);
+  color: var(--muted);
+  font-size: var(--fs-s);
+}
+.connect__status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2rem;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-s);
+  font-weight: var(--fw-semibold);
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.connect__status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--radius-round);
+  background: currentColor;
+  flex: none;
+}
+.connect__status--ok {
+  background: var(--ok-soft);
+  color: var(--on-ok-soft);
+  border-color: transparent;
+}
+.connect__status--warn {
+  background: var(--warn-soft);
+  color: var(--on-warn-soft);
+  border-color: transparent;
+}
+.connect__status--danger {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+  border-color: transparent;
+}
+.connect__status--accent {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.connect__status--accent .connect__status-dot {
+  animation: connect-pulse 1.2s ease-in-out infinite;
+}
+@keyframes connect-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.5);
+    opacity: 0.55;
+  }
+}
+
+.connect__offline {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__offline svg {
+  flex: none;
+  margin-top: 0.1rem;
+}
+
+/* ------------------------------------------------------------ 通用卡/节 */
+.connect__card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-s);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.connect__card-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-l);
+  line-height: var(--lh-tight);
+}
+.connect__card-title svg {
+  color: var(--accent-text);
+  flex: none;
+}
+.connect__card-body {
+  color: var(--muted);
+  font-size: var(--fs-m);
+  line-height: var(--lh-normal);
+}
+.connect__center {
+  text-align: center;
+  justify-content: center;
+}
+.connect__sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.connect__sec-head--in {
+  margin-bottom: 0;
+}
+.connect__sec-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-l);
+  line-height: var(--lh-tight);
+}
+.connect__sec-title svg {
+  color: var(--accent-text);
+}
+.connect__sec-note {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-align: right;
+  flex: none;
+}
+.connect__note {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__warn-note,
+.connect__ok-note {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-s);
+}
+.connect__warn-note {
+  background: var(--warn-soft);
+  color: var(--on-warn-soft);
+}
+.connect__ok-note {
+  background: var(--ok-soft);
+  color: var(--on-ok-soft);
+}
+.connect__warn-note svg,
+.connect__ok-note svg {
+  flex: none;
+  margin-top: 0.1rem;
+}
+.connect__row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.connect__row-actions .prim-btn {
+  flex: 1 1 auto;
+}
+.connect__privacy {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  padding: 0 var(--space-2);
+}
+.connect__privacy svg {
+  flex: none;
+  margin-top: 0.1rem;
+}
+.connect__check-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+  color: var(--text);
+}
+.connect__check-list li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+.connect__check-list svg {
+  flex: none;
+  margin-top: 0.15rem;
+  color: var(--ok);
+}
+.connect__diag-list svg {
+  color: var(--accent-text);
+}
+
+/* ------------------------------------------------------------ Hero */
+.connect__hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--grad-hero);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-m);
+  padding: var(--space-5) var(--space-4) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.connect__hero-visual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+}
+.connect__hero-node {
+  width: 3.75rem;
+  height: 3.75rem;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-round);
+  background: var(--surface-2);
+  color: var(--accent-text);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-m);
+}
+.connect__hero-node--host {
+  background: var(--grad-accent);
+  color: var(--on-accent);
+  box-shadow: var(--glow);
+}
+.connect__hero-link {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+.connect__hero-link i {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: var(--radius-round);
+  background: var(--accent-text);
+  opacity: 0.45;
+}
+.connect__hero-visual--live .connect__hero-link i {
+  animation: connect-flow 1.1s ease-in-out infinite;
+}
+.connect__hero-visual--live .connect__hero-link i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+.connect__hero-visual--live .connect__hero-link i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+@keyframes connect-flow {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 0.4;
+  }
+  50% {
+    transform: translateY(-0.2rem) scale(1.35);
+    opacity: 1;
+  }
+}
+.connect__hero-title {
+  color: var(--hero-text);
+  font-size: var(--fs-xl);
+  line-height: var(--lh-tight);
+  text-align: center;
+}
+.connect__hero-body {
+  color: var(--hero-muted);
+  font-size: var(--fs-m);
+  line-height: var(--lh-normal);
+  text-align: center;
+}
+.connect__unlock {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.connect__unlock li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  color: var(--text);
+  font-size: var(--fs-s);
+  font-weight: var(--fw-medium);
+  min-height: var(--tap);
+}
+.connect__unlock svg {
+  color: var(--accent-text);
+  flex: none;
+}
+
+/* ------------------------------------------------------------ 三档选择 */
+.connect__tiers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.connect__tier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 5rem;
+  text-align: left;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-s);
+  cursor: pointer;
+  color: var(--text);
+  transition:
+    border-color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.connect__tier:active {
+  transform: scale(0.99);
+}
+.connect__tier.is-on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  box-shadow: var(--shadow-m);
+}
+.connect__tier-ic {
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-m);
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+.connect__tier.is-on .connect__tier-ic {
+  background: var(--grad-accent);
+  color: var(--on-accent);
+}
+.connect__tier-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.connect__tier-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: var(--fs-m);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
+}
+.connect__tier-badge {
+  flex: none;
+}
+.connect__tier-fit {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__tier-meta {
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+.connect__tier-cost {
+  flex: 1 1 100%;
+  order: 4;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  padding-left: calc(2.75rem + var(--space-3));
+  border-top: 1px dashed var(--border);
+  text-align: left;
+}
+.connect__tier-cost b {
+  font-size: var(--fs-m);
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+.connect__tier-cost small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  text-align: right;
+}
+.connect__tier-radio {
+  flex: none;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: var(--radius-round);
+  border: 2px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+}
+.connect__tier.is-on .connect__tier-radio {
+  border-color: var(--accent);
+}
+.connect__tier.is-on .connect__tier-radio::after {
+  content: '';
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: var(--radius-round);
+  background: var(--accent);
+}
+
+/* ------------------------------------------------------------ 引导步骤 */
+.connect__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.connect__step {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-s);
+  overflow: hidden;
+}
+.connect__step.is-open {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.connect__step-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 3.5rem;
+  text-align: left;
+  padding: var(--space-2) var(--space-4);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--text);
+}
+.connect__step-no {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-round);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-weight: var(--fw-bold);
+  font-family: var(--font-num);
+}
+.connect__step.is-open .connect__step-no {
+  background: var(--grad-accent);
+  color: var(--on-accent);
+}
+.connect__step.is-done .connect__step-no {
+  background: var(--ok-soft);
+  color: var(--on-ok-soft);
+}
+.connect__step-title {
+  flex: 1;
+  font-size: var(--fs-m);
+  font-weight: var(--fw-semibold);
+}
+.connect__step-chev {
+  flex: none;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  transition: transform var(--dur-2) var(--ease-out);
+}
+.connect__step.is-open .connect__step-chev,
+.connect__manual-toggle[aria-expanded='true'] .connect__step-chev {
+  transform: rotate(180deg);
+}
+.connect__step-body {
+  padding: 0 var(--space-4) var(--space-4) calc(var(--space-4) + 1.75rem + var(--space-3));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  color: var(--muted);
+  font-size: var(--fs-m);
+  line-height: var(--lh-normal);
+}
+.connect__step-body .connect__check-list {
+  color: var(--text);
+}
+.connect__command {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  padding: var(--space-3);
+}
+.connect__command code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-num);
+  font-size: var(--fs-s);
+  line-height: var(--lh-loose);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.connect__command-copy {
+  flex: none;
+  align-self: flex-start;
+}
+.connect__command-note {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.connect__step-actions {
+  display: flex;
+}
+.connect__step-actions .prim-btn {
+  flex: 1;
+}
+
+/* ------------------------------------------------------------ 配对/表单 */
+.connect__scan {
+  min-height: 3.25rem;
+  font-size: var(--fs-l);
+  box-shadow: var(--glow);
+}
+.connect__pair-code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.connect__inline-field {
+  display: flex;
+  gap: var(--space-2);
+  align-items: stretch;
+}
+.connect__inline-box {
+  flex: 1;
+  min-width: 0;
+}
+.connect__inline-field .prim-btn {
+  flex: none;
+}
+.connect__manual-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--tap);
+  padding: var(--space-2) var(--space-1);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--accent-text);
+  font-size: var(--fs-m);
+  font-weight: var(--fw-medium);
+  text-align: left;
+}
+.connect__manual-toggle > span:nth-child(2) {
+  flex: 1;
+}
+.connect__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.connect__kind-seg {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+.connect__kind {
+  flex: 1;
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-m);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out);
+}
+.connect__kind.is-on {
+  background: var(--surface);
+  color: var(--accent-text);
+  box-shadow: var(--shadow-s);
+  font-weight: var(--fw-semibold);
+}
+.connect__eye {
+  flex: none;
+}
+.connect__app-only .connect__check-list svg {
+  color: var(--ok);
+}
+
+/* ------------------------------------------------------------ 连接中 */
+.connect__connecting {
+  align-items: stretch;
+}
+.connect__phases {
+  display: flex;
+  flex-direction: column;
+}
+.connect__phase {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+.connect__phase:last-child {
+  border-bottom: 0;
+}
+.connect__phase-ic {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-round);
+  background: var(--surface-2);
+}
+.connect__phase.is-done {
+  color: var(--text);
+}
+.connect__phase.is-done .connect__phase-ic {
+  background: var(--ok-soft);
+  color: var(--on-ok-soft);
+}
+.connect__phase.is-live {
+  color: var(--text);
+}
+.connect__phase.is-live .connect__phase-ic {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+.connect__phase-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.connect__phase-main b {
+  font-size: var(--fs-m);
+}
+.connect__phase-main small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.connect__phase-state {
+  flex: none;
+  font-size: var(--fs-s);
+  font-weight: var(--fw-medium);
+}
+.connect__phase.is-live .connect__phase-state {
+  color: var(--accent-text);
+}
+.connect__phase.is-done .connect__phase-state {
+  color: var(--ok);
+}
+
+/* ------------------------------------------------------------ 横幅 */
+.connect__banner {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-4);
+  border-radius: var(--radius-l);
+  border: 1px solid transparent;
+}
+.connect__banner--warn {
+  background: var(--warn-soft);
+  color: var(--on-warn-soft);
+}
+.connect__banner--danger {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+}
+.connect__banner-ic {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-m);
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+.connect__banner-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.connect__banner-main b {
+  font-size: var(--fs-m);
+  line-height: var(--lh-tight);
+}
+.connect__banner-main p {
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__banner-btn {
+  flex: none;
+  align-self: center;
+}
+
+/* ------------------------------------------------------------ 健康度 */
+.connect__health-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.connect__host-ic {
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-m);
+  background: var(--grad-accent);
+  color: var(--on-accent);
+  box-shadow: var(--glow);
+}
+.connect__health-titles {
+  flex: 1;
+  min-width: 0;
+}
+.connect__host-addr {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  font-family: var(--font-num);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connect__kind-tag {
+  flex: none;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+.connect__grade {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  font-size: var(--fs-s);
+  font-weight: var(--fw-semibold);
+}
+.connect__grade--ok {
+  background: var(--ok-soft);
+  color: var(--on-ok-soft);
+}
+.connect__grade--warn {
+  background: var(--warn-soft);
+  color: var(--on-warn-soft);
+}
+.connect__grade--danger {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+}
+.connect__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.connect__metric {
+  flex: 1 1 6.5rem;
+  max-width: 11.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  min-width: 0;
+}
+.connect__metric b {
+  font-size: var(--fs-l);
+  font-family: var(--font-num);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connect__metric span {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+.connect__metric small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+}
+.connect__checks {
+  display: flex;
+  flex-direction: column;
+}
+.connect__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-1);
+  border-bottom: 1px solid var(--border);
+  min-height: var(--tap);
+}
+.connect__check:last-child {
+  border-bottom: 0;
+}
+.connect__check-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.connect__check--ok .connect__check-ic {
+  color: var(--ok);
+}
+.connect__check--warn .connect__check-ic {
+  color: var(--warn);
+}
+.connect__check--fail .connect__check-ic {
+  color: var(--danger);
+}
+.connect__check-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.connect__check-main b {
+  font-size: var(--fs-m);
+  font-weight: var(--fw-medium);
+}
+.connect__check-main small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+}
+.connect__check-state {
+  flex: none;
+  font-size: var(--fs-s);
+  font-weight: var(--fw-semibold);
+  color: var(--muted);
+}
+.connect__check--ok .connect__check-state {
+  color: var(--ok);
+}
+.connect__check--warn .connect__check-state {
+  color: var(--warn);
+}
+.connect__check--fail .connect__check-state {
+  color: var(--danger);
+}
+
+/* ------------------------------------------------------------ 需要你 */
+.connect__need-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.connect__need-item {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+  border-left: 0.3rem solid var(--warn);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-s);
+}
+.connect__need-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.connect__need-main b {
+  font-size: var(--fs-m);
+  line-height: var(--lh-tight);
+}
+.connect__need-main p {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__need-main small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.connect__need-actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.connect__need-actions .prim-btn {
+  min-width: 5.25rem;
+}
+.connect__need-reject {
+  box-shadow: none;
+}
+
+/* ------------------------------------------------------------ 派单 */
+.connect__dispatch-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 5.5rem;
+  max-height: 11rem;
+  padding: var(--space-3) var(--space-4);
+  background: var(--input-bg);
+  border: 1.5px solid var(--input-border);
+  border-radius: var(--radius-m);
+  color: var(--text);
+  font-size: var(--fs-m);
+  line-height: var(--lh-normal);
+}
+.connect__dispatch-input::placeholder {
+  color: var(--placeholder);
+}
+.connect__dispatch-input:focus-visible {
+  outline-offset: 0;
+  border-color: var(--focus);
+}
+.connect__dispatch-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.connect__examples {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  flex: 1 1 100%;
+}
+.connect__example {
+  min-height: var(--tap);
+}
+.connect__count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-family: var(--font-num);
+}
+.connect__dispatch-send {
+  flex: none;
+  min-height: 3rem;
+  padding-inline: var(--space-5);
+}
+
+/* ------------------------------------------------------------ 任务卡片 */
+.connect__task-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.connect__task {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-s);
+  color: var(--text);
+}
+button.connect__task {
+  cursor: pointer;
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out);
+}
+button.connect__task:active {
+  transform: scale(0.99);
+}
+.connect__task.is-need {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn-soft) 40%, var(--surface));
+}
+.connect__task-ic {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.connect__task-ic--accent {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+.connect__task-ic--ok {
+  background: var(--ok-soft);
+  color: var(--on-ok-soft);
+}
+.connect__task-ic--warn {
+  background: var(--warn-soft);
+  color: var(--on-warn-soft);
+}
+.connect__task-ic--danger {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+}
+.connect__task-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.connect__task-top {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.connect__task-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-m);
+  line-height: var(--lh-tight);
+  overflow-wrap: anywhere;
+}
+.connect__task-stage {
+  color: var(--muted);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__task-meta {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.connect__task-chev {
+  flex: none;
+  color: var(--muted);
+  align-self: center;
+  display: grid;
+  place-items: center;
+}
+.connect__progress {
+  display: block;
+  height: 0.45rem;
+  margin: var(--space-1) 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.connect__progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--grad-accent);
+}
+.connect__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+  padding: var(--space-6) var(--space-4);
+  background: var(--surface);
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-l);
+  color: var(--muted);
+}
+.connect__empty-ic {
+  width: 3.25rem;
+  height: 3.25rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-round);
+  background: var(--surface-2);
+  color: var(--accent-text);
+}
+.connect__empty b {
+  color: var(--text);
+  font-size: var(--fs-m);
+}
+.connect__empty p {
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+  max-width: 18rem;
+}
+
+/* ------------------------------------------------------------ 管理 */
+.connect__manage-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.connect__danger-zone {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.connect__danger-zone > .prim-btn {
+  flex: 1 1 auto;
+}
+.connect__confirm {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+}
+.connect__auth-fix .connect__diag-list {
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------ 小屏与动效偏好 */
+@media (max-width: 380px) {
+  .connect {
+    padding-inline: var(--space-3);
+    gap: var(--space-4);
+  }
+  .connect__unlock {
+    grid-template-columns: 1fr;
+  }
+  .connect__tier {
+    flex-wrap: wrap;
+  }
+  .connect__tier-radio {
+    margin-left: auto;
+  }
+  .connect__step-body {
+    padding-left: var(--space-4);
+  }
+  .connect__need-item {
+    flex-direction: column;
+  }
+  .connect__need-actions {
+    flex-direction: row;
+    width: 100%;
+  }
+  .connect__need-actions .prim-btn {
+    flex: 1;
+  }
+  .connect__banner {
+    flex-wrap: wrap;
+  }
+  .connect__banner-btn {
+    width: 100%;
+  }
+  .connect__metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connect__status--accent .connect__status-dot,
+  .connect__hero-visual--live .connect__hero-link i {
+    animation: none;
+  }
+  .connect__tier,
+  .connect__step-chev,
+  button.connect__task {
+    transition: none;
+  }
+  .connect__tier:active,
+  button.connect__task:active {
+    transform: none;
+  }
+}
+
+/* 降级/鉴权态：旧健康数据降饱和呈现，配合「上次检查结果」文案不冒充实时 */
+.connect__health.is-stale .connect__metrics,
+.connect__health.is-stale .connect__checks {
+  opacity: 0.62;
+}
+.connect__health .connect__note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}

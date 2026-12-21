@@ -1,0 +1,307 @@
+// C08 记忆条目：单条展示 / 候选审批 / 内联纠正 / 忘掉（内联确认，撤销 toast 由 C07 负责）
+// props: { item, mode:'active'|'candidate', highlight?, onApprove(id), onReject(id),
+//          onCorrect(id,text), onForget(id) }  回调可返回 Promise；抛错或返回 false 时条目内显式报错。
+// item 字段以 memory.js 现结构为准：{id,text,kind,source,status,created,updated,hits,score?}
+// 用户文本一律 textContent / 文本节点渲染，禁止拼 innerHTML（契约 §2.3）。
+
+const SOURCE_LABEL = {
+  '手动': '手动添加',
+  manual: '手动添加',
+  chat: '对话记住',
+  'chat-rule': '对话记住',
+  '模型抽取': '模型抽取',
+  'llm-extract': '模型抽取',
+  dream: '梦境推断',
+  doc: '文档参考',
+  '文档': '文档参考',
+  import: '导入',
+  sync: '主机同步',
+  '撤销恢复': '撤销恢复',
+};
+const KIND_LABEL = {
+  fact: '事实', preference: '偏好', doc: '文档', task: '任务碎片',
+  person: '人物', event: '事件', place: '地点', routine: '习惯', other: '其他',
+};
+
+function isDoc(item) {
+  return item.kind === 'doc' || /doc|文档|导入/.test(String(item.source || ''));
+}
+
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const diff = Date.now() - ts;
+  const abs = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  let rel;
+  if (diff < 60_000) rel = '刚刚';
+  else if (diff < 3_600_000) rel = `${Math.floor(diff / 60_000)} 分钟前`;
+  else if (diff < 86_400_000) rel = `${Math.floor(diff / 3_600_000)} 小时前`;
+  else if (diff < 172_800_000) rel = '昨天';
+  else if (diff < 30 * 86_400_000) rel = `${Math.floor(diff / 86_400_000)} 天前`;
+  else rel = abs.slice(0, 10);
+  return { rel, abs };
+}
+
+// 高亮：先整串子串匹配；整串无命中时退到二元组（语义召回命中但字面不完全一致时仍有提示）
+function appendHighlighted(parent, text, query) {
+  const q = String(query || '').trim();
+  if (!q) { parent.textContent = text; return; }
+  const lower = text.toLowerCase();
+  const terms = [];
+  if (lower.includes(q.toLowerCase())) terms.push(q);
+  else {
+    const s = q.replace(/\s+/g, '');
+    for (let i = 0; i + 1 < s.length; i++) {
+      const g = s.slice(i, i + 2);
+      if (lower.includes(g.toLowerCase()) && !terms.includes(g)) terms.push(g);
+    }
+  }
+  if (!terms.length) { parent.textContent = text; return; }
+  terms.sort((a, b) => b.length - a.length);
+  let i = 0;
+  while (i < text.length) {
+    let hit = null;
+    for (const t of terms) {
+      if (lower.startsWith(t.toLowerCase(), i)) { hit = t; break; }
+    }
+    if (hit) {
+      const mark = document.createElement('mark');
+      mark.className = 'mem-item__mark';
+      mark.textContent = text.slice(i, i + hit.length);
+      parent.append(mark);
+      i += hit.length;
+    } else {
+      // 累积普通文本到下一个命中点，减少节点数
+      let j = i + 1;
+      while (j < text.length && !terms.some(t => lower.startsWith(t.toLowerCase(), j))) j++;
+      parent.append(document.createTextNode(text.slice(i, j)));
+      i = j;
+    }
+  }
+}
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+export function mountMemoryItem(root, props) {
+  let { item, mode = 'active', highlight = '' } = props;
+  const cb = props;
+  const ac = new AbortController();
+  const { signal } = ac;
+  let busy = false;
+  let editing = false;
+  let confirming = null; // 'forget' | 'reject' | null
+  let expanded = false;
+  let errorMsg = '';
+
+  root.classList.add('mem-item');
+  root.dataset.id = item.id;
+
+  function excerpt() {
+    const t = String(item.text || '');
+    return t.length > 18 ? t.slice(0, 18) + '…' : t;
+  }
+
+  async function run(fn, failText) {
+    if (busy) return;
+    busy = true; errorMsg = ''; render();
+    try {
+      const r = await fn();
+      if (r === false) throw new Error(failText);
+    } catch (e) {
+      errorMsg = e && e.message ? e.message : failText;
+      busy = false; confirming = null; render();
+      return;
+    }
+    // 成功后通常由 C07 刷新列表并销毁/更新本条目；若仍挂载，恢复可用态
+    busy = false; editing = false; confirming = null;
+    if (root.isConnected) render();
+  }
+
+  function render() {
+    root.replaceChildren();
+    root.classList.toggle('mem-item--candidate', mode === 'candidate');
+    root.classList.toggle('mem-item--busy', busy);
+    root.setAttribute('aria-busy', busy ? 'true' : 'false');
+
+    // ---- 头部：来源/类型/状态徽标 + 相关度 ----
+    const head = el('div', 'mem-item__head');
+    const doc = isDoc(item);
+    const src = el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''),
+      SOURCE_LABEL[item.source] || String(item.source || '本地记忆'));
+    head.append(src);
+    if (item.kind && KIND_LABEL[item.kind] && !(doc && item.kind === 'doc')) {
+      head.append(el('span', 'mem-item__badge mem-item__badge--kind', KIND_LABEL[item.kind]));
+    }
+    if (mode === 'candidate') {
+      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认 · 未参与召回'));
+    }
+    if (typeof item.score === 'number') {
+      const pct = Math.max(0, Math.min(100, Math.round(item.score * 100)));
+      head.append(el('span', 'mem-item__score', `相关度 ${pct}%`));
+    }
+    root.append(head);
+
+    // ---- 正文 / 内联编辑 ----
+    if (editing) {
+      const wrap = el('div', 'mem-item__edit');
+      const label = el('label', 'mem-item__sr', '纠正这条记忆');
+      const ta = document.createElement('textarea');
+      ta.className = 'mem-item__textarea';
+      ta.value = item.text;
+      ta.maxLength = 300;
+      ta.rows = Math.min(5, Math.max(2, Math.ceil(item.text.length / 24)));
+      ta.id = `mem-edit-${item.id}`;
+      label.htmlFor = ta.id;
+      const foot = el('div', 'mem-item__edit-foot');
+      const count = el('span', 'mem-item__count', `${ta.value.trim().length} / 300`);
+      const cancel = el('button', 'mem-item__btn mem-item__btn--ghost', '取消');
+      cancel.type = 'button';
+      const save = el('button', 'mem-item__btn mem-item__btn--primary', busy ? '保存中…' : '保存纠正');
+      save.type = 'button';
+      const syncSave = () => {
+        const v = ta.value.trim();
+        count.textContent = `${v.length} / 300`;
+        save.disabled = busy || !v || v === item.text.trim();
+      };
+      ta.addEventListener('input', syncSave, { signal });
+      ta.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); editing = false; render(); focusBtn('correct'); }
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); save.click(); }
+      }, { signal });
+      cancel.addEventListener('click', () => { editing = false; render(); focusBtn('correct'); }, { signal });
+      save.addEventListener('click', () => {
+        const v = ta.value.trim();
+        if (!v || v === item.text.trim()) return;
+        run(() => cb.onCorrect && cb.onCorrect(item.id, v), '纠正没保存上，再试一次');
+      }, { signal });
+      syncSave();
+      foot.append(count, cancel, save);
+      wrap.append(label, ta, foot);
+      root.append(wrap);
+      requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
+    } else {
+      const p = el('p', 'mem-item__text' + (expanded ? ' mem-item__text--open' : ''));
+      appendHighlighted(p, String(item.text || ''), highlight);
+      root.append(p);
+      // 长文展开：渲染后量测是否被截断
+      requestAnimationFrame(() => {
+        if (!root.isConnected || editing) return;
+        if (!expanded && p.scrollHeight > p.clientHeight + 2 && !root.querySelector('.mem-item__expand')) {
+          const btn = el('button', 'mem-item__expand', '查看全文');
+          btn.type = 'button';
+          btn.setAttribute('aria-expanded', 'false');
+          btn.addEventListener('click', () => { expanded = true; render(); }, { signal });
+          p.after(btn);
+        } else if (expanded && !root.querySelector('.mem-item__expand')) {
+          const btn = el('button', 'mem-item__expand', '收起');
+          btn.type = 'button';
+          btn.setAttribute('aria-expanded', 'true');
+          btn.addEventListener('click', () => { expanded = false; render(); }, { signal });
+          p.after(btn);
+        }
+      });
+    }
+
+    // ---- 元信息：时间 / 命中 ----
+    const meta = el('p', 'mem-item__meta');
+    const t = fmtTime(item.updated || item.created);
+    if (t) {
+      const time = el('time', '', t.rel);
+      time.dateTime = new Date(item.updated || item.created).toISOString();
+      time.title = t.abs;
+      meta.append(time);
+    }
+    if (item.hits > 0) meta.append(el('span', '', ` · 被想起 ${item.hits} 次`));
+    if (meta.childNodes.length) root.append(meta);
+
+    if (errorMsg) {
+      const err = el('p', 'mem-item__error', errorMsg);
+      err.setAttribute('role', 'alert');
+      root.append(err);
+    }
+
+    // ---- 操作区 / 内联确认 ----
+    if (editing) return;
+    if (confirming) {
+      const strip = el('div', 'mem-item__confirm');
+      strip.setAttribute('role', 'group');
+      strip.setAttribute('aria-label', confirming === 'forget' ? '确认忘掉' : '确认拒绝');
+      strip.append(el('p', 'mem-item__confirm-text',
+        confirming === 'forget'
+          ? '忘掉后会写墓碑，旧版本和同步都不能把它复活；点完 6 秒内可撤销。'
+          : '拒绝后写墓碑，不会再重复提出；点完 6 秒内可撤销。'));
+      const row = el('div', 'mem-item__ops');
+      const cancel = el('button', 'mem-item__btn mem-item__btn--ghost', '先不');
+      cancel.type = 'button'; cancel.disabled = busy;
+      const backOp = confirming;
+      cancel.addEventListener('click', () => { confirming = null; render(); focusBtn(backOp); }, { signal });
+      const ok = el('button', 'mem-item__btn mem-item__btn--danger',
+        busy ? '处理中…' : (confirming === 'forget' ? '确认忘掉' : '确认拒绝'));
+      ok.type = 'button'; ok.disabled = busy;
+      ok.addEventListener('click', () => {
+        if (confirming === 'forget') run(() => cb.onForget && cb.onForget(item.id), '忘掉失败，再试一次');
+        else run(() => cb.onReject && cb.onReject(item.id), '拒绝失败，再试一次');
+      }, { signal });
+      row.append(cancel, ok);
+      strip.append(row);
+      root.append(strip);
+      requestAnimationFrame(() => ok.focus());
+      return;
+    }
+
+    const ops = el('div', 'mem-item__ops');
+    const mkBtn = (key, label, cls, aria, fn) => {
+      const b = el('button', `mem-item__btn ${cls}`, label);
+      b.type = 'button';
+      b.dataset.op = key;
+      b.disabled = busy;
+      b.setAttribute('aria-label', aria);
+      b.addEventListener('click', fn, { signal });
+      return b;
+    };
+    if (mode === 'candidate') {
+      ops.append(mkBtn('approve', busy ? '处理中…' : '确认记住', 'mem-item__btn--primary',
+        `确认记住：${excerpt()}`,
+        () => run(() => cb.onApprove && cb.onApprove(item.id), '确认失败，再试一次')));
+      ops.append(mkBtn('correct', '先纠正', 'mem-item__btn--ghost',
+        `纠正候选：${excerpt()}`, () => { editing = true; render(); }));
+      ops.append(mkBtn('reject', '拒绝', 'mem-item__btn--danger-ghost',
+        `拒绝候选：${excerpt()}`, () => { confirming = 'reject'; render(); }));
+    } else {
+      ops.append(mkBtn('correct', '纠正', 'mem-item__btn--ghost',
+        `纠正：${excerpt()}`, () => { editing = true; render(); }));
+      ops.append(mkBtn('forget', '忘掉', 'mem-item__btn--danger-ghost',
+        `忘掉：${excerpt()}`, () => { confirming = 'forget'; render(); }));
+    }
+    root.append(ops);
+  }
+
+  function focusBtn(op) {
+    requestAnimationFrame(() => {
+      const b = root.querySelector(`[data-op="${op}"]`);
+      if (b) b.focus();
+    });
+  }
+
+  render();
+
+  return {
+    update(next) {
+      if (next.item) item = next.item;
+      if (next.mode) mode = next.mode;
+      if (next.highlight != null) highlight = next.highlight;
+      Object.assign(cb, next);
+      if (!editing) render();
+    },
+    destroy() {
+      ac.abort();
+      root.replaceChildren();
+      root.classList.remove('mem-item', 'mem-item--candidate', 'mem-item--busy');
+    },
+  };
+}

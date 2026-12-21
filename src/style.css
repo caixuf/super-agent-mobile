@@ -1,78 +1,51 @@
-*{box-sizing:border-box;margin:0;font-family:-apple-system,"PingFang SC","Noto Sans SC",sans-serif}
-body{background:#f7e8ee;display:flex;justify-content:center;min-height:100dvh}
-.phone{width:min(430px,100vw);min-height:100dvh;background:linear-gradient(180deg,#fff5f7,#fff);color:#3d2c35;display:flex;flex-direction:column;position:relative;overflow:hidden}
-header{display:flex;align-items:center;gap:10px;padding:14px 16px 8px}
-.avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;border:2px solid #ffd6e0}
-.who{flex:1}.who b{font-size:17px}.v{color:#ff6b9d}.who small{display:block;color:#9a7b88;font-size:12px;margin-top:2px}
-.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#35c759;margin-right:4px}
-header button{border:0;background:none;font-size:18px;cursor:pointer}
-main{flex:1;overflow-y:auto;padding:6px 16px 16px;display:none}
-main.on{display:block}
-.hero{display:flex;background:linear-gradient(120deg,#ffd6e0,#ffb3c6);border-radius:24px;overflow:hidden;min-height:178px}
-.hero-text{padding:22px 4px 18px 20px;flex:1}.hero h1{font-size:26px;line-height:1.35;color:#a4134f}
-.hero p{font-size:13px;color:#7a3b55;margin:10px 0;line-height:1.6}
-.date{background:#fff;border-radius:99px;padding:4px 10px;font-size:11px;color:#c24b78}
-.hero img{width:46%;object-fit:cover;object-position:top}
-.bubble-row{display:flex;gap:8px;margin:16px 0 12px}.mini{width:34px;height:34px;border-radius:50%;object-fit:cover}
-.bubble{background:#fff;border:1px solid #ffe0ea;border-radius:6px 18px 18px 18px;padding:12px 14px;font-size:14px;line-height:1.6;box-shadow:0 4px 14px #ff6b9d14;max-width:82%}
-.bubble.me{margin-left:auto;background:linear-gradient(120deg,#ff8fb3,#ff6b9d);color:#fff;border:0;border-radius:18px 6px 18px 18px}
-.chips{display:flex;gap:8px;overflow-x:auto;padding:4px 0 10px;scrollbar-width:none}
-.chips button{flex:none;border:1px solid #ffd6e0;background:#fff;border-radius:99px;padding:7px 12px;font-size:12px;color:#8a5568;cursor:pointer}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:6px 0 14px}
-.grid article{background:#fff;border:1px solid #ffe6ee;border-radius:20px;padding:18px;box-shadow:0 6px 18px #ff6b9d12}
-.grid .ic{font-size:26px;display:block;margin-bottom:10px}.grid b{display:block;font-size:15px}.grid small{color:#b08a98;font-size:12px}
-.hint{font-size:13px;color:#c24b78;margin-bottom:6px}
-footer{padding:8px 14px calc(8px + env(safe-area-inset-bottom));background:#ffffffd9;backdrop-filter:blur(12px);border-top:1px solid #ffe6ee}
-.composer{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid #ffd6e0;border-radius:99px;padding:5px 6px 5px 14px}
-.composer input{flex:1;border:0;outline:0;font-size:14px;background:none;min-width:0}
-.composer button{border:0;background:none;font-size:17px;cursor:pointer;color:#c24b78}
-#send{background:linear-gradient(120deg,#ff8fb3,#ff6b9d);color:#fff;width:36px;height:36px;border-radius:50%}
-nav{display:flex;justify-content:space-around;align-items:center;padding-top:8px}
-nav button{border:0;background:none;font-size:19px;color:#b08a98;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:1px}
-nav small{font-size:10px}nav button.on{color:#ff4f8b}
-nav .bow{background:linear-gradient(120deg,#ff8fb3,#ff6b9d);width:52px;height:52px;border-radius:50%;font-size:24px;box-shadow:0 8px 20px #ff6b9d55;margin-top:-18px}
-h2{font-size:20px;margin:8px 0 4px}.sub{color:#b08a98;font-size:12px;margin-bottom:14px}
-.task{display:flex;gap:12px;align-items:center;background:#fff;border:1px solid #ffe6ee;border-radius:16px;padding:14px;margin-bottom:10px}
-.task input{accent-color:#ff4f8b;width:18px;height:18px}.task b{font-size:14px}.task small{display:block;color:#b08a98;margin-top:2px}
-.task time{font-weight:700;color:#c24b78}.task.done b{text-decoration:line-through;color:#b08a98}
-.remind{position:relative;background:linear-gradient(120deg,#ffe6ee,#ffd6e0);border-radius:18px;padding:16px;margin-top:14px}
-.remind small{display:block;color:#8a5568;margin-top:4px}
-.switch{position:absolute;right:16px;top:20px;width:46px;height:26px;border-radius:99px;background:#ff6b9d}
-.switch::after{content:"";position:absolute;right:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff}
-.me-hero{border-radius:24px;overflow:hidden;position:relative;background:linear-gradient(120deg,#ffb3c6,#ff8fb3);min-height:190px;display:flex;align-items:flex-end}
-.me-hero img{position:absolute;right:0;top:0;height:100%;width:58%;object-fit:cover;object-position:top}
-.me-hero div{position:relative;padding:20px;color:#fff}.pro{background:#ff4f8b;border-radius:6px;font-size:11px;padding:2px 6px}
-.menu{margin:14px 0;display:grid;gap:10px}
-.menu button{text-align:left;background:#fff;border:1px solid #ffe6ee;border-radius:16px;padding:15px;font-size:15px;cursor:pointer;position:relative}
-.menu small{display:block;color:#b08a98;font-size:12px;margin-top:3px}
-.menu em{position:absolute;right:14px;top:16px;font-style:normal;color:#ff4f8b;background:#ffe6ee;border-radius:99px;padding:3px 9px;font-size:11px}
-.cta{width:100%;border:0;border-radius:99px;padding:16px;background:linear-gradient(120deg,#ff8fb3,#ff4f8b);color:#fff;font-size:16px;cursor:pointer;box-shadow:0 10px 24px #ff6b9d44}
-#msgs{display:grid;gap:12px;padding-top:8px}
-/* 深空 Nova 主题 */
-body[data-theme=nova]{background:#04061a}
-body[data-theme=nova] .phone{background:radial-gradient(600px 400px at 80% 0,#2a1e6e,#070d22 60%);color:#e6e9ff}
-body[data-theme=nova] .hero{background:linear-gradient(120deg,#1a214e,#2a1e6e)}
-body[data-theme=nova] .hero h1{color:#fff}body[data-theme=nova] .hero p{color:#aab4e8}
-body[data-theme=nova] .bubble,body[data-theme=nova] .grid article,body[data-theme=nova] .task,body[data-theme=nova] .menu button{background:#121a3d;border-color:#2a3570;color:#e6e9ff;box-shadow:none}
-body[data-theme=nova] .chips button{background:#121a3d;border-color:#2a3570;color:#c6cdf5}
-body[data-theme=nova] footer{background:#070d22d9;border-color:#2a3570}
-body[data-theme=nova] .composer{background:#121a3d;border-color:#2a3570}body[data-theme=nova] .composer input{color:#fff}
-body[data-theme=nova] #send,body[data-theme=nova] nav .bow,body[data-theme=nova] .cta{background:linear-gradient(120deg,#4f8cff,#6c5ce7)}
-body[data-theme=nova] nav button.on{color:#7dd8ff}
-.modebar{padding:6px 16px;font-size:11px;color:#c24b78;background:#ffe6ee66}
-body[data-theme=nova] .modebar{color:#aab4e8;background:#121a3d88}
-.mem-search,.mem-add{display:flex;gap:8px;margin-bottom:10px}
-.mem-search input,.mem-add input{flex:1;border:1px solid #ffd6e0;border-radius:99px;padding:10px 14px;font-size:14px;outline:0;min-width:0}
-.mem-search button,.mem-add button{border:0;border-radius:99px;padding:0 18px;background:linear-gradient(120deg,#ff8fb3,#ff6b9d);color:#fff;cursor:pointer}
-.mem{background:#fff;border:1px solid #ffe6ee;border-radius:16px;padding:13px 15px;margin-bottom:10px}
-.mem p{font-size:14px;line-height:1.55}.mem small{color:#b08a98;font-size:11px}
-.mem-ops{margin-top:8px;display:flex;gap:8px}
-.mem-ops button{border:1px solid #ffd6e0;background:#fff5f7;border-radius:99px;padding:4px 12px;font-size:12px;color:#c24b78;cursor:pointer}
-.mem-h{font-size:15px;margin:16px 0 10px}
-.cfg{background:#fff;border:1px solid #ffe6ee;border-radius:20px;padding:16px;margin:14px 0;display:grid;gap:9px}
-.cfg h3{font-size:15px}.cfg input{border:1px solid #ffd6e0;border-radius:12px;padding:11px 13px;font-size:14px;outline:0;width:100%}
-.cta.small{padding:12px;font-size:14px}
-body[data-theme=nova] .mem,body[data-theme=nova] .cfg{background:#121a3d;border-color:#2a3570;color:#e6e9ff}
-body[data-theme=nova] .cfg input,body[data-theme=nova] .mem-search input,body[data-theme=nova] .mem-add input{background:#0b1230;border-color:#2a3570;color:#fff}
-body[data-theme=nova] .mem-ops button{background:#0b1230;border-color:#2a3570;color:#7dd8ff}
-nav .bow small{color:#fff}
+/* C02 装配层样式入口（smoke 标记文件，必须存在）。
+   组件 CSS 由 app.js 在组件 JS 装配成功后按需注入 <link>（文件未到齐不 404、不刷控制台）；
+   C01 的 styles/tokens.css + base.css + motion.css 同理，注入顺序在本文之后，同名 token 以 C01 为准。
+   下方是 C01 落地前的过渡 token 兜底（契约 §2.5 色板为锚，小字对比度实测见 report/polish-fe/c02/），
+   C01 合入后本块可整段删除，组件 CSS 只引用变量、不写 hex、不写主题分支。 */
+@import url("components/app-shell.css");
+
+:root {
+  --radius-s: 10px; --radius-m: 16px; --radius-l: 20px; --radius-xl: 24px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px;
+  --fs-xs: 0.75rem; --fs-s: 0.8125rem; --fs-m: 0.9375rem; --fs-l: 1.0625rem; --fs-xl: 1.25rem; --fs-2xl: 1.625rem;
+  --tap: 44px;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --ease: cubic-bezier(0.22, 0.9, 0.28, 1);
+  --dur: 220ms;
+}
+
+body[data-theme="xiaotao"] {
+  --bg: #fff5f7; --bg-outer: #f2dde6;
+  --surface: #ffffff; --surface-2: #ffeef3; --surface-glass: rgb(255 255 255 / 0.88);
+  --text: #3d2c35; --muted: #7c4a5e;
+  --accent: #ff6b9d; --accent-2: #ffb3c6; --accent-text: #b8134f; --on-accent: #ffffff;
+  --border: #ffd6e0;
+  --danger: #c81e3a; --ok: #0f7a3d; --warn: #8a5200;
+  --shadow: 0 6px 20px rgb(255 107 157 / 0.14);
+  --shadow-accent: 0 10px 24px rgb(232 62 124 / 0.38);
+  --grad-accent: linear-gradient(120deg, #ff7aa8, #e83e7c);
+  --grad-hero: linear-gradient(120deg, #ffd6e0, #ffb3c6);
+  --badge-bg: #c2185b; --badge-text: #ffffff;
+  --mode-bg: #ffe6ee; --err-bg: #fde8ec; --err-text: #8f0f2e;
+  --focus: #b8134f;
+}
+
+body[data-theme="nova"] {
+  --bg: #070d22; --bg-outer: #04061a;
+  --surface: #121a3d; --surface-2: #1a214e; --surface-glass: rgb(7 13 34 / 0.9);
+  --text: #e6e9ff; --muted: #aab4e8;
+  --accent: #7dd8ff; --accent-2: #6c5ce7; --accent-text: #7dd8ff; --on-accent: #ffffff;
+  --border: #2a3570;
+  --danger: #ff8fa3; --ok: #4ade80; --warn: #fbbf24;
+  --shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  --shadow-accent: 0 10px 26px rgb(108 92 231 / 0.55);
+  --grad-accent: linear-gradient(120deg, #4f8cff, #6c5ce7);
+  --grad-hero: linear-gradient(120deg, #1a214e, #2a1e6e);
+  --badge-bg: #d81b60; --badge-text: #ffffff;
+  --mode-bg: #121a3d; --err-bg: #3a1226; --err-text: #ffb3c2;
+  --focus: #7dd8ff;
+}

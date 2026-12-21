@@ -1,0 +1,540 @@
+// M1 storage 独立测试（契约 §4 M1 验收 + §7）：迁移/损坏恢复/墓碑抹明文/容量/quota/导出导入/原生桥
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createStorage, loadDb, saveDb, exportBackup, importBackup,
+  emptyDb, migrateV1, serializeEnvelope, parseEnvelope,
+  setPruneHook, itemHash, STORAGE_LIMITS,
+} from '../src/modules/storage.js';
+import { SaError, ERR } from '../src/modules/errors.js';
+
+const NOW = 1766300000000;
+
+function memStore() { return createStorage({}); }
+
+function fakeLocalStorage(capBytes = Infinity) {
+  const map = new Map();
+  const total = () => [...map.entries()].reduce((n, [k, v]) => n + k.length + v.length, 0);
+  return {
+    map,
+    get cap() { return capBytes; },
+    set cap(v) { capBytes = v; },
+    total,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      const next = total() - (map.has(k) ? k.length + map.get(k).length : 0) + k.length + String(v).length;
+      if (next > capBytes) {
+        const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e;
+      }
+      map.set(k, String(v));
+    },
+    removeItem: (k) => map.delete(k),
+  };
+}
+
+function fakeNativePlugin({ failSet = 0, corruptKeys = new Set(), unavailable = false } = {}) {
+  const map = new Map();
+  const calls = { set: [], get: [], remove: [] };
+  let setsLeftToFail = failSet;
+  const err = (code, message) => Object.assign(new Error(message), { code });
+  return {
+    map, calls,
+    async info() {
+      if (unavailable) throw err('storage/unavailable', 'API 22');
+      return { backend: 'sqlite-aesgcm-keystore', db_bytes: 4096, keys: map.size, sdk: 34 };
+    },
+    async keys() { return { keys: [...map.keys()] }; },
+    async get({ key }) {
+      calls.get.push(key);
+      if (corruptKeys.has(key)) throw err('storage/corrupt', 'AES-GCM decrypt failed');
+      return { value: map.get(key) ?? null };
+    },
+    async set({ key, value }) {
+      calls.set.push([key, value]);
+      if (setsLeftToFail > 0) { setsLeftToFail--; throw err('storage/unavailable', 'io error'); }
+      map.set(key, value);
+    },
+    async remove({ key }) { calls.remove.push(key); map.delete(key); },
+  };
+}
+
+function seedItem(db, text, extra = {}) {
+  const id = extra.id || 'm' + Math.random().toString(36).slice(2, 9);
+  const item = {
+    id, text, kind: 'fact', source: 'manual', status: 'active',
+    confidence: 0.95, verified: true, cluster: null,
+    created: NOW, updated: NOW, valid_from: NOW, valid_until: null,
+    supersedes: null, superseded_by: null, conflict_with: [],
+    evidence: 1, evidence_days: [], hits: 0, last_recalled: null,
+    vec: null, flags: [], history: [], version: 1, origin: db.device_id,
+    hash: itemHash(text, id), ...extra,
+  };
+  item.hash = itemHash(item.text, item.id);
+  db.items.push(item);
+  return item;
+}
+
+// ---------- errors 冻结面 ----------
+
+test('errors: SaError 字段与 ERR 码值符合契约 §3', () => {
+  const e = new SaError(ERR.STORAGE_QUOTA, '满了', { retryable: true });
+  assert.ok(e instanceof Error);
+  assert.equal(e.code, 'storage/quota');
+  assert.equal(e.retryable, true);
+  assert.equal(ERR.MIGRATION_FAILED, 'storage/migration-failed');
+  assert.equal(ERR.IMPORT_INVALID, 'storage/import-invalid');
+  assert.equal(ERR.LLM_STREAM_BROKEN, 'llm/stream-broken');
+  const e2 = new SaError(ERR.LLM_STREAM_BROKEN, '断了', { partial: '半截' });
+  assert.equal(e2.partial, '半截');
+});
+
+// ---------- 基础读写 / 双槽 / 损坏恢复 ----------
+
+test('全新安装: loadDb 返回空 v2 信封且无 load_error', () => {
+  const store = memStore();
+  assert.equal(store.backend, 'memory-test');
+  const db = loadDb({ store, now: NOW });
+  assert.equal(db.schema, 2);
+  assert.deepEqual(db.items, []);
+  assert.ok(db.device_id.startsWith('dev-'));
+  assert.equal(db.meta.load_error, undefined);
+  assert.equal(store.stats().last_error, null);
+});
+
+test('save/load 往返 + 双槽轮换 bak=上一版', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '我喜欢冰美式');
+  saveDb(db, { store, now: NOW });
+  const v1raw = store.get('sa_mem_v2');
+  seedItem(db, '猫叫团团');
+  saveDb(db, { store, now: NOW });
+  assert.equal(store.get('sa_mem_v2_bak'), v1raw);
+  const back = loadDb({ store, now: NOW });
+  assert.equal(back.items.length, 2);
+  assert.equal(back.checksum, db.checksum);
+});
+
+test('主槽损坏: 从备份槽恢复、明说 last_error、修复主槽', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '第一版记忆');
+  saveDb(db, { store, now: NOW });
+  seedItem(db, '第二版记忆');
+  saveDb(db, { store, now: NOW });
+  // 篡改主槽（checksum 必坏）
+  void store.set('sa_mem_v2', store.get('sa_mem_v2').replace('第二版', '被篡改'));
+  const back = loadDb({ store, now: NOW });
+  assert.equal(back.items.length, 1);
+  assert.equal(back.items[0].text, '第一版记忆');
+  assert.match(store.stats().last_error, /storage\/corrupt/);
+  assert.ok(back.audit.some((a) => a.op === 'storage-recover-backup'));
+  // 主槽已被修复为备份原文
+  assert.equal(store.get('sa_mem_v2'), store.get('sa_mem_v2_bak'));
+});
+
+test('双槽全坏: 空库 + 显式 load_error + 损坏原文隔离，不静默', () => {
+  const store = memStore();
+  void store.set('sa_mem_v2', '{"checksum":"00000000000000","schema":2}');
+  void store.set('sa_mem_v2_bak', 'not json at all');
+  const db = loadDb({ store, now: NOW });
+  assert.deepEqual(db.items, []);
+  assert.match(db.meta.load_error, /storage\/corrupt/);
+  assert.match(store.stats().last_error, /storage\/corrupt/);
+  assert.equal(store.get('sa_mem_v2_quarantine'), '{"checksum":"00000000000000","schema":2}');
+});
+
+test('item.hash 被改但 checksum 重算: 仍判损坏走备份', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '完好记忆');
+  saveDb(db, { store, now: NOW });
+  seedItem(db, '另一条');
+  saveDb(db, { store, now: NOW });
+  const tampered = JSON.parse(store.get('sa_mem_v2'));
+  tampered.items[0].text = '偷偷改掉的文本'; // hash 不再匹配
+  void store.set('sa_mem_v2', serializeEnvelope(tampered)); // checksum 合法
+  const back = loadDb({ store, now: NOW });
+  assert.equal(back.items.length, 1);
+  assert.equal(back.items[0].text, '完好记忆');
+});
+
+test('parseEnvelope: 墓碑明文当场抹除并记 audit', () => {
+  const db = emptyDb('dev-x', NOW);
+  db.tombstones.push({ id: 'm1', text: '被忘掉的秘密', hash: itemHash('被忘掉的秘密', 'm1'), at: NOW, version: 1, origin: 'dev-x' });
+  const parsed = parseEnvelope(serializeEnvelope(db), NOW);
+  assert.equal('text' in parsed.tombstones[0], false);
+  assert.ok(parsed.audit.some((a) => a.op === 'tombstone-plaintext-scrubbed'));
+});
+
+test('saveDb: 非法信封显式抛错; audit 滚动上限 200', () => {
+  const store = memStore();
+  assert.throws(() => saveDb({ schema: 1 }, { store }),
+    (e) => e instanceof SaError && e.code === ERR.STORAGE_CORRUPT);
+  const db = loadDb({ store, now: NOW });
+  for (let i = 0; i < 250; i++) db.audit.push({ at: NOW, op: 'x', id: null, detail: String(i) });
+  saveDb(db, { store, now: NOW });
+  assert.equal(db.audit.length, STORAGE_LIMITS.auditCap);
+  assert.equal(db.audit[0].detail, '50');
+});
+
+// ---------- 容量上限 / quota ----------
+
+test('容量: active+candidate 超 2000 抛 STORAGE_QUOTA', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  for (let i = 0; i < STORAGE_LIMITS.maxItems + 1; i++) {
+    seedItem(db, '记忆' + i, { id: 'm' + i });
+  }
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_QUOTA);
+  // superseded/expired 不占名额
+  db.items[0].status = 'superseded';
+  saveDb(db, { store, now: NOW });
+});
+
+test('容量: 超限触发 prune hook 回收后重试成功，hook 只调一次', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  for (let i = 0; i < 10; i++) seedItem(db, '记忆' + i, { id: 'm' + i });
+  let calls = 0;
+  setPruneHook((d, { maxItems }) => {
+    calls++;
+    const removed = d.items.length - maxItems;
+    d.items.splice(0, removed);
+    return { removed };
+  });
+  try {
+    saveDb(db, { store, now: NOW, limits: { maxItems: 6 } });
+    assert.equal(calls, 1);
+    assert.equal(db.items.length, 6);
+    assert.ok(db.audit.some((a) => a.op === 'storage-prune'));
+  } finally { setPruneHook(null); }
+});
+
+test('容量: 信封字节超软上限抛 STORAGE_QUOTA', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, 'x'.repeat(5000));
+  assert.throws(() => saveDb(db, { store, now: NOW, limits: { maxBytes: 1024 } }),
+    (e) => e.code === ERR.STORAGE_QUOTA);
+});
+
+test('quota 注入: localStorage 配额满抛 STORAGE_QUOTA，prune 后重试成功', () => {
+  const ls = fakeLocalStorage();
+  const store = createStorage({ localStorage: ls });
+  assert.equal(store.backend, 'localstorage-plain');
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '短记忆');
+  saveDb(db, { store, now: NOW });
+  // 把配额压到刚好容纳现状：再写大信封必爆
+  ls.cap = ls.total() + 200;
+  seedItem(db, '长'.repeat(2000), { id: 'mbig' });
+  assert.throws(() => saveDb(db, { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_QUOTA);
+  // prune 删掉大条目后可写
+  setPruneHook((d) => {
+    const before = d.items.length;
+    d.items = d.items.filter((i) => i.id !== 'mbig');
+    return { removed: before - d.items.length };
+  });
+  try {
+    seedItem(db, '长'.repeat(2000), { id: 'mbig' });
+    saveDb(db, { store, now: NOW });
+    assert.equal(loadDb({ store, now: NOW }).items.length, 1);
+  } finally { setPruneHook(null); }
+});
+
+// ---------- v1 迁移 ----------
+
+function v1Sample() {
+  const vec512 = Array.from({ length: 512 }, (_, i) => Math.sin(i) * 0.05);
+  const vec256 = Array.from({ length: 256 }, (_, i) => Math.cos(i) * 0.06);
+  return JSON.stringify({
+    items: [
+      { id: 'm1', text: '我喜欢喝冰美式', kind: 'preference', source: '手动', status: 'active', created: NOW - 1000, updated: NOW - 1000, hits: 3, vec: vec512 },
+      { id: 'm2', text: '记住周三健身', kind: 'fact', source: '聊天', status: 'active', created: NOW - 900, updated: NOW - 900, hits: 0, vec: vec256 },
+      { id: 'm3', text: '用户可能喜欢爬山', kind: 'fact', source: '自动抽取', status: 'candidate', created: NOW - 800, updated: NOW - 800, hits: 0, vec: null },
+      { id: 'm4', text: '测试条目', kind: 'fact', source: 'test', status: 'active', created: NOW - 700, updated: NOW - 700, hits: 0, vec: null },
+      { id: 'm5', text: '已被忘掉的条目', kind: 'fact', source: '手动', status: 'forgotten', created: NOW - 600, updated: NOW - 600, hits: 0, vec: null },
+      { id: 'm6', text: '长'.repeat(2500), kind: 'fact', source: '手动', status: 'active', created: NOW - 500, updated: NOW - 500, hits: 0, vec: null },
+    ],
+    tombstones: [
+      { id: 'mold', text: '墓碑里的明文秘密', at: NOW - 400 },
+    ],
+  });
+}
+
+test('迁移: 字段补齐/source 映射/conf 标定/vec 量化/墓碑抹明文', () => {
+  const store = memStore();
+  void store.set('sa_mem_v1', v1Sample());
+  const db = loadDb({ store, now: NOW });
+  assert.equal(db.schema, 2);
+  assert.equal(db.meta.migrated_from, 'sa_mem_v1');
+  assert.equal(db.items.length, 5); // forgotten 不落 item
+  const byId = Object.fromEntries(db.items.map((i) => [i.id, i]));
+  assert.equal(byId.m1.source, 'manual');
+  assert.equal(byId.m1.confidence, 0.95);
+  assert.equal(byId.m1.verified, true);
+  assert.equal(byId.m1.vec.model, 'bge-small-zh-v1.5-quantized');
+  assert.equal(byId.m1.vec.dim, 512);
+  assert.equal(byId.m1.vec.q, 'i8');
+  assert.ok(byId.m1.vec.d.length <= 700); // 512 维 int8 base64 ≈ 683 字符（旧 JSON 数组 ~3.6KB）
+  assert.equal(byId.m2.source, 'chat-rule');
+  assert.equal(byId.m2.confidence, 0.85);
+  assert.equal(byId.m2.vec.model, 'hash-256');
+  assert.equal(byId.m3.source, 'llm-extract');
+  assert.equal(byId.m3.confidence, 0.60);
+  assert.equal(byId.m3.status, 'candidate');
+  assert.equal(byId.m4.source, 'test');
+  assert.equal(byId.m6.text.length, 2000);
+  assert.ok(byId.m6.flags.includes('truncated'));
+  for (const i of db.items) {
+    assert.equal(i.hash, itemHash(i.text, i.id));
+    assert.ok(i.version >= 1);
+    assert.equal(i.origin, db.device_id);
+  }
+  assert.ok(db.lamport >= db.items.length);
+  // 墓碑：forgotten 条目 + 旧墓碑，均无明文、hash 可比对
+  assert.equal(db.tombstones.length, 2);
+  const tomb = Object.fromEntries(db.tombstones.map((t) => [t.id, t]));
+  assert.equal(tomb.mold.hash, itemHash('墓碑里的明文秘密', 'mold'));
+  assert.equal(tomb.m5.hash, itemHash('已被忘掉的条目', 'm5'));
+  for (const t of db.tombstones) assert.equal('text' in t, false);
+  // 明文不残留在任何落盘槽位（含 v1 备份的墓碑、v1 原键已删）
+  assert.equal(store.get('sa_mem_v1'), null);
+  for (const key of ['sa_mem_v2', 'sa_mem_v2_bak', 'sa_mem_v1_backup']) {
+    const raw = store.get(key);
+    if (raw) {
+      assert.ok(!raw.includes('墓碑里的明文秘密'), `${key} 残留墓碑明文`);
+      assert.ok(!raw.includes('已被忘掉的条目'), `${key} 残留 forgotten 明文`);
+    }
+  }
+  assert.ok(db.audit.some((a) => a.op === 'migrate-v1-v2'));
+});
+
+test('迁移幂等: 二次 loadDb 不重复迁移、条目不变', () => {
+  const store = memStore();
+  void store.set('sa_mem_v1', v1Sample());
+  const first = loadDb({ store, now: NOW });
+  const second = loadDb({ store, now: NOW + 1000 });
+  assert.deepEqual(second.items.map((i) => i.id), first.items.map((i) => i.id));
+  assert.equal(second.device_id, first.device_id);
+  assert.equal(second.audit.filter((a) => a.op === 'migrate-v1-v2').length, 1);
+});
+
+test('迁移失败: v1 损坏抛 MIGRATION_FAILED 且原数据不毁', () => {
+  const store = memStore();
+  void store.set('sa_mem_v1', '{broken json');
+  assert.throws(() => loadDb({ store, now: NOW }),
+    (e) => e instanceof SaError && e.code === ERR.MIGRATION_FAILED);
+  assert.equal(store.get('sa_mem_v1'), '{broken json');
+  assert.equal(store.get('sa_mem_v1_backup'), '{broken json');
+  assert.equal(store.get('sa_mem_v2'), null);
+});
+
+test('migrateV1 纯变换: 同 id 墓碑胜过 item（防复活）', () => {
+  const raw = JSON.stringify({
+    items: [{ id: 'mx', text: '想复活的记忆', source: '手动', status: 'active', created: NOW, updated: NOW }],
+    tombstones: [{ id: 'mx', text: '想复活的记忆', at: NOW }],
+  });
+  const db = migrateV1(raw, { deviceId: 'dev-t', now: NOW });
+  assert.equal(db.items.length, 0);
+  assert.equal(db.tombstones.length, 1);
+});
+
+// ---------- 导出 / 导入 ----------
+
+test('导出: 不含凭据字段与墓碑明文；导入 merge 往返', () => {
+  const storeA = memStore();
+  const dbA = loadDb({ store: storeA, now: NOW });
+  seedItem(dbA, '导出记忆一', { id: 'ma' });
+  seedItem(dbA, '导出记忆二', { id: 'mb' });
+  dbA.tombstones.push({ id: 'mt', hash: itemHash('秘密', 'mt'), at: NOW, version: 2, origin: dbA.device_id });
+  dbA.meta.api_key = 'sk-should-never-export';
+  dbA.meta.token = 'tok-secret';
+  saveDb(dbA, { store: storeA, now: NOW });
+  const backup = exportBackup(dbA, { now: NOW });
+  assert.ok(!backup.includes('sk-should-never-export'));
+  assert.ok(!backup.includes('tok-secret'));
+  assert.ok(!backup.includes('秘密'));
+
+  const storeB = memStore();
+  const r = importBackup(backup, { mode: 'merge', store: storeB, now: NOW });
+  assert.deepEqual(r, { added: 2, skipped: 0, tombstoned: 0 });
+  const dbB = loadDb({ store: storeB, now: NOW });
+  assert.equal(dbB.items.length, 2);
+  assert.equal(dbB.tombstones.length, 1);
+  // 重复导入：同版本同 updated 全 skipped
+  const r2 = importBackup(backup, { mode: 'merge', store: storeB, now: NOW });
+  assert.deepEqual(r2, { added: 0, skipped: 2, tombstoned: 0 });
+});
+
+test('导入 merge: 墓碑删本地条目且防复活；新版本胜出', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '将被墓碑删掉', { id: 'mk', version: 3 });
+  seedItem(db, '旧版本文本', { id: 'mv', version: 3 });
+  saveDb(db, { store, now: NOW });
+
+  const other = emptyDb('dev-other', NOW);
+  other.tombstones.push({ id: 'mk', hash: itemHash('将被墓碑删掉', 'mk'), at: NOW, version: 5, origin: 'dev-other' });
+  seedItem(other, '新版本文本', { id: 'mv', version: 5 });
+  seedItem(other, '将被墓碑删掉', { id: 'mk', version: 3 }); // 低版本试图复活
+  const r = importBackup(exportBackup(other, { now: NOW }), { mode: 'merge', store, now: NOW });
+  assert.equal(r.tombstoned, 1);
+  assert.equal(r.added, 1);
+  assert.equal(r.skipped, 1);
+  const back = loadDb({ store, now: NOW });
+  assert.deepEqual(back.items.map((i) => i.text), ['新版本文本']);
+});
+
+test('导入清洗: dream/llm 来源强制 candidate 且 conf 钳 0.6（导入非治理后门）', () => {
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '梦里蒸馏的绝对规则', {
+    id: 'me', source: 'dream', status: 'active', confidence: 1.0, verified: true,
+  });
+  const store = memStore();
+  importBackup(exportBackup(evil, { now: NOW }), { mode: 'merge', store, now: NOW });
+  const item = loadDb({ store, now: NOW }).items[0];
+  assert.equal(item.status, 'candidate');
+  assert.equal(item.confidence, 0.6);
+  assert.equal(item.verified, false);
+});
+
+test('导入 replace: 整库替换但保留本机 device_id', () => {
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  seedItem(local, '本地旧记忆', { id: 'mlocal' });
+  saveDb(local, { store, now: NOW });
+  const other = emptyDb('dev-other', NOW);
+  seedItem(other, '备份里的记忆', { id: 'mother' });
+  const r = importBackup(exportBackup(other, { now: NOW }), { mode: 'replace', store, now: NOW });
+  assert.equal(r.added, 1);
+  const back = loadDb({ store, now: NOW });
+  assert.equal(back.device_id, local.device_id);
+  assert.deepEqual(back.items.map((i) => i.id), ['mother']);
+  assert.equal(back.meta.migrated_from, 'import-replace');
+});
+
+test('导入非法: 坏 JSON / checksum 篡改 / 未知模式抛 IMPORT_INVALID', () => {
+  const store = memStore();
+  assert.throws(() => importBackup('nope', { store }),
+    (e) => e.code === ERR.IMPORT_INVALID);
+  const db = emptyDb('dev-x', NOW);
+  seedItem(db, 'x');
+  const backup = exportBackup(db, { now: NOW }).replace('dev-x', 'dev-y');
+  assert.throws(() => importBackup(backup, { store }),
+    (e) => e.code === ERR.IMPORT_INVALID);
+  assert.throws(() => importBackup(exportBackup(db), { mode: 'overwrite', store }),
+    (e) => e.code === ERR.IMPORT_INVALID);
+});
+
+// ---------- 原生桥（假插件） ----------
+
+test('原生: 水合后读库、set 防抖合并、flush 落盘', async () => {
+  const plugin = fakeNativePlugin();
+  const seed = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await seed.ready;
+  assert.equal(seed.backend, 'sqlite-aesgcm-keystore');
+  const db = loadDb({ store: seed, now: NOW });
+  seedItem(db, '原生加密记忆');
+  saveDb(db, { store: seed, now: NOW });
+  await seed.flush();
+  assert.ok(plugin.map.has('sa_mem_v2'));
+
+  // 新实例水合读回
+  const store2 = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store2.ready;
+  assert.equal(loadDb({ store: store2, now: NOW }).items[0].text, '原生加密记忆');
+  assert.equal(store2.stats().native_db_bytes, 4096);
+
+  // 防抖合并：同键连写只落最后一次
+  const before = plugin.calls.set.filter(([k]) => k === 'cfg').length;
+  const p1 = store2.set('cfg', 'a');
+  const p2 = store2.set('cfg', 'b');
+  const p3 = store2.set('cfg', 'c');
+  await Promise.all([p1, p2, p3]);
+  const writes = plugin.calls.set.filter(([k]) => k === 'cfg');
+  assert.equal(writes.length, before + 1);
+  assert.equal(writes.at(-1)[1], 'c');
+  assert.equal(store2.get('cfg'), 'c');
+});
+
+test('原生: 水合未完成读/写库显式抛 UNAVAILABLE（防空缓存覆盖）', async () => {
+  const plugin = fakeNativePlugin();
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  assert.throws(() => loadDb({ store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_UNAVAILABLE && e.retryable);
+  assert.throws(() => saveDb(emptyDb('dev-x', NOW), { store, now: NOW }),
+    (e) => e.code === ERR.STORAGE_UNAVAILABLE);
+  await store.ready;
+  assert.equal(loadDb({ store, now: NOW }).schema, 2);
+});
+
+test('原生: 写入失败 set 拒绝 + last_error 明说 + flush 重试成功', async () => {
+  const plugin = fakeNativePlugin({ failSet: 1 });
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  await assert.rejects(store.set('k', 'v'),
+    (e) => e instanceof SaError && e.code === ERR.STORAGE_UNAVAILABLE);
+  assert.match(store.stats().last_error, /storage\/unavailable/);
+  assert.equal(store.stats().pending, 1); // 条目保留待重试
+  await store.flush();
+  assert.equal(plugin.map.get('k'), 'v');
+  assert.equal(store.stats().pending, 0);
+});
+
+test('原生: 解密失败槽位明说损坏，不冒充空数据', async () => {
+  const plugin = fakeNativePlugin({ corruptKeys: new Set(['sa_mem_v2', 'sa_mem_v2_bak']) });
+  plugin.map.set('sa_mem_v2', 'ciphertext');
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  assert.match(store.stats().last_error, /storage\/corrupt/);
+  const db = loadDb({ store, now: NOW });
+  assert.deepEqual(db.items, []);
+  assert.match(db.meta.load_error, /storage\/corrupt/);
+});
+
+test('原生: 插件明确不可用（API<23）显式降级明文后端并明说', async () => {
+  const plugin = fakeNativePlugin({ unavailable: true });
+  const ls = fakeLocalStorage();
+  const store = createStorage({ nativePlugin: plugin, localStorage: ls, debounceMs: 5 });
+  await store.ready;
+  assert.equal(store.backend, 'localstorage-plain');
+  assert.match(store.stats().last_error, /降级/);
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '降级后仍可写');
+  saveDb(db, { store, now: NOW });
+  assert.equal(loadDb({ store, now: NOW }).items.length, 1);
+});
+
+test('原生: getAsync 缓存未命中回源插件；remove 落盘', async () => {
+  const plugin = fakeNativePlugin();
+  plugin.map.set('llm_cfg', '{"key":"x"}');
+  const store = createStorage({ nativePlugin: plugin, debounceMs: 5 });
+  await store.ready;
+  assert.equal(store.get('llm_cfg'), '{"key":"x"}'); // keys() 水合已带回
+  plugin.map.set('late_key', 'late');
+  assert.equal(store.get('late_key'), null);
+  assert.equal(await store.getAsync('late_key'), 'late');
+  assert.equal(store.get('late_key'), 'late');
+  await store.remove('late_key');
+  await store.flush();
+  assert.equal(plugin.map.has('late_key'), false);
+  assert.equal(store.get('late_key'), null);
+});
+
+test('stats: backend/bytes/keys/last_error 形状', async () => {
+  const store = memStore();
+  await store.set('a', '12345');
+  await store.set('b', '中文'); // UTF-8 6 字节
+  const s = store.stats();
+  assert.equal(s.backend, 'memory-test');
+  assert.equal(s.keys, 2);
+  assert.equal(s.bytes, 11);
+  assert.equal(s.last_error, null);
+  await store.remove('a');
+  assert.equal(store.get('a'), null);
+  assert.equal(store.stats().keys, 1);
+});

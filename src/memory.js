@@ -1,137 +1,232 @@
-// 本地记忆引擎（独立 App 内置，权威端在手机）
-// 存储: localStorage 适配层（Capacitor WebView 持久化；后续可换 SQLite 插件，接口不变）
-// 检索: 关键词(BM25-lite) + 向量余弦 混合。向量默认字 n-gram 哈希嵌入（零模型、离线可用），
-//       ONNX 小模型（bge-small-zh int8）经 window.__saEmbed 注入后自动升级，接口不变。
-import { embedLocal, embedState } from './embed.js';
-const KEY = 'sa_mem_v1';
-const DIM = 256;
+// 门面（集成收口）：本地记忆引擎组装 M1 storage + M2 embedding + M3 recall +
+// M4 governance + M5 extraction 注入 + M6 私密模式信号 + M7 同步入队。
+// 前端冻结签名（docs/frontend-components-contract.md §4，不得破坏）：
+//   memory.add(text,{kind,source,status}) -> Promise<item|null>
+//   memory.list(status='active') / recall(q,limit) / forget(id) /
+//   correct(id,text) / approve(id) / stats()->{active,candidate,tombstones,bytes,...}
+//   extractByRules(text) / embedState
+// 旧中文 source（手动/聊天/自动抽取/撤销恢复）在此映射到治理枚举。
+//
+// 组装纪律（集成清单）：
+//   - storage.setPruneHook(governance.prune)：容量超限回收走治理策略；
+//   - 启动 govern 预热：首次载入后跑一轮 govern（过期/转正/悬空边/非法态修复）；
+//   - configureExtraction 注入 chat(M6)/isSecretLike(M8)/existingTexts(本库 active)；
+//   - 私密模式 isMemoryWritePaused 接线：暂停时 add/correct/approve 一律不写
+//     （add 返回 null、correct/approve 返回 false，stats.write_paused 明说，
+//     聊天层据此不假报「记下来啦」）；forget 是删除用户数据，私密模式下照常；
+//   - 切后台 flush：visibilitychange(hidden)/pagehide 时 storage.flush() 强制
+//     原生 write-through 落盘（防抖窗口内杀进程丢写）；
+//   - 变更入队 M7：add/approve/correct 入 upsert、forget 入 forget 墓碑 op，
+//     未连主机时队列留存（提案端点未实现不假成功）；入队失败记 stats 不吞。
+import {
+  storage, loadDb, saveDb, setPruneHook, exportBackup, importBackup,
+} from './modules/storage.js';
+import {
+  embedLocal, embedState, hashEmbed, quantizeVec, warmupEmbed,
+} from './modules/embedding.js';
+import { rankItems, planLazyReembed } from './modules/recall.js';
+import {
+  admit, approve as govApprove, forget as govForget, correct as govCorrect,
+  govern, prune, normalizeSource,
+} from './modules/governance.js';
+import { extractByRules, configureExtraction } from './modules/extraction.js';
+import { chatStream, isMemoryWritePaused } from './modules/llm.js';
+import { isSecretLike } from './modules/security.js';
+import { enqueueOp } from './modules/sync.js';
 
-function load() {
-  try { return JSON.parse(localStorage.getItem(KEY)) || { items: [], tombstones: [] }; }
-  catch { return { items: [], tombstones: [] }; }
-}
-function save(db) { localStorage.setItem(KEY, JSON.stringify(db)); }
+export { extractByRules, embedState, hashEmbed, warmupEmbed };
 
-// ---- 本地嵌入（零依赖兜底；真模型注入后替换）----
-export function hashEmbed(text) {
-  const v = new Float32Array(DIM);
-  const s = String(text).toLowerCase().replace(/\s+/g, '');
-  for (let i = 0; i < s.length; i++) {
-    for (const n of [1, 2]) {
-      if (i + n > s.length) continue;
-      const g = s.slice(i, i + n);
-      let h = 2166136261;
-      for (let j = 0; j < g.length; j++) { h ^= g.charCodeAt(j); h = Math.imul(h, 16777619); }
-      v[Math.abs(h) % DIM] += n === 2 ? 1.0 : 0.4;
-    }
+const SOURCE_ALIASES = {
+  '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
+  '撤销恢复': 'manual', // 用户主动撤销恢复 = 本人意志，trusted（墓碑保留防复活）
+};
+const mapSource = (s) => SOURCE_ALIASES[s] || normalizeSource(s);
+
+setPruneHook((db, limits) => prune(db, limits));
+
+let db = null;
+let governReport = null;
+let lastSyncEnqueueError = null;
+
+function ensureDb() {
+  if (db) return db;
+  db = loadDb(); // 原生水合未完成时抛 STORAGE_UNAVAILABLE（retryable），不拿空库冒充
+  // 启动 govern 预热：修非法态/过期/自动转正/悬空边；有变更才落盘
+  try {
+    governReport = govern(db, Date.now());
+    const changed = Object.values(governReport).some((n) => n > 0);
+    if (changed) saveDb(db);
+  } catch (e) {
+    governReport = { error: String(e?.message || e) };
+    console.error('[memory] govern 预热失败（记忆库照常可用）', e);
   }
-  let norm = 0; for (const x of v) norm += x * x;
-  norm = Math.sqrt(norm) || 1;
-  return Array.from(v, x => +(x / norm).toFixed(4));
+  return db;
 }
-async function embed(text, isQuery = false) {
+
+// 原生后端：水合完成后预载 DB（浏览器 localStorage 同步可用，ready 立即 resolve）
+const ready = storage.ready.then(() => { ensureDb(); });
+ready.catch(() => { /* ensureDb 抛错时调用方经 memory.ready 可见，防 unhandled */ });
+
+configureExtraction({
+  chat: (messages, onDelta, opts) => chatStream(messages, onDelta, opts),
+  isSecretLike,
+  existingTexts: () => {
+    try { return ensureDb().items.filter((i) => i.status === 'active').map((i) => i.text); }
+    catch { return []; }
+  },
+});
+
+// 切后台强制落盘（原生防抖 write-through 的最后一公里）
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  const flush = () => { storage.flush().catch((e) => console.error('[memory] flush 失败', e)); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', flush);
+}
+
+async function embedQuantized(text, isQuery = false) {
   try {
     const v = await embedLocal(text, isQuery);
-    if (v) return v;
-  } catch { /* 降级哈希，embedState.error 明说 */ }
-  return hashEmbed(text);
+    if (v) return quantizeVec(v);
+  } catch { /* embedState 明说降级，下面走哈希兜底并打 hash 模型戳 */ }
+  return quantizeVec(hashEmbed(text));
 }
-export { embedState };
-function cosine(a, b) {
-  if (!a || !b || a.length !== b.length) return 0;
-  let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i];
-  return s;
+
+function enqueue(itemOrTomb, type) {
+  try {
+    if (type === 'forget') enqueueOp({ type, tombstone: itemOrTomb, version: itemOrTomb.version });
+    else enqueueOp({ type: 'upsert', item: itemOrTomb, version: itemOrTomb.version });
+    lastSyncEnqueueError = null;
+  } catch (e) {
+    // 记忆本体已落盘；同步入队失败（队列满等）明说进 stats，不假装已排队
+    lastSyncEnqueueError = `${e?.code || 'sync'}: ${e?.message || e}`;
+    console.error('[memory] 同步入队失败', e);
+  }
 }
-function keywordScore(q, text) {
-  const grams = new Set();
-  const s = q.replace(/\s+/g, '');
-  for (let i = 0; i + 1 < s.length; i++) grams.add(s.slice(i, i + 2));
-  if (!grams.size) return 0;
-  let hit = 0;
-  for (const g of grams) if (text.includes(g)) hit++;
-  return hit / grams.size;
-}
+
+const publicItem = (item) => (item ? { ...item } : null);
 
 export const memory = {
-  async add(text, { kind = 'fact', source = 'chat', status = 'active' } = {}) {
-    text = String(text).trim();
-    if (!text) return null;
-    const db = load();
-    const dup = db.items.find(i => i.text === text && i.status !== 'forgotten');
-    if (dup) { dup.updated = Date.now(); dup.hits = (dup.hits || 0) + 1; save(db); return dup; }
-    const item = {
-      id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      text, kind, source, status,
-      created: Date.now(), updated: Date.now(), hits: 0,
-      vec: await embed(text),
-    };
-    db.items.push(item); save(db);
-    return item;
-  },
-  list(status = 'active') {
-    return load().items.filter(i => i.status === status)
-      .sort((a, b) => b.updated - a.updated);
-  },
-  async recall(query, limit = 5) {
-    const db = load();
-    const qv = await embed(query, true);
-    for (const i of db.items) {
-      if (i.status === 'active' && i.vec && i.vec.length !== qv.length) i.vec = await embed(i.text);
-    }
-    save(db);
-    return db.items.filter(i => i.status === 'active')
-      .map(i => ({ ...i, score: +(0.55 * cosine(qv, i.vec) + 0.45 * keywordScore(query, i.text)).toFixed(3) }))
-      .filter(i => i.score > 0.08)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
-  },
-  forget(id) {
-    const db = load();
-    const it = db.items.find(i => i.id === id);
-    if (!it) return false;
-    db.items = db.items.filter(i => i.id !== id);
-    db.tombstones.push({ id, text: it.text, at: Date.now() }); // 墓碑：同步时防复活
-    save(db); return true;
-  },
-  async correct(id, text) {
-    const db = load();
-    const it = db.items.find(i => i.id === id);
-    if (!it) return false;
-    it.text = text.trim(); it.updated = Date.now(); it.vec = await embed(it.text);
-    save(db); return true;
-  },
-  approve(id) {
-    const db = load();
-    const it = db.items.find(i => i.id === id);
-    if (!it) return false;
-    it.status = 'active'; it.updated = Date.now(); save(db); return true;
-  },
-  stats() {
-    const db = load();
-    return {
-      active: db.items.filter(i => i.status === 'active').length,
-      candidate: db.items.filter(i => i.status === 'candidate').length,
-      tombstones: db.tombstones.length,
-      bytes: (localStorage.getItem(KEY) || '').length,
-    };
-  },
-};
+  ready,
+  get writePaused() { return isMemoryWritePaused(); },
+  get storageBackend() { return storage.backend; },
 
-// ---- 规则层抽取（本地跑，不依赖模型）----
-const RULES = [
-  /记住[：:，,]?\s*(.+)/,
-  /我(?:很)?喜欢(.+)/,
-  /我(?:很)?讨厌(.+)/,
-  /我叫(.+)/,
-  /我的(.{1,12}?)(?:是|叫)(.+)/,
-  /以后(?:都)?(.+)/,
-  /别忘了(.+)/,
-];
-export function extractByRules(text) {
-  const out = [];
-  for (const re of RULES) {
-    const m = text.match(re);
-    if (m) { out.push(text.trim()); break; }
-  }
-  return out;
-}
+  async add(text, { kind = 'fact', source = 'chat-rule', status } = {}) {
+    const clean = String(text ?? '').trim();
+    if (!clean) return null;
+    if (isMemoryWritePaused()) return null; // 私密模式：不落记忆（stats 明说）
+    const store = ensureDb();
+    const vec = await embedQuantized(clean);
+    const { item, action } = admit(store, {
+      text: clean, kind, source: mapSource(source), status, vec,
+    }, Date.now());
+    if (!item || action === 'rejected') return null;
+    saveDb(store);
+    enqueue(item, 'upsert');
+    return publicItem(item);
+  },
+
+  list(status = 'active') {
+    return ensureDb().items
+      .filter((i) => i.status === status)
+      .sort((a, b) => b.updated - a.updated)
+      .map(publicItem);
+  },
+
+  async recall(query, limit = 5) {
+    const store = ensureDb();
+    const q = String(query ?? '').trim();
+    if (!q) return [];
+    let qv = null;
+    try {
+      const v = await embedLocal(q, true);
+      if (v) qv = { model: embedState.model, vec: v };
+    } catch { /* 降级哈希查询向量 */ }
+    if (!qv) qv = { model: 'hash-256', vec: hashEmbed(q) };
+    const now = Date.now();
+    const ranked = rankItems(store.items, q, qv, { limit, now });
+    // hits/last_recalled 回写（M3 纯函数不改入参，门面负责）
+    let dirty = false;
+    for (const r of ranked) {
+      const it = store.items.find((i) => i.id === r.id);
+      if (it) { it.hits = (it.hits || 0) + 1; it.last_recalled = now; dirty = true; }
+    }
+    // 懒重嵌：模型不匹配条目本轮已按 keyword 参与排名，后台逐条升级 vec（上限 20）
+    const stale = planLazyReembed(store.items, q, qv, { now });
+    if (stale.length) {
+      dirty = true;
+      for (const it of stale) it.vec = await embedQuantized(it.text);
+    }
+    if (dirty) saveDb(store);
+    return ranked; // M3 已返回 item & {score,parts,stale_vec}
+  },
+
+  forget(id) {
+    const store = ensureDb();
+    const ok = govForget(store, id, Date.now());
+    if (!ok) return false;
+    saveDb(store);
+    const tomb = store.tombstones.find((t) => t.id === id);
+    if (tomb) enqueue(tomb, 'forget');
+    return true;
+  },
+
+  async correct(id, text) {
+    if (isMemoryWritePaused()) return false;
+    const store = ensureDb();
+    const ok = govCorrect(store, id, String(text ?? ''), Date.now());
+    if (!ok) return false;
+    const item = store.items.find((i) => i.id === id);
+    if (item) item.vec = await embedQuantized(item.text); // correct 已置空旧 vec
+    saveDb(store);
+    if (item) enqueue(item, 'upsert');
+    return true;
+  },
+
+  approve(id) {
+    if (isMemoryWritePaused()) return false;
+    const store = ensureDb();
+    const ok = govApprove(store, id, Date.now());
+    if (!ok) return false;
+    saveDb(store);
+    const item = store.items.find((i) => i.id === id);
+    if (item) enqueue(item, 'upsert');
+    return true;
+  },
+
+  stats() {
+    const store = ensureDb();
+    const s = storage.stats();
+    return {
+      active: store.items.filter((i) => i.status === 'active').length,
+      candidate: store.items.filter((i) => i.status === 'candidate').length,
+      superseded: store.items.filter((i) => i.status === 'superseded').length,
+      expired: store.items.filter((i) => i.status === 'expired').length,
+      tombstones: store.tombstones.length,
+      edges: store.edges.length,
+      bytes: s.bytes,
+      backend: s.backend,
+      storage_error: s.last_error,
+      write_paused: isMemoryWritePaused(),
+      govern: governReport,
+      sync_enqueue_error: lastSyncEnqueueError,
+      load_error: store.meta?.load_error || null,
+    };
+  },
+
+  // 新增能力（前端按需接，冻结签名之外只加不改）
+  governNow() {
+    const store = ensureDb();
+    governReport = govern(store, Date.now());
+    saveDb(store);
+    return governReport;
+  },
+  exportBackup: () => exportBackup(ensureDb()),
+  importBackup(str, opts) {
+    ensureDb();
+    const r = importBackup(str, opts); // import 自行 load/save
+    db = null; // 缓存失效，下次读重载
+    return r;
+  },
+  flush: () => storage.flush(),
+  _db: () => ensureDb(), // 联调/同步合并用（syncNow(db)），非前端契约
+};

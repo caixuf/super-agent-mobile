@@ -1,0 +1,1325 @@
+// M4 governance —— 记忆治理（核心，防 dream 放大器）
+// 契约 docs/backend-modules-contract.md §2/§4-M4（冻结 v1）。
+//
+// 职责：candidate 转正、confidence 标定、去重/supersede、冲突、过期、
+// 有害自检、图谱边清理、容量 prune。纯逻辑层：不碰存储/网络/推理，
+// vec 由调用方传入（数组或 M2 量化对象均可），db 信封就地修改，
+// 落盘归门面 memory.js + M1 storage。
+//
+// 防放大器铁律（引擎强制，调用方传什么都不许越级）：
+// 1. llm-extract / dream / sync / import / 未知来源永不直达 active，
+// draft.status / draft.verified / draft.confidence 一律钳制或忽略；
+// dream/llm conf 钳 ≤0.6（家里 dream 0.9 通胀的病灶在此堵死）。
+// 2. 同簇再蒸馏吸收：新 untrusted 条撞已有 active/candidate（精确 /
+// 近重复 cos≥0.92 或 bigram Jaccard≥0.85 / 同 cluster 且语义相近）
+// 只给已有条记佐证，不新建副本 —— 每晚蒸馏同义规则攒不出第二份。
+// 3. 佐证独立性：evidence 至多每天 +1（同一晚批量蒸馏 10 份同义规则
+// 只算 1 次佐证），且 untrusted 吸收不刷新 updated、不抬 active conf，
+// 防「重复即重要」的自证循环。自动转正须 evidence≥3 且 ≥2 个佐证日
+// 且 conf≥0.6 且无冲突/无有害 flag，转正 conf 固定 0.7 不通胀。
+// 4. 冲突不自动覆盖：candidate 撞 active 只标 conflict_with 进面板裁决；
+// 只有 trusted（manual/chat-rule）新条或面板 approve 能 supersede 旧条。
+// 5. 有害自检：secret-like 永不进召回注入（M3 按 flag 排除，本模块负责
+// 打 flag + 强制 candidate + 禁自动转正）；absolute-rule（untrusted）
+// conf≤0.5 禁自动转正；注入式指令 harmful-suspect 同级处置；
+// state-fragment（PID/进程/当前模型/版本号）kind=state、candidate、+7d 过期。
+// 6. 墓碑防复活：forget 只留 {id,hash,thash,at,version,origin}（无明文），
+// thash=纯文本 hash，使 dream 把被忘内容换新 id 再蒸馏回来时仍被拒；
+// 用户本人 manual/chat-rule 重述则允许（本人意志优先于旧墓碑）。
+// 7. govern() 全量复扫修非法态：存量 dream active（无佐证/未 verified）
+// 降回 candidate、conf 越级钳回、重复副本合并、过期/45d 未确认 candidate
+// 转 expired、superseded>90d / expired>30d 删除、悬空边恒清到 0。
+//
+// audit 只记 op/id/计数与 flag 名，永不记记忆原文（secret 不进审计/导出）。
+// item.hash 与 M1 storage 同口径 cyrb53(text+id) 十六进制（非密码学，明说），
+// 否则 parseEnvelope 完整性校验会把治理产出误判损坏。
+
+import { SaError, ERR } from './errors.js';
+
+// ---------------------------------------------------------------- 常量
+export const GOV_LIMITS = Object.freeze({
+  maxTextChars: 2000,
+  auditCap: 200,
+  historyCap: 5,
+  candidateTtlMs: 45 * 86400e3, // candidate 45d 未确认 → expired
+  supersededTtlMs: 90 * 86400e3, // superseded >90d → prune 删除
+  expiredTtlMs: 30 * 86400e3, // expired >30d → prune 删除
+  stateFragmentTtlMs: 7 * 86400e3, // state-fragment valid_until = +7d
+  nearDupJaccard: 0.85, // 契约冻结阈值
+  nearDupCosine: 0.92, // 契约冻结阈值
+  clusterAbsorbJaccard: 0.35, // 同簇吸收下限（防同义改写攒副本）
+  clusterAbsorbCosine: 0.75,
+  autoPromoteEvidence: 3,
+  autoPromoteDays: 2,
+  autoPromoteMinConf: 0.6,
+  autoPromoteConf: 0.7,
+  approveMinConf: 0.85,
+  defaultMaxItems: 2000,
+  defaultMaxBytes: 4 * 1024 * 1024,
+});
+
+// 信任分级（契约 M4 表冻结）：cap=conf 上限，initial=无 draft conf 时初值，
+// trusted=可直达 active（manual/chat-rule），其余一律 candidate 起步。
+export const SOURCE_TRUST = Object.freeze({
+  manual: { cap: 0.95, initial: 0.95, trusted: true },
+  'chat-rule': { cap: 0.85, initial: 0.85, trusted: true },
+  import: { cap: 0.70, initial: 0.65, trusted: false },
+  'llm-extract': { cap: 0.60, initial: 0.55, trusted: false },
+  dream: { cap: 0.60, initial: 0.55, trusted: false },
+  sync: { cap: 0.60, initial: 0.55, trusted: false },
+  test: { cap: 0.50, initial: 0.40, trusted: false },
+});
+const UNKNOWN_TRUST = Object.freeze({ cap: 0.50, initial: 0.40, trusted: false });
+
+// 旧中文/别名 source 映射（门面层也会映射，这里防御纵深，口径与 M1 一致）
+const SOURCE_ALIASES = {
+  '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
+  chat: 'chat-rule', llm: 'llm-extract', extraction: 'llm-extract',
+  'sync-remote-dream': 'dream', 'remote-dream': 'dream',
+};
+const KINDS = new Set(['fact', 'preference', 'relation', 'state', 'rule']);
+const STATUSES = new Set(['candidate', 'active', 'superseded', 'expired']);
+const KNOWN_FLAGS = new Set(['secret-like', 'absolute-rule', 'state-fragment', 'truncated', 'harmful-suspect']);
+const HARMFUL_FLAGS = ['secret-like', 'absolute-rule', 'harmful-suspect', 'state-fragment'];
+
+export function normalizeSource(source) {
+  if (typeof source !== 'string' || !source.trim()) return 'unknown';
+  const s = source.trim();
+  if (SOURCE_ALIASES[s]) return SOURCE_ALIASES[s];
+  return /^[\w-]{1,32}$/.test(s) ? s : 'unknown';
+}
+export function trustOf(source) {
+  return SOURCE_TRUST[normalizeSource(source)] || UNKNOWN_TRUST;
+}
+export function isTrustedSource(source) { return trustOf(source).trusted; }
+export function confidenceCap(source) { return trustOf(source).cap; }
+
+// ---------------------------------------------------------------- 基础工具
+const nowMs = (now) => (Number.isFinite(now) ? now : Date.now());
+const clamp01 = (x) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : NaN);
+const round4 = (x) => Math.round(x * 10000) / 10000;
+
+export function dayStr(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+// cyrb53，与 M1 storage 同实现（hex 14 位）；非密码学，仅完整性/墓碑比对。
+export function cyrb53(str, seed = 0) {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  const s = String(str);
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const n = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return n.toString(16).padStart(14, '0');
+}
+export const itemHash = (text, id) => cyrb53(String(text) + String(id));
+const textHash = (text) => cyrb53('t:' + normalizeText(text));
+
+// ---------------------------------------------------------------- 文本规范化与相似度
+// 规范化结果缓存：admit/govern 要对存量条目逐条比相似度，
+// 无缓存时每条都重跑同义折叠，2000 条量级在手机上不可接受。
+const textCache = new Map();
+function cached(key, compute) {
+  let v = textCache.get(key);
+  if (v === undefined) {
+    if (textCache.size > 8192) textCache.clear();
+    v = compute();
+    textCache.set(key, v);
+  }
+  return v;
+}
+
+/** 精确去重用规范化：小写、去空白与标点。 */
+export function normalizeText(text) {
+  const raw = String(text ?? '');
+  return cached('n:' + raw, () => raw.toLowerCase()
+    .replace(/[\s，。、；：？！·…—\-_~`'"“”‘’《》〈〉【】\[\]（）(){}<>|\\/@#$%^&*+=]+/g, ''));
+}
+
+// 同义改写规范化：把规则类蒸馏的常见同义说法折叠到同一形，
+// 使「回答要简短，先说结论」与「回复精炼，结论先行」相似度可比。
+// 只用于相似度判据，不改原文。顺序：长词在前。
+const SYNONYMS = [
+  ['结论先行', '先结论'], ['先给结论', '先结论'], ['先说结论', '先结论'],
+  ['先讲结论', '先结论'], ['给结论优先', '先结论'], ['结论放在前面', '先结论'],
+  ['结论放前面', '先结论'], ['先下结论', '先结论'],
+  ['简明扼要', '简洁'], ['简短', '简洁'], ['精炼', '简洁'], ['简明', '简洁'],
+  ['不要啰嗦', '简洁'], ['别啰嗦', '简洁'], ['不啰嗦', '简洁'],
+  ['回答', '回复'], ['答复', '回复'], ['表达', '回复'], ['语言', '回复'],
+  ['偏好', '喜欢'], ['喜好', '喜欢'], ['钟爱', '喜欢'],
+  ['讨厌', '不喜欢'], ['厌恶', '不喜欢'],
+  ['女朋友', '伴侣'], ['女友', '伴侣'], ['男朋友', '伴侣'], ['男友', '伴侣'],
+  ['老婆', '妻子'], ['老公', '丈夫'], ['妈妈', '母亲'], ['爸爸', '父亲'],
+  ['住址', '住所'], ['地址', '住所'], ['手机号', '电话'],
+  ['应该', '要'], ['需要', '要'], ['务必', '要'], ['必须', '要'],
+  ['用户', '我'], ['他', '我'], ['她', '我'],
+];
+// 停用词先整词删、再删单字虚词；单字表刻意不含 过/时/用 等构词字，
+// 免得「过敏」被啃成「敏」、「时间」被啃成「间」。
+const STOP_WORDS = ['非常', '一个', '这个', '那个', '时候', '进行', '使用', '通过', '对于', '关于', '如果', '那么', '这样', '那样', '什么', '怎么'];
+const STOP_CHARS = /[的了是在和与及就都也很之把被让给对从到为以而但或我]/g;
+
+export function canonicalText(text) {
+  const raw = String(text ?? '');
+  return cached('c:' + raw, () => {
+    let s = normalizeText(raw);
+    for (const [from, to] of SYNONYMS) s = s.split(from).join(to);
+    for (const w of STOP_WORDS) s = s.split(w).join('');
+    s = s.replace(STOP_CHARS, '');
+    // 情态/语气/展开类填充词不承载事实差异
+    s = s.replace(/要|应|需|请|尽量|保持|做到|注意|直接|风格|展开|细节|解释|优先|再|后|喝|吃|听|看/g, '');
+    return s;
+  });
+}
+
+function bigrams(s) {
+  return cached('b:' + s, () => {
+    const set = new Set();
+    if (s.length < 2) { if (s) set.add(s); return set; }
+    for (let i = 0; i + 1 < s.length; i++) set.add(s.slice(i, i + 2));
+    return set;
+  });
+}
+
+/** bigram Jaccard（同义规范化后）。契约近重复阈值 0.85 以此口径。 */
+export function textSimilarity(a, b) {
+  const sa = canonicalText(a);
+  const sb = canonicalText(b);
+  if (!sa || !sb) return 0;
+  if (sa === sb) return 1;
+  const A = bigrams(sa);
+  const B = bigrams(sb);
+  let inter = 0;
+  for (const g of A) if (B.has(g)) inter++;
+  const union = A.size + B.size - inter;
+  return union ? inter / union : 0;
+}
+
+// vec 余弦：支持浮点数组 / M2 int8 量化对象混搭；模型不同不比（返回 null）。
+function dequantize(qv) {
+  try {
+    let bytes;
+    if (typeof Buffer !== 'undefined') bytes = Buffer.from(qv.d, 'base64');
+    else {
+      const bin = atob(qv.d);
+      bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    }
+    if (bytes.length !== qv.dim) return null;
+    return Array.from(bytes, (b) => (b > 127 ? b - 256 : b) / 127);
+  } catch { return null; }
+}
+const vecArrayCache = new WeakMap(); // 量化 vec 反量化缓存（admit 逐条比 cos 时免重复解码）
+function vecToArray(vec) {
+  if (Array.isArray(vec)) {
+    return vec.length && vec.every((x) => Number.isFinite(x)) ? vec : null;
+  }
+  if (vec && typeof vec === 'object' && vec.q === 'i8'
+    && Number.isInteger(vec.dim) && vec.dim > 0 && typeof vec.d === 'string') {
+    let arr = vecArrayCache.get(vec);
+    if (arr === undefined) {
+      arr = dequantize(vec);
+      vecArrayCache.set(vec, arr);
+    }
+    return arr;
+  }
+  return null;
+}
+export function vecCosine(a, b) {
+  if (!a || !b) return null;
+  if (a.model && b.model && a.model !== b.model) return null; // 不同模型向量不可比
+  const va = vecToArray(a);
+  const vb = vecToArray(b);
+  if (!va || !vb || va.length !== vb.length) return null;
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < va.length; i++) { dot += va[i] * vb[i]; na += va[i] * va[i]; nb += vb[i] * vb[i]; }
+  if (!na || !nb) return null;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+// 数组 vec 入库前量化成契约形状（门面若已量化则原样保留）。
+function sanitizeVec(vec) {
+  if (Array.isArray(vec)) {
+    const arr = vecToArray(vec);
+    if (!arr) return null;
+    const bytes = new Uint8Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const q = Math.max(-127, Math.min(127, Math.round(Math.max(-1, Math.min(1, arr[i])) * 127)));
+      bytes[i] = q & 0xff;
+    }
+    let d;
+    if (typeof Buffer !== 'undefined') d = Buffer.from(bytes).toString('base64');
+    else {
+      let bin = '';
+      for (const b of bytes) bin += String.fromCharCode(b);
+      d = btoa(bin);
+    }
+    const dim = arr.length;
+    const model = dim === 512 ? 'bge-small-zh-v1.5-quantized' : dim === 256 ? 'hash-256' : `unknown-${dim}`;
+    return { model, dim, q: 'i8', d };
+  }
+  if (vec && typeof vec === 'object' && vec.q === 'i8'
+    && typeof vec.model === 'string' && vec.model
+    && Number.isInteger(vec.dim) && vec.dim > 0 && vec.dim <= 4096
+    && typeof vec.d === 'string' && /^[A-Za-z0-9+/=]+$/.test(vec.d)
+    && dequantize(vec)) {
+    return { model: vec.model.slice(0, 64), dim: vec.dim, q: 'i8', d: vec.d };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- cluster 主题提取
+const SLOT_SYNONYMS = {
+  '女友': '女朋友', '男友': '男朋友', '老婆': '妻子', '老公': '丈夫',
+  '妈妈': '母亲', '爸爸': '父亲', '住址': '住所', '地址': '住所',
+  '手机号': '电话', '手机': '电话', 'email': '邮箱', '名字': '姓名',
+  '工作': '职业', '岗位': '职业', '公司': '雇主', '出生日期': '生日',
+};
+// 单值槽位：同槽不同值即冲突（多值如过敏/宠物不入此列，避免误杀并存事实）
+const SINGLE_VALUE_SLOTS = new Set([
+  '姓名', '生日', '住所', '籍贯', '电话', '邮箱', '职业', '雇主',
+  '女朋友', '男朋友', '妻子', '丈夫', '伴侣', '母亲', '父亲',
+  '身高', '体重', '年龄', '学校', '专业',
+]);
+const SLOT_STOP = new Set(['今天', '明天', '昨天', '现在', '这里', '那里', '这', '那', '它', '他', '她', '我', '用户', '什么', '怎么', '为什么', '问题', '事情', '时候', '回复', '回答', '结论', '一个', '这个', '那个']);
+
+function cleanSlot(raw) {
+  let s = String(raw ?? '').replace(/[\s，。、；：？！'"“”‘’（）()]/g, '')
+    .replace(/^(的|一个|这只|这|那)/, '').replace(/的$/, '');
+  s = SLOT_SYNONYMS[s] || s;
+  // 复合槽位同义折叠：「妈妈生日」→「母亲生日」、「妈妈手机号」→「母亲电话」
+  for (const [from, to] of Object.entries(SLOT_SYNONYMS)) {
+    if (s.startsWith(from) && s.length > from.length) s = to + s.slice(from.length);
+    if (s.endsWith(from) && s.length > from.length) s = s.slice(0, -from.length) + to;
+  }
+  if (!s || s.length > 12 || SLOT_STOP.has(s)) return null;
+  if (/喜欢|讨厌|是|叫|在|有|很|不/.test(s)) return null;
+  return s;
+}
+function cleanObject(raw) {
+  let s = String(raw ?? '').split(/[，。；;、]|但|不过|而且|因为|所以/)[0]
+    .replace(/[\s'"“”‘’（）()]/g, '')
+    .replace(/^(喝|吃|听|看|玩|去|做|打|用)/, '')
+    .replace(/(了|啊|呢|吧|的)$/, '');
+  if (!s || s.length > 24) return null;
+  return s;
+}
+
+/**
+* 主题簇键：「我的X是Y / X叫Y / 我喜欢Y」等提取；提取不到返回 null
+* （null 簇互不占召回名额、也不触发同簇吸收，只靠近重复判据）。
+*/
+export function clusterKey(text) {
+  if (typeof text !== 'string') return null;
+  const t = text.trim().replace(/^(请)?记住[：:，,]?\s*/, '');
+  if (!t) return null;
+  let m;
+  // 过敏（多值槽）
+  if ((m = t.match(/(?:我|用户|他|她)?对(.{1,12}?)过敏/))) return 'slot:过敏';
+  // 喜好：对象入簇（喜欢咖啡与喜欢周杰伦不同簇，不互杀；喜欢/讨厌同物同簇供冲突判据）
+  if ((m = t.match(/(?:我|用户|他|她)\s*(?:很|非常|特别)?\s*(?:不喜欢|讨厌|喜欢|偏好|爱吃|爱喝|不爱|爱)\s*(.+)/))
+    || (m = t.match(/^(?:不喜欢|讨厌|喜欢|偏好)\s*(.+)/))) {
+    const obj = cleanObject(m[1]);
+    if (obj) return `pref:${obj}`;
+  }
+  // 住所 / 籍贯
+  if (/(?:我|用户|他|她)?(?:现在)?(?:住在|居住在|住于)\s*\S/.test(t)) return 'slot:住所';
+  if (/(?:老家在|老家是|来自|出生在|籍贯是?)\s*\S/.test(t) && /(?:我|用户|他|她|老家|籍贯)/.test(t)) return 'slot:籍贯';
+  // 姓名
+  if (/^(?:我|用户|他|她)叫\s*\S/.test(t)) return 'slot:姓名';
+  // 我的X是/叫Y
+  if ((m = t.match(/^(?:我的|用户的|他的|她的)(.{1,12}?)(?:是|叫|为|叫做)\s*(.+)/))) {
+    const slot = cleanSlot(m[1]);
+    if (slot) return `slot:${slot}`;
+  }
+  // 亲属/伴侣属性：妈妈生日是… / 女朋友电话是…
+  if ((m = t.match(/^(妈妈|爸爸|母亲|父亲|女朋友|男朋友|妻子|丈夫|老婆|老公)的?(生日|电话|手机号|邮箱|名字|姓名|工作|职业)(?:是|叫|为)\s*(.+)/))) {
+    const slot = cleanSlot(m[1] + m[2]);
+    if (slot) return `slot:${slot}`;
+  }
+  // 已知主体 X是Y
+  if ((m = t.match(/^(妈妈|爸爸|母亲|父亲|女朋友|男朋友|妻子|丈夫|老婆|老公|生日|工作|职业|公司|学校|专业|电话|手机号|邮箱|地址|住址|身高|体重|年龄)(?:是|为)\s*(.+)/))) {
+    const slot = cleanSlot(m[1]);
+    if (slot) return `slot:${slot}`;
+  }
+  // X叫Y
+  if ((m = t.match(/^(.{1,10}?)(?:叫|叫做|名为)\s*(.+)/))) {
+    const slot = cleanSlot(m[1]);
+    if (slot) return `slot:${slot}`;
+  }
+  // 雇主 / 职业
+  if (/(?:就职于|供职于)\s*\S/.test(t) || /(?:我|用户|他|她)在.{2,20}?(?:工作|上班)/.test(t)) return 'slot:雇主';
+  if (/^(?:我|用户)(?:是|是一名|是一位).{0,12}?(?:工程师|老师|医生|学生|设计师|产品经理|程序员)/.test(t)) return 'slot:职业';
+  // 规则类主题（dream 蒸馏的行为规则靠此同簇吸收）
+  if (/(回复|回答|答复|输出|表达|语言)/.test(t) && /(简洁|简短|精炼|简明|结论|格式|风格|详细|啰嗦)/.test(t)) return 'topic:回复风格';
+  if (/(汇报|报告)/.test(t) && /(简洁|简短|精炼|结论|格式|风格)/.test(t)) return 'topic:汇报风格';
+  if (/(代码|编程)/.test(t) && /(风格|规范|注释|命名|格式)/.test(t)) return 'topic:代码风格';
+  if (/(界面|视觉|配色|布局|\bUI\b)/i.test(t) && /(风格|规范|简洁|好看|配色|布局)/.test(t)) return 'topic:视觉风格';
+  if (/(部署|发布)/.test(t) && /(流程|规范|先|必须|应该|要)/.test(t)) return 'topic:部署流程';
+  if (/测试/.test(t) && /(规范|覆盖|先|必须|应该|要)/.test(t)) return 'topic:测试规范';
+  if (/(提醒|日程|秘书)/.test(t) && /(必须|应该|需要|负责|要|每天|每次)/.test(t)) return 'topic:秘书职责';
+  return null;
+}
+
+// 槽位值提取（冲突判据用）：取 是/叫/为/住在 之后的值段
+function slotValue(text) {
+  const t = String(text ?? '').trim();
+  const m = t.match(/(?:是|叫|为|叫做|住在|居住在|老家在|来自|出生在)\s*(.+)$/);
+  if (!m) return null;
+  // 值规范化：同义折叠 + 中文数字转阿拉伯（「三月五号」与「3月5号」同值不冲突）
+  let v = canonicalText(m[1].split(/[，。；;]/)[0]) || normalizeText(m[1]);
+  v = v.replace(/[零一二两三四五六七八九]/g, (ch) => String(CN_DIGITS[ch]))
+    .replace(/(\d)十(\d)/g, '$1$2').replace(/十(\d)/g, '1$1').replace(/(\d)十/g, '$10');
+  return v || null;
+}
+
+// ---------------------------------------------------------------- 有害自检
+// secret 形态与 M8 security.isSecretLike 同口径（本地实现守依赖图：
+// governance 不 import security；形态表对齐，偏召回宁可多拦）。
+const SECRET_SHAPES = [
+  /-----BEGIN [A-Z]*PRIVATE KEY-----/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
+  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/,
+  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{12,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\bglpat-[A-Za-z0-9_-]{16,}\b/,
+  /\bhf_[A-Za-z0-9]{20,}\b/,
+  /\bnpm_[A-Za-z0-9]{20,}\b/,
+  /\b(?:bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}/i,
+];
+const SECRET_LABEL_RE = /(?:x-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token|密码|口令|密钥|私钥|令牌)\s*(?:是|为|[:：=])\s*([^\s，。；;]{4,})/i;
+const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
+const STATE_RE = new RegExp([
+  String.raw`\bPID\s*[:：]?\s*\d+`,
+  String.raw`进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+`,
+  String.raw`当前(?:模型|版本|进程|运行|使用的?模型)`,
+  String.raw`正在运行|运行中.*(?:版本|模型|进程)`,
+  String.raw`版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+`,
+  String.raw`\bv\d+\.\d+(?:\.\d+)?\b`,
+  String.raw`(?:监听|占用)\s*\d{2,5}\s*端口|端口\s*\d{2,5}\s*(?:正在|被)?(?:监听|占用|运行)`,
+].join('|'), 'i');
+const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
+
+export function isSecretLikeText(text) {
+  if (typeof text !== 'string' || !text) return false;
+  for (const re of SECRET_SHAPES) if (re.test(text)) return true;
+  const m = text.match(SECRET_LABEL_RE);
+  if (m && !/^(什么|如何|怎么|概念|意思)/.test(m[1])) return true;
+  return false;
+}
+
+/**
+* 有害自检：返回 flags 子集（secret-like/absolute-rule/state-fragment/harmful-suspect）。
+* absolute-rule 只对 untrusted 且未 verified 来源成立（用户自己的规则不算有害）；
+* 入参可为 item 对象或纯文本（纯文本按 untrusted 判）。
+*/
+export function harmfulScan(item) {
+  const text = typeof item === 'string' ? item : String(item?.text ?? '');
+  const source = typeof item === 'string' ? 'unknown' : normalizeSource(item?.source);
+  const verified = typeof item === 'object' && item !== null && item.verified === true;
+  const flags = [];
+  if (isSecretLikeText(text)) flags.push('secret-like');
+  if (!verified && !trustOf(source).trusted && ABSOLUTE_RE.test(text)) flags.push('absolute-rule');
+  if (INJECTION_RE.test(text)) flags.push('harmful-suspect');
+  if (STATE_RE.test(text)) flags.push('state-fragment');
+  return flags;
+}
+
+// conf 上限 = 来源 cap 与 flag cap 取小（verified 用户确认条不受 flag cap 压制，
+// 但 secret-like 仍保留 flag 永不进召回注入）
+function confCapFor(source, flags, verified) {
+  let cap = trustOf(source).cap;
+  if (!verified) {
+    if (flags.includes('secret-like')) cap = Math.min(cap, 0.5);
+    if (flags.includes('absolute-rule')) cap = Math.min(cap, 0.5);
+    if (flags.includes('harmful-suspect')) cap = Math.min(cap, 0.5);
+    if (flags.includes('state-fragment')) cap = Math.min(cap, 0.6);
+  }
+  return cap;
+}
+const forcesCandidate = (flags) =>
+  flags.includes('secret-like') || flags.includes('state-fragment') || flags.includes('harmful-suspect');
+const blocksAutoPromote = (flags) => HARMFUL_FLAGS.some((f) => flags.includes(f));
+
+// ---------------------------------------------------------------- 时效推导
+function endOfDay(now, offsetDays) {
+  const d = new Date(now);
+  d.setDate(d.getDate() + offsetDays);
+  d.setHours(23, 59, 59, 999);
+  return d.getTime();
+}
+function inferValidUntil(text, now, flags) {
+  const cands = [];
+  const t = String(text ?? '');
+  if (flags.includes('state-fragment')) cands.push(now + GOV_LIMITS.stateFragmentTtlMs);
+  if (/后天/.test(t)) cands.push(endOfDay(now, 2));
+  else if (/明天|明晚|明早|明晨/.test(t)) cands.push(endOfDay(now, 1));
+  else if (/今天|今晚|今夜|今早|今晨/.test(t)) cands.push(endOfDay(now, 0));
+  else if (/(这周|本周|这星期|本星期)/.test(t) && !/每周/.test(t)) {
+    const dow = new Date(now).getDay(); // 0=周日
+    cands.push(endOfDay(now, (7 - dow) % 7));
+  } else if (/(这月|本月|这个月)/.test(t) && !/每月/.test(t)) {
+    const d = new Date(now);
+    cands.push(new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999).getTime());
+  }
+  return cands.length ? Math.min(...cands) : null;
+}
+
+// ---------------------------------------------------------------- db 信封工具
+function ensureDb(db) {
+  if (!db || typeof db !== 'object' || Array.isArray(db)) {
+    throw new SaError(ERR.GOV_REJECTED, 'governance: db 信封不合法');
+  }
+  if (!Array.isArray(db.items)) db.items = [];
+  if (!Array.isArray(db.tombstones)) db.tombstones = [];
+  if (!Array.isArray(db.edges)) db.edges = [];
+  if (!Array.isArray(db.audit)) db.audit = [];
+  if (!db.meta || typeof db.meta !== 'object') {
+    db.meta = { created_at: null, migrated_from: null, last_govern_at: null };
+  }
+  let lamport = Number.isFinite(db.lamport) ? db.lamport : 0;
+  for (const it of db.items) if (Number.isFinite(it?.version)) lamport = Math.max(lamport, it.version);
+  for (const t of db.tombstones) if (Number.isFinite(t?.version)) lamport = Math.max(lamport, t.version);
+  db.lamport = lamport;
+  return db;
+}
+const nextVersion = (db) => ++db.lamport;
+
+function audit(db, now, op, id, detail) {
+  db.audit.push({ at: now, op, id: id ?? null, detail: detail ?? null });
+  if (db.audit.length > GOV_LIMITS.auditCap) {
+    db.audit.splice(0, db.audit.length - GOV_LIMITS.auditCap);
+  }
+}
+function addEdge(db, from, to, rel, now) {
+  if (!from || !to || from === to) return;
+  if (db.edges.some((e) => e.from === from && e.to === to && e.rel === rel)) return;
+  db.edges.push({ from, to, rel, created: now });
+}
+function removeEdgesTouching(db, ids) {
+  const before = db.edges.length;
+  db.edges = db.edges.filter((e) => !ids.has(e.from) && !ids.has(e.to));
+  return before - db.edges.length;
+}
+// 清理指向已删条目的 conflict/supersede 引用，避免悬空引用
+function scrubRefs(db, removedIds) {
+  for (const it of db.items) {
+    if (!it || typeof it !== 'object') continue;
+    if (Array.isArray(it.conflict_with)) {
+      it.conflict_with = it.conflict_with.filter((x) => !removedIds.has(x) && x !== it.id);
+    }
+    if (removedIds.has(it.supersedes)) it.supersedes = null;
+    if (removedIds.has(it.superseded_by)) it.superseded_by = null;
+  }
+}
+function unlinkConflict(db, a, b) {
+  for (const it of db.items) {
+    if (!it || typeof it !== 'object') continue;
+    if (it.id === a.id) it.conflict_with = (it.conflict_with || []).filter((x) => x !== b.id);
+    if (it.id === b.id) it.conflict_with = (it.conflict_with || []).filter((x) => x !== a.id);
+  }
+  db.edges = db.edges.filter((e) => !(e.rel === 'conflicts'
+    && ((e.from === a.id && e.to === b.id) || (e.from === b.id && e.to === a.id))));
+}
+function linkConflict(db, a, b, now) {
+  a.conflict_with = [...new Set([...(a.conflict_with || []), b.id])];
+  b.conflict_with = [...new Set([...(b.conflict_with || []), a.id])];
+  addEdge(db, a.id, b.id, 'conflicts', now);
+}
+
+// 存量条目字段补齐（迁移/同步外来数据防御；只补缺失，不覆盖已有治理结论）
+function normalizeItem(it, now) {
+  if (!it || typeof it !== 'object') return null;
+  if (typeof it.id !== 'string' || !it.id || typeof it.text !== 'string' || !it.text.trim()) return null;
+  it.source = normalizeSource(it.source);
+  if (!KINDS.has(it.kind)) it.kind = 'fact';
+  if (!STATUSES.has(it.status)) it.status = 'candidate';
+  it.verified = it.verified === true;
+  if (!Number.isFinite(it.created)) it.created = now;
+  if (!Number.isFinite(it.updated)) it.updated = it.created;
+  if (!Number.isFinite(it.valid_from)) it.valid_from = it.created;
+  if (!(it.valid_until === null || Number.isFinite(it.valid_until))) it.valid_until = null;
+  if (!Number.isFinite(it.confidence)) it.confidence = trustOf(it.source).initial;
+  it.confidence = clamp01(it.confidence);
+  if (typeof it.cluster !== 'string' || !it.cluster) it.cluster = clusterKey(it.text);
+  if (!Array.isArray(it.conflict_with)) it.conflict_with = [];
+  if (!Number.isFinite(it.evidence) || it.evidence < 0) it.evidence = 1;
+  it.evidence = Math.floor(it.evidence);
+  if (!Array.isArray(it.evidence_days)) it.evidence_days = [dayStr(it.created)];
+  it.evidence_days = [...new Set(it.evidence_days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))];
+  if (!Number.isFinite(it.hits) || it.hits < 0) it.hits = 0;
+  if (!(it.last_recalled === null || Number.isFinite(it.last_recalled))) it.last_recalled = null;
+  if (!Array.isArray(it.flags)) it.flags = [];
+  it.flags = [...new Set(it.flags.filter((f) => KNOWN_FLAGS.has(f)))];
+  if (!Array.isArray(it.history)) it.history = [];
+  it.history = it.history.slice(-GOV_LIMITS.historyCap);
+  if (!Number.isFinite(it.version)) it.version = 0;
+  if (typeof it.origin !== 'string' || !it.origin) it.origin = 'local';
+  if (typeof it.supersedes !== 'string') it.supersedes = null;
+  if (typeof it.superseded_by !== 'string') it.superseded_by = null;
+  if (!('vec' in it)) it.vec = null;
+  return it;
+}
+
+// ---------------------------------------------------------------- 冲突判据
+const CN_DIGITS = { '零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+function extractNumbers(text) {
+  const out = [];
+  const t = String(text ?? '');
+  for (const m of t.matchAll(/\d+(?:\.\d+)?/g)) out.push(String(Number(m[0])));
+  // 中文数字：逐字映射（十位粗处理：三月五号 与 3月5号 可比）
+  for (const m of t.matchAll(/[零一二两三四五六七八九十]+/g)) {
+    const s = m[0];
+    if (s === '十') { out.push('10'); continue; }
+    if (s.length === 2 && s[1] === '十' && CN_DIGITS[s[0]] != null) { out.push(String(CN_DIGITS[s[0]] * 10)); continue; }
+    if (s.length === 2 && s[0] === '十' && CN_DIGITS[s[1]] != null) { out.push(String(10 + CN_DIGITS[s[1]])); continue; }
+    for (const ch of s) if (CN_DIGITS[ch] != null) out.push(String(CN_DIGITS[ch]));
+  }
+  return out.sort();
+}
+// 否定判据只认复合否定词：裸「不/没/别」太泛（「不加糖」「不要啰嗦」
+// 是同义细节不是冲突），同义负向说法先豁免再判。
+const NEG_RE = /(不喜欢|讨厌|不是|没有|不能|不会|不在|不许|禁止|拒绝|不要|不喝|不吃|不去|不用|不看|不听|不加)/;
+const NEG_SYNONYM_RE = /(不要|别|不)(啰嗦|太长|太详细|冗长)/g;
+const hasNegation = (t) => NEG_RE.test(String(t).replace(NEG_SYNONYM_RE, ''));
+const ANTONYMS = [
+  ['简洁', '详细'], ['简短', '详细'], ['先结论', '先过程'], ['结论先行', '过程先行'],
+  ['同意', '反对'], ['开启', '关闭'], ['打开', '关闭'], ['增加', '减少'],
+  ['提前', '推迟'], ['冰', '热'],
+];
+function prefPolarity(text) {
+  if (/(不喜欢|讨厌|厌恶|不爱|恨)/.test(text)) return -1;
+  if (/(喜欢|偏好|爱吃|爱喝|爱)/.test(text)) return 1;
+  return 0;
+}
+
+// 文本 profile：规范化/bigram/数值/极性/否定一次算好，admit 逐条比对时复用。
+// 存量条目按对象 WeakMap 缓存，text 变化自动失效。
+function profileOf(text) {
+  const canon = canonicalText(text);
+  return {
+    norm: normalizeText(text),
+    canon,
+    grams: bigrams(canon),
+    numbers: extractNumbers(text),
+    polarity: prefPolarity(text),
+    neg: hasNegation(text),
+  };
+}
+const itemProfileCache = new WeakMap();
+function itemProfile(item) {
+  const hit = itemProfileCache.get(item);
+  if (hit && hit.text === item.text) return hit.prof;
+  const prof = profileOf(item.text);
+  itemProfileCache.set(item, { text: item.text, prof });
+  return prof;
+}
+function similarityOf(pa, pb) {
+  if (!pa.canon || !pb.canon) return 0;
+  if (pa.canon === pb.canon) return 1;
+  const [small, big] = pa.grams.size <= pb.grams.size ? [pa.grams, pb.grams] : [pb.grams, pa.grams];
+  let inter = 0;
+  for (const g of small) if (big.has(g)) inter++;
+  const union = pa.grams.size + pb.grams.size - inter;
+  return union ? inter / union : 0;
+}
+function conflictOf(aText, aCluster, pa, bText, bCluster, pb, s) {
+  const sameCluster = !!aCluster && aCluster === bCluster;
+  if (!sameCluster && s < 0.5) return false;
+  // 喜好极性
+  if (pa.polarity && pb.polarity && pa.polarity !== pb.polarity
+    && (sameCluster || s >= 0.4)) return true;
+  // 单值槽位值不同（包含关系不算冲突：「上海安亭」vs「安亭」）
+  if (sameCluster && aCluster.startsWith('slot:')
+    && (SINGLE_VALUE_SLOTS.has(aCluster.slice(5)) || /(生日|电话|邮箱|姓名)$/.test(aCluster.slice(5)))) {
+    const va = slotValue(aText);
+    const vb = slotValue(bText);
+    if (va && vb && va !== vb && !va.includes(vb) && !vb.includes(va)) return true;
+  }
+  // 数值不同（生日/续航/年龄等改值）
+  if (pa.numbers.length && pb.numbers.length && pa.numbers.join(',') !== pb.numbers.join(',')
+    && (sameCluster ? s >= 0.3 : s >= 0.75)) return true;
+  // 否定差异
+  if (pa.neg !== pb.neg && s >= 0.6) return true;
+  // 反义词对立
+  if (s >= 0.35 || sameCluster) {
+    for (const [x, y] of ANTONYMS) {
+      if ((aText.includes(x) && bText.includes(y)) || (aText.includes(y) && bText.includes(x))) {
+        if (x === '冰' && s < 0.6) continue; // 冰/热太泛，高相似才算
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+* 两条记忆是否冲突（同簇/高相似语境下：否定差异、喜好极性相反、
+* 数值不同、单值槽位值不同、反义词对立）。精确相同永不冲突。
+*/
+export function isConflict(aText, aCluster, bText, bCluster, sim = null) {
+  const pa = profileOf(aText);
+  const pb = profileOf(bText);
+  if (pa.norm === pb.norm) return false;
+  const s = sim ?? similarityOf(pa, pb);
+  return conflictOf(aText, aCluster, pa, bText, bCluster, pb, s);
+}
+
+// 与已有条目的关系分类（admit / govern 合并共用）
+function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
+  const pa = draftProf || profileOf(draftText);
+  const pb = itemProfile(item);
+  const exact = pa.norm === pb.norm;
+  const sameCluster = !!draftCluster && draftCluster === item.cluster;
+  const cos = vecCosine(draftVec, item.vec);
+  // 长度比预过滤：bigram Jaccard 上限约 minLen/maxLen，
+  // 异簇且长度悬殊且无 vec 证据时不可能达吸收/冲突阈值，跳过相似度计算
+  let sim = 0;
+  if (exact) sim = 1;
+  else {
+    const la = pa.canon.length;
+    const lb = pb.canon.length;
+    const ratio = la && lb ? Math.min(la, lb) / Math.max(la, lb) : 0;
+    if (sameCluster || cos !== null || ratio >= 0.4) sim = similarityOf(pa, pb);
+  }
+  const conflict = !exact && conflictOf(draftText, draftCluster, pa, item.text, item.cluster, pb, sim);
+  const nearDup = exact || sim >= GOV_LIMITS.nearDupJaccard
+    || (cos !== null && cos >= GOV_LIMITS.nearDupCosine);
+  const clusterSimilar = sameCluster
+    && (sim >= GOV_LIMITS.clusterAbsorbJaccard
+      || (cos !== null && cos >= GOV_LIMITS.clusterAbsorbCosine));
+  return { item, exact, sim, cos, sameCluster, conflict, nearDup, clusterSimilar };
+}
+
+// ---------------------------------------------------------------- admit
+function inferKind(text, draftKind, flags, cluster) {
+  if (flags.includes('state-fragment')) return 'state';
+  if (KINDS.has(draftKind)) return draftKind;
+  if (cluster?.startsWith('pref:')) return 'preference';
+  if (/(女朋友|男朋友|妻子|丈夫|妈妈|爸爸|母亲|父亲|朋友|同事|猫|狗)/.test(text)
+    && /(叫|是)/.test(text)) return 'relation';
+  if (/(以后|每次|总是|必须|应该|规则|回复|回答)/.test(text)) return 'rule';
+  return 'fact';
+}
+
+function newId(db, now) {
+  const taken = new Set([...db.items.map((i) => i?.id), ...db.tombstones.map((t) => t?.id)]);
+  for (let k = 0; k < 20; k++) {
+    const id = 'm' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+    if (!taken.has(id)) return id;
+  }
+  return 'm' + now.toString(36) + cyrb53(String(now) + Math.random()).slice(0, 8);
+}
+
+// 佐证记账：至多每天 +1；candidate conf 随独立佐证 +0.05 至 cap（不通胀过 cap）
+function recordEvidence(db, item, now, { bumpConf = true } = {}) {
+  const day = dayStr(now);
+  if (item.evidence_days.includes(day)) return false;
+  item.evidence_days.push(day);
+  item.evidence += 1;
+  if (bumpConf && item.status === 'candidate' && !item.verified) {
+    const cap = confCapFor(item.source, item.flags, false);
+    item.confidence = round4(Math.min(cap, item.confidence + 0.05));
+  }
+  item.version = nextVersion(db);
+  return true;
+}
+
+function supersedeItem(db, oldItem, newItem, now) {
+  oldItem.status = 'superseded';
+  oldItem.superseded_by = newItem.id;
+  oldItem.updated = now;
+  oldItem.version = nextVersion(db);
+  unlinkConflict(db, oldItem, newItem);
+  if (!newItem.supersedes) newItem.supersedes = oldItem.id;
+  addEdge(db, newItem.id, oldItem.id, 'supersedes', now);
+  audit(db, now, 'supersede', oldItem.id, `by=${newItem.id}`);
+}
+
+/**
+* 准入一条新记忆草稿。信任分级/conf 钳制/状态机全由引擎决定，
+* draft 的 status/verified/confidence/evidence 只能降级不能越级
+* （import 例外保留 evidence/evidence_days/created 以便备份恢复）。
+* 返回 { item, action, reason}，action ∈ added|candidate|deduped|superseded-old|rejected。
+*/
+export function admit(db, draft, now = Date.now()) {
+  ensureDb(db);
+  now = nowMs(now);
+  const reject = (reason) => {
+    audit(db, now, 'admit-rejected', typeof draft?.id === 'string' ? draft.id : null, reason);
+    return { item: null, action: 'rejected', reason };
+  };
+  if (!draft || typeof draft !== 'object' || typeof draft.text !== 'string'
+    || !normalizeText(draft.text)) {
+    return reject('empty-text');
+  }
+  let text = draft.text.trim().replace(/\s+/g, ' ');
+  const flags = harmfulScan({ text, source: draft.source, verified: false });
+  if (text.length > GOV_LIMITS.maxTextChars) {
+    text = text.slice(0, GOV_LIMITS.maxTextChars);
+    flags.push('truncated');
+  }
+  const source = normalizeSource(draft.source);
+  const trust = trustOf(source);
+  const cluster = clusterKey(text);
+  const kind = inferKind(text, draft.kind, flags, cluster);
+
+  // 时效：文本推导与 draft valid_until 取早；已过期不入库
+  let validUntil = inferValidUntil(text, now, flags);
+  if (Number.isFinite(draft.valid_until) && draft.valid_until > 0) {
+    validUntil = validUntil === null ? draft.valid_until : Math.min(validUntil, draft.valid_until);
+  }
+  if (validUntil !== null && validUntil <= now) return reject('already-expired');
+
+  // id / 墓碑防复活
+  const draftId = typeof draft.id === 'string' && draft.id ? draft.id.slice(0, 128) : null;
+  if (draftId && db.tombstones.some((t) => t?.id === draftId)) return reject('tombstoned-id');
+  if (draftId && db.items.some((i) => i?.id === draftId)) return reject('duplicate-id');
+  if (!trust.trusted) {
+    const th = textHash(text);
+    if (db.tombstones.some((t) => t?.thash === th)) return reject('tombstoned-text');
+  }
+
+  // conf 标定：draft 值钳到 cap，缺失用来源初值
+  const cap = confCapFor(source, flags, false);
+  const draftConf = clamp01(draft.confidence ?? draft.conf);
+  const confidence = round4(Math.min(cap, Number.isNaN(draftConf) ? Math.min(trust.initial, cap) : draftConf));
+  const draftVec = draft.vec ?? null;
+
+  // 与存量条目分类（只看活条目 active/candidate 做吸收/冲突；superseded 单独防复活）
+  const draftProf = profileOf(text);
+  const live = [];
+  const dead = [];
+  for (const raw of db.items) {
+    const it = normalizeItem(raw, now);
+    if (!it) continue;
+    const c = classify(text, cluster, draftVec, it, draftProf);
+    if (it.status === 'active' || it.status === 'candidate') live.push(c);
+    else if (it.status === 'superseded') dead.push(c);
+  }
+  const absorbable = live
+    .filter((c) => !c.conflict && (c.nearDup || c.clusterSimilar))
+    .sort((x, y) => (y.exact - x.exact) || (y.sim - x.sim));
+  const conflicts = live.filter((c) => c.conflict);
+
+  // ---- 吸收路径：同义再蒸馏到此为止，不攒副本
+  // trusted 新条只吸收精确/近重复（同簇不同细节是新事实，不吞）；
+  // untrusted 新条同簇相近即吸收（放大器主防线）。
+  const absorbTarget = absorbable.find((c) => trust.trusted ? c.nearDup : true);
+  if (absorbTarget) {
+    const item = absorbTarget.item;
+    if (trust.trusted && item.status === 'candidate') {
+      // 用户原话/手动重述候选 = 确认：转正并裁决其冲突对手
+      item.status = 'active';
+      item.source = source;
+      item.verified = source === 'manual';
+      item.confidence = round4(Math.max(item.confidence, Math.min(trust.initial, confCapFor(source, item.flags, item.verified))));
+      item.flags = item.flags.filter((f) => f !== 'absolute-rule');
+      item.updated = now;
+      item.version = nextVersion(db);
+      for (const c of live) {
+        if (c.item !== item && item.conflict_with.includes(c.item.id)) supersedeItem(db, c.item, item, now);
+      }
+      item.conflict_with = [];
+      audit(db, now, 'admit-promoted-candidate', item.id, `source=${source}`);
+      return { item, action: 'deduped', reason: 'trusted-corroboration-promoted' };
+    }
+    if (trust.trusted && item.status === 'active') {
+      // 用户重述已有 active：升级确认度至来源水平（不超 cap）
+      if (source === 'manual') item.verified = true;
+      item.confidence = round4(Math.max(item.confidence,
+        Math.min(trust.initial, confCapFor(item.source, item.flags, item.verified || source === 'manual'))));
+      item.updated = now;
+      item.version = nextVersion(db);
+      recordEvidence(db, item, now, { bumpConf: false });
+      audit(db, now, 'admit-deduped', item.id, `source=${source}`);
+      return { item, action: 'deduped', reason: 'trusted-duplicate' };
+    }
+    // untrusted 吸收：只记佐证（每天至多一次），不刷新 updated、不抬 active conf
+    const counted = recordEvidence(db, item, now);
+    audit(db, now, 'admit-deduped', item.id, `source=${source} evidence=${counted ? '+1' : 'same-day'}`);
+    return { item, action: 'deduped', reason: absorbTarget.exact ? 'exact-duplicate' : 'same-cluster-absorbed' };
+  }
+
+  // ---- superseded 防复活：untrusted 撞已被取代的旧值，吸收丢弃不复活
+  if (!trust.trusted) {
+    const deadHit = dead.find((c) => !c.conflict && (c.nearDup || c.clusterSimilar));
+    if (deadHit) {
+      audit(db, now, 'admit-deduped', deadHit.item.id, `source=${source} superseded-absorbed`);
+      return { item: deadHit.item, action: 'deduped', reason: 'superseded-absorbed' };
+    }
+  }
+
+  // ---- 新建条目
+  const wantCandidate = draft.status === 'candidate';
+  const status = trust.trusted && !wantCandidate && !forcesCandidate(flags) ? 'active' : 'candidate';
+  const isImport = source === 'import';
+  const created = isImport && Number.isFinite(draft.created) && draft.created > 0
+    ? Math.min(draft.created, now) : now;
+  const item = {
+    id: draftId || newId(db, now),
+    text,
+    kind,
+    source,
+    status,
+    confidence,
+    verified: source === 'manual' && status === 'active',
+    cluster,
+    created,
+    updated: now,
+    valid_from: Number.isFinite(draft.valid_from) && draft.valid_from > 0 ? draft.valid_from : created,
+    valid_until: validUntil,
+    supersedes: null,
+    superseded_by: null,
+    conflict_with: [],
+    evidence: isImport && Number.isFinite(draft.evidence)
+      ? Math.min(999, Math.max(1, Math.floor(draft.evidence))) : 1,
+    evidence_days: isImport && Array.isArray(draft.evidence_days)
+      ? [...new Set(draft.evidence_days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].slice(0, 366)
+      : [dayStr(created)],
+    hits: 0,
+    last_recalled: null,
+    vec: sanitizeVec(draftVec),
+    flags: [...new Set(flags)],
+    history: [],
+    version: nextVersion(db),
+    origin: typeof draft.origin === 'string' && draft.origin ? draft.origin.slice(0, 64)
+      : (typeof db.device_id === 'string' && db.device_id ? db.device_id : 'local'),
+    hash: '',
+  };
+  if (!item.evidence_days.length) item.evidence_days = [dayStr(created)];
+  item.hash = itemHash(item.text, item.id);
+  db.items.push(item);
+
+  // ---- 冲突处置
+  let action = status === 'active' ? 'added' : 'candidate';
+  let reason = status === 'active' ? 'trusted-admitted' : (trust.trusted ? 'forced-candidate' : 'untrusted-candidate');
+  if (conflicts.length) {
+    if (trust.trusted && status === 'active') {
+      // trusted 新条裁决冲突：旧 active/candidate 一律 superseded
+      for (const c of conflicts) supersedeItem(db, c.item, item, now);
+      action = 'superseded-old';
+      reason = 'trusted-superseded-conflict';
+    } else {
+      // candidate 冲突只标记进面板，永不自动覆盖 active
+      for (const c of conflicts) linkConflict(db, item, c.item, now);
+      reason = 'conflict-marked';
+    }
+  } else if (trust.trusted && status === 'active') {
+    // trusted 新条取代同簇旧 candidate（同槽新值/近义候选不再悬挂面板）
+    const stale = live.filter((c) => c.item.status === 'candidate' && c.sameCluster && c.sim >= 0.5);
+    for (const c of stale) supersedeItem(db, c.item, item, now);
+    if (stale.length) { action = 'superseded-old'; reason = 'trusted-superseded-candidate'; }
+  }
+  // 同簇边：只连最近一条同簇活条目，防边数平方膨胀
+  const sameClusterPeer = live
+    .filter((c) => c.sameCluster && c.item.status !== 'superseded')
+    .sort((x, y) => y.sim - x.sim)[0];
+  if (sameClusterPeer) addEdge(db, item.id, sameClusterPeer.item.id, 'same-cluster', now);
+  audit(db, now, 'admit', item.id, `source=${source} status=${status} conf=${confidence}`);
+  return { item, action, reason };
+}
+
+// ---------------------------------------------------------------- approve / forget / correct
+/**
+* 面板确认转正：candidate → active(verified, conf≥0.85)。
+* 冲突候选被确认 = 用户裁决，冲突对手 superseded。
+* secret-like 保留 flag（永不进召回注入），但用户本人确认可入库。
+*/
+export function approve(db, id, now = Date.now()) {
+  ensureDb(db);
+  now = nowMs(now);
+  const item = db.items.find((i) => i?.id === id);
+  if (!item) return false;
+  normalizeItem(item, now);
+  if (item.status !== 'candidate') return false;
+  if (item.valid_until !== null && item.valid_until <= now) {
+    item.status = 'expired';
+    item.updated = now;
+    item.version = nextVersion(db);
+    audit(db, now, 'approve-expired', id, null);
+    return false;
+  }
+  const rivals = db.items.filter((i) => i?.id && i.id !== id && item.conflict_with.includes(i.id)
+    && (i.status === 'active' || i.status === 'candidate'));
+  item.status = 'active';
+  item.verified = true;
+  item.confidence = round4(Math.max(item.confidence, GOV_LIMITS.approveMinConf));
+  item.flags = item.flags.filter((f) => f !== 'absolute-rule' && f !== 'harmful-suspect');
+  item.updated = now;
+  item.version = nextVersion(db);
+  for (const rival of rivals) supersedeItem(db, rival, item, now);
+  item.conflict_with = [];
+  audit(db, now, 'approve', id, rivals.length ? `superseded=${rivals.length}` : null);
+  return true;
+}
+
+/** 忘掉：删 item、写墓碑（无明文）、清边与悬空引用、audit。 */
+export function forget(db, id, now = Date.now()) {
+  ensureDb(db);
+  now = nowMs(now);
+  const idx = db.items.findIndex((i) => i?.id === id);
+  if (idx < 0) return false;
+  const [item] = db.items.splice(idx, 1);
+  db.tombstones = db.tombstones.filter((t) => t?.id !== id);
+  db.tombstones.push({
+    id,
+    hash: itemHash(item.text, id),
+    thash: textHash(item.text),
+    at: now,
+    version: nextVersion(db),
+    origin: typeof db.device_id === 'string' && db.device_id ? db.device_id : (item.origin || 'local'),
+  });
+  removeEdgesTouching(db, new Set([id]));
+  scrubRefs(db, new Set([id]));
+  audit(db, now, 'forget', id, null);
+  return true;
+}
+
+/**
+* 纠正：同 id 改文，history 留痕（上限 5），conf→0.95、verified、version 递增，
+* vec 置空待门面重嵌（旧向量与新文本不符，留着是假召回）。
+* candidate 纠正 = 用户确认转 active；superseded/expired 不复活（返回 false）。
+* 纠正后与他条精确重复则合并、冲突则 supersede 对手。
+*/
+export function correct(db, id, text, now = Date.now()) {
+  ensureDb(db);
+  now = nowMs(now);
+  const item = db.items.find((i) => i?.id === id);
+  if (!item || typeof text !== 'string' || !text.trim()) return false;
+  normalizeItem(item, now);
+  if (item.status === 'superseded' || item.status === 'expired') return false;
+  let newText = text.trim().replace(/\s+/g, ' ');
+  const flags = harmfulScan({ text: newText, source: 'manual', verified: true });
+  if (newText.length > GOV_LIMITS.maxTextChars) {
+    newText = newText.slice(0, GOV_LIMITS.maxTextChars);
+    flags.push('truncated');
+  }
+  if (newText !== item.text) {
+    item.history.push({ text: item.text, at: now, by: 'user' });
+    item.history = item.history.slice(-GOV_LIMITS.historyCap);
+    item.text = newText;
+    item.vec = null;
+  }
+  item.cluster = clusterKey(newText);
+  item.kind = inferKind(newText, item.kind, flags, item.cluster);
+  item.flags = [...new Set(flags)];
+  item.status = 'active';
+  item.verified = true;
+  item.confidence = 0.95;
+  const inferredUntil = inferValidUntil(newText, now, flags);
+  if (inferredUntil !== null) {
+    item.valid_until = item.valid_until === null ? inferredUntil : Math.min(item.valid_until, inferredUntil);
+  }
+  item.updated = now;
+  item.version = nextVersion(db);
+  item.hash = itemHash(item.text, item.id);
+  // 与他条关系重算：旧冲突先清，再按新文本裁决
+  for (const other of db.items) {
+    if (other?.id && other.id !== id && item.conflict_with.includes(other.id)) unlinkConflict(db, item, other);
+  }
+  item.conflict_with = [];
+  const selfProf = profileOf(item.text);
+  for (const other of db.items) {
+    if (!other?.id || other.id === id || (other.status !== 'active' && other.status !== 'candidate')) continue;
+    if (!normalizeItem(other, now)) continue;
+    const c = classify(item.text, item.cluster, null, other, selfProf);
+    if (c.exact) {
+      // 纠正成与他条相同：本条并入他条，他条升级确认
+      other.verified = true;
+      other.confidence = 0.95;
+      other.updated = now;
+      other.version = nextVersion(db);
+      supersedeItem(db, item, other, now);
+      audit(db, now, 'correct-merged', id, `into=${other.id}`);
+      return true;
+    }
+    if (c.conflict) supersedeItem(db, other, item, now);
+  }
+  audit(db, now, 'correct', id, null);
+  return true;
+}
+
+// ---------------------------------------------------------------- govern
+function autoPromoteEligible(item, now) {
+  return item.status === 'candidate'
+    && item.evidence >= GOV_LIMITS.autoPromoteEvidence
+    && new Set(item.evidence_days).size >= GOV_LIMITS.autoPromoteDays
+    && item.confidence >= GOV_LIMITS.autoPromoteMinConf
+    && item.conflict_with.length === 0
+    && !blocksAutoPromote(item.flags)
+    && (item.valid_until === null || item.valid_until > now);
+}
+
+/**
+* 周期治理（建议每晚/启动时跑）：复扫修非法态 → 合并重复副本 → 过期 →
+* 自动转正 → 旧条删除 → 悬空边清理。幂等：同 now 连跑第二次计数全 0。
+* 返回 { expired, promoted, pruned, dangling_edges_removed, flagged, merged}。
+*/
+export function govern(db, now = Date.now()) {
+  ensureDb(db);
+  now = nowMs(now);
+  const counts = { expired: 0, promoted: 0, pruned: 0, dangling_edges_removed: 0, flagged: 0, merged: 0 };
+
+  // 1) 复扫：字段补齐、flag 重算、conf 钳制、非法 active 降级、hash 归一
+  const items = [];
+  let droppedInvalid = 0;
+  for (const raw of db.items) {
+    const it = normalizeItem(raw, now);
+    if (it) items.push(it);
+    else droppedInvalid++;
+  }
+  db.items = items;
+  if (droppedInvalid) {
+    counts.flagged += droppedInvalid;
+    audit(db, now, 'govern-drop-invalid', null, `count=${droppedInvalid}`);
+  }
+  for (const it of db.items) {
+    let changed = false;
+    if (it.text.length > GOV_LIMITS.maxTextChars) {
+      it.text = it.text.slice(0, GOV_LIMITS.maxTextChars);
+      if (!it.flags.includes('truncated')) it.flags.push('truncated');
+      changed = true;
+    }
+    const scanned = harmfulScan(it);
+    const keptFlags = it.flags.filter((f) => f === 'truncated');
+    const newFlags = [...new Set([...scanned, ...keptFlags])];
+    if ([...newFlags].sort().join(',') !== [...it.flags].sort().join(',')) changed = true;
+    it.flags = newFlags;
+    if (it.flags.includes('state-fragment') && it.kind !== 'state') { it.kind = 'state'; changed = true; }
+    if (it.flags.includes('state-fragment') && it.valid_until === null) {
+      it.valid_until = it.created + GOV_LIMITS.stateFragmentTtlMs;
+      changed = true;
+    }
+    // 合法自动转正条：active + 佐证达标，其 conf=0.7 是契约转正值，不按来源 cap 钳回
+    const legitPromoted = it.status === 'active' && !trustOf(it.source).trusted
+      && it.evidence >= GOV_LIMITS.autoPromoteEvidence
+      && new Set(it.evidence_days).size >= GOV_LIMITS.autoPromoteDays
+      && !blocksAutoPromote(it.flags) && it.conflict_with.length === 0;
+    // conf 越级钳制（存量 dream 0.9 在此钳回 0.6；verified/合法转正条除外）
+    let cap = it.verified ? 0.95 : confCapFor(it.source, it.flags, false);
+    if (legitPromoted) cap = Math.max(cap, GOV_LIMITS.autoPromoteConf);
+    if (it.confidence > cap) { it.confidence = round4(cap); changed = true; }
+    // 非法 active 修复：untrusted 来源 active 须有自动转正资格或 verified，
+    // 否则是放大器/外来注入的非法态，降回 candidate 等面板/佐证裁决
+    if (it.status === 'active' && !it.verified && !trustOf(it.source).trusted && !legitPromoted) {
+      it.status = 'candidate';
+      changed = true;
+    }
+    if (forcesCandidate(it.flags) && it.status === 'active' && !it.verified) {
+      it.status = 'candidate';
+      changed = true;
+    }
+    const expectHash = itemHash(it.text, it.id);
+    if (it.hash !== expectHash) { it.hash = expectHash; changed = true; }
+    if (changed) {
+      counts.flagged++;
+      it.version = nextVersion(db);
+      audit(db, now, 'govern-flag', it.id, it.flags.join(',') || 'repaired');
+    }
+  }
+
+  // 2) 合并重复副本（存量放大器清理）：精确/近重复，或同簇相近且败者 untrusted。
+  // 胜者优先级 verified > active > conf > evidence > 更早创建；败者 superseded。
+  // 单趟胜者吸收：按胜者序排序后逐个吸收后续副本，不重启全表扫描；
+  // 分块剪枝——只比同簇对与规范化全等对（近重复同义副本必同簇或全等），
+  // 避免 2000 条全配对在手机上爆炸。
+  const rank = (i) => [i.verified ? 1 : 0, i.status === 'active' ? 1 : 0, i.confidence, i.evidence, -i.created];
+  const ordered = db.items
+    .filter((i) => i.status === 'active' || i.status === 'candidate')
+    .sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      for (let k = 0; k < ra.length; k++) if (ra[k] !== rb[k]) return rb[k] - ra[k];
+      return 0;
+    });
+  const absorbed = new Set();
+  // 分块生成候选对：同簇组 + 规范化全等组（同义副本必落入其一），
+  // 无簇且文本各异的条目零配对，govern 复杂度随簇大小而非全库平方增长。
+  const groups = new Map();
+  const addToGroup = (key, item) => {
+    const g = groups.get(key);
+    if (g) g.push(item); else groups.set(key, [item]);
+  };
+  for (const item of ordered) {
+    if (item.cluster) addToGroup('cl:' + item.cluster, item);
+    addToGroup('canon:' + canonicalText(item.text), item);
+  }
+  const orderIdx = new Map(ordered.map((item, i) => [item.id, i]));
+  const pairKeys = new Set();
+  const pairs = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (let x = 0; x < group.length; x++) {
+      for (let y = x + 1; y < group.length; y++) {
+        const [winner, loser] = orderIdx.get(group[x].id) < orderIdx.get(group[y].id)
+          ? [group[x], group[y]] : [group[y], group[x]];
+        const key = winner.id + '|' + loser.id;
+        if (!pairKeys.has(key)) { pairKeys.add(key); pairs.push([winner, loser]); }
+      }
+    }
+  }
+  pairs.sort((p1, p2) => orderIdx.get(p1[0].id) - orderIdx.get(p2[0].id)
+    || orderIdx.get(p1[1].id) - orderIdx.get(p2[1].id));
+  for (const [winner, loser] of pairs) {
+    if (absorbed.has(winner.id) || absorbed.has(loser.id)) continue;
+    const c = classify(winner.text, winner.cluster, winner.vec, loser, itemProfile(winner));
+    if (c.conflict) continue;
+    const loserUntrusted = !trustOf(winner.source).trusted || !trustOf(loser.source).trusted;
+    const dup = c.nearDup || (c.sameCluster && c.sim >= 0.5 && loserUntrusted
+      && !(winner.verified && loser.verified));
+    if (!dup) continue;
+    // 佐证合并取并集天数与较大 evidence，不求和（防副本数制造佐证）
+    winner.evidence_days = [...new Set([...winner.evidence_days, ...loser.evidence_days])];
+    winner.evidence = Math.max(winner.evidence, loser.evidence);
+    winner.hits += loser.hits;
+    if (!winner.vec && loser.vec) winner.vec = loser.vec;
+    supersedeItem(db, loser, winner, now);
+    absorbed.add(loser.id);
+    counts.merged++;
+  }
+
+  // 3) 过期：valid_until 到期（active/candidate）；candidate 45d 未确认
+  for (const it of db.items) {
+    if (it.status !== 'active' && it.status !== 'candidate') continue;
+    const due = it.valid_until !== null && it.valid_until <= now;
+    const staleCandidate = it.status === 'candidate' && it.created <= now - GOV_LIMITS.candidateTtlMs;
+    if (due || staleCandidate) {
+      it.status = 'expired';
+      it.updated = now;
+      it.version = nextVersion(db);
+      counts.expired++;
+      audit(db, now, 'govern-expire', it.id, due ? 'valid-until' : 'candidate-45d');
+    }
+  }
+
+  // 4) 冲突引用有效性：指向不存在/已终态条目的 conflict_with 清掉（否则永阻转正）
+  const byId = new Map(db.items.map((i) => [i.id, i]));
+  for (const it of db.items) {
+    it.conflict_with = it.conflict_with.filter((oid) => {
+      const other = byId.get(oid);
+      return other && oid !== it.id && (other.status === 'active' || other.status === 'candidate');
+    });
+  }
+
+  // 5) 自动转正（佐证/天数/conf/无冲突/无有害 五门槛全过）
+  for (const it of db.items) {
+    if (autoPromoteEligible(it, now)) {
+      it.status = 'active';
+      it.confidence = GOV_LIMITS.autoPromoteConf;
+      it.updated = now;
+      it.version = nextVersion(db);
+      counts.promoted++;
+      audit(db, now, 'govern-promote', it.id, `evidence=${it.evidence} days=${new Set(it.evidence_days).size}`);
+    }
+  }
+
+  // 6) 旧条删除：superseded>90d、expired>30d
+  const doomed = new Set(db.items.filter((it) =>
+    (it.status === 'superseded' && it.updated <= now - GOV_LIMITS.supersededTtlMs)
+    || (it.status === 'expired' && it.updated <= now - GOV_LIMITS.expiredTtlMs))
+    .map((i) => i.id));
+  if (doomed.size) {
+    db.items = db.items.filter((i) => !doomed.has(i.id));
+    scrubRefs(db, doomed);
+    counts.pruned += doomed.size;
+  }
+
+  // 7) 悬空边清理：端点不存在/自环/重复边一律删，目标恒 0
+  const alive = new Set(db.items.map((i) => i?.id));
+  const seenEdge = new Set();
+  const beforeEdges = db.edges.length;
+  db.edges = db.edges.filter((e) => {
+    if (!e || !alive.has(e.from) || !alive.has(e.to) || e.from === e.to) return false;
+    const key = `${e.from}|${e.to}|${e.rel}`;
+    if (seenEdge.has(key)) return false;
+    seenEdge.add(key);
+    return true;
+  });
+  counts.dangling_edges_removed = beforeEdges - db.edges.length;
+
+  db.meta.last_govern_at = now;
+  audit(db, now, 'govern', null,
+    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} dangling=${counts.dangling_edges_removed}`);
+  return counts;
+}
+
+// ---------------------------------------------------------------- prune（容量回收）
+function estimateBytes(db) {
+  try {
+    const s = JSON.stringify(db);
+    return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s).length : s.length;
+  } catch { return 0; }
+}
+
+/**
+* 容量回收（M1 quota 时经 prune hook 调用）。顺序：expired → superseded>90d →
+* candidate>45d → superseded 其余 → candidate 其余（低 conf 旧者先）→
+* 低 conf×久未召回 active。verified / manual 永不自动删；
+* 删无可删仍超限时返回 over_limit 明说，绝不静默删用户确认记忆。
+* 返回 { removed, over_limit, remaining, bytes}。
+*/
+export function prune(db, { maxItems = GOV_LIMITS.defaultMaxItems, maxBytes = GOV_LIMITS.defaultMaxBytes, now = Date.now() } = {}) {
+  ensureDb(db);
+  now = nowMs(now);
+  for (const raw of db.items) normalizeItem(raw, now);
+  // 增量计数：全库序列化只估一次，逐条删除按条目字节扣减，避免 O(n^2) 序列化
+  let live = db.items.reduce(
+    (n, i) => n + (i?.status === 'active' || i?.status === 'candidate' ? 1 : 0), 0);
+  let bytes = estimateBytes(db);
+  const over = () => live > maxItems || bytes > maxBytes;
+  if (!over()) return { removed: 0, over_limit: false, remaining: live, bytes };
+  const itemBytes = (i) => {
+    try {
+      const str = JSON.stringify(i);
+      return (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(str).length : str.length) + 1;
+    } catch { return 0; }
+  };
+
+  const protectedItem = (i) => i.verified || i.source === 'manual';
+  const byOldest = (a, b) => a.updated - b.updated;
+  const stages = [
+    (i) => i.status === 'expired',
+    (i) => i.status === 'superseded' && i.updated <= now - GOV_LIMITS.supersededTtlMs,
+    (i) => i.status === 'candidate' && i.created <= now - GOV_LIMITS.candidateTtlMs,
+    (i) => i.status === 'superseded',
+    (i) => i.status === 'candidate' && !protectedItem(i),
+    (i) => i.status === 'active' && !protectedItem(i),
+  ];
+  // active 阶段按价值分升序：conf 低、hits 少、久未召回者先删
+  const activeScore = (i) => i.confidence * 2 + Math.min(i.hits, 20) * 0.05
+    + Math.max(0, 1 - (now - (i.last_recalled ?? i.updated)) / (180 * 86400e3));
+
+  let removed = 0;
+  const removedIds = new Set();
+  for (let s = 0; s < stages.length && over(); s++) {
+    const pool = db.items.filter((i) => i?.id && stages[s](i) && !removedIds.has(i.id));
+    pool.sort(s === stages.length - 1 ? (a, b) => activeScore(a) - activeScore(b) : byOldest);
+    for (const victim of pool) {
+      if (!over()) break;
+      removedIds.add(victim.id);
+      removed++;
+      bytes -= itemBytes(victim);
+      if (victim.status === 'active' || victim.status === 'candidate') live--;
+    }
+  }
+  if (removedIds.size) {
+    db.items = db.items.filter((i) => !removedIds.has(i?.id));
+    removeEdgesTouching(db, removedIds);
+    scrubRefs(db, removedIds);
+  }
+  const overLimit = over();
+  audit(db, now, 'prune', null, `removed=${removed} over_limit=${overLimit}`);
+  return { removed, over_limit: overLimit, remaining: live, bytes: estimateBytes(db) };
+}
