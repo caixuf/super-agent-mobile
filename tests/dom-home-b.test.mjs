@@ -81,7 +81,7 @@ test('B 版首页总结句变体 + 需要你分项差额明说 + 纯候选直达
     counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 4 },
     onGoto: (r) => gotos.push(r),
   });
-  assert.match(screen.textContent, /我是 Nova/);
+  assert.match(screen.textContent, /我是澜姐/); // v1.1 御姐换牌
   assert.match(screen.querySelector('.home-today__row').textContent,
     /2 条记忆等你确认 · 2 件其它待确认/, '差额明说，总数与分项对得上');
   home.update({
@@ -165,7 +165,7 @@ test('抽屉：状态/功能/快捷提问/脚注齐全，动作真接线', () =>
   assert.match(row('memory').textContent, /128 条已记住 · 2 条待确认/);
   assert.equal(row('memory').querySelector('.app-shell__drawer-badge').textContent, '2');
   assert.match(row('secretary').textContent, /贴身秘书/);
-  assert.match(row('theme').textContent, /切换深空 Nova/);
+  assert.match(row('theme').textContent, /切换澜姐御姐/);
   assert.match(row('theme').textContent, /当前 · 小桃粉白/);
   assert.match(drawer.textContent, /记忆与待办都存在这台手机里，不出手机。/);
 

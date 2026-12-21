@@ -26,12 +26,13 @@ import { sync as defaultSync } from '../api.js';
 import { el, iconEl, fmtBytes, mountField } from './primitives.js';
 import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
+import { avatarStore } from '../modules/avatar.js';
 
 const THEMES = {
   xiaotao: { name: '小桃', label: '小桃粉白', desc: '甜美柔和', sub: '你的甜美专属助理 ♡',
     hero: 'xiaotao-hero-crop.jpg', thumb: 'xiaotao-card-crop.jpg', cta: '和 小 桃 说 晚 安' },
-  nova: { name: 'Nova', label: '深空 Nova', desc: '星云靛蓝', sub: '你的星际智能助手',
-    hero: 'nova-hero-crop.jpg', thumb: 'nova-hero-crop.jpg', cta: '和 Nova 说晚安' },
+  nova: { name: '澜姐', label: '澜姐御姐', desc: '酒红墨黑鎏金', sub: '你的御姐助理，交给我',
+    hero: 'presets/lanjie-candidate-hero.jpg', thumb: 'presets/lanjie-candidate-avatar.jpg', cta: '和澜姐说晚安' },
 };
 
 let uidSeq = 0;
@@ -82,6 +83,11 @@ export function mountSettings(root, props) {
   heroPills.append(pillLlm, pillSync, pillPrivate);
   heroText.append(heroName, heroSub, heroPills);
   hero.append(heroText, heroImg);
+  // 「我的」压缩版（v1.1）：大 hero 面板退场，资料行+状态一行
+  // 承接身份与状态；hero DOM 只留作 pill 状态载体（配置状态机
+  // setPill 单源不变），视觉隐藏不占屏。
+  hero.classList.add('settings__hero--compact');
+  hero.setAttribute('aria-hidden', 'true');
 
   function setPill(pill, kind, text) {
     pill.dataset.kind = kind;
@@ -557,7 +563,82 @@ export function mountSettings(root, props) {
   menu.append(menuMem.btn, menuTasks.btn, menuSecretary.btn, menuConnect.btn, menuStorage.btn, storageDetail);
 
   const foot = el('p', 'settings__foot', '天气 / 穿搭暂未接入真实数据源，所以这里不放假卡片。');
-  root.append(hero, themeCard.card, llmCard.card, syncCard.card, privacyCard.card, menu, cta, foot);
+
+  // ---------- 「我的」压缩版（v1.1 去面板化） ----------
+  // 首屏只留：用户头像昵称 / 助理形象入口 / 模型与连接状态一行 /
+  // 设置入口；主题+模型+同步收「设置」折叠组，数据与私密（备份/
+  // 清痕）+记忆管理/权限（秘书）/关于收「更多」折叠组。
+  const profile = el('section', 'settings__profile');
+  profile.setAttribute('aria-label', '我的资料');
+  function profileRow(cls, ariaLabel, onClick) {
+    const b = el('button', `settings__profile-row ${cls} m-press-soft`);
+    b.type = 'button';
+    b.setAttribute('aria-label', ariaLabel);
+    const img = el('img', 'settings__profile-img');
+    img.alt = '';
+    const tx = el('span', 'settings__profile-tx');
+    const name = el('b', 'settings__profile-name');
+    const sub = el('small', 'settings__profile-sub');
+    tx.append(name, sub);
+    b.append(img, tx, iconEl('chev', { className: 'settings__icon settings__chev' }));
+    b.addEventListener('click', onClick, { signal });
+    return { btn: b, img, name, sub };
+  }
+  const userRow = profileRow('settings__profile-row--user', '我的头像与昵称', () => goto('user-avatar'));
+  const asstRow = profileRow('settings__profile-row--asst', '助理形象', () => goto('avatar'));
+  const statusRow = el('button', 'settings__status-line m-press-soft');
+  statusRow.type = 'button';
+  statusRow.setAttribute('aria-label', '模型与连接状态，点开设置');
+  const statusTx = el('span', 'settings__status-line-tx');
+  statusRow.append(iconEl('sparkles', { className: 'settings__icon' }), statusTx,
+    iconEl('chev', { className: 'settings__icon settings__chev' }));
+  profile.append(userRow.btn, asstRow.btn, statusRow);
+
+  function foldGroup(label, sub, children) {
+    const wrap = el('section', 'settings__fold');
+    const toggle = el('button', 'settings__fold-toggle m-press-soft');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    const tx = el('span', 'settings__profile-tx');
+    tx.append(el('b', 'settings__profile-name', label),
+      el('small', 'settings__profile-sub', sub));
+    const chev = iconEl('chev', { className: 'settings__icon settings__chev' });
+    toggle.append(tx, chev);
+    const body = el('div', 'settings__fold-body');
+    body.hidden = true;
+    body.append(...children);
+    const setOpen = (open) => {
+      body.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+      chev.dataset.open = String(open);
+    };
+    toggle.addEventListener('click', () => setOpen(body.hidden), { signal });
+    wrap.append(toggle, body);
+    return { wrap, setOpen, isOpen: () => !body.hidden };
+  }
+  const settingsFold = foldGroup('设置', '主题 · 模型 API · 连接主机',
+    [themeCard.card, llmCard.card, syncCard.card]);
+  const moreFold = foldGroup('更多', '数据与私密 · 记忆管理 · 权限 · 关于',
+    [privacyCard.card, menu, cta, foot]);
+  statusRow.addEventListener('click', () => settingsFold.setOpen(true), { signal });
+
+  function paintProfile() {
+    const u = avatarStore.currentUser();
+    const a = avatarStore.currentAssistant();
+    if (userRow.img.getAttribute('src') !== u.src) userRow.img.src = u.src;
+    userRow.name.textContent = u.name;
+    userRow.sub.textContent = u.hasName ? '点按换头像 / 昵称' : '点按设置头像与昵称';
+    if (asstRow.img.getAttribute('src') !== a.src) asstRow.img.src = a.src;
+    asstRow.name.textContent = a.name;
+    asstRow.sub.textContent = `${a.tag} · ${avatarStore.getIntimacy() === 'companion' ? '暧昧陪伴' : '普通助理'} · 点按换形象`;
+    const llmTx = pillLlm.textContent.trim();
+    const syncTx = pillSync.textContent.trim();
+    statusTx.textContent = [llmTx, syncTx].filter(Boolean).join(' · ')
+      || '模型与连接状态';
+  }
+  const unsubAvatar = avatarStore.subscribe(paintProfile);
+
+  root.append(profile, settingsFold.wrap, moreFold.wrap, hero);
 
   function goto(route) {
     if (typeof p.onGoto === 'function') p.onGoto(route);
@@ -663,6 +744,12 @@ export function mountSettings(root, props) {
 
   applyTheme(theme, false);
   renderMenu();
+  paintProfile();
+  // 模型没配好/私密暂停时折叠组默认展开：modeBar 点进来直达
+  // 处理处，不让用户再猜折叠组里藏着什么；配好后的常态首屏
+  // 才是压缩版（资料行+状态一行+两个入口）。
+  if (!llmState.configured || privateMode) settingsFold.setOpen(true);
+  if (privateMode) moreFold.setOpen(true);
 
   return {
     update(nextProps) {
@@ -688,8 +775,10 @@ export function mountSettings(root, props) {
       llmState.adoptStore(next.llm);
       syncState.adoptStore(next.sync);
       renderMenu();
+      paintProfile();
     },
     destroy() {
+      unsubAvatar();
       llmKey.remask();
       syncToken.remask();
       llmState.abortInflight();

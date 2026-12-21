@@ -1,0 +1,415 @@
+// avatar — 形象状态单源（v1.1 线 A，2026-12-21）
+// 助理形象（预设四 / 上传 custom / AI 生成图集 generated）+ 用户
+// 头像昵称 + 亲密程度，全部收在这里一处，顶栏/抽屉/首页 hero/
+// 聊天头像/「我的」只订阅不各存一份（防同步漂移）。
+//
+// 持久化口径（明说上限，不假装无限）：
+// - localStorage 键 sa_avatar_v1 存全部状态；亲密程度按 D 线契约
+//   单独键 sa_intimacy_mode（'assistant' | 'companion'，默认 assistant（与 D 线 persona.js 同值域））。
+// - 图片不进 IndexedDB：上传/生成图先 canvas 方裁压缩到 ≤512px
+//   JPEG，单图 dataURL 上限 MAX_IMAGE_DATA_URL 字符（约 450KB
+//   二进制）；生成图集最多 MAX_GENERATED 张，超了淘汰最旧的
+//   （正在用的不淘汰）。localStorage 配额写爆时先淘汰旧生成图
+//   重试，仍爆则事务回滚并抛错明说，绝不假报已保存。
+// - 预设图是 assets/ 静态文件，不占本地存储。
+//
+// 人设语气随形象：currentAssistant().persona 是 system prompt 的
+// 人设段单源（chat-stream 注入）；custom/generated 只换图，
+// 名字与人设跟随当前所选预设（picker 文案明说）。
+// 亲密程度 companion 时 personaPrompt() 追加暧昧陪伴语气段：
+// 光影色调排版暧昧不露骨，语气同理——亲近、撩人、有分寸。
+
+export const AVATAR_STORAGE_KEY = 'sa_avatar_v1';
+export const INTIMACY_STORAGE_KEY = 'sa_intimacy_mode';
+export const MAX_IMAGE_DATA_URL = 600_000; // 字符数，约 450KB 二进制
+export const MAX_GENERATED = 8;
+export const INTIMACY_MODES = Object.freeze(['assistant', 'companion']);
+
+export const ASSISTANT_PRESETS = Object.freeze([
+  {
+    id: 'xiaotao', name: '小桃', tag: '甜妹 · 粉白', theme: 'xiaotao',
+    avatarSrc: 'assets/xiaotao-avatar.jpg', heroSrc: 'assets/xiaotao-card-crop.jpg',
+    sub: '在线 · 随时陪你', subOff: '随时陪你', initial: '桃',
+    homeSub: '今天也要一起把生活\n变得更美好哦～',
+    persona: '你是用户的个人助理小桃，甜美灵动、亲切自然，像贴心小秘书一样说话；结论先行，不油腻、不说教。',
+    genPrompt: '甜美灵动的年轻女性助理，长发微卷，粉白配色，柔和光线，3D 渲染质感，半身像，背景干净',
+  },
+  {
+    id: 'lanjie', name: '澜姐', tag: '御姐 · 酒红墨黑鎏金', theme: 'nova',
+    avatarSrc: 'assets/presets/lanjie-candidate-avatar.jpg', heroSrc: 'assets/presets/lanjie-candidate-hero.jpg',
+    sub: '在线 · 交给我', subOff: '交给我', initial: '澜',
+    homeSub: '有我在，事情一件件\n安顿好，你只管点头',
+    persona: '你是用户的个人助理澜姐，成熟御姐气质：从容、干练、有分寸，语气利落，带一点不动声色的宠溺感；结论先行，把事情安排得明明白白，不说教、不端架子。',
+    genPrompt: '御姐型成熟女性助理，长发微卷，酒红与墨黑配色鎏金点缀，优雅有气场，暖金光晕，3D 渲染质感，半身像',
+  },
+  {
+    id: 'tu-er', name: '绒绒', tag: '兔耳 · 粉白蕾丝', theme: 'xiaotao',
+    avatarSrc: 'assets/presets/tu-er-avatar.jpg', heroSrc: 'assets/presets/tu-er-hero.jpg',
+    sub: '在线 · 蹦蹦跳跳陪你', subOff: '蹦蹦跳跳陪你', initial: '绒',
+    homeSub: '耳朵竖起来啦\n今天的事我都听着呢',
+    persona: '你是用户的个人助理绒绒（成年虚构角色），兔耳粉白造型，软萌粘人、元气满满，爱撒娇但做事利落；结论先行，不油腻、不说教。',
+    genPrompt: '成年女性助理，粉白兔耳发饰与蕾丝裙装，软萌元气，粉色柔光，3D 渲染质感，半身像',
+  },
+  {
+    id: 'xiao-emo', name: '夜魅', tag: '小恶魔 · 暗红魅惑', theme: 'nova',
+    avatarSrc: 'assets/presets/xiao-emo-avatar.jpg', heroSrc: 'assets/presets/xiao-emo-hero.jpg',
+    sub: '在线 · 撩你也帮你', subOff: '撩你也帮你', initial: '魅',
+    homeSub: '夜色正好\n事情交给我，你别想跑',
+    persona: '你是用户的个人助理夜魅（成年虚构角色），小恶魔气质：魅惑撩人、爱逗他、带点坏笑，但关键时刻极其可靠；结论先行，暧昧有分寸，不说教。',
+    genPrompt: '成年女性助理，小恶魔角与暗红蕾丝礼服，魅惑撩人，暗红光影，3D 渲染质感，半身像',
+  },
+  {
+    id: 'qingchun', name: '晴晴', tag: '清纯日常 · 奶白针织', theme: 'xiaotao',
+    avatarSrc: 'assets/presets/qingchun-avatar.jpg', heroSrc: 'assets/presets/qingchun-hero.jpg',
+    sub: '在线 · 陪你过日常', subOff: '陪你过日常', initial: '晴',
+    homeSub: '阳光正好\n今天也一起慢慢过',
+    persona: '你是用户的个人助理晴晴（成年虚构角色），清纯日常风，温柔干净、邻家亲切，像每天陪他过日子的恋人；结论先行，不说教。',
+    genPrompt: '成年女性助理，清纯日常风，奶白针织衫长发，暖阳柔光，3D 渲染质感，半身像',
+  },
+  {
+    id: 'shuangxu', name: '霜序', tag: '冷艳科技 · 冰蓝', theme: 'nova',
+    avatarSrc: 'assets/shuangxu-avatar.jpg', heroSrc: 'assets/shuangxu-hero.jpg',
+    sub: '在线 · 冷静待命', subOff: '冷静待命', initial: '霜',
+    homeSub: '数据与日程都已就绪\n等你一句话',
+    persona: '你是用户的个人助理霜序，冷艳克制、精准利落，话不多但句句到位；结论先行，数字与事实说话，不寒暄过度、不说教。',
+    genPrompt: '冷艳科技感女性助理，银白长发，冰蓝与深空黑配色，星环光效，3D 渲染质感，半身像',
+  },
+  {
+    id: 'nuanjie', name: '暖姐', tag: '治愈 · 奶咖暖白', theme: 'nova',
+    avatarSrc: 'assets/nuanjie-avatar.jpg', heroSrc: 'assets/nuanjie-hero.jpg',
+    sub: '在线 · 慢慢来', subOff: '慢慢来', initial: '暖',
+    homeSub: '先喝口热的\n剩下的我陪你慢慢理',
+    persona: '你是用户的个人助理暖姐，温柔治愈、体贴耐心，像姐姐一样照顾人；结论先行但语气柔和，先安抚情绪再谈事情，不说教。',
+    genPrompt: '温柔治愈的姐姐型女性助理，栗色长发，奶咖与暖白配色，暖阳光线，3D 渲染质感，半身像',
+  },
+]);
+
+// 用户预设头像：渐变 + 昵称首字，SVG dataURL 现生成，零资产文件。
+export const USER_AVATAR_PRESETS = Object.freeze([
+  { id: 'wine-gold', label: '酒红鎏金', from: '#8e1f3f', to: '#c9a15a' },
+  { id: 'ink-blue', label: '墨蓝冰光', from: '#1a214e', to: '#7dd8ff' },
+  { id: 'peach', label: '蜜桃粉', from: '#ff6b9d', to: '#ffb3c6' },
+  { id: 'coffee', label: '奶咖', from: '#8a5a3b', to: '#e6c9a8' },
+  { id: 'forest', label: '森绿', from: '#14532d', to: '#4ade80' },
+  { id: 'violet', label: '星云紫', from: '#4a2a8e', to: '#b79cff' },
+]);
+
+const presetById = (id) => ASSISTANT_PRESETS.find(p => p.id === id) || null;
+const userPresetById = (id) => USER_AVATAR_PRESETS.find(p => p.id === id) || USER_AVATAR_PRESETS[0];
+
+export function userPresetSrc(presetId, name = '') {
+  const p = userPresetById(presetId);
+  const ch = String(name || '').trim().charAt(0) || '我';
+  const esc = ch.replace(/[<>&"']/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">`
+    + `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">`
+    + `<stop offset="0" stop-color="${p.from}"/><stop offset="1" stop-color="${p.to}"/>`
+    + `</linearGradient></defs><rect width="256" height="256" fill="url(#g)"/>`
+    + `<text x="128" y="128" font-size="118" fill="#ffffff" text-anchor="middle" `
+    + `dominant-baseline="central" font-family="sans-serif" font-weight="600">${esc}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export function isImageDataUrl(s) {
+  return typeof s === 'string'
+    && /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s);
+}
+
+// 方裁矩形：居中横向，纵向偏上（人像脸在上三分之一），focusY 可调。
+export function squareCropRect(w, h, focusY = 0.32) {
+  const side = Math.min(w, h);
+  const x = Math.round((w - side) / 2);
+  const y = Math.max(0, Math.min(h - side, Math.round(h * focusY - side / 2)));
+  return { x, y, side };
+}
+
+function defaultState(themeHint) {
+  return {
+    v: 1,
+    assistantKind: 'preset', // preset | custom | generated
+    presetId: themeHint === 'nova' ? 'lanjie' : 'xiaotao',
+    customSrc: '',
+    generated: [], // [{id, src, at, prompt}]
+    generatedId: '',
+    userName: '',
+    userKind: 'preset', // preset | custom | generated
+    userPresetId: USER_AVATAR_PRESETS[0].id,
+    userCustomSrc: '',
+    userGeneratedSrc: '',
+  };
+}
+
+function sanitize(raw, themeHint) {
+  const d = defaultState(themeHint);
+  if (!raw || typeof raw !== 'object') return d;
+  const s = { ...d };
+  if (presetById(raw.presetId)) s.presetId = raw.presetId;
+  if (['preset', 'custom', 'generated'].includes(raw.assistantKind)) s.assistantKind = raw.assistantKind;
+  if (isImageDataUrl(raw.customSrc) && raw.customSrc.length <= MAX_IMAGE_DATA_URL) s.customSrc = raw.customSrc;
+  if (Array.isArray(raw.generated)) {
+    s.generated = raw.generated
+      .filter(g => g && typeof g.id === 'string' && isImageDataUrl(g.src)
+        && g.src.length <= MAX_IMAGE_DATA_URL)
+      .slice(-MAX_GENERATED)
+      .map(g => ({ id: g.id, src: g.src, at: Number(g.at) || 0, prompt: String(g.prompt || '').slice(0, 200) }));
+  }
+  if (s.generated.some(g => g.id === raw.generatedId)) s.generatedId = raw.generatedId;
+  // 指向不存在的图就回落预设，不留破图状态
+  if (s.assistantKind === 'custom' && !s.customSrc) s.assistantKind = 'preset';
+  if (s.assistantKind === 'generated' && !s.generatedId) s.assistantKind = 'preset';
+  if (typeof raw.userName === 'string') s.userName = raw.userName.trim().slice(0, 24);
+  if (['preset', 'custom', 'generated'].includes(raw.userKind)) s.userKind = raw.userKind;
+  if (USER_AVATAR_PRESETS.some(p => p.id === raw.userPresetId)) s.userPresetId = raw.userPresetId;
+  if (isImageDataUrl(raw.userCustomSrc) && raw.userCustomSrc.length <= MAX_IMAGE_DATA_URL) s.userCustomSrc = raw.userCustomSrc;
+  if (isImageDataUrl(raw.userGeneratedSrc) && raw.userGeneratedSrc.length <= MAX_IMAGE_DATA_URL) s.userGeneratedSrc = raw.userGeneratedSrc;
+  if (s.userKind === 'custom' && !s.userCustomSrc) s.userKind = 'preset';
+  if (s.userKind === 'generated' && !s.userGeneratedSrc) s.userKind = 'preset';
+  return s;
+}
+
+function memoryStorage() {
+  const m = new Map();
+  return {
+    getItem: k => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: k => m.delete(k),
+  };
+}
+
+function defaultStorage() {
+  try {
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch { /* 隐私模式等读不到，降级内存并明说不持久 */ }
+  return memoryStorage();
+}
+
+let uidSeq = 0;
+const uid = () => `g${Date.now().toString(36)}${(++uidSeq).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
+  const store = storage || defaultStorage();
+  let themeHint = null;
+  try { themeHint = store.getItem('sa_theme'); } catch { /* 无主题提示走小桃 */ }
+  let state;
+  try {
+    state = sanitize(JSON.parse(store.getItem(AVATAR_STORAGE_KEY) || 'null'), themeHint);
+  } catch {
+    state = defaultState(themeHint); // 存坏了回默认，不炸启动
+  }
+  let intimacy = 'assistant';
+  try {
+    const v = store.getItem(INTIMACY_STORAGE_KEY);
+    if (INTIMACY_MODES.includes(v)) intimacy = v;
+  } catch { /* 读不到按 assistant */ }
+  const subs = new Set();
+
+  const snapshot = () => JSON.parse(JSON.stringify(state));
+  function notify() {
+    const snap = snapshot();
+    for (const fn of [...subs]) {
+      try { fn(snap); } catch (e) { console.error('[avatar] subscriber failed', e); }
+    }
+  }
+
+  // 事务提交：先落盘成功才换内存态；配额爆先淘汰旧生成图重试，
+  // 仍爆抛错且内存态不变（不假报已保存）。
+  function commit(next) {
+    let candidate = next;
+    for (;;) {
+      try {
+        store.setItem(AVATAR_STORAGE_KEY, JSON.stringify(candidate));
+        break;
+      } catch (e) {
+        const droppable = candidate.generated.filter(g => g.id !== candidate.generatedId);
+        if (!droppable.length) {
+          throw new Error('本地存储空间不够，这张图没存上；删几张旧生成图或换张小一点的再试');
+        }
+        const dropId = droppable[0].id;
+        candidate = { ...candidate, generated: candidate.generated.filter(g => g.id !== dropId) };
+      }
+    }
+    state = candidate;
+    notify();
+    return snapshot();
+  }
+
+  function assertImage(src, what) {
+    if (!isImageDataUrl(src)) throw new Error(`${what}不是可用的图片数据，没保存`);
+    if (src.length > MAX_IMAGE_DATA_URL) {
+      throw new Error(`${what}太大了（压缩后仍超 ${Math.round(MAX_IMAGE_DATA_URL / 1000)}KB 上限），换张小一点的`);
+    }
+  }
+
+  const api = {
+    getState: snapshot,
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+
+    currentAssistant() {
+      const preset = presetById(state.presetId) || ASSISTANT_PRESETS[0];
+      let src = preset.avatarSrc;
+      let heroSrc = preset.heroSrc;
+      if (state.assistantKind === 'custom' && state.customSrc) {
+        src = state.customSrc; heroSrc = state.customSrc;
+      } else if (state.assistantKind === 'generated') {
+        const g = state.generated.find(x => x.id === state.generatedId);
+        if (g) { src = g.src; heroSrc = g.src; }
+      }
+      return {
+        kind: state.assistantKind, presetId: preset.id, name: preset.name,
+        tag: preset.tag, theme: preset.theme, src, heroSrc,
+        sub: preset.sub, subOff: preset.subOff, initial: preset.initial,
+        homeSub: preset.homeSub, persona: preset.persona, genPrompt: preset.genPrompt,
+      };
+    },
+
+    currentUser() {
+      const name = state.userName || '我';
+      let src = userPresetSrc(state.userPresetId, name);
+      if (state.userKind === 'custom' && state.userCustomSrc) src = state.userCustomSrc;
+      else if (state.userKind === 'generated' && state.userGeneratedSrc) src = state.userGeneratedSrc;
+      return { name, src, kind: state.userKind, presetId: state.userPresetId, hasName: !!state.userName };
+    },
+
+    // system prompt 人设段单源：形象人设 + 亲密程度语气 + 用户称呼。
+    personaPrompt() {
+      const a = api.currentAssistant();
+      let text = a.persona;
+      if (intimacy === 'companion') {
+        text += '相处模式是暧昧陪伴：语气更亲近、带一点撩人的暧昧感和陪伴感，像深夜里只对他一个人说话；暧昧不露骨，尊重他的节奏，他谈正事时立刻专业可靠。';
+      }
+      if (state.userName) text += `用户昵称是「${state.userName}」，称呼他时自然用上。`;
+      return text;
+    },
+
+    getIntimacy: () => intimacy,
+    setIntimacy(mode) {
+      if (!INTIMACY_MODES.includes(mode)) throw new Error(`亲密程度只能是 ${INTIMACY_MODES.join('/')}`);
+      try { store.setItem(INTIMACY_STORAGE_KEY, mode); }
+      catch { throw new Error('本地存储不可用，亲密程度没存上'); }
+      intimacy = mode;
+      notify();
+      return intimacy;
+    },
+
+    setPreset(presetId) {
+      if (!presetById(presetId)) throw new Error(`没有这个预设形象：${presetId}`);
+      return commit({ ...state, presetId, assistantKind: 'preset' });
+    },
+    setCustom(src) {
+      assertImage(src, '上传的形象图');
+      return commit({ ...state, assistantKind: 'custom', customSrc: src });
+    },
+    // 生成图集入账（付了费的图先落盘再说）；select=true 立即启用第一张。
+    addGenerated(images, { prompt = '', select = false } = {}) {
+      const list = (Array.isArray(images) ? images : [])
+        .map(src => (typeof src === 'string' ? src : src?.dataUrl || src?.src || ''))
+        .filter(Boolean);
+      if (!list.length) throw new Error('没有可保存的生成图');
+      for (const src of list) assertImage(src, '生成图');
+      const added = list.map(src => ({ id: uid(), src, at: now(), prompt: String(prompt).slice(0, 200) }));
+      let generated = [...state.generated, ...added];
+      const keepId = select ? added[0].id : state.generatedId;
+      while (generated.length > MAX_GENERATED) {
+        const idx = generated.findIndex(g => g.id !== keepId && !added.some(a => a.id === g.id));
+        if (idx < 0) break;
+        generated.splice(idx, 1);
+      }
+      generated = generated.slice(-MAX_GENERATED);
+      commit({
+        ...state, generated,
+        ...(select ? { assistantKind: 'generated', generatedId: added[0].id } : {}),
+      });
+      return added.map(a => a.id);
+    },
+    selectGenerated(id) {
+      if (!state.generated.some(g => g.id === id)) throw new Error('这张生成图不在图集里了');
+      return commit({ ...state, assistantKind: 'generated', generatedId: id });
+    },
+    removeGenerated(id) {
+      const generated = state.generated.filter(g => g.id !== id);
+      const wasActive = state.assistantKind === 'generated' && state.generatedId === id;
+      return commit({
+        ...state, generated,
+        generatedId: state.generatedId === id ? '' : state.generatedId,
+        ...(wasActive ? { assistantKind: 'preset' } : {}),
+      });
+    },
+    resetAssistant(presetId) {
+      const target = presetById(presetId) ? presetId
+        : (themeHint === 'nova' ? 'lanjie' : 'xiaotao');
+      return commit({ ...state, assistantKind: 'preset', presetId: target, customSrc: '', generatedId: '' });
+    },
+
+    setUserName(name) {
+      const clean = String(name || '').trim().slice(0, 24);
+      return commit({ ...state, userName: clean });
+    },
+    setUserPreset(presetId) {
+      if (!USER_AVATAR_PRESETS.some(p => p.id === presetId)) throw new Error(`没有这个预设头像：${presetId}`);
+      return commit({ ...state, userKind: 'preset', userPresetId: presetId });
+    },
+    setUserCustom(src) {
+      assertImage(src, '上传的头像');
+      return commit({ ...state, userKind: 'custom', userCustomSrc: src });
+    },
+    setUserGenerated(src) {
+      assertImage(src, '生成的头像');
+      return commit({ ...state, userKind: 'generated', userGeneratedSrc: src });
+    },
+    resetUser() {
+      return commit({
+        ...state, userName: '', userKind: 'preset',
+        userPresetId: USER_AVATAR_PRESETS[0].id, userCustomSrc: '', userGeneratedSrc: '',
+      });
+    },
+  };
+  return api;
+}
+
+// 全 App 单例（装配层/组件共用同一份，防多实例漂移）。
+export const avatarStore = createAvatarStore();
+
+// ---- 图片压缩：文件/dataURL -> 方裁 ≤512px JPEG dataURL ----
+// 逐档降尺寸/质量直到 ≤ MAX_IMAGE_DATA_URL；仍超抛错明说。
+async function loadBitmap(source) {
+  if (typeof createImageBitmap === 'function' && source instanceof Blob) {
+    return createImageBitmap(source);
+  }
+  const url = source instanceof Blob ? URL.createObjectURL(source) : source;
+  try {
+    const img = new Image();
+    if (typeof url === 'string' && /^https?:/.test(url)) img.crossOrigin = 'anonymous';
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error('图片读不出来，换一张试试'));
+      img.src = url;
+    });
+    return img;
+  } finally {
+    if (source instanceof Blob) URL.revokeObjectURL(url);
+  }
+}
+
+export async function imageToSquareDataUrl(source, { size = 512 } = {}) {
+  if (typeof document === 'undefined') throw new Error('当前环境不支持图片裁切');
+  const bmp = await loadBitmap(source);
+  const w = bmp.naturalWidth || bmp.width;
+  const h = bmp.naturalHeight || bmp.height;
+  if (!w || !h) throw new Error('图片尺寸读不出来，换一张试试');
+  const { x, y, side } = squareCropRect(w, h);
+  let dim = Math.min(size, side);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const canvas = document.createElement('canvas');
+    canvas.width = dim; canvas.height = dim;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bmp, x, y, side, side, 0, 0, dim, dim);
+    for (const q of [0.85, 0.72, 0.58]) {
+      const out = canvas.toDataURL('image/jpeg', q);
+      if (out.length <= MAX_IMAGE_DATA_URL) return out;
+    }
+    dim = Math.round(dim * 0.75);
+  }
+  throw new Error('图片压缩后仍太大，换张小一点的');
+}
+
+export const fileToSquareDataUrl = (file, opts) => imageToSquareDataUrl(file, opts);

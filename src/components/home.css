@@ -1,8 +1,8 @@
 /* C03 首页 B 版压缩 — 只引用 C01 token 变量(契约 §2.5), 无硬编码色值,
-   无 body[data-theme] 分支。双主题差异来自 token 重定义 + props 图片/文案;
-   .home--nova 仅处理星球图光晕融合与无边界深空(图片差异), 不承载颜色分支。
-   首屏 = hero(形象+问候+日期+一句总结) + 「今天」一张面两行;
-   抽屉/主题钮/异常细提示/输入栏/tabbar 归壳(app-shell.css)。 */
+   无 body[data-theme] 分支。双主题差异来自 token 重定义 + props 图片/文案。
+   去面板化（v1.1 用户口径「面板就太没意思」）：hero 无卡框无卡面，
+   活形象舞台（avatar-stage）沉浸出血 + 留白层级；「今天」是列表行
+   + 发丝分隔线，不再一张卡面。首屏 = hero + 今天两行。 */
 
 .home {
   box-sizing: border-box;
@@ -43,20 +43,23 @@
   min-height: 16.5rem;
   display: flex;
   align-items: center;
-  border-radius: var(--radius-xl, 1.75rem);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-  background: linear-gradient(128deg,
-    color-mix(in srgb, var(--accent) 24%, var(--surface)) 0%,
-    color-mix(in srgb, var(--accent-2) 16%, var(--surface)) 58%,
-    var(--surface-2) 100%);
-  box-shadow: var(--shadow);
+  /* 去面板化：无边框/无卡面/无阴影，形象与光晕直接长在页面底色上 */
   isolation: isolate;
 }
 .home-hero__glow {
-  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  position: absolute; inset: -2rem -1rem; z-index: 0; pointer-events: none;
   background:
     radial-gradient(16rem 10rem at 88% 8%, color-mix(in srgb, var(--accent-2) 38%, transparent), transparent 70%),
     radial-gradient(12rem 8rem at 6% 108%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%);
+  /* 去面板化后 glow 四边羽化，不露矩形接缝 */
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+  mask-composite: intersect;
 }
 .home-hero__img {
   position: absolute; right: 0; bottom: 0; z-index: 1;
@@ -95,13 +98,20 @@
     linear-gradient(to bottom, transparent 0, black 16%);
   mask-composite: intersect;
 }
-/* Nova 还原债(R1 §6): 设计稿是无边界深空, 不是带卡框的深色版小桃。
-   去边框/阴影/卡面底, 只留星云光晕 + 星点, 与页面底色融为一体。 */
-.home--nova .home-hero {
-  border-color: transparent;
-  box-shadow: none;
-  overflow: visible;
-  background: transparent;
+/* 澜姐 hero 光晕溢出盒外与页面底色融合（暧昧酒红光影）。 */
+.home--nova .home-hero { overflow: visible; }
+/* 活形象舞台：右侧圆形沉浸形象，呼吸/光影由 avatar-stage 引擎驱动 */
+.home-hero__stage {
+  position: absolute; z-index: 1;
+  right: -0.5rem; top: 50%;
+  width: min(54%, 20rem);
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.home-hero__stage .home-hero__img {
+  position: static; width: 100%; height: 100%;
+  border-radius: var(--radius-round);
 }
 .home--nova .home-hero__glow {
   inset: -2.5rem -1rem -1rem;
@@ -126,8 +136,8 @@
 .home--nova .home-hero__name-wrap { white-space: nowrap; }
 .home-hero__text {
   position: relative; z-index: 2;
-  max-width: 62%;
-  padding: var(--space-5, 1.25rem) 0 var(--space-5, 1.25rem) var(--space-5, 1.25rem);
+  max-width: 60%;
+  padding: var(--space-5, 1.25rem) 0 var(--space-5, 1.25rem) var(--space-2, .5rem);
 }
 .home-hero__date {
   display: inline-flex; align-items: center; gap: .4rem;
@@ -150,7 +160,8 @@
 }
 .home-hero__name {
   font-style: normal;
-  color: var(--accent);
+  /* accent-text：小桃深粉/澜姐鎏金，酒红填充色压墨黑底对比不足不做字 */
+  color: var(--accent-text);
   margin: 0 .12em;
 }
 .home-hero__heart {
@@ -186,11 +197,11 @@
 }
 .home-hero__summary-keep { white-space: nowrap; }
 .home-hero__summary-num {
-  color: var(--accent);
+  color: var(--accent-text);
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- 「今天」一张面两行 ---------- */
+/* ---------- 「今天」列表行（去面板化：无卡面，发丝线分行） ---------- */
 .home-today-wrap { flex: none; }
 .home-today-h {
   margin: var(--space-5, 1.25rem) 0 var(--space-2, .5rem);
@@ -199,25 +210,13 @@
   color: var(--muted);
 }
 .home-today {
-  border-radius: var(--radius-xl, 1.75rem);
-  border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
-  background:
-    radial-gradient(9rem 5rem at 112% -30%, color-mix(in srgb, var(--accent-2) 18%, transparent), transparent 70%),
-    var(--surface);
-  box-shadow: var(--shadow);
-  overflow: hidden;
-}
-.home--nova .home-today {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
-  background:
-    radial-gradient(9rem 5rem at 112% -30%, color-mix(in srgb, var(--accent-2) 30%, transparent), transparent 70%),
-    var(--surface);
+  border-top: 1px solid var(--border);
 }
 .home-today__row {
   display: flex; align-items: center; gap: var(--space-3, .75rem);
   width: 100%;
   min-height: 4.4rem;
-  padding: .8rem 1rem;
+  padding: .8rem .25rem;
   text-align: left;
   background: transparent;
   border: 0;
@@ -232,18 +231,12 @@
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .home-today__ic {
+  /* 去面板化：图标不再装进色块盒子，裸图标 + 留白 */
   display: inline-flex; align-items: center; justify-content: center;
-  width: 2.75rem; height: 2.75rem; flex: 0 0 auto;
-  border-radius: .9rem;
-  background: linear-gradient(135deg,
-    color-mix(in srgb, var(--accent) 26%, var(--surface)),
-    color-mix(in srgb, var(--accent-2) 18%, var(--surface)));
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  width: 2.25rem; height: 2.75rem; flex: 0 0 auto;
   color: var(--accent-text, var(--accent));
 }
 .home-today__row--warn .home-today__ic {
-  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
-  border-color: color-mix(in srgb, var(--warn) 30%, var(--border));
   color: color-mix(in srgb, var(--warn) 82%, var(--text));
 }
 .home-today__svg {

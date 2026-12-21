@@ -39,10 +39,24 @@ export function mountMessageBubble(el, props = {}) {
   let avatarImg = null;
   let avatarFallback = null;
   if (state.role === 'user') {
+    // 用户头像（v1.1）：有图显图（上传/生成/渐变字预设都是 src），
+    // 无图回落渐变圆+人形图标；update({avatarSrc}) 全气泡同步。
     avatarWrap = document.createElement('span');
     avatarWrap.className = 'message-bubble__avatar message-bubble__avatar--user';
     avatarWrap.setAttribute('aria-hidden', 'true');
-    avatarWrap.innerHTML = ICON_USER;
+    avatarImg = document.createElement('img');
+    avatarImg.width = 34;
+    avatarImg.height = 34;
+    avatarImg.alt = '';
+    avatarImg.decoding = 'async';
+    avatarFallback = document.createElement('span');
+    avatarFallback.className = 'message-bubble__avatar-fallback';
+    avatarFallback.innerHTML = ICON_USER;
+    avatarImg.addEventListener('error', () => {
+      avatarImg.hidden = true;
+      avatarFallback.hidden = false;
+    });
+    avatarWrap.append(avatarImg, avatarFallback);
     el.append(avatarWrap);
   }
   if (state.role === 'assistant') {
@@ -194,7 +208,7 @@ export function mountMessageBubble(el, props = {}) {
         avatarImg.hidden = true;
         avatarFallback.hidden = false;
       }
-      avatarFallback.textContent = state.avatarAlt || '桃';
+      if (state.role === 'assistant') avatarFallback.textContent = state.avatarAlt || '桃';
     }
     meta.hidden = timeEl.hidden && copyBtn.hidden && retryBtn.hidden && footnoteEl.hidden;
   }

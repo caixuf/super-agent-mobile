@@ -10,6 +10,7 @@
 // 所有动态文本走 textContent; innerHTML 仅用于静态 SVG 图标串(无用户数据)。
 
 import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
+import { mountAvatarStage } from './avatar-stage.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -35,9 +36,9 @@ const THEME_COPY = {
     heroSrc: 'assets/xiaotao-card-crop.jpg',
   },
   nova: {
-    name: 'Nova',
-    sub: '你的星际智能助手\n陪你探索、记住、推进',
-    heroSrc: 'assets/nova-hero-crop.jpg',
+    name: '澜姐',
+    sub: '有我在，事情一件件\n安顿好，你只管点头',
+    heroSrc: 'assets/presets/lanjie-candidate-hero.jpg',
   },
 };
 
@@ -66,15 +67,25 @@ function normalize(props) {
       : num(c.needYou),
     counts.memoryCandidate + counts.tasksOverdue);
   const now = p.now instanceof Date ? p.now : new Date();
+  // 形象单源覆盖（modules/avatar.js 经装配层 props.assistant）：
+    // 名字/副文案/形象图随当前预设或自定义图走，缺省回落主题文案。
+  const asst = p.assistant && typeof p.assistant === 'object' ? p.assistant : null;
+  const copy = asst?.name
+    ? { name: asst.name, sub: asst.homeSub || THEME_COPY[theme].sub,
+        heroSrc: asst.heroSrc || asst.src || THEME_COPY[theme].heroSrc }
+    : THEME_COPY[theme];
   return {
     theme,
-    copy: THEME_COPY[theme],
+    copy,
+    stageSrc: asst?.src || copy.heroSrc,
+    stageState: ['idle', 'thinking', 'speaking', 'happy'].includes(p.stageState)
+      ? p.stageState : 'idle',
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
     dateLabel: typeof p.dateLabel === 'string' && p.dateLabel ? p.dateLabel : dateLabelFor(now),
     counts,
     state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
     error: typeof p.error === 'string' && p.error ? p.error : '首页数据没读出来，本地记忆和待办都还在。',
-    heroSrc: p.heroSrc || THEME_COPY[theme].heroSrc,
+    heroSrc: p.heroSrc || copy.heroSrc,
     onGoto: typeof p.onGoto === 'function' ? p.onGoto : () => {},
     onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
   };
@@ -93,6 +104,10 @@ function summaryParts(p) {
   }
   if (counts.tasksOpen > 0) {
     return ['需要你的事都处理完了，', { br: true }, '今天还剩 ', { num: String(counts.tasksOpen) }, ' 件待办，慢慢来。'];
+  }
+  if (counts.memoryActive === 0 && p.copy.name !== '小桃') {
+    return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
+      '我替你存进本地', { keep: '记忆。' }];
   }
   if (counts.memoryActive === 0) {
     // 折行防劈词/孤行（R16 体验 P3-3）：旧句大字号下把「喜欢」
@@ -141,6 +156,7 @@ export function mountHome(root, props) {
   if (!root) throw new Error('mountHome: 挂载点不存在');
   let p = normalize(props);
   let destroyed = false;
+  let stageHandle = null;
 
   root.classList.add('home');
 
@@ -151,14 +167,25 @@ export function mountHome(root, props) {
     glow.setAttribute('aria-hidden', 'true');
     sec.append(glow);
 
-    const img = el('img', 'home-hero__img');
-    img.src = p.heroSrc;
-    img.alt = '';
-    img.decoding = 'async';
-    img.fetchPriority = 'high';
-    // 图片加载失败优雅缺席: 只留渐变光晕, 不出现破图图标。
-    img.addEventListener('error', () => img.remove(), { once: true });
-    sec.append(img);
+    // 活形象舞台（线 C avatar-stage）：呼吸/光影/状态联动，
+    // 去面板化后 hero 的唯一视觉主角，不再是卡框里的静态图。
+    const stageWrap = el('div', 'home-hero__stage');
+    stageWrap.setAttribute('aria-hidden', 'true');
+    sec.append(stageWrap);
+    try {
+      stageHandle = mountAvatarStage(stageWrap, {
+        src: p.stageSrc, state: p.stageState, animate: true, alt: '',
+      });
+    } catch (e) {
+      // 舞台装配失败优雅缺席：回落静态图，不白屏不破图。
+      console.error('[home] avatar-stage 装配失败，回落静态图', e);
+      const img = el('img', 'home-hero__img');
+      img.src = p.heroSrc;
+      img.alt = '';
+      img.decoding = 'async';
+      img.addEventListener('error', () => img.remove(), { once: true });
+      stageWrap.replaceChildren(img);
+    }
 
     const text = el('div', 'home-hero__text');
     const date = el('span', 'home-hero__date');
@@ -260,6 +287,8 @@ export function mountHome(root, props) {
     root.classList.toggle('home--nova', p.theme === 'nova');
     root.classList.toggle('home--xiaotao', p.theme !== 'nova');
     root.setAttribute('aria-busy', p.state === 'loading' ? 'true' : 'false');
+    stageHandle?.destroy?.();
+    stageHandle = null;
     root.replaceChildren();
 
     if (p.state === 'loading') {
@@ -301,6 +330,8 @@ export function mountHome(root, props) {
       const sig = (x) => JSON.stringify({
         theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
         counts: x.counts, state: x.state, error: x.error, heroSrc: x.heroSrc,
+        name: x.copy.name, sub: x.copy.sub, stageSrc: x.stageSrc,
+        stageState: x.stageState,
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
@@ -308,6 +339,8 @@ export function mountHome(root, props) {
     },
     destroy() {
       destroyed = true;
+      stageHandle?.destroy?.();
+      stageHandle = null;
       root.removeEventListener('click', onClick);
       root.replaceChildren();
       root.classList.remove('home', 'home--xiaotao', 'home--nova');

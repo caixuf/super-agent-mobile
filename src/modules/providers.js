@@ -70,6 +70,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['MiniMax-M3.1-Flash', 'MiniMax-M4'],
     note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。',
+    imageGen: { supported: true, model: 'MiniMax-H3-Image', note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
   },
   {
     id: 'minimax-intl', label: 'MiniMax 国际', vendor: 'MiniMax',
@@ -77,6 +78,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 MiniMax 国际站的 key（国内/国际站 key 不通用）。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, model: 'MiniMax-H3-Image', note: '国际站生图未实测，暂未开放。' },
   },
   {
     id: 'deepseek', label: 'DeepSeek', vendor: 'DeepSeek',
@@ -84,6 +86,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['deepseek-flash'],
     note: '填 DeepSeek 的 key，注意账户余额。',
+    imageGen: { supported: false, note: 'DeepSeek 没有生图接口；想生图换 MiniMax 国内的 key。' },
   },
   {
     id: 'kimi-cn', label: 'Kimi 国内', vendor: 'Moonshot',
@@ -91,6 +94,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国内站的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
   },
   {
     id: 'kimi-intl', label: 'Kimi 国际', vendor: 'Moonshot',
@@ -98,6 +102,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国际站的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
   },
   {
     id: 'anthropic', label: 'Anthropic Claude', vendor: 'Anthropic',
@@ -105,6 +110,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Anthropic 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Claude 没有生图接口；想生图换 MiniMax 国内的 key。' },
   },
   {
     id: 'openai', label: 'OpenAI', vendor: 'OpenAI',
@@ -112,6 +118,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 OpenAI 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'OpenAI 生图本版未适配（未实测）。' },
   },
   {
     id: 'alibaba-cn', label: '阿里百炼国内', vendor: 'Alibaba',
@@ -119,6 +126,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填阿里百炼的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: '阿里百炼生图本版未适配（未实测）。' },
   },
   {
     id: 'zai', label: 'Z.AI GLM', vendor: 'Z.AI',
@@ -126,6 +134,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: ['glm-5.2', 'glm-5', 'glm-4-9b'],
     note: '填 Z.AI 的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Z.AI 生图本版未适配（未实测）。' },
   },
   {
     id: 'ark', label: '火山方舟', vendor: 'Volcengine',
@@ -133,6 +142,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: false,
     fallbackModels: ['ark-code-latest'],
     note: '填火山方舟的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: '火山方舟生图本版未适配（未实测）。' },
   },
   {
     id: 'openrouter', label: 'OpenRouter', vendor: 'OpenRouter',
@@ -140,6 +150,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 OpenRouter 的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'OpenRouter 生图本版未适配（未实测）。' },
   },
   {
     id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
@@ -147,6 +158,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
     note: '其它 OpenAI 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
+    imageGen: { supported: false, note: '自定义服务生图未适配。' },
   },
   {
     id: 'custom-anthropic', label: '自定义（Anthropic 兼容）', vendor: '自定义',
@@ -154,6 +166,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
     note: '其它 Anthropic 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
+    imageGen: { supported: false, note: '自定义服务生图未适配。' },
   },
 ];
 export const DEFAULT_PROVIDER_ID = 'minimax-cn';

@@ -225,11 +225,11 @@ test('P3-3 抽屉副文案不再省略号截断、总结句不可拆词组+balan
     onGoto() {},
   });
   const summary = homeRoot.querySelector('.home-hero__summary');
-  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我会存进本地记忆哦～/);
+  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我替你存进本地记忆。/ /* v1.1 澜姐御姐口吻，不带哦～ */);
   const keeps = summary.querySelectorAll('.home-hero__summary-keep')
     .map((n) => n.textContent);
-  assert.deepEqual(keeps, ['「记住我喜欢…」，', '记忆哦～'],
-    '引语与「哦～」尾巴不可拆，不劈喜欢不留～孤行');
+  assert.deepEqual(keeps, ['「记住我喜欢…」，', '记忆。'],
+    '引语与句尾不可拆，不劈喜欢不留孤行（澜姐口吻无哦～）');
   home.destroy();
 
   const homeCss = read('src/components/home.css');

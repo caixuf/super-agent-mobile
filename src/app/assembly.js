@@ -17,6 +17,8 @@ const REGISTRY = {
   me: { file: 'components/settings.js', mounts: ['mountSettings', 'mountMe'] },
   secretary: { file: 'components/secretary.js', mounts: ['mountSecretary'] },
   connect: { file: 'components/connect.js', mounts: ['mountConnect'] },
+  avatar: { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
+  'user-avatar': { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
 };
 
 export function createAssembly(ctx) {
@@ -187,7 +189,7 @@ export function createAssembly(ctx) {
       mountEl.replaceChildren();
       composerHandle = mod.mountComposer(mountEl, {
         theme: store.get().theme, busy: store.get().chatBusy,
-        placeholder: themeMeta(store.get().theme).composerPh,
+        placeholder: composerPlaceholder(),
         onSend: text => sendText(text),
       }) || {};
     } catch (e) {
@@ -197,10 +199,15 @@ export function createAssembly(ctx) {
     }
   }
 
+  function composerPlaceholder() {
+    const s = store.get();
+    return s.assistant?.name
+      ? `和${s.assistant.name}说点什么…` : themeMeta(s.theme).composerPh;
+  }
   function updateComposer() {
     const s = store.get();
     try {
-      composerHandle?.update?.({ theme: s.theme, busy: s.chatBusy, placeholder: themeMeta(s.theme).composerPh });
+      composerHandle?.update?.({ theme: s.theme, busy: s.chatBusy, placeholder: composerPlaceholder() });
     } catch (e) { console.error('[app] composer.update failed', e); }
   }
 

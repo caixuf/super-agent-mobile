@@ -90,13 +90,13 @@ test('R9A 未配置态分区行为不变：引导+配对主路径文案', () => 
     config: {}, health: {}, tasks: [], needYou: [],
   });
   assert.match(root.textContent, /连上你的 super-agent，助理长出肌肉/);
-  assert.match(root.textContent, /Nova 也是完整的个人助理/);
+  assert.match(root.textContent, /澜姐也是完整的个人助理/); // v1.1 中文名不留空格
   assert.match(root.textContent, /部署引导/);
   assert.match(root.textContent, /配对这台手机/);
   assert.match(root.textContent, /扫码配对（还没接入）/);
   assert.ok(root.querySelector('[data-field="pairCode"]'), '配对字段挂载');
   handle.destroy();
-  // 中文名与「也是」之间不留空格（英文名 Nova 上方已断言留空格）
+  // 中文名与「也是」之间不留空格（澜姐/小桃同口径）
   const root2 = freshRoot('screen-connect');
   const handle2 = mountConnect(root2, {
     theme: 'xiaotao', status: 'unconfigured', tier: 'home',

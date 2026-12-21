@@ -163,7 +163,7 @@ export function renderUnconfigured(ctx) {
   const { uid, p, ui } = ctx;
   const tier = ui.tier;
   // 名字与「也是」之间：英文名留空格（Nova 也是），中文名不留（小桃也是）。
-  const name = p.assistantName || (p.theme === 'nova' ? 'Nova' : '小桃');
+  const name = p.assistantName || (p.theme === 'nova' ? '澜姐' : '小桃');
   return `
   <section class="connect__hero" aria-label="为什么连接主机">
     <div class="connect__hero-visual" aria-hidden="true">

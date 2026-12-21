@@ -27,7 +27,7 @@ const ICON_KEY = primIcon('key', { size: 20 });
 
 const THEME_META = {
   xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行。' },
-  nova: { name: 'Nova', initial: 'N', emptyTitle: '与 Nova 对话', persona: '你是用户的超级智能体 Nova，冷静精准、结论先行。' },
+  nova: { name: '澜姐', initial: '澜', emptyTitle: '和澜姐聊聊', persona: '你是用户的个人助理澜姐，成熟御姐气质：从容、干练、有分寸，语气利落，带一点不动声色的宠溺感；结论先行，把事情安排得明明白白，不说教、不端架子。' },
 };
 
 const EMPTY_CHIPS = ['记住我喜欢喝冰美式', '你记得我什么', '我喜欢喝什么？'];
@@ -86,6 +86,13 @@ export function mountChatStream(el, props = {}) {
   const state = {
     theme: props.theme === 'nova' ? 'nova' : 'xiaotao',
     avatarSrc: props.avatarSrc || '',
+    // 形象单源注入（modules/avatar.js）：名字/人设/用户头像随形象走，
+    // 缺省回落 THEME_META（独立挂载/旧测试不炸）。
+    assistantName: props.assistantName || '',
+    assistantInitial: props.assistantInitial || '',
+    persona: props.persona || '',
+    userAvatarSrc: props.userAvatarSrc || '',
+    userName: props.userName || '',
     llmConfigured: !!props.llmConfigured,
     // 已保存配置与生效态分开（R4 P1）：私密暂停远程时 configured=false
     // 但配置还在，引导卡/回执禁止说「还没接/填好 key」。
@@ -187,7 +194,15 @@ export function mountChatStream(el, props = {}) {
 
   // ---- 渲染 ----
   function meta() {
-    return THEME_META[state.theme];
+    const base = THEME_META[state.theme];
+    if (!state.assistantName && !state.persona) return base;
+    const name = state.assistantName || base.name;
+    return {
+      ...base, name,
+      initial: state.assistantInitial || name.charAt(0) || base.initial,
+      emptyTitle: `和${name}聊聊`,
+      persona: state.persona || base.persona,
+    };
   }
 
   function renderGuide() {
@@ -281,8 +296,9 @@ export function mountChatStream(el, props = {}) {
       at: m.at,
       status: m.status,
       footnote: m.footnote,
-      avatarSrc: state.avatarSrc,
-      avatarAlt: meta().initial,
+      avatarSrc: m.role === 'user' ? state.userAvatarSrc : state.avatarSrc,
+      avatarAlt: m.role === 'user'
+        ? (state.userName || '我').charAt(0) : meta().initial,
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
       onFootnote: m.footnote && onGotoMemory ? () => onGotoMemory() : undefined,
     };
@@ -790,6 +806,12 @@ export function mountChatStream(el, props = {}) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
       }
+      for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName']) {
+        if (next[k] !== undefined && (next[k] || '') !== state[k]) {
+          state[k] = next[k] || '';
+          avatarDirty = true; guideDirty = true;
+        }
+      }
       if (next.llmConfigured !== undefined && !!next.llmConfigured !== state.llmConfigured) {
         state.llmConfigured = !!next.llmConfigured;
         guideDirty = true;
@@ -816,9 +838,7 @@ export function mountChatStream(el, props = {}) {
       }
       if (guideDirty) { renderGuide(); renderEmpty(); }
       if (avatarDirty) {
-        for (const m of messages) {
-          if (m.role === 'assistant') syncView(m);
-        }
+        for (const m of messages) syncView(m); // 助理+用户头像全同步
         renderEmpty();
       }
     },

@@ -21,6 +21,8 @@ export const ROUTES = [
   // 二级屏（集成扩屏）：不进 tabbar，入口在「我的」菜单 + hash 深链
   { key: 'secretary', label: '贴身秘书', icon: 'bell', secondary: true },
   { key: 'connect', label: '连接主机', icon: 'sparkles', secondary: true },
+  { key: 'avatar', label: '换个形象', icon: 'sparkles', secondary: true },
+  { key: 'user-avatar', label: '我的头像', icon: 'user', secondary: true },
 ];
 const ROUTE_KEYS = ROUTES.map(r => r.key);
 const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
@@ -29,14 +31,14 @@ const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
 export function themeMeta(theme) {
   return theme === 'nova'
     ? {
-        name: 'Nova', sub: '超级智能体 · 在线', subOff: '超级智能体', avatarSrc: 'assets/nova-avatar.jpg',
-        themeColor: '#070d22', composerPh: '和 Nova 说点什么…',
+        name: '澜姐', sub: '在线 · 交给我', subOff: '交给我', avatarSrc: 'assets/presets/lanjie-candidate-avatar.jpg',
+        themeColor: '#160710', composerPh: '和澜姐说点什么…',
         toggleIcon: 'sun', toggleLabel: '切换到小桃粉白主题',
       }
     : {
         name: '小桃', sub: '在线 · 随时陪你', subOff: '随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
         themeColor: '#fff5f7', composerPh: '和 小桃 说点什么…',
-        toggleIcon: 'moon', toggleLabel: '切换到深空 Nova 主题',
+        toggleIcon: 'moon', toggleLabel: '切换到澜姐御姐主题',
       };
 }
 
@@ -74,6 +76,8 @@ const PLACEHOLDER = {
   me: { icon: 'user', title: '设置正在装配中', body: '设置组件还没到齐。主题可以先用右上角按钮切换，模型配置等组件装配完成。' },
   secretary: { icon: 'bell', title: '秘书正在装配中', body: '贴身秘书组件还没到齐，提醒与捕获都还在手机里。' },
   connect: { icon: 'sparkles', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
+  avatar: { icon: 'sparkles', title: '形象库正在装配中', body: '形象组件还没到齐，当前形象不受影响。' },
+  'user-avatar': { icon: 'user', title: '头像页正在装配中', body: '头像组件还没到齐，当前头像不受影响。' },
 };
 
 export function mountAppShell(root, props) {
@@ -441,8 +445,15 @@ export function mountAppShell(root, props) {
 
   // ---------- store -> DOM 增量渲染（不整页重挂载） ----------
   function render(s, changed) {
-    const meta = themeMeta(s.theme);
-    if (!changed || changed.includes('theme') || changed.includes('online')) {
+    // 形象单源（modules/avatar.js 经装配层进 store.assistant）：
+    // 名字/副文案/头像以当前形象为准，themeMeta 只兜底主题默认。
+    const meta = s.assistant
+      ? { ...themeMeta(s.theme), name: s.assistant.name, sub: s.assistant.sub,
+          subOff: s.assistant.subOff, avatarSrc: s.assistant.src,
+          composerPh: `和${s.assistant.name}说点什么…` }
+      : themeMeta(s.theme);
+    if (!changed || changed.includes('theme') || changed.includes('online')
+      || changed.includes('assistant')) {
       if (avatar.getAttribute('src') !== meta.avatarSrc) avatar.src = meta.avatarSrc;
       avatar.alt = `${meta.name}头像`;
       nameTx.textContent = meta.name;
@@ -520,7 +531,7 @@ export function mountAppShell(root, props) {
     if (!changed || changed.some(k => ['llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);
     }
-    if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState'].includes(k))) {
+    if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState', 'assistant'].includes(k))) {
       drawerCtl.render(s);
     }
   }
@@ -539,7 +550,8 @@ export function mountAppShell(root, props) {
       const s = store.get();
       const sig = JSON.stringify([s.route, s.theme, s.online, s.llmConfigured,
         s.llmSavedConfigured, s.privateMode,
-        s.modelName, s.syncConfigured, s.connectState, s.embed, s.counts, s.writePause]);
+        s.modelName, s.syncConfigured, s.connectState, s.embed, s.counts, s.writePause,
+        s.assistant?.name, s.assistant?.src]);
       if (sig === lastUpdateSig) return;
       lastUpdateSig = sig;
       render(s, null);

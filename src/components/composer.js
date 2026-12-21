@@ -18,7 +18,7 @@ const QUICK_ACTIONS = [
 
 const PLACEHOLDERS = {
   xiaotao: '和小桃说点什么…',
-  nova: '和 Nova 说点什么…',
+  nova: '和澜姐说点什么…',
 };
 
 export function mountComposer(el, props = {}) {

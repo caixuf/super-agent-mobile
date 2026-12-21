@@ -104,7 +104,7 @@ test('R9C stale 旧列表路 401 标点+去重同口径', async () => {
 
 test('R9C 英文名空格 home/secretary 同口径', () => {
   for (const [theme, want, ban] of [
-    ['nova', /我是 Nova/, /我是Nova/],
+    ['nova', /我是澜姐/, /我是 澜姐/], // v1.1 澜姐中文名不留空格
     ['xiaotao', /我是小桃/, /我是 小桃/],
   ]) {
     const homeRoot = freshRoot('screen-home');

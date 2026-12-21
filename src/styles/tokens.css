@@ -2,7 +2,8 @@
  * C01 主题系统与 design token —— 全 App 唯一颜色/间距/圆角/字号来源
  * 契约：docs/frontend-components-contract.md §2.5 / §3 C01
  * 设计稿锚点：小桃 #FF6B9D/#FFB3C6/#FFD6E0/#FFF5F7/#3D2C35（默认）
- *             Nova  #070D22/#1A214E/#6C5CE7/#7DD8FF/#E6E9FF
+ *             澜姐（nova 槽位，v1.1 御姐重做）酒红 #8E1F3F / 墨黑
+ *             #160710 / 鎏金 #C9A15A（原型 report/avatar-ab B 版）
  *
  * 组件使用纪律（评审 grep 审计：components/*.css 出现 hex 即打回）：
  * 1. 组件 CSS 禁止硬编码颜色、禁止 body[data-theme=...] 分支；
@@ -11,13 +12,13 @@
  *    选中洗色）。原粉 #FF6B9D 配白字对比度仅 2.68:1，禁止在其上放小字。
  * 3. --accent 是「填充色」：作按钮/徽标底色，配 --on-accent 文字（≥4.5:1）。
  *    --accent-text 是「文字/图标色」：在 --bg/--surface 上 ≥4.5:1。
- *    两者不可混用——Nova 的 #6C5CE7 作填充配白字 4.86:1 合格，
- *    但作小字压深空底只有 3.97:1，所以文字版单独加亮为 #8B7FFF。
+ *    两者不可混用——澜姐酒红 #A4133C 作填充配白字 7.67:1，
+ *    文字/图标走鎏金 #E8C37C（压墨黑底 11.69:1），酒红只做面不做字。
  * 4. 小字（≤13px）一律用 --text/--muted/--accent-text/语义色，
  *    全部实测 ≥4.5:1（比值见文件末尾对照表，tests/c01-c13.test.mjs 守门）。
  *    --border 只做装饰分隔；输入框等需被识别的边界用 --border-strong（≥3:1）。
  * 5. 主题切换由 C02 写 body[data-theme] 与 <meta name=theme-color>
- *    （小桃 #FFF5F7 / Nova #070D22，即各自 --bg）。
+ *    （小桃 #FFF5F7 / 澜姐 #160710，即各自 --bg）。
  * ========================================================================== */
 
 /* ---- 共享尺度（与主题无关）：4pt 间距网格 / 圆角阶梯 / rem 字号 ---------- */
@@ -167,65 +168,68 @@ body[data-theme="xiaotao"] {
   --glow: 0 8px 22px rgb(255 107 157 / 0.38); /* 中央钮/主 CTA 光晕 */
 }
 
-/* ---- 深空 Nova ------------------------------------------------------------ */
+/* ---- 澜姐御姐（nova 槽位：酒红 + 墨黑 + 鎏金，v1.1 重做） ----------------
+ * 气质：深夜酒廊的暧昧光影——墨黑底、酒红面、鎏金字与描边；
+ * 暧昧靠光晕与色温，不靠露骨元素。霜序/暖姐预设共用此暗色槽位，
+ * 形象图与人设随预设换（modules/avatar.js），token 不分叉。 */
 body[data-theme="nova"] {
   color-scheme: dark;
 
-  --bg: #070d22;            /* 设计稿深空 */
-  --bg-2: #0a1230;
-  --bg-outer: #04061a;
-  /* 星云光晕 + 稀疏星点：只做背景氛围，星点 alpha 低不干扰阅读 */
+  --bg: #160710;            /* 墨黑带酒红底色 */
+  --bg-2: #200a16;
+  --bg-outer: #0d040a;
+  /* 酒红光晕 + 鎏金微光：只做背景氛围，星点换成金粉微粒 */
   --bg-image:
-    radial-gradient(520px 380px at 82% -6%, rgb(108 92 231 / 0.34), transparent 65%),
-    radial-gradient(420px 320px at -14% 30%, rgb(64 96 255 / 0.20), transparent 65%),
-    radial-gradient(1.5px 1.5px at 18% 12%, rgb(230 233 255 / 0.75), transparent 100%),
-    radial-gradient(1px 1px at 72% 22%, rgb(125 216 255 / 0.65), transparent 100%),
-    radial-gradient(1.5px 1.5px at 44% 6%, rgb(230 233 255 / 0.55), transparent 100%),
-    radial-gradient(1px 1px at 88% 44%, rgb(230 233 255 / 0.5), transparent 100%),
-    radial-gradient(1px 1px at 8% 58%, rgb(125 216 255 / 0.45), transparent 100%),
+    radial-gradient(560px 400px at 82% -6%, rgb(142 31 63 / 0.42), transparent 65%),
+    radial-gradient(440px 340px at -14% 30%, rgb(201 161 90 / 0.16), transparent 65%),
+    radial-gradient(1.5px 1.5px at 18% 12%, rgb(232 195 124 / 0.7), transparent 100%),
+    radial-gradient(1px 1px at 72% 22%, rgb(232 195 124 / 0.55), transparent 100%),
+    radial-gradient(1.5px 1.5px at 44% 6%, rgb(247 233 238 / 0.5), transparent 100%),
+    radial-gradient(1px 1px at 88% 44%, rgb(232 195 124 / 0.45), transparent 100%),
+    radial-gradient(1px 1px at 8% 58%, rgb(247 233 238 / 0.4), transparent 100%),
     linear-gradient(180deg, var(--bg), var(--bg-2));
 
-  --surface: #121a3d;       /* 卡片面：比 bg 亮一档、比靛蓝暗一档 */
-  --surface-2: #1a214e;     /* 设计稿靛蓝：次级面/选中 */
-  --surface-3: #232b5e;     /* 按压/强选中 */
-  --surface-glass: rgb(10 16 42 / 0.82);
+  --surface: #2a121e;       /* 酒红墨面：卡片/气泡 */
+  --surface-2: #381828;     /* 次级面/选中洗色 */
+  --surface-3: #472036;     /* 按压/强选中 */
+  --surface-glass: rgb(22 7 16 / 0.82);
 
-  --text: #e6e9ff;          /* 设计稿月尘，on bg 16.03 / on surface 14.07 */
-  --muted: #aab4e8;         /* on bg 9.55 / on surface 8.38 / on surface-2 7.59 */
-  --placeholder: #aab4e8;
+  --text: #f7e9ee;          /* 暖白，on bg 16.65 / on surface 14.82 */
+  --muted: #d8b7c2;         /* 灰玫瑰，on bg 10.70 / on surface 9.53 / on surface-2 8.63 */
+  --placeholder: #d8b7c2;
 
-  --brand: #6c5ce7;         /* 设计稿星云紫 */
-  --brand-2: #7dd8ff;       /* 设计稿星光 */
-  --brand-3: #2a1e6e;       /* 星云深端 */
-  --on-brand: #ffffff;      /* on 星云紫 4.86:1 */
+  --brand: #8e1f3f;         /* 酒红原色，仅装饰填充 */
+  --brand-2: #c9a15a;       /* 鎏金 */
+  --brand-3: #4a1024;       /* 酒红深端 */
+  --on-brand: #ffffff;      /* on 酒红 8.69:1 */
 
-  --accent: #6c5ce7;        /* 填充紫：配白字 4.86:1 */
-  --accent-2: #4361ee;      /* 渐变蓝端：配白字 5.02:1 */
+  --accent: #a4133c;        /* 填充酒红：配白字 7.67:1 */
+  --accent-2: #7c1d3f;      /* 渐变深端：配白字 9.98:1 */
   --on-accent: #ffffff;
-  --accent-text: #8b7fff;   /* 文字紫加亮：on bg 6.04 / on surface 5.30 */
-  --accent-soft: #232b5e;
-  --on-accent-soft: #c6cdf5;/* 8.52:1 */
-  --grad-accent: linear-gradient(120deg, var(--accent-2), var(--accent));
-  --grad-brand: linear-gradient(120deg, var(--accent-2), var(--brand));
+  --accent-text: #e8c37c;   /* 鎏金文字/图标：on bg 11.69 / on surface 10.41 */
+  --accent-soft: #3d1626;
+  --on-accent-soft: #f3d9a4;/* 11.39:1 */
+  --grad-accent: linear-gradient(120deg, var(--accent), var(--accent-2));
+  --grad-brand: linear-gradient(120deg, var(--brand-2), var(--brand));
   --grad-hero: linear-gradient(120deg, var(--surface-2), var(--brand-3));
-  --hero-text: #ffffff;     /* on brand-3 13.91:1 */
-  --hero-muted: #aab4e8;    /* on brand-3 6.89:1 */
+  --hero-text: #ffffff;     /* on brand-3 15.10:1 */
+  --hero-muted: #e6c9d2;    /* on brand-3 9.81:1 */
 
-  --border: #2a3570;
-  --border-strong: #5a6bb8; /* on surface 3.41 / on bg 3.88 */
-  --focus: #7dd8ff;         /* 星光焦点环，on bg 12.06:1 */
+  --border: #4a2436;
+  --border-strong: #a06a7d; /* on surface 4.03 / on bg 4.53 */
+  --focus: #e8c37c;         /* 鎏金焦点环，on bg 11.69:1 */
 
-  --danger: #ff8a80;        /* on bg 8.44:1 */
-  --danger-soft: #3a1420;
-  --on-danger-soft: #ffb4ab;/* 9.51:1 */
-  --on-danger: #330d0b;     /* danger 作填充时配深字 7.65:1 */
-  --ok: #4ade80;            /* on bg 11.06 / on surface 9.71 */
+  --danger: #ff9d9d;        /* on bg 9.85:1 */
+  --danger-soft: #3d1420;
+  --on-danger-soft: #ffb4ab;/* 9.37:1 */
+  --on-danger: #330d0b;     /* danger 作填充时配深字 8.78:1 */
+  --ok: #7ee2a8;            /* on bg 12.44 / on surface 11.07 */
   --ok-soft: #0e2a1a;
-  --on-ok-soft: #4ade80;    /* 8.83:1 */
+  --on-ok-soft: #7ee2a8;    /* 9.77:1 */
   --on-ok: #0b2417;
-  --warn: #ffc46b;          /* on bg 12.26:1 */
-  --warn-soft: #2e2107;
-  --on-warn-soft: #ffc46b;  /* 9.99:1 */
+  --warn: #ffc46b;          /* on bg 12.46:1 */
+  --warn-soft: #33230a;
+  --on-warn-soft: #ffc46b;  /* 9.64:1 */
   --on-warn: #2e2107;
 
   --bubble-me-bg: var(--grad-accent);
@@ -235,45 +239,45 @@ body[data-theme="nova"] {
 
   --tabbar-bg: var(--surface-glass);
   --tab-inactive: var(--muted);
-  --tab-active: #7dd8ff;    /* 设计稿选中 tab 星光色，on bg 12.06:1 */
-  --input-bg: #0b1230;      /* 输入面比卡片再沉一档，on 其上 muted 9.10:1 */
+  --tab-active: #e8c37c;    /* 选中 tab 鎏金，on bg 11.69:1 */
+  --input-bg: #1d0a14;      /* 输入面再沉一档，on 其上 muted 10.37:1 */
   --input-border: var(--border-strong);
   --badge-bg: var(--accent);
   --badge-text: var(--on-accent);
-  --overlay: rgb(2 4 16 / 0.62);
-  --skeleton: #1c2652;
-  --skeleton-shine: rgb(125 216 255 / 0.16);
-  --selection-bg: #2a3570;
+  --overlay: rgb(10 2 6 / 0.62);
+  --skeleton: #331726;
+  --skeleton-shine: rgb(232 195 124 / 0.16);
+  --selection-bg: #4a2436;
   --selection-text: var(--text);
 
-  --shadow: 0 6px 18px rgb(0 0 0 / 0.35);
-  --shadow-s: 0 2px 8px rgb(0 0 0 / 0.30);
-  --shadow-m: 0 8px 22px rgb(0 0 0 / 0.38);
-  --shadow-l: 0 14px 36px rgb(0 0 0 / 0.48);
-  --glow: 0 8px 24px rgb(108 92 231 / 0.45);
+  --shadow: 0 6px 18px rgb(0 0 0 / 0.4);
+  --shadow-s: 0 2px 8px rgb(0 0 0 / 0.35);
+  --shadow-m: 0 8px 22px rgb(0 0 0 / 0.42);
+  --shadow-l: 0 14px 36px rgb(0 0 0 / 0.52);
+  --glow: 0 8px 24px rgb(142 31 63 / 0.5); /* 酒红光晕：中央钮/主 CTA */
 }
 
 /* ============================================================================
  * 双主题 token 对照 + 对比度实测（WCAG 2.x 相对亮度公式，脚本复算守门）
  *
- * token            小桃            Nova           用途
- * --bg             #FFF5F7         #070D22        页面底 / theme-color
- * --surface        #FFFFFF         #121A3D        卡片、对方气泡
- * --surface-2      #FFF0F4         #1A214E        chip、选中洗色
- * --text           #3D2C35         #E6E9FF        正文
- * --muted          #7C4A5E         #AAB4E8        小字（旧 #B08A98 仅 2.6:1 已废弃）
- * --accent(填充)   #D81B60         #6C5CE7        主按钮/徽标底，配 --on-accent
- * --accent-text    #C2185B         #8B7FFF        链接/图标/强调小字
- * --brand(装饰)    #FF6B9D         #6C5CE7        hero 渐变、头像环，不放小字
+ * token            小桃            澜姐(nova)      用途
+ * --bg             #FFF5F7         #160710        页面底 / theme-color
+ * --surface        #FFFFFF         #2A121E        卡片、对方气泡
+ * --surface-2      #FFF0F4         #381828        chip、选中洗色
+ * --text           #3D2C35         #F7E9EE        正文
+ * --muted          #7C4A5E         #D8B7C2        小字（旧 #B08A98 仅 2.6:1 已废弃）
+ * --accent(填充)   #D81B60         #A4133C        主按钮/徽标底，配 --on-accent
+ * --accent-text    #C2185B         #E8C37C        链接/图标/强调小字（澜姐鎏金）
+ * --brand(装饰)    #FF6B9D         #8E1F3F        hero 渐变、头像环，不放小字
  *
  * 文字对比度（前景 on 背景，两主题均 ≥4.5:1）：
- *   text   on bg/surface      小桃 12.21/13.04   Nova 16.03/14.07
- *   muted  on bg/surface/-2   小桃 6.56/7.00/6.34 Nova 9.55/8.38/7.59
- *   accent-text on bg/surface 小桃 5.50/5.87     Nova 6.04/5.30
- *   on-accent on accent       小桃 4.95          Nova 4.86
- *   白字 on grad-accent 两端  小桃 ≥4.62         Nova ≥4.86
- *   hero-muted on grad-hero   小桃 6.17          Nova 6.89
- *   danger/ok/warn on bg      小桃 6.54/5.03/5.93(对 surface) Nova 8.44/11.06/12.26
- *   on-*-soft on *-soft       小桃 ≥5.75         Nova ≥8.83
- * 非文字 ≥3:1：border-strong on surface 小桃 3.41 / Nova 3.41；focus on bg 4.63 / 12.06
+ *   text   on bg/surface      小桃 12.21/13.04   澜姐 16.65/14.82
+ *   muted  on bg/surface/-2   小桃 6.56/7.00/6.34 澜姐 10.70/9.53/8.63
+ *   accent-text on bg/surface 小桃 5.50/5.87     澜姐 11.69/10.41
+ *   on-accent on accent       小桃 4.95          澜姐 7.67
+ *   白字 on grad-accent 两端  小桃 ≥4.62         澜姐 ≥7.67
+ *   hero-muted on grad-hero   小桃 6.17          澜姐 9.81
+ *   danger/ok/warn on bg      小桃 6.54/5.03/5.93(对 surface) 澜姐 9.85/12.44/12.46
+ *   on-*-soft on *-soft       小桃 ≥5.75         澜姐 ≥9.37
+ * 非文字 ≥3:1：border-strong on surface 小桃 3.41 / 澜姐 4.03；focus on bg 4.63 / 11.69
  * ========================================================================== */

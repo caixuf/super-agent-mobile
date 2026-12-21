@@ -151,7 +151,7 @@ export function createProps(ctx) {
     };
     return {
       ...base, ...connectCb,
-      assistantName: base.theme === 'nova' ? 'Nova' : '小桃',
+      assistantName: base.assistant?.name || (base.theme === 'nova' ? '澜姐' : '小桃'),
       status: statusMap[h.state] || 'unconfigured',
       tier: h.tier === 2 ? 'cloud' : h.tier === 1 ? 'home' : null,
       config: {
@@ -229,8 +229,8 @@ export function createProps(ctx) {
     }
     return {
       ...base, ...secretaryCb,
-      assistantName: base.theme === 'nova' ? 'Nova' : '小桃',
-      avatarSrc: themeMeta(base.theme).avatarSrc,
+      assistantName: base.assistant?.name || (base.theme === 'nova' ? '澜姐' : '小桃'),
+      avatarSrc: base.assistant?.src || themeMeta(base.theme).avatarSrc,
       snapshot: {
         items, needYou, notifications,
         permissions: getSecretaryPerms() || [],
@@ -246,17 +246,27 @@ export function createProps(ctx) {
 
   return function propsFor(route) {
     const s = store.get();
-    const base = { theme: s.theme, counts: s.counts, online: s.online };
+    const base = {
+      theme: s.theme, counts: s.counts, online: s.online,
+      assistant: s.assistant || null, user: s.user || null,
+      persona: s.persona || '', intimacy: s.intimacy || 'assistant',
+    };
     switch (route) {
       case 'home': return {
         // greeting/dateLabel 不传：home 组件按真实时钟自算，装配层不复制第三份问候逻辑。
         ...base,
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
+        stageState: s.chatBusy ? 'thinking' : 'idle',
         onGoto: cb.goto, onRetry: cb.refreshAll,
       };
       case 'chat': return {
-        ...base, avatarSrc: themeMeta(s.theme).avatarSrc, llmConfigured: s.llmConfigured,
+        ...base,
+        avatarSrc: s.assistant?.src || themeMeta(s.theme).avatarSrc,
+        assistantName: s.assistant?.name || '',
+        assistantInitial: s.assistant?.initial || '',
+        userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
+        llmConfigured: s.llmConfigured,
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
         onBusyChange: cb.onBusyChange, onGotoMemory: cb.onGotoMemory,
@@ -286,6 +296,12 @@ export function createProps(ctx) {
       };
       case 'secretary': return secretaryProps(base);
       case 'connect': return connectProps(base);
+      case 'avatar': return {
+        ...base, mode: 'assistant', llm, onBack: () => goto('me'), onGoto: cb.goto,
+      };
+      case 'user-avatar': return {
+        ...base, mode: 'user', llm, onBack: () => goto('me'), onGoto: cb.goto,
+      };
       default: return base;
     }
   };
@@ -293,11 +309,13 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName'],
-  chat: ['theme', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy'],
+  chat: ['theme', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
-  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured'],
-  secretary: ['theme', 'counts', 'online'],
-  connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured'],
+  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],
+  secretary: ['theme', 'counts', 'online', 'assistant'],
+  connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured', 'assistant'],
+  avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],
+  'user-avatar': ['theme', 'user', 'llmConfigured', 'privateMode'],
 };

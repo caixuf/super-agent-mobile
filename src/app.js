@@ -9,11 +9,22 @@ import { llm, chatStream } from './llm.js';
 import { sync, connect } from './api.js';
 import { secretary, secretaryReady, flushSecretary, drainSecretary } from './secretary.js';
 import { parseCaptureIntent } from './modules/secretary.js';
+import { avatarStore } from './modules/avatar.js';
 
 const savedTheme = localStorage.getItem('sa_theme');
+// 形象单源（v1.1）：预设形象自带主题槽位（小桃粉白 / 澜姐·霜序·
+// 暖姐暗色），启动时以当前预设为准，防「暗色主题配小桃图」漂移；
+// 自定义/生成图不绑主题，跟随已存主题。
+const bootAssistant = avatarStore.currentAssistant();
 const store = createStore({
   route: 'home',
-  theme: savedTheme === 'nova' ? 'nova' : 'xiaotao',
+  theme: bootAssistant.kind === 'preset'
+    ? bootAssistant.theme
+    : (savedTheme === 'nova' ? 'nova' : 'xiaotao'),
+  assistant: bootAssistant,
+  user: avatarStore.currentUser(),
+  persona: avatarStore.personaPrompt(),
+  intimacy: avatarStore.getIntimacy(),
   online: navigator.onLine,
   llmConfigured: false, llmSavedConfigured: false, privateMode: false, modelName: null,
   embed: { ready: false, error: null },
@@ -27,6 +38,14 @@ const store = createStore({
 // settings 只经 onThemeChange 回调到这里，不直写 DOM/存储。
 function applyTheme(theme) {
   const next = theme === 'nova' ? 'nova' : 'xiaotao';
+  // 预设形象与主题互相同步：切主题=换到该主题默认预设（小桃/澜姐），
+  // 自定义/生成图只切主题不换图。setPreset 经 avatar 订阅回流
+  // applyTheme 时 preset.theme 已等于 next，不循环。
+  const cur = avatarStore.currentAssistant();
+  if (cur.kind === 'preset' && cur.theme !== next) {
+    avatarStore.setPreset(next === 'nova' ? 'lanjie' : 'xiaotao');
+    return;
+  }
   document.body.dataset.theme = next;
   document.querySelector('meta[name="theme-color"]').content = themeMeta(next).themeColor;
   localStorage.setItem('sa_theme', next);
@@ -45,6 +64,21 @@ await Promise.race([
   Promise.allSettled([memory.ready, llm.ready, sync.ready, connect.ready, secretaryReady]),
   new Promise(r => setTimeout(r, 3000)),
 ]);
+// 形象变更全 App 同步：store.assistant/user/persona/intimacy
+// 一处更新，顶栏/抽屉/首页/聊天/我的经各自订阅与 props 刷新。
+avatarStore.subscribe(() => {
+  const assistant = avatarStore.currentAssistant();
+  store.set({
+    assistant,
+    user: avatarStore.currentUser(),
+    persona: avatarStore.personaPrompt(),
+    intimacy: avatarStore.getIntimacy(),
+  });
+  document.title = `Super Agent · ${assistant.name}`;
+  if (assistant.kind === 'preset' && assistant.theme !== store.get().theme) {
+    applyTheme(assistant.theme);
+  }
+});
 shell = mountAppShell(document.querySelector('#phone'), {
   store,
   onThemeToggle: () => applyTheme(store.get().theme === 'nova' ? 'xiaotao' : 'nova'),
