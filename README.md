@@ -1,33 +1,286 @@
 # super-agent-mobile
 
-**独立 App**（用户 2026-12-21 拍板）：装上就能用，不依赖家里/公司主机在线。
-瘦客户端方案已作废。完整方案见 `../super-agent-mobile-memory-design/TECH-SOLUTION.md`（v2）。
+**独立 App 贴身秘书 + 可选自部署 super-agent 增强。** 装上就能用：记忆引擎在手机本地，
+聊天走用户自己的模型 API（BYOK），不连任何主机也完整可用；连上用户自部署的
+super-agent 主机后解锁重活（多子代理、真浏览器、代码开发等主机侧能力）。
+瘦客户端方案已作废——手机不是主机的遥控器，主机是手机的肌肉。
 
-## 架构
+> **现状口径（2026-12-21，基线提交 `2658aa0`）**：Android 先行（Capacitor 6），
+> debug 包可构建、已验签；双评审复评进行中，分数未定，本文不宣称达标。
+> 远程仓库未建（本地仓，无 remote）；release 签名未做。未落地/未真机验的事项
+> 在「[未验项与残差](#未验项与残差明说)」逐项明说，不吹。
 
-- **记忆引擎内置手机**：本地落盘 + 关键词/向量混合召回 + 治理（候选审批/纠正/忘掉/墓碑），
-  数据不出手机。当前存储适配层为 WebView localStorage，接口不变可换 SQLite 插件。
-- **Embedding 本地**：默认字 n-gram 哈希嵌入零模型离线可用；ONNX 小模型
-  （bge-small-zh int8 候选）经 `window.__saEmbed` 注入升级，选型实测见 docs/embedding-selection.md。
-  bge-m3（2.3GB）留在主机，不上手机。
-- **LLM 走 BYOK**：用户自己的模型 API（OpenAI 兼容），聊天流式 + 记忆抽取；
-  发给模型的只有当次对话与召回片段，记忆库本体永不上传。未填 key 明说，记/查记忆照常。
-- **主机可选增强**：同步/重活外包走 src/api.js（端点已一手核实），不连主机全功能独立。
-- **壳**：Capacitor 6 Android 先行，双主题（小桃粉白默认 / 深空 Nova）按设计稿还原。
-- 前端暂不迁 Vite+React：当前体量零依赖更事半功倍，组件规模上来再迁（判断见报告）。
+| 量化锚点（基线 `2658aa0`） | 值 |
+|---|---|
+| 包名 / 版本 | `top.caixuf.superagent`，versionName 1.0 / versionCode 1，minSdk 22，target/compileSdk 34 |
+| debug APK | 25,889,400 B（约 24.7 MiB），其中本地 embedding 模型 24,010,842 B 占大头 |
+| 单元/集成测试 | `npm test` 424/424 通过 + smoke PASS（本文作者在基线实跑） |
+| 真渲染 E2E | 9 步（基线提交记录；需 Chromium + mock 模型，非真机、非真 key） |
+| 本地语义召回（构造集） | 36 事实 / 20 查询：recall@5 = 1.00，recall@1 = 0.95（小样本，见选型文档） |
 
-## 跑 / 测 / 打包
+## 定位：双层产品
+
+| 层 | 是什么 | 不连主机时 |
+|---|---|---|
+| **第一层 · 独立助理层（开箱即用）** | 贴身秘书：本地记忆引擎、BYOK 聊天、提醒/任务/快速捕获/通知汇总、双主题人格 | **完整可用**，这是产品本体，不是试用版 |
+| **第二层 · 自部署增强层（连接解锁）** | 用户在自己的电脑/服务器部署 super-agent，App 连接后派重活、看任务与「需要你」、查主机记忆 | 不连不设功能墙；断连诚实降级回第一层，不假装已连 |
+
+连接层口径定死：**super-agent 后端零特供**。后端不为 mobile 搞专用适配层
+（无 `/api/mobile/*` 特供路径、不分叉响应形状），App 直接复用 Workbench 前端
+同一套 API，形状差异在 App 侧防御式归一化。已核实存在的主机端点
+（2026-12-21 家里实打，401 鉴权而非 404）：
+
+| 端点 | App 用途 |
+|---|---|
+| `POST /api/chat/stream` | 派单/聊天，SSE 卡片进度 |
+| `GET /api/tasks` | 任务列表（单任务进度靠轮询，无单任务端点） |
+| `GET /api/tasks/pending` | 「需要你」列表，兼作探活（不另设健康端点依赖） |
+| `GET /api/memories/recall` | 主机记忆召回 |
+
+鉴权为 admin token Bearer 或飞书 session（App 主路径是 token；飞书 session
+跨源 cookie 在 WebView 大概率被拦，只作次选）。确有缺口时只补**通用能力**
+（任何第三方客户端同等可用），当前四项，状态如实标注：
+
+| 通用缺口 | 状态 | App 侧行为 |
+|---|---|---|
+| ① 设备配对 token（`POST /api/pair` 一次性码换独立凭据，可单独吊销/限作用域） | **提案，主机未实现** | 遇 404 显式报错，引导手动填地址 + token 兜底，不假成功 |
+| ② 服务绑定与 Tailscale 可达（家里 Workbench 绑 `127.0.0.1:8765`，手机直连不通） | 部署配置问题，非端点缺失 | 诊断明说卡点；解决二选一：主机改绑 `0.0.0.0` + 防火墙 + 鉴权，或 `tailscale serve` 映射为 tailnet https（推荐） |
+| ③ 推送唤醒（「需要你」/任务终态及时触达） | **提案，未定端点名，App 零调用** | 现靠轮询 pending/任务列表；后台及时性无保证，文案明说不假装实时 |
+| ④ 记忆增量同步游标/墓碑（`POST /api/memories/sync`） | **提案，主机未实现**；游标字段未闭环（响应有 `server_lamport`，请求未回传游标） | App 侧离线队列 + 合并引擎已备；404 留队退避并明说，不宣称增量同步已通 |
+
+细节见 [`docs/connect-contract.md`](docs/connect-contract.md) §0.1 与
+[`docs/capability-roadmap-muse-benchmark.md`](docs/capability-roadmap-muse-benchmark.md)。
+
+## 功能现状
+
+状态分三档：**已实现**（代码 + 自动化测试覆盖）／**原生待真机验**（原生代码已写、
+桥已注册，但全链路未在真机走完）／**提案未实现**（契约已定，主机或 App 侧未落地）。
+
+### 本地记忆引擎（助理的护城河）
+
+| 能力 | 现状 | 说明 |
+|---|---|---|
+| 存储 | 已实现 | 原生：SQLite KV + 字段级 AES-256-GCM，密钥由 Android Keystore 托管（非 SQLCipher 整库加密，DB 元数据如行数/大小可见，明说）；浏览器/无插件时降级 localStorage 明文，`backend` 字段明说，不假装加密。双槽备份 + checksum，损坏显式恢复/隔离，不静默返回空库 |
+| 本地 embedding | 已实现 | bge-small-zh-v1.5 量化 ONNX（24.01 MB，512 维）预装进 App，ONNX Runtime Web WASM 在 WebView 内推理，文本不出设备；查询侧拼官方指令前缀、CLS pooling、L2 归一化。模型加载/推理失败诚实降级哈希向量并在 UI 明说，不冒充语义向量。bge-m3（2.3 GB）留在主机，不上手机 |
+| 混合召回 | 已实现 | 打分 `0.50·余弦 + 0.30·关键词 + 0.10·confidence + 0.10·时效衰减`，阈值 0.08；同主题簇上限 2 条进 top-k（防同簇占满）；只召回 active、未过期、非 secret-like 条目；向量模型不匹配的条目走关键词分并懒重嵌（每轮上限 20 条） |
+| 治理 | 已实现 | candidate/active/superseded/expired + 墓碑状态机；confidence 按来源标定且不可越级（手动 ≤0.95、用户原话 ≤0.85、LLM 抽取/dream ≤0.60）；冲突进面板裁决不自动覆盖；时效条目自动设过期；有害自检（secret-like 永不进召回注入、absolute-rule 禁自动转正）；图谱边悬空清理；审计轨迹 |
+| 防 dream 放大 | 已实现 | dream/LLM 抽取/导入/同步等不可信来源**永不直达 active**，只能进 candidate；自动转正须含至少一次本机 trusted 佐证（传输渠道 import/sync 与 test 不计独立佐证，同一幻觉换三条管道回来仍是一份证据）；入境条目 evidence 钳 1、verified 不随远端自报、version 防毒化。**App 内没有 dream 生成器**，dream 只是入境来源枚举 |
+| 纠正/忘掉/备份 | 已实现 | 面板确认/拒绝候选、内联纠正（留 history）、忘掉写墓碑（只留 id+hash，不存明文）防同步复活、撤销恢复；导出备份不含凭据，导入走同一套入境钳制 |
+| 容量 | 已实现 | 记忆上限 2000 条（active+candidate）、信封软上限 4 MB，超限按策略回收（用户确认的记忆永不自动删，超限报错明说） |
+
+### BYOK 聊天
+
+| 能力 | 现状 | 说明 |
+|---|---|---|
+| 模型接入 | 已实现（真 key 未验） | 用户自己的 OpenAI 兼容 API（base/key/model 自填），key 只进本机安全区；未填 key 明说，记/查记忆照常。验收全走本地 mock，真 key 聊天未验（见残差） |
+| 流式与错误 | 已实现 | SSE 流式渲染；错误分类（鉴权/限流/服务端/网络/超时/流中断）；首字前可重试错误退避重试（尊重 Retry-After），首字后中断不重发、带 partial 供恢复；idle 超时与总超时分离；可取消 |
+| 记忆联动 | 已实现 | 规则抽取（「记住…」类）落盘、本地召回 top5 注入系统提示、模型抽取进 candidate 待确认并在气泡脚注明示 |
+| 私密模式 | 已实现 | 一键切本地模型端点或暂停：远程 key 永不发往本地端点；未设本地端点时**拒绝发送**而非偷偷走远程；记忆写入、同步、派单、主机召回同闸暂停；闸状态无法确认（配置损坏/未水合）时 **fail-closed 拒绝出站并明说原因**，不默认放行 |
+
+### 贴身秘书
+
+| 能力 | 现状 | 说明 |
+|---|---|---|
+| 提醒/任务/需要你 | 已实现 + 原生待真机验 | 本地提醒与任务 CRUD、逾期/候选聚合「需要你」、确认队列；原生闹钟/通知/开机恢复代码已写（精确闹钟、BootReceiver），准时触达与重启恢复未真机全验 |
+| 快速捕获 | 已实现 + 原生待真机验 | App 内文字捕获；分享菜单接收（`SEND` 文本 / `SEND`+`SEND_MULTIPLE` 图片，分享内容按不可信来源进候选，不直达 active）；原生捕获 drain 已接线（落盘成功才 ack，失败保留重试）。分享全链路未真机验 |
+| 语音速记/拍照记事 | 原生待真机验 | 走系统语音识别/系统相机委托，**不申请 `RECORD_AUDIO`/`CAMERA` 权限**；语音识别是否联网取决于系统服务，App 不自己录音。真机全链路未验 |
+| 桌面小组件/快捷动作 | 原生待真机验 | 小组件 provider 与快捷动作 Activity（capture/voice/photo/today 白名单 + 限频）代码已写并注册；真机添加/刷新/拉起未验 |
+| 通知汇总 | 原生待真机验 | 通知监听服务代码已写，需用户在系统设置手动开启；默认只统计每 App 条数、不存内容，内容捕获默认关（开了也只存 allowlist、截断脱敏、7 天删、只存本机）。真机未验 |
+| 位置提醒 | 原生待真机验 | 地理围栏代码已写；使用时位置与后台位置分开逐项申请，只做围栏判断不记轨迹。真机未验 |
+
+### 连接中心与主题
+
+| 能力 | 现状 | 说明 |
+|---|---|---|
+| 连接状态机 | 已实现 | 未配置/配对中/连接中/已连/断连降级/鉴权失败六态，显式转移表 + 守卫；健康度（延迟/版本/最后成功/连续失败）与按形态诊断引导；断连降级回独立助理模式 |
+| 配对 | 客户端已实现，主机端点提案 | 粘贴配对内容（`sa-pair://v1?…`，含地址/一次性码/主机指纹，本地比对指纹后才存 token）与手动填地址 + token 现在可走；**扫码未接入**（按钮置灰明说）；`POST /api/pair` 主机未实现，404 明说。连接中心引导文案里的一键安装命令是**占位假设，不是已发布脚本**，不要照抄执行 |
+| 派单/任务/需要你/主机召回 | 客户端已实现，真主机未联调 | 复用 Workbench 端点（见上表），SSE 事件归一化、派单不自动重试（防重复派重活）、GET 有界重试、响应防御式解析；验收走 mock server，真主机联调未做 |
+| 记忆同步 | 客户端已实现，主机端点提案 | 离线队列 + 版本裁决合并 + 墓碑防复活已备；`POST /api/memories/sync` 未实现时 404 留队明说（见通用缺口 ④） |
+| 双主题 | 已实现 | 小桃粉白（默认）/ 深空 Nova，design token 单一来源，切换即时生效；无真数据源的卡（天气/亲密度等）一律缺席，不做假卡假开关 |
+
+## 部署三档与连接配置
+
+| 档位 | 形态 | 成本量级 | 连接方式 | 适合 |
+|---|---|---|---|---|
+| 一档 · 家里部署 | 家里电脑/NAS/迷你主机跑 super-agent | 零新增成本（电费量级） | 局域网地址直连；出门用 Tailscale 远程（免费档够用） | 大多数人，先在家里用起来 |
+| 二档 · 自购云服务器 | 云服务器常开部署 super-agent | 服务器月租量级（轻量云几十元/月起，按配置与流量浮动） | 域名 + HTTPS，强制强鉴权，公网暴露面最小化（只开 443，管理面不暴露） | 要 24h 常开、家里无常开设备的人 |
+| 三档 · 只用 App | 独立助理层，零部署 | 零 | 无需连接，之后随时升级一/二档 | 先体验助理的人 |
+
+App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机上填 `127.0.0.1`
+指的是手机自己，诊断会明说）：
+
+| 形态 | 例 | 安全规则 |
+|---|---|---|
+| 局域网地址 | `http://192.168.1.10:8765`、`.local` 名 | http 在 JS 层允许但明说风险：同网段可嗅探，且 Android 原生 cleartext 策略仅放行 localhost，**局域网 http 真机大概率被原生层直接拦截**（浏览器能通不等于真机能通）；推荐改走 Tailscale serve 的 https |
+| Tailscale 地址 | `https://<主机名>.<tailnet>.ts.net`、100.64/10 地址 | https 推荐（serve 自带证书）；http 同样有 cleartext 拦截问题 |
+| 域名（公网） | `https://agent.example.com` | **强制 https + 强 token（≥16 字符）**，http 一律拒绝；公网 IP 额外警告，建议域名 + 正规证书 |
+
+通用规则：URL 内嵌凭据拒绝（凭据不进 URL/日志）；token 只存本机安全区，
+界面永不回显 token 本体。
+
+## 构建与装机
+
+### 环境要求
+
+| 组件 | 要求 | 备注 |
+|---|---|---|
+| Node.js | `package.json` 未钉 engines；本机实测 Node v24.22.1 / npm 10.9.4 | 依赖：Capacitor 6（core/android/cli）、onnxruntime-web 1.31.1；typescript 钉 `~5.6.0`（与 Capacitor 6 CLI 兼容，勿升 7.x） |
+| JDK | 17（本机 Temurin 17.0.21） | Gradle 8.2.1 wrapper、AGP 8.2.1 |
+| Android SDK | platform 34 + build-tools 34.0.0 + platform-tools | 路径写在 `android/local.properties` 的 `sdk.dir`（该文件不进 git，换机器重写） |
+| embedding 模型 | `models/bge-small-zh-v1.5/onnx/model_quantized.onnx` + `vocab.txt` | **`models/` 不进 git**：全新克隆缺模型时构建会警告并降级为哈希向量（语义召回打折，UI 明说）；下载命令见 [`docs/embedding-selection.md`](docs/embedding-selection.md) 复现节 |
+
+本机（小小飞电脑）沙盒拦截 Java 直连 TCP，工具链全部预取在
+`~/workspace/toolchain/` 并走离线 Maven，细节与从零复现见
+[`docs/apk-build.md`](docs/apk-build.md)；在普通开发机上可用常规
+`sdkmanager` + `./gradlew assembleDebug` 联网路径（该路径未在本机验）。
+
+### 命令
 
 ```bash
-npm run build            # src/ + assets/ -> dist/
-npm run dev              # 本地预览
-node scripts/test-memory.mjs   # 记忆引擎真测（落盘/召回/治理/重启）
-node scripts/test-byok.mjs     # BYOK 流式+抽取链路测（本地 mock，真 key 用户填）
-npm test                 # 冒烟
-# APK: 见 docs/apk-build.md
+npm install                 # 首次或依赖变更时
+npm run build               # src/ + assets/ + 模型 -> dist/（CSS 合并为 bundle.css）
+npm run dev                 # 本地预览 dist/，http://127.0.0.1:5173（先 build）
+npm test                    # node --test tests/*.test.mjs（424 条）+ smoke 守门
+npm run test:e2e            # 真渲染 E2E 9 步：需先 build、需本机 Chromium、mock 模型，
+                            # 会覆写 report/integration-20261221/ 截图，不在 npm test 内
+node scripts/test-memory.mjs  # 辅助：记忆引擎落盘/召回/治理真测
+node scripts/test-byok.mjs    # 辅助：BYOK 流式+抽取链路测（本地 mock，非真 key）
+
+npx cap sync android        # 同步 web 资产到 android 工程
+# 打 debug APK（二选一）：
+~/workspace/toolchain/build-apk-loop.sh                 # 本机离线工具链（见 docs/apk-build.md）
+cd android && ./gradlew assembleDebug                  # 普通开发机联网路径
+# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+# 仓根副本：super-agent-mobile-debug.apk（与构建产物同字节，*.apk 不进 git）
 ```
 
-## 独立性验收口径
+### 验签与装机
 
-全新安装、不连主机、只填模型 key：能聊、能记、杀进程记忆在、飞行模式能查记忆。
-真机未验项在报告里明说，不冒充。
+```bash
+# 验签（需 JDK 在 PATH；apksigner 在 SDK build-tools/34.0.0/）
+apksigner verify --print-certs super-agent-mobile-debug.apk
+# 基线包：25,889,400 B，sha256 b61a4f4d88d92fa07aa9443d6943ee38d50e8e30690efc58abd82ffa28b10f05
+# 签名证书 SHA-256：8a38516af5b1577839a74696a0b0da8567760f44ee441c0825220fb3a5401ef2（Android Debug）
+
+adb install -r super-agent-mobile-debug.apk   # 升级安装，保留 App 数据（-r 不卸载不清数据）
+```
+
+- **debug 签名说明**：当前只有 debug 包，签名为 Android Debug 证书，
+  适合自用/内测；release 包与正式签名未做，debug 包不要当正式发布渠道分发。
+  换机器重打 debug 包证书会变，`adb install -r` 升级会因签名不一致失败，
+  需先卸载（会清数据）或固定使用同一 debug keystore。
+- 升级保留数据的前提是同包名 + 同签名；`allowBackup=false`，卸载即清数据，
+  重要记忆请先在 App 内导出备份（备份不含凭据）。
+
+## 隐私与数据流向
+
+原则：**App 层不加内容审查、不说教，靠架构保证。** 贴身秘书对用户私密话题
+不设防、不评判；内容限制只来自用户所选模型提供方，App 不叠加一层。
+设置页有「数据去哪」清单，与下表同源（`dataFlowManifest()`）。
+
+| 数据 | 去向 | 说明 |
+|---|---|---|
+| 记忆库本体（事实/偏好/墓碑/图谱） | 只留本地 | 原生 Keystore 加密落盘；整库永不上传。连主机同步时只经用户自部署主机（端点提案未实现，见缺口 ④） |
+| 当次对话 + 本地召回的记忆片段 | 发给用户所选模型 API | 这是聊天必需的出站面；不配模型则不发；私密模式切本地端点或拒绝发送 |
+| 模型 API key / 主机 token | 只留本地安全区 | 使用时仅作 Authorization 发给用户自己配置的端点；日志/错误统一脱敏；导出备份永不含凭据 |
+| embedding 推理 | 只留本地 | 端侧模型，文本不发任何服务器 |
+| 附件/拍照原文件 | 只留本地 | App 私有目录，**文件本体明文**（未做文件级加密，明说）；发给模型仅限当次用户主动附带 |
+| 聊天记录 | 只留本地 | WebView localStorage（上限 100 条），清痕 session 档即清 |
+| 遥测/行为分析/广告标识 | 不存在 | 不内置遥测与第三方分析 SDK，无开关因为不存在 |
+
+- **清痕**：两档——`session` 只清对话痕迹；`all`（须显式确认）清记忆库、秘书数据、
+  附件、API Key/token、连接配置、同步队列与未知未来键（原生 + localStorage 双面），
+  报告三本账（清了什么/残差什么/回读验证结果），任一面无法证实清净时
+  `verified=false` 明说，不假报。物理残差明说：闪存覆写不保证物理擦除；
+  已导出的备份、模型提供方服务器日志、已同步到自部署主机的副本不在本机清痕范围。
+  清痕代码已真接线并有对抗测试，**真机全清未验**。
+- **私密模式 fail-closed**：见上「BYOK 聊天」；闸状态读不到就拒绝出站，不默认放行。
+- **权限逐项用途**（逐项申请、拒绝有降级，不打包索要）：
+
+| 权限 | 用途 | 拒绝后 |
+|---|---|---|
+| `INTERNET` | 连用户所选模型 API / 自部署主机 | 聊天与连接不可用，本地记忆照常 |
+| `POST_NOTIFICATIONS` | 提醒到点弹通知 | 提醒仍保存，打开 App 显示到期，后台不叫你 |
+| `SCHEDULE_EXACT_ALARM`（特殊权限，系统设置开） | 提醒准时响 | 非精确闹钟，可能迟到几分钟 |
+| `RECEIVE_BOOT_COMPLETED` | 重启后恢复提醒闹钟 | 重启后打开一次 App 才恢复 |
+| `ACCESS_COARSE/FINE_LOCATION` | 位置提醒围栏判断，不记轨迹 | 位置提醒不触发，时间提醒照常 |
+| `ACCESS_BACKGROUND_LOCATION` | App 没打开时到达地点提醒（单独申请） | 只有打开 App 时检查位置 |
+| 通知监听（特殊权限，系统设置开） | 通知汇总简报 | 无通知汇总，其余功能不受影响 |
+| 麦克风/相机 | **不申请**，走系统语音识别/相机委托 | 系统无对应服务时该入口不可用，打字/分享照常 |
+
+另：`allowBackup=false` + 备份/迁移规则排除记忆与凭据域；cleartext 仅放行
+localhost，其余 http 端点在 JS 层警告明说（局域网 http 真机拦截见连接配置表）。
+
+## 未验项与残差（明说）
+
+以下事项在基线 `2658aa0` **未完成验证或未实现**，不得读作已交付：
+
+| 项 | 状态 |
+|---|---|
+| 真 BYOK key 聊天 | 未验。全部验收走本地 mock；真 key 由用户自填，未索要、未硬编码 |
+| 真主机联调（派单/任务/需要你/主机召回） | 未做。客户端 + mock server 验收完成；家里主机绑 `127.0.0.1:8765` 的可达卡点未解（见缺口 ②） |
+| 配对端点 `POST /api/pair`、同步端点 `POST /api/memories/sync`、推送唤醒 | **提案未实现**。App 遇 404 明说留队/引导手动兜底；同步游标未闭环 |
+| 扫码配对 | 未接入（按钮置灰明说）；粘贴配对内容/手动填写是现行主路径 |
+| 一键部署脚本 | 未发布。连接中心引导中的安装命令是占位假设，勿照抄执行 |
+| 语音/拍照/分享/小组件/通知监听/地理围栏/精确闹钟/开机恢复 | 原生代码已写并注册，**真机全链路未验**（含权限弹窗、后台触达、锁屏通知） |
+| Keystore 加密真落盘、清痕 scope=all 真机全清、私密模式真机出站 | 未真机验（模块 + 对抗测试已覆盖，缺真机证据） |
+| embedding 真机延迟/耗电/发热 | 未测。本机数据（单条约 2.2 ms 原生 CPU、WASM 约 87 ms 中位）非真机；原生 ORT 插件是否值得换，触发条件（真机 WASM p50 >150 ms 或加载 >3 s）未判定 |
+| 当前基线 APK 真机 UI 全链路 | 未完成。旧版曾上真机验过冷启动/记→召回/杀进程/飞行模式（`device-verify-20261221/`），不代表当前基线；当前包的真机复验未走完 |
+| 远程仓库 / release 签名 / iOS | 远程仓未建；只有 debug 包；iOS 未做（需 Mac + 开发者账号，后置） |
+| 轻量代码工作台、轻量连接器（GitHub/日历只读） | 路线图 P4/P2，未实现；重活正解是连自部署主机，见 `docs/code-workbench-feasibility.md` |
+
+## 仓库结构与文档索引
+
+```
+super-agent-mobile/
+  src/
+    app.js                 # 仅装配（<120 行守门）
+    app/                   # 装配层：assembly/props/counts/update-router/stream-coalesce
+    components/            # 前端组件（每件 js+css 一对）：app-shell/home/chat-stream/
+                           #   message-bubble/composer/memory-panel/memory-item/
+                           #   memory-health/tasks/settings/connect/secretary/
+                           #   states/primitives（+ styles/ 主题 token 与 motion）
+    modules/               # 后端模块 M1–M10 + errors 共享件：
+                           #   storage/embedding/recall/governance/extraction/llm/
+                           #   sync/security/connect(+connect/ 九子模块)/secretary
+    memory.js llm.js api.js embed.js secretary.js   # 门面（签名冻结，组装模块）
+    index.html style.css
+  android/                 # Capacitor Android 工程；原生插件 SecureStore（SQLite+
+                           #   Keystore）与 Secretary（提醒/捕获/小组件/通知监听）
+  assets/                  # 双主题人物图
+  models/                  # bge-small-zh 模型（不进 git，见构建节）
+  tests/                   # 16 个 *.test.mjs + integration-e2e.mjs + dom-shim
+  scripts/                 # build/dev/smoke/辅助真测/embedding 选型脚本
+  docs/  report/           # 契约与路线图 / 评审与验收报告
+```
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [`docs/capability-roadmap-muse-benchmark.md`](docs/capability-roadmap-muse-benchmark.md) | 双层产品定位、部署三档、后端零特供、隐私原则 | 现行 |
+| [`docs/connect-contract.md`](docs/connect-contract.md) | M9 连接契约：状态机、配对协议（提案）、端点盘点、通用缺口四项 | 现行（v2） |
+| [`docs/backend-modules-contract.md`](docs/backend-modules-contract.md) | 后端 M1–M10 模块契约、数据模型、治理与入境钳制口径 | 现行（v2） |
+| [`docs/frontend-components-contract.md`](docs/frontend-components-contract.md) | 前端 C01–C16 组件契约、双主题 token、AB 截图验收 | 现行（v2） |
+| [`docs/apk-build.md`](docs/apk-build.md) | 本机离线工具链、APK 重打与从零复现 | 现行 |
+| [`docs/embedding-selection.md`](docs/embedding-selection.md) | bge-small-zh 选型实测（36/20 集）与模型下载复现 | 实测有效；落地形态以本文与后端契约 M2 为准（WASM 推理，非原生 ORT 插件） |
+| [`docs/code-workbench-feasibility.md`](docs/code-workbench-feasibility.md) | 手机代码工作台可行性（P4 轻量可选，重沙盒不产品化） | 结论有效，未实现 |
+| [`docs/selection.md`](docs/selection.md) | Capacitor vs Tauri Mobile 选型 | 历史记录（结论已落地） |
+| [`docs/api-contract.md`](docs/api-contract.md) | 早期接口契约 | 历史版，连接口径以 `connect-contract.md` 为准 |
+| `report/review-r1/`、`report/review-r2/` | 双评审 R1/R2 四席报告（体验/工程/架构/可靠性安全） | 评审记录；R2 报告对象为上一基线，残差修复已进当前基线，复评进行中 |
+| `report/integration-20261221/` | 真渲染 E2E 截图（双主题/记忆/秘书/连接） | 验收产物 |
+| `device-verify-20261221/` | 旧版真机验收报告与截图 | 历史证据，不代表当前基线 |
+
+## 开发约定
+
+- **拆分**：前端拆组件（C01–C16）、后端拆模块（M1–M10），契约先行冻结，
+  跨模块只经契约签名；门面签名不破坏前端。共享层单份（图标/基础件/状态体系/
+  动画只许一份实现）、主题单写权、组件 DOM id 用 uid 生成——口径见前端契约 §8。
+- **双评审门槛**：前端体验 + 工程、后端架构/状态机 + 可靠性/安全，两席独立评审、
+  每席 ≥9.5 才算完工，实现者不自评；用户亲自给过是放行（waiver），不报达标。
+  当前复评进行中，分数未定，本文不写分数。
+- **验收口径**：真机真数据真链路（记/查/纠正/忘掉、聊天流式、提醒触达、
+  杀进程/飞行模式；增强层走完部署→配对→派重活→结果回 App）。模拟截图与
+  CI 绿不算完成；未验项明说，阶段完成不冒充任务完成。
+- **红线**：无真数据源优雅缺席或明说未接入，禁止假卡、假开关、假进度、假成功；
+  错误显式分类，不静默吞错；凭据只进安全区，日志脱敏；不可信记忆永不直达 active。
+- **合并跑测**：内层定向测试，全量门禁（`npm test` + E2E + APK 验签）攒到合并波
+  一次跑完；门禁强度不降。

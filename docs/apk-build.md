@@ -1,9 +1,12 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
-结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`，
-25,285,974 字节（约 24.1 MiB，含 24 MB embedding 模型 `model_quantized.onnx`），
+结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），基线 `2658aa0` 产物
+25,889,400 字节（约 24.7 MiB，含 24,010,842 B embedding 模型 `model_quantized.onnx`），
+sha256 `b61a4f4d88d92fa07aa9443d6943ee38d50e8e30690efc58abd82ffa28b10f05`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
-debug 签名。clean 构建耗时 59 秒（86 tasks）。`adb devices` 无设备，真机安装未验。
+debug 签名。clean 构建耗时 59 秒（86 tasks，首次验证时）。当前基线包真机 UI 全链路
+复验未走完，未验项总账见 `README.md`「未验项与残差」。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
 
@@ -109,9 +112,10 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 
 ## 未验 / 残差
 
-- 真机安装与运行未验：本机 `adb devices` 为空。装机命令（设备连上后）：
-  `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`
-- release 包 / 正式签名未做；debug 签名证书 SHA-256
-  `117a8295532e6ad531918fddae47e5e639ec8ed0632967d3cbc84f64e8b1ed78`。
-- 前端另一条线在并行改动，本包内容以 2026-12-21 14:39 CST 最后一次 sync 为准，
-  交付前按上面命令重打即可（约 1 分钟）。
+- 当前基线包真机 UI 全链路复验未走完（旧版真机证据见 `device-verify-20261221/`，
+  不代表当前基线）。装机命令：`adb install -r super-agent-mobile-debug.apk`
+  （同包名同签名升级保留数据）。
+- release 包 / 正式签名未做；基线包 debug 签名证书 SHA-256
+  `8a38516af5b1577839a74696a0b0da8567760f44ee441c0825220fb3a5401ef2`
+  （`apksigner verify --print-certs` 实测；换机器重打证书会变，升级安装会失败）。
+- 交付前按上面命令重打并重新验签/量字节，勿引用旧包数字（约 1 分钟）。
