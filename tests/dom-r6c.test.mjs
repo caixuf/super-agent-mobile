@@ -208,7 +208,7 @@ function fakeMemory(counts) {
   };
 }
 
-test('R6C 粘贴超 20MB 帽拒绝（解析前拦截）', async () => {
+test('R6C 粘贴超 16MB 帽拒绝（解析前拦截，R10 备份帽统一 16MiB）', async () => {
   const memory = fakeMemory({
     items: 0, tombstones: 0, edges: 0, active: 0, candidate: 0,
     expiredOrSuperseded: 0, invalid: 0,
@@ -218,10 +218,10 @@ test('R6C 粘贴超 20MB 帽拒绝（解析前拦截）', async () => {
   });
   btnByText(root, '粘贴文本导入').click();
   const paste = root.querySelectorAll('.settings__backup-text')[1];
-  paste.value = 'x'.repeat(20 * 1024 * 1024 + 1);
+  paste.value = 'x'.repeat(16 * 1024 * 1024 + 1);
   btnByText(root, '解析并预览').click();
   await tick(80);
-  assert.match(root.textContent, /超过 20MB 上限/);
+  assert.match(root.textContent, /超过 16MB 上限/);
   assert.match(root.textContent, /现有记忆没动/);
   assert.equal(memory.previewCalls.length, 0, '超帽不进引擎预览解析');
   assert.equal(root.querySelector('.settings__backup-preview').hidden, true);

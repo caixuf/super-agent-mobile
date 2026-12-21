@@ -35,6 +35,9 @@
 //   registryMountErrors。
 // - 边数静默减少：registry/相对路径样字符串必入边或报错，
 //   整行删 registry 条目由 smoke 可达性对账抓（变孤儿即红）。
+// R10 工程 P2 收口：registry 对账解析完整性——引号键正常解析
+// 对账，计算键/spread/无法解析的顶层条目一律显式报错，解析
+// 条目数与源码顶层键数对账，不许部分条目静默跳过（互换假绿）。
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
@@ -52,6 +55,20 @@ export const VENDOR_FILES = [
 const PATH_LIKE_RE = /^(?:\.{1,2}\/)?[\w@][\w\-./@]*\.m?js$/;
 export const isPathLikeModuleString = (s) =>
   s.includes('/') && !s.includes('://') && PATH_LIKE_RE.test(s);
+
+/**
+ * '/' 前是 return/case/typeof 等关键字时其后必是正则字面量
+ * （R10：return /export function mountFake()/ 伪造 export 曾因
+ * 上一显著字符是字母被判除法而漏剥）。回看判定：关键字前不许
+ * 是 '.'（obj.return / b 是除法）或标识符字符（xreturn 同理），
+ * 关键字与 '/' 之间可隔空白/注释。
+ */
+const REGEX_AFTER_KEYWORD_RE = new RegExp(
+  '(?:^|[^\\w$.])(?:return|case|typeof|void|delete|in|instanceof'
+  + '|new|throw|yield|await|do|else)'
+  + '(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*\\n)*$');
+export const regexAfterKeyword = (code, i) =>
+  REGEX_AFTER_KEYWORD_RE.test(code.slice(0, i));
 
 /**
  * 扫全部动态 import( 调用点（跳过字符串/模板/注释/正则字面量，
@@ -118,7 +135,8 @@ export function findDynamicImports(code) {
       }
       if (c === "'" || c === '"') { i = skipString(i, to); prev = c; continue; }
       if (c === '`') { i = scanTemplate(i, to).end; prev = '`'; continue; }
-      if (c === '/' && (prev === '' || REGEX_OK_AFTER.has(prev))) {
+      if (c === '/' && !/(?:\+\+|--)\s*$/.test(code.slice(0, i))
+        && (prev === '' || REGEX_OK_AFTER.has(prev) || regexAfterKeyword(code, i))) {
         i = skipRegex(i, to); prev = '/'; continue;
       }
       if (c === 'i' && code.startsWith('import', i)
@@ -205,12 +223,16 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
     // R8/R9 收窄：裸路径样只在 registry 文件 app/assembly.js
     // 的 file: 值位对账，文案/普通数据对象里的 'docs/guide.js'
     // 类字符串不入边不报错；相对形态是 specifier 形态，恒对账。
-    // file: 与值之间可隔长注释（回看 2000 字剥注释后锚定，
-    // 间隔超 40 字不再逃逸；锚定 $ 保证中间无其它代码）。
+    // file: 与值之间可隔任意长注释（R10：回看全前缀剥注释后
+    // 锚定，不设窗口上限——旧 2000 字窗口被 >2000 字注释逃逸，
+    // dist 留未改名路径。锚定 $ 保证 file: 与值之间除空白/注释
+    // 无其它代码；路径样字符串每文件个位数，全前缀扫描可接受）。
     const relativeShape = s.startsWith('./') || s.startsWith('../');
-    const beforeValue = code.slice(Math.max(0, m.index - 2000), m.index)
-      .replace(/\/\*[\s\S]*?\*\//g, ' ')
-      .replace(/\/\/[^\n]*/g, ' ');
+    const beforeValue = importerRel === 'app/assembly.js' && !relativeShape
+      ? code.slice(0, m.index)
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/\/\/[^\n]*/g, ' ')
+      : '';
     const registryPosition = importerRel === 'app/assembly.js'
       && /(?:^|[{,]\s*)(?:file|'file'|"file")\s*:\s*$/.test(beforeValue);
     if (!relativeShape && !registryPosition) continue;
@@ -378,7 +400,8 @@ function stripLiteralsAndComments(code) {
       while (i < code.length && code[i] !== c) { if (code[i] === '\\') i++; i++; }
       i = Math.min(i + 1, code.length); blank(a, i); prev = c; continue;
     }
-    if (c === '/' && (prev === '' || REGEX_OK_AFTER.has(prev))) {
+    if (c === '/' && !/(?:\+\+|--)\s*$/.test(code.slice(0, i))
+      && (prev === '' || REGEX_OK_AFTER.has(prev) || regexAfterKeyword(code, i))) {
       const a = i; i++; let inClass = false;
       while (i < code.length) {
         const d = code[i];
@@ -427,26 +450,176 @@ export function moduleExports(rawCode) {
 }
 
 /**
- * registry mounts 静态对账（R8 工程 P3）：app/assembly.js 的
- * REGISTRY 每条 {file, mounts} 须满足——file 目标模块存在，
- * 且 mounts 至少一个符号在目标 export 表内（与运行时
- * mounts.map(find typeof function) 同口径：备选名可缺席，
- * 全缺席即装配必爆）。home↔me 互换时两条 mounts 在对方模块
- * 全缺席，build 与 smoke 双红，不靠 E2E 运行时兜。
+ * REGISTRY 顶层条目结构化解析（R10 工程 P2）：逐个顶层键解析，
+ * 裸键与引号键（'home':{...}）正常入表对账；计算键
+ * (['home']:{...})、spread（...{...}）、getter/方法/简写等
+ * 非静态形态一律显式报错并计入顶层键数，绝不静默跳过——
+ * 旧正则只认裸键，引号/计算键整条漏审，file 互换+mounts
+ * 不绑定返回零错误（registry 假绿）。返回 {entries, errors,
+ * topKeys}，调用方对账 entries+errors 与 topKeys。
+ * 条目体内正则字面量含花括号会使平衡扫描错位并显式报错
+ * （registry 条目契约只有 file/mounts，此为明说下限）。
+ */
+function parseRegistryEntries(block) {
+  const entries = [];
+  const errors = [];
+  let topKeys = 0;
+  let i = 0;
+  const skipWsComments = () => {
+    for (;;) {
+      while (i < block.length && /\s/.test(block[i])) i++;
+      if (block.startsWith('//', i)) {
+        while (i < block.length && block[i] !== '\n') i++;
+      } else if (block.startsWith('/*', i)) {
+        const end = block.indexOf('*/', i + 2);
+        i = end === -1 ? block.length : end + 2;
+      } else return;
+    }
+  };
+  const skipString = () => { // 当前位置在引号/反引号上，返回内文
+    const q = block[i]; i++;
+    let inner = '';
+    while (i < block.length && block[i] !== q) {
+      if (block[i] === '\\') { inner += block[i + 1] || ''; i += 2; continue; }
+      if (q === '`' && block.startsWith('${', i)) {
+        let d = 1; i += 2;
+        while (i < block.length && d > 0) {
+          if (block[i] === '{') d++;
+          else if (block[i] === '}') d--;
+          i++;
+        }
+        inner += '${}';
+        continue;
+      }
+      inner += block[i]; i++;
+    }
+    i = Math.min(i + 1, block.length);
+    return inner;
+  };
+  const skipBalanced = () => { // 当前位置在开括号上，返回闭括号后位置
+    const open = block[i];
+    const close = { '{': '}', '[': ']', '(': ')' }[open];
+    let d = 0;
+    while (i < block.length) {
+      const c = block[i];
+      if (c === "'" || c === '"' || c === '`') { skipString(); continue; }
+      if (block.startsWith('//', i) || block.startsWith('/*', i)) {
+        skipWsComments(); continue;
+      }
+      if (c === open) d++;
+      else if (c === close) { d--; if (d === 0) { i++; return i; } }
+      i++;
+    }
+    return i;
+  };
+  const skipValue = () => { // 跳到顶层逗号前（不吃逗号）
+    while (i < block.length) {
+      const c = block[i];
+      if (c === ',') return;
+      if (c === "'" || c === '"' || c === '`') { skipString(); continue; }
+      if (block.startsWith('//', i) || block.startsWith('/*', i)) {
+        skipWsComments(); continue;
+      }
+      if (c === '{' || c === '[' || c === '(') { skipBalanced(); continue; }
+      i++;
+    }
+  };
+  for (;;) {
+    skipWsComments();
+    if (block[i] === ',') { i++; continue; }
+    if (i >= block.length) break;
+    topKeys++;
+    let route = null;
+    if (block.startsWith('...', i)) {
+      errors.push('registry spread 条目（...{...}）无法静态对账，不许静默跳过');
+      i += 3; skipValue(); continue;
+    }
+    if (block[i] === '[') {
+      const from = i; skipBalanced();
+      errors.push(`registry 计算键 ${block.slice(from, i)} 无法静态对账`
+        + '（路由键须裸键或引号键字面量），不许静默跳过');
+      skipWsComments();
+      if (block[i] === ':') { i++; skipValue(); }
+      continue;
+    }
+    if (block[i] === "'" || block[i] === '"') {
+      route = skipString();
+    } else {
+      const m = /^[A-Za-z_$][\w$]*/.exec(block.slice(i));
+      if (!m) {
+        errors.push(`registry 顶层条目形态无法解析: ${block.slice(i, i + 30).split('\n')[0]}`
+          + '，不许静默跳过');
+        skipValue(); continue;
+      }
+      route = m[0]; i += m[0].length;
+    }
+    skipWsComments();
+    if (block[i] !== ':') {
+      errors.push(`registry ${route}: 非「键: {file, mounts}」静态形态`
+        + '（getter/方法/简写无法静态对账），不许静默跳过');
+      skipValue(); continue;
+    }
+    i++; skipWsComments();
+    if (block[i] !== '{') {
+      errors.push(`registry ${route}: 条目值非对象字面量，无法静态对账，不许静默跳过`);
+      skipValue(); continue;
+    }
+    const from = i;
+    const end = skipBalanced();
+    entries.push({ route, body: block.slice(from + 1, end - 1) });
+  }
+  return { entries, errors, topKeys };
+}
+
+/**
+ * registry mounts 静态对账（R8 工程 P3，R10 解析完整性）：
+ * app/assembly.js 的 REGISTRY 每条 {file, mounts} 须满足——
+ * file 目标模块存在，且 mounts 至少一个符号在目标 export 表
+ * 内（与运行时 mounts.map(find typeof function) 同口径：备选
+ * 名可缺席，全缺席即装配必爆）。home↔me 互换时两条 mounts
+ * 在对方模块全缺席，build 与 smoke 双红，不靠 E2E 运行时兜。
  * moduleCodes: Map<src根相对rel, 转译产物>；dist 产物 registry
  * 字符串带整图指纹，file 值先剥指纹段再对账。REGISTRY 解析
- * 为空/条目形态非静态字面量一律显式错误，不静默跳过对账。
+ * 为空/条目形态非静态字面量/顶层键数与解析条目数不一致
+ * 一律显式错误，不静默跳过对账。
  * 返回人话错误数组，空 = 对账通过。
  */
 export function registryMountErrors(moduleCodes) {
   const assembly = moduleCodes.get('app/assembly.js');
   if (assembly == null) return ['app/assembly.js 缺失，registry mounts 无法对账'];
-  const block = /\bREGISTRY\s*=\s*\{([\s\S]*?)\n\};/.exec(assembly);
-  if (!block) return ['app/assembly.js 未解析到 REGISTRY 表，mounts 对账不许静默跳过'];
-  const errors = [];
+  const open = /\bREGISTRY\s*=\s*\{/.exec(assembly);
+  if (!open) return ['app/assembly.js 未解析到 REGISTRY 表，mounts 对账不许静默跳过'];
+  // 平衡扫描 REGISTRY 对象体（尊重字符串/注释），不靠 \n}; 形态
+  const blockStart = open.index + open[0].length;
+  let depth = 1; let j = blockStart;
+  while (j < assembly.length && depth > 0) {
+    const c = assembly[j];
+    if (c === "'" || c === '"' || c === '`') {
+      j++;
+      while (j < assembly.length && assembly[j] !== c) {
+        if (assembly[j] === '\\') j++;
+        j++;
+      }
+    } else if (assembly.startsWith('//', j)) {
+      while (j < assembly.length && assembly[j] !== '\n') j++;
+      continue;
+    } else if (assembly.startsWith('/*', j)) {
+      const end = assembly.indexOf('*/', j + 2);
+      j = end === -1 ? assembly.length : end + 2;
+      continue;
+    } else if (c === '{') depth++;
+    else if (c === '}') depth--;
+    j++;
+  }
+  if (depth !== 0) return ['app/assembly.js REGISTRY 表括号不平衡，mounts 对账不许静默跳过'];
+  const { entries: parsed, errors, topKeys } =
+    parseRegistryEntries(assembly.slice(blockStart, j - 1));
+  if (parsed.length + errors.length !== topKeys) {
+    errors.push(`REGISTRY 条目数对账不一致：顶层键 ${topKeys} 个，`
+      + `解析条目 ${parsed.length} + 报错条目 ${errors.length}，部分条目被静默跳过不许绿`);
+  }
   const entries = [];
-  for (const m of block[1].matchAll(/([A-Za-z_$][\w$]*)\s*:\s*\{([^}]*)\}/g)) {
-    const [, route, body] = m;
+  for (const { route, body } of parsed) {
     // file:/mounts: 与值之间可隔注释（R9 长间隔不逃逸对账）
     const gap = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
     const file = new RegExp(`(?:\\bfile|'file'|"file")\\s*:${gap}(['"])([^'"]+)\\1`)
@@ -455,13 +628,25 @@ export function registryMountErrors(moduleCodes) {
       .exec(body)?.[1];
     const mounts = mountsRaw == null ? null
       : [...mountsRaw.matchAll(/(['"])([^'"]+)\1/g)].map(x => x[2]);
-    if (!file || !mounts || !mounts.length) {
-      errors.push(`registry ${route}: file/mounts 非静态字面量形态，无法静态对账（file=${file || '缺'} mounts=${mountsRaw ?? '缺'}）`);
+    // mounts 数组混非字符串元素（变量/展开）时只取字符串部分
+    // 是部分解析静默跳过，同口径报错；file/mounts 键重复
+    // （运行时后者胜、解析取前者）同理报错。
+    const mountsResidual = mountsRaw == null ? ''
+      : mountsRaw.replace(/(['"])[^'"]*\1/g, '')
+        .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').replace(/[\s,]/g, '');
+    const strippedBody = stripLiteralsAndComments(body);
+    const dupKeys = ['file', 'mounts'].filter(k =>
+      (strippedBody.match(new RegExp(`\\b${k}\\s*:`, 'g')) || []).length > 1);
+    if (!file || !mounts || !mounts.length || mountsResidual || dupKeys.length) {
+      errors.push(`registry ${route}: file/mounts 非静态字面量形态，无法静态对账`
+        + `（file=${file || '缺'} mounts=${mountsRaw ?? '缺'}`
+        + `${mountsResidual ? ` mounts 含非字符串元素: ${mountsResidual}` : ''}`
+        + `${dupKeys.length ? ` 键重复/嵌套: ${dupKeys.join(',')}` : ''}）`);
       continue;
     }
     entries.push({ route, file, mounts });
   }
-  if (!entries.length && !errors.length) {
+  if (!topKeys) {
     errors.push('REGISTRY 解析为空表，mounts 对账不许静默跳过');
   }
   const seenRoutes = new Set();

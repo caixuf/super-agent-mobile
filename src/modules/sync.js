@@ -44,6 +44,7 @@ import {
   cyrb53, itemHash, sanitizeVecShape,
   LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX, lamportEntryCap,
 } from './storage.js'; // cyrb53/Lamport 口径单一来源（M1）
+import { readBodyCapped, cancelResponseBody } from './providers.js'; // 逐块读帽单一真相源（R9-1/R10-1）
 export { cyrb53, itemHash, LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX };
 
 export { ERR };
@@ -77,6 +78,10 @@ const CFG_KEY = 'sa_sync_v1'; // 与旧 api.js 同键，兼容既有配置/迁�
 const TOKEN_KEY = 'sa_sync_token_v1'; // secureStore 内的 token 键
 const QUEUE_KEY = 'sa_sync_queue_v1';
 const QUEUE_CAP = 2000; // 与 items 上限同量级；超限显式报错，不静默丢
+// 主机响应体帽（R10-1）：旧口径 res.json() 整包无界且 timer 在
+// headers 后已清、body 挂死永不 settle。与 connect JSON_CAP 同
+// 口径 2MiB 逐块帽，超限明说拒绝（队列留存、不假成功）。
+export const SYNC_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 const TEXT_CAP = 2000;
 const AUDIT_CAP = 200;
 const BACKOFF_BASE_MS = 1000;
@@ -475,54 +480,109 @@ async function hostRequest(path, { method = 'GET', body, timeoutMs = 10000, sign
   const f = fetchImpl();
   if (!f) throw new SyncError(ERR.SYNC_OFFLINE, '当前环境无 fetch 实现', { detail: 'no-fetch' });
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(new Error('timeout')), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(new Error('timeout')); }, timeoutMs);
   const onAbort = () => ctl.abort(signal.reason);
   if (signal) {
     if (signal.aborted) ctl.abort(signal.reason);
     else signal.addEventListener('abort', onAbort, { once: true });
   }
-  let res;
-  try {
-    res = await f(`${connectionBase() || cfgCache.base}${path}`, {
-      method,
-      headers: {
-        ...(await authHeaders()),
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: ctl.signal,
-      // redirect:'error' 全出站收口（R5 P1 E2）：flush 是带记忆
-      // 明文 body 的 POST，307/308 会原样转发第三方；recall/tasks
-      // GET 同口径。主机自选、重定向目标不是，拒绝不跟随。
-      redirect: 'error',
-      credentials: 'omit', referrerPolicy: 'no-referrer',
-    });
-  } catch (e) {
-    if (signal?.aborted) throw new SyncError(ERR.SYNC_OFFLINE, '请求已取消', { cause: e, detail: 'aborted' });
-    if (ctl.signal.aborted) {
-      throw new SyncError(ERR.SYNC_OFFLINE, `连接主机超时（${timeoutMs}ms）`, { retryable: true, cause: e, detail: 'timeout' });
+  // timer/取消罩 headers+body 全程（R10-1）：旧口径 fetch 返回后
+  // finally 清 timer，res.json() 整包无界且 body 挂死永不 settle。
+  // 共享 abort 竞速保证 fetchImpl/body 不理 signal 时也 settle。
+  const abortPromise = new Promise((_, reject) => {
+    const fail = () => {
+      const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+    };
+    if (ctl.signal.aborted) { fail(); return; }
+    ctl.signal.addEventListener('abort', fail, { once: true });
+  });
+  abortPromise.catch(() => {}); // 无 race 消费时不 unhandled
+  const raceAbort = (p) => Promise.race([p, abortPromise]);
+  const classifyAbort = (e) => {
+    if (signal?.aborted) {
+      return new SyncError(ERR.SYNC_OFFLINE, '请求已取消', { cause: e, detail: 'aborted' });
     }
-    throw new SyncError(ERR.SYNC_OFFLINE, '连接主机失败（离线或主机不可达）', { retryable: true, cause: e, detail: 'network' });
+    if (timedOut || ctl.signal.aborted) {
+      return new SyncError(ERR.SYNC_OFFLINE, `连接主机超时（${timeoutMs}ms）`,
+        { retryable: true, cause: e, detail: 'timeout' });
+    }
+    return null;
+  };
+  try {
+    let res;
+    try {
+      const auth = await raceAbort(authHeaders());
+      res = await raceAbort(f(`${connectionBase() || cfgCache.base}${path}`, {
+        method,
+        headers: {
+          ...auth,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: ctl.signal,
+        // redirect:'error' 全出站收口（R5 P1 E2）：flush 是带记忆
+        // 明文 body 的 POST，307/308 会原样转发第三方；recall/tasks
+        // GET 同口径。主机自选、重定向目标不是，拒绝不跟随。
+        redirect: 'error',
+        credentials: 'omit', referrerPolicy: 'no-referrer',
+      }));
+    } catch (e) {
+      throw classifyAbort(e)
+        || new SyncError(ERR.SYNC_OFFLINE, '连接主机失败（离线或主机不可达）',
+          { retryable: true, cause: e, detail: 'network' });
+    }
+    if (!res.ok) {
+      cancelResponseBody(res); // 错误体不读，主动断流不悬连接（R10-1）
+      const err = classifySyncHttpError(res.status, res.headers);
+      if (err.code === ERR.SYNC_AUTH) {
+        if (deps.connection) {
+          // 鉴权状态归 M9：上报回调（若提供），不落自有停队标记
+          try { deps.connection.onAuthFailure?.(); } catch { /* M9 回调异常不掩盖原始错误 */ }
+        } else {
+          authBlocked = true; persistQueue();
+        }
+      }
+      throw err;
+    }
+    const declared = Number(res.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > SYNC_RESPONSE_MAX_BYTES) {
+      cancelResponseBody(res);
+      throw new SyncError(ERR.SYNC_SERVER, '主机响应过大，已拒绝解析（队列留存）',
+        { retryable: true, detail: 'oversize' });
+    }
+    let text;
+    try {
+      const r = await readBodyCapped(res, SYNC_RESPONSE_MAX_BYTES, { race: raceAbort });
+      if (r.truncated) {
+        throw new SyncError(ERR.SYNC_SERVER, '主机响应过大，已拒绝解析（队列留存）',
+          { retryable: true, detail: 'oversize' });
+      }
+      if (r.source === 'none' && typeof res.json === 'function') {
+        // 无流式 body 的 fake/旧环境兜底：json() 已全量生成不可
+        // 控，明说不冒充有界；序列化超帽仍拒绝，race 保 settle。
+        const payload = await raceAbort(res.json());
+        if (new TextEncoder().encode(JSON.stringify(payload) ?? '').byteLength
+          > SYNC_RESPONSE_MAX_BYTES) {
+          throw new SyncError(ERR.SYNC_SERVER, '主机响应过大，已拒绝解析（队列留存）',
+            { retryable: true, detail: 'oversize' });
+        }
+        return payload;
+      }
+      text = r.text;
+    } catch (e) {
+      if (e instanceof SyncError) throw e; // oversize 明说
+      throw classifyAbort(e)
+        || new SyncError(ERR.SYNC_SERVER, '主机响应读取失败', { cause: e, detail: 'bad-response' });
+    }
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      throw new SyncError(ERR.SYNC_SERVER, '主机响应不是合法 JSON', { cause: e, detail: 'bad-response' });
+    }
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
-  }
-  if (!res.ok) {
-    const err = classifySyncHttpError(res.status, res.headers);
-    if (err.code === ERR.SYNC_AUTH) {
-      if (deps.connection) {
-        // 鉴权状态归 M9：上报回调（若提供），不落自有停队标记
-        try { deps.connection.onAuthFailure?.(); } catch { /* M9 回调异常不掩盖原始错误 */ }
-      } else {
-        authBlocked = true; persistQueue();
-      }
-    }
-    throw err;
-  }
-  try {
-    return await res.json();
-  } catch (e) {
-    throw new SyncError(ERR.SYNC_SERVER, '主机响应不是合法 JSON', { cause: e, detail: 'bad-response' });
   }
 }
 

@@ -36,8 +36,11 @@ const punctuate = (t) => String(t || '')
 export function mountProviderSection(deps) {
   const {
     signal, later, setStatus, fmtCacheTime, fetchImpl, statusBox,
-    getStore, isPrivateMode, onStateChange,
+    getStore, isPrivateMode, isPrivateModeUnknown, onStateChange,
   } = deps;
+  // 私密 unknown 态 fail-closed（R10-3，与 settings-config 同闸）
+  const privateGate = () => isPrivateMode()
+    || (typeof isPrivateModeUnknown === 'function' && isPrivateModeUnknown());
   const { base: llmBase, key: llmKey, model: llmModel } = deps.fields;
   // 供应商目录：选供应商+填 key，模型列表自动出现点选。状态机
   // pendingProtocol/pendingPresetId/discoverySeq/discoveryTimer 全在本模块。
@@ -257,14 +260,20 @@ export function mountProviderSection(deps) {
   async function runDiscovery(force, boundOrigin = '') {
     // 私密态本层拦截明说（R6 P2）：同家点击/手动刷新/key 防抖一律
     // 不发起发现、不靠 llm 层拒绝兜底；明说暂停原因+恢复路径。
-    if (isPrivateMode()) {
+    if (privateGate()) {
+      const unknown = !isPrivateMode();
       if (modelListEl.children.length) {
         modelPanel.hidden = false;
-        modelMeta.textContent = '私密模式开着，模型列表拉取已暂停（没有发出请求）；关掉私密模式后恢复，也可以手填模型名保存。';
+        modelMeta.textContent = unknown
+          ? '私密状态未确认，模型列表拉取已暂停（没有发出请求）；确认状态后恢复，也可以手填模型名保存。'
+          : '私密模式开着，模型列表拉取已暂停（没有发出请求）；关掉私密模式后恢复，也可以手填模型名保存。';
       }
       setStatus(statusBox, {
-        kind: 'warn', title: '私密模式暂停拉取模型列表',
-        detail: '私密模式开着，没有向供应商发出请求。关掉私密模式（数据与私密）后恢复自动发现；现在也可以手填模型名保存。',
+        kind: 'warn',
+        title: unknown ? '私密状态未确认，暂停拉取模型列表' : '私密模式暂停拉取模型列表',
+        detail: unknown
+          ? '私密模式状态还没确认（配置未读完或已损坏），按私密开处理：没有向供应商发出请求。重启 App 或重新保存私密开关后恢复；现在也可以手填模型名保存。'
+          : '私密模式开着，没有向供应商发出请求。关掉私密模式（数据与私密）后恢复自动发现；现在也可以手填模型名保存。',
       });
       return;
     }
@@ -280,6 +289,16 @@ export function mountProviderSection(deps) {
             : '还没填这家的 key（已保存的旧 key 不会发给新地址）；粘上这家的 key 后列表会自动出现，也可以手填模型名保存。',
         });
       }
+      return;
+    }
+    // 短 key 闸全路同口径（R10 体验 P3-3）：自动发现防抖路拦
+    // <8 位 typed key 明说，刷新/点供应商路此前绕闸直发吃 401，
+    // 同一 key 两种待遇。现 runDiscovery 入口统一拦：字段级
+    // 人话与自动路逐字一致、零出站。只拦 typed key——已保存
+    // key（typed 空）照常刷新，不误伤存量短 key 本地端点。
+    const typedKey = llmKey.input.value.trim();
+    if (typedKey && key === typedKey && typedKey.length < 8) {
+      llmKey.setError('这个 key 太短了（不到 8 位），多半没粘全；粘全后会自动拉模型列表。');
       return;
     }
     const seq = ++discoverySeq;
@@ -301,7 +320,7 @@ export function mountProviderSection(deps) {
         });
       } else {
         // 注入 fake store 的兜底：纯发现（无缓存落盘），私密态明说拒绝
-        if (store.privateMode) {
+        if (store.privateMode || store.privateModeUnknown) {
           throw Object.assign(new Error('私密模式开着：已拒绝向远程拉模型列表'),
             { kind: 'private', hint: '本地模型名可手动填。' });
         }

@@ -1059,3 +1059,68 @@ test('R5 P1 redirect 收口：flush/tasks/recall 出站 init 全 error+omit', as
   }
   assert.equal(inits[0].opts.method, 'POST', 'flush 带记忆 body 的 POST 同收口');
 });
+
+// ---------- R10-1 对抗：body 逐块帽 + 超时罩 body 全程 ----------
+test('R10-1 sync 50MiB 灌入：只拉帽+单块内、cancel、oversize 明说', async () => {
+  const stats = { pulled: 0, cancels: 0 };
+  const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
+  const fetchImpl = async () => ({
+    ok: true, status: 200, headers: { get: () => null },
+    body: { getReader: () => ({
+      read: async () => {
+        if (stats.pulled >= 50 * 1024 * 1024) return { done: true };
+        stats.pulled += chunk.byteLength;
+        return { done: false, value: chunk };
+      },
+      cancel: async () => { stats.cancels += 1; },
+      releaseLock: () => {},
+    }) },
+  });
+  await setup({ fetchImpl });
+  await sync.save({ base: 'https://host.example/', token: 'tok123' });
+  await assert.rejects(() => fetchHostTasks(),
+    (e) => e.detail === 'oversize' && /过大/.test(e.message));
+  assert.ok(stats.pulled <= 2 * 1024 * 1024 + 64 * 1024,
+    `只许拉帽+单块，实际 ${stats.pulled}`);
+  assert.ok(stats.cancels >= 1, '超帽必须 cancel 断流');
+});
+
+test('R10-1 sync body 挂死：timeout 罩 body 全程 settle；CL 预检超帽零读', async () => {
+  let mode = 'hang';
+  const stats = { reads: 0, cancels: 0 };
+  const fetchImpl = async () => {
+    if (mode === 'cl') {
+      return {
+        ok: true, status: 200,
+        headers: { get: (k) => (k === 'content-length' ? String(50 * 1024 * 1024) : null) },
+        body: {
+          getReader: () => ({
+            read: async () => { stats.reads += 1; return { done: true }; },
+            cancel: async () => { stats.cancels += 1; },
+            releaseLock: () => {},
+          }),
+          cancel: async () => { stats.cancels += 1; },
+        },
+      };
+    }
+    return {
+      ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: () => ({
+        read: () => new Promise(() => {}), // body 永挂、不理 abort
+        cancel: async () => { stats.cancels += 1; },
+        releaseLock: () => {},
+      }) },
+    };
+  };
+  await setup({ fetchImpl });
+  await sync.save({ base: 'https://host.example/', token: 'tok123' });
+  const t0 = Date.now();
+  await assert.rejects(() => fetchHostTasks({ timeoutMs: 120 }),
+    (e) => e.code === ERR.SYNC_OFFLINE && e.detail === 'timeout');
+  assert.ok(Date.now() - t0 < 2000, 'sync body 挂死必须在超时附近 settle');
+  mode = 'cl';
+  await assert.rejects(() => fetchHostTasks(),
+    (e) => e.detail === 'oversize');
+  assert.equal(stats.reads, 0, 'content-length 预检超帽零读 body');
+  assert.ok(stats.cancels >= 1, '预检超帽主动断流');
+});

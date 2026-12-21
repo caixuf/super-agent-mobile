@@ -43,6 +43,10 @@ export const CFG_KEY = 'connect_cfg_v1';       // secureStore 内整份配置（
 export const LEGACY_SYNC_KEY = 'sync_cfg';     // M7/旧 api.js 配置，水合时采纳
 export const JSON_CAP = 2 * 1024 * 1024;
 export const SSE_LINE_CAP = 256 * 1024;
+// 单个 SSE 事件 data: 行累积总帽（R10-1）：单行帽在、事件总长
+// 旧口径无帽，永不发空行的 data: 行可无限累积（idle 被 chunk
+// 重置、总超时默认不限）。与 JSON_CAP 同口径，超限明说拒绝。
+export const SSE_EVENT_CAP = JSON_CAP;
 export const TEXT_CAP = 200 * 1000;
 export const EVENT_CAP = 10000;
 export const DOMAIN_TOKEN_MIN = 16;

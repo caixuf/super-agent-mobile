@@ -25,17 +25,26 @@
 //   选择器继承的 var 静态不可判 → 不可证违规（明说下限）；
 // - min-height:0/min-width:0 是布局重置（flex 收缩/通配符 .connect > *），
 //   不按缩小判；真渲染窄于 44 由量测兜底。其它 <44 尺寸照抓。
-// - 不可点构造（R8 工程 P3，R9 扩）：all:unset/initial/inherit/
-//   revert 清掉热区尺寸且未以同等/更高权重恢复 min-height/
-//   height≥44（all:unset !important 配普通 min-height 是假恢复）、
-//   pointer-events:none、content-visibility:hidden、
-//   visibility:hidden/collapse、opacity:0——rect 仍 44px 但
-//   点不到/看不见，真渲染 rect 量测看不见，此处抓。CSS 关键字/
-//   属性名/!important 大小写不敏感，值比较一律 lowercase
-//   （NONE/HIDDEN/UNSET 不许绕过）。
+// - 不可点构造（R8 工程 P3，R9 扩，R10 补齐）：all:unset/
+//   initial/inherit/revert 清掉热区尺寸且未以同等/更高权重恢复
+//   min-height/height≥44（all:unset !important 配普通
+//   min-height 是假恢复）、pointer-events:none、display:none、
+//   content-visibility:hidden、visibility:hidden/collapse、
+//   opacity:0——rect 仍 44px 但点不到/看不见，真渲染 rect
+//   量测看不见，此处抓。CSS 关键字/属性名/!important/at-rule
+//   大小写不敏感，值比较一律 lowercase（NONE/HIDDEN/UNSET/
+//   @MEDIA 不许绕过）。kill 值 var() 与尺寸口径一致：同文件
+//   可解析（全局/本规则自定义属性、fallback）按解析值判，
+//   不可解析即不可证违规，不许默认不杀。
 //   禁用/隐藏态形态（[disabled]/:disabled/aria-disabled/
 //   [hidden]/.is-disabled/.is-hidden）豁免：那本就是不可点态，
-//   须用这些形态明说，不许拿裸 pointer-events:none 藏死钮。
+//   须用这些形态明说，不许拿裸 pointer-events:none/display:
+//   none 藏死钮。豁免判定先剥 :not()/:has() 内里——
+//   :not(.is-hidden) 是「非隐藏态」，语义反转不豁免（R10）。
+//   仓内现存 display:none 逐条对账（R10）：[hidden] 态与伪
+//   元素（滚动条/::after）走豁免/跳过；键盘态藏 tabbar、小屏
+//   藏状态 pill 走 ALLOWLIST 注明；其余为非可点容器/文案/
+//   spinner/空态（:empty）无可点证据不入审。无裸藏可点件。
 // 口径诚实下限：静态 CSS 审计抓声明层缩小；运行时 JS 注入样式、
 // 继承/级联最终计算值、% 父级尺寸不在此审计内，由真渲染热区量测
 // 兜底（scripts/tap-render-check.mjs 进 e2e-gate）。
@@ -66,7 +75,7 @@ const ALLOWLIST = new Map([
   ['.prim-chip__count', 'chip 内计数文本'],
   ['.prim-seg__label', 'segmented 内标签文本'],
   ['.sec-chip', '状态徽标 span，不可点'],
-  ['.sec-hero__pill', '状态徽标，不可点'],
+  ['.sec-hero__pill', '状态徽标不可点，小屏 display:none 藏徽标（R10 对账）'],
   ['.settings__pill', '状态徽标，不可点'],
   ['.settings__card-chip', '卡片图标底座，不可点'],
   ['.settings__flow-chip', '流向图标底座，不可点'],
@@ -80,7 +89,7 @@ const ALLOWLIST = new Map([
   ['.tasks__save-cta', '伴随 tasks__text-btn（tasks.js markup 核实）'],
   ['.tasks__error-retry', '伴随 tasks__add-btn（tasks.js markup 核实）'],
   ['.connect__eye', '伴随 prim-btn--icon-plain 44px（connect.js markup 核实）'],
-  ['.app-shell__tabbar', 'tab 容器，热区在 __tab'],
+  ['.app-shell__tabbar', 'tab 容器热区在 __tab，键盘弹起 .is-kb-open 时 display:none 让位（R10 对账）'],
   ['.mem-panel__chips', 'chips 容器，热区在 prim-chip'],
   ['.settings__btn-row', '按钮行容器'],
   ['.settings__hero-pills', '徽标行容器'],
@@ -253,15 +262,15 @@ function splitNested(body) {
  * @layer/@import 语句先剥。 */
 export function parseCssRules(css) {
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/@(?:layer|import|charset|namespace)\b[^;{]*;/g, '');
+    .replace(/@(?:layer|import|charset|namespace)\b[^;{]*;/gi, '');
   const rules = [];
   const processRule = (sel, body, media) => {
     const { decl, nested } = splitNested(body);
     if (decl.trim() || !nested.length) rules.push({ selector: sel, decl, media });
     for (const n of nested) {
-      const at = /^@(media|supports|layer|container|scope)\b/.exec(n.prelude);
+      const at = /^@(media|supports|layer|container|scope)\b/i.exec(n.prelude);
       if (at) {
-        processRule(sel, n.body, n.prelude.replace(/^@\w+\s*/, `@${at[1]} `));
+        processRule(sel, n.body, n.prelude.replace(/^@\w+\s*/, `@${at[1].toLowerCase()} `));
       } else if (/^@/.test(n.prelude)) { /* 嵌套 keyframes 等跳过 */ }
       else {
         for (const nsel of splitSelectorList(n.prelude)) {
@@ -285,8 +294,8 @@ export function parseCssRules(css) {
         j++;
       }
       const body = text.slice(open + 1, j - 1);
-      const at = /^@(media|supports|layer|container|scope)\b/.exec(prelude);
-      if (at) walk(body, prelude.replace(/^@\w+\s*/, `@${at[1]} `));
+      const at = /^@(media|supports|layer|container|scope)\b/i.exec(prelude);
+      if (at) walk(body, prelude.replace(/^@\w+\s*/, `@${at[1].toLowerCase()} `));
       else if (/^@/.test(prelude)) { /* keyframes/font-face 等跳过 */ }
       else if (prelude) {
         for (const sel of splitSelectorList(prelude)) processRule(sel, body, media);
@@ -500,22 +509,58 @@ export function auditTapCss(css, file = '<css>') {
     // 高度（任意位置）真恢复。
     const stripImportant = (v) => v.replace(/!\s*important$/i, '').trim();
     const isImportant = (v) => /!\s*important$/i.test(v.trim());
-    const lastDecl = (prop) => {
+    const lastRawDecl = (prop) => {
       const vals = declRawValues(decl, prop).map(v => v.trim());
       if (!vals.length) return null;
       const imp = vals.filter(isImportant);
-      return stripImportant(imp.length ? imp[imp.length - 1] : vals[vals.length - 1])
-        .toLowerCase();
+      return imp.length ? imp[imp.length - 1] : vals[vals.length - 1];
     };
-    const pointerNone = lastDecl('pointer-events') === 'none';
-    const cvHidden = lastDecl('content-visibility') === 'hidden';
-    const visibilityHidden = ['hidden', 'collapse'].includes(lastDecl('visibility'));
-    const opacityRaw = lastDecl('opacity');
-    const opacityZero = opacityRaw != null && (() => {
-      const pct = /^(-?[\d.]+)%$/.exec(opacityRaw);
-      const v = pct ? Number(pct[1]) / 100 : pxValue(opacityRaw);
-      return v != null && v <= 0;
+    // kill 值 var() 解析（R10）：与尺寸口径一致——同文件全局/
+    // 本规则自定义属性或 fallback 可解析时按解析值判，不可
+    // 解析记 unprovable（调用方判不可证违规，不默认不杀）。
+    // 自定义属性名大小写敏感，var 名不 lowercase。
+    const resolveKeyword = (raw, depth = 0) => {
+      if (raw == null || depth > 8) return null;
+      const v = stripImportant(raw).trim();
+      const m = /^var\(\s*(--[\w-]+)\s*(?:,([\s\S]*))?\)$/i.exec(v);
+      if (!m) return /var\(/i.test(v) ? null : v.toLowerCase();
+      if (localProps.has(m[1])) return resolveKeyword(localProps.get(m[1]), depth + 1);
+      if (m[2] != null && m[2].trim() !== '') return resolveKeyword(m[2], depth + 1);
+      return null;
+    };
+    const killState = (prop, killValues) => {
+      const raw = lastRawDecl(prop);
+      if (raw == null) return { kill: false, unprovable: null };
+      const resolved = resolveKeyword(raw);
+      if (resolved == null) {
+        return { kill: false, unprovable: stripImportant(raw).trim() };
+      }
+      return { kill: killValues.includes(resolved), unprovable: null };
+    };
+    const peState = killState('pointer-events', ['none']);
+    const displayState = killState('display', ['none']);
+    const cvState = killState('content-visibility', ['hidden']);
+    const visState = killState('visibility', ['hidden', 'collapse']);
+    const pointerNone = peState.kill;
+    const displayNone = displayState.kill;
+    const cvHidden = cvState.kill;
+    const visibilityHidden = visState.kill;
+    const opacityRaw = lastRawDecl('opacity');
+    const opacityValue = opacityRaw == null ? null : (() => {
+      const v = stripImportant(opacityRaw).trim().toLowerCase();
+      const pct = /^(-?[\d.]+)%$/.exec(v);
+      return pct ? Number(pct[1]) / 100 : pxValue(v);
     })();
+    const opacityZero = opacityValue != null && opacityValue <= 0;
+    const opacityUnprovable = opacityRaw != null && /var\(/i.test(opacityRaw)
+      && opacityValue == null
+      ? stripImportant(opacityRaw).trim() : null;
+    const killUnprovable = [
+      ['pointer-events', peState], ['display', displayState],
+      ['content-visibility', cvState], ['visibility', visState],
+    ].filter(([, st]) => st.unprovable)
+      .map(([prop, st]) => [prop, st.unprovable]);
+    if (opacityUnprovable) killUnprovable.push(['opacity', opacityUnprovable]);
     const segments = decl.split(';').map(s => s.trim()).filter(Boolean);
     let allResetValue = null;
     let allResetIdx = -1;
@@ -537,10 +582,29 @@ export function auditTapCss(css, file = '<css>') {
       return imp === allResetImportant && idx > allResetIdx; // 同权重后者胜
     });
     const allReset = allResetIdx >= 0 && !heightRestored;
-    const declaresKill = pointerNone || cvHidden || visibilityHidden
-      || opacityZero || allReset;
-    const stateExempt = /\[disabled\]|:disabled|aria-disabled|\[hidden\]|\.is-disabled\b|\.is-hidden\b/
-      .test(sel);
+    const declaresKill = pointerNone || displayNone || cvHidden || visibilityHidden
+      || opacityZero || allReset || killUnprovable.length > 0;
+    // 豁免判定先剥 :not()/:has() 内里（R10）：:not(.is-hidden)/
+    // :not([hidden]) 是明确非隐藏态，内里状态类不豁免；:has()
+    // 里是后代状态、不是本体隐藏态，同样不豁免。:is()/:where()
+    // 包裹的本体状态类保留豁免。aria-disabled="false" 非禁用态。
+    const stripNotHas = (text) => {
+      let out = text;
+      for (;;) {
+        const m = /:(not|has)\(/i.exec(out);
+        if (!m) break;
+        let d = 1; let j = m.index + m[0].length;
+        while (j < out.length && d > 0) {
+          if (out[j] === '(') d++;
+          else if (out[j] === ')') d--;
+          j++;
+        }
+        out = out.slice(0, m.index) + out.slice(j);
+      }
+      return out;
+    };
+    const stateExempt = /\[disabled\]|:disabled|aria-disabled(?!\s*=\s*["']?false)|\[hidden\]|\.is-disabled\b|\.is-hidden\b/
+      .test(stripNotHas(sel));
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
     // 通配符+尺寸 / 属性-only 后代+尺寸（.wrap [data-x]{height:20px}）
     // kill 构造证据扩围（R8）：连字符尾缀真可点类（home-chip/
@@ -685,6 +749,10 @@ export function auditTapCss(css, file = '<css>') {
       violations.push(`${where}: pointer-events:none 使热区不可点`
         + '（禁用态请用 [disabled]/.is-disabled 形态明说）');
     }
+    if (!stateExempt && displayNone) {
+      violations.push(`${where}: display:none 使热区不渲染不可点`
+        + '（隐藏态请用 [hidden]/.is-hidden 形态明说，容器/徽标进 ALLOWLIST 注明）');
+    }
     if (!stateExempt && cvHidden) {
       violations.push(`${where}: content-visibility:hidden 使热区不渲染不可点`
         + '（隐藏态请用 [hidden]/.is-hidden 形态明说）');
@@ -696,6 +764,12 @@ export function auditTapCss(css, file = '<css>') {
     if (!stateExempt && opacityZero) {
       violations.push(`${where}: opacity:0 使热区看不见（rect 达标但不可见）`
         + '（隐藏态请用 [hidden]/.is-hidden 形态明说）');
+    }
+    if (!stateExempt) {
+      for (const [prop, raw] of killUnprovable) {
+        violations.push(`${where}: ${prop}: ${raw} 不可证非不可点值`
+          + '（kill 值未知 var，与尺寸口径一致：不可证即违规，不许默认不杀）');
+      }
     }
     if (!stateExempt && allReset) {
       violations.push(`${where}: all:${allResetValue} 清掉热区尺寸且未以同等/更高权重恢复 `
@@ -868,5 +942,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/content-visibility/visibility/opacity:0/大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/:not不误豁免/@MEDIA大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

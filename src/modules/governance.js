@@ -1604,7 +1604,7 @@ function noDispositionPair(a, b) {
 * 预算未做 classify 的候选对数；skipped_grams = 未全配对计数的
 * gram posting 数；cos_unchecked_pairs = 语义 vec >250 时未进
 * 候选集、未做纯 cos 全配对兜底的语义对数（sim 极低的纯 cos
-* 近重可能藏于其中，上界口径）。三者进 audit 明说，不静默截断，
+* 近重可能藏于其中，下界口径：已进候选集但被预算跳过的语义对另计 patrol_skipped_pairs，真未巡检数 = 本计数 + 该部分）。三者进 audit 明说，不静默截断，
 * 且不单独触发落盘（见 governChanged）。
 */
 export const GOVERN_DISPOSITION_KEYS = Object.freeze([
@@ -1979,8 +1979,9 @@ export function govern(db, now = Date.now()) {
     } else {
       // 纯 cos 残差计数（R9）：未进候选集的语义对没做 cos 全
       // 配对兜底，sim 极低的纯 cos≥0.92 近重可能藏于其中；
-      // 计数 = 语义对总数 - 已进候选集的语义对数（上界口径，
-      // 进 audit 明说，不冒充已巡检）。
+      // 计数 = 语义对总数 - 已进候选集的语义对数（下界口径：
+      // 已进候选集但被预算跳过的另计 patrol_skipped_pairs，
+      // 真未巡检数 = 本计数 + 该部分；进 audit 明说，不冒充已巡检）。
       const semSet = new Set(semIdx);
       let covered = 0;
       for (const [i, j] of pairMap.values()) {

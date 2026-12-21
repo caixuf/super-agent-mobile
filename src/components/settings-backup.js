@@ -73,7 +73,7 @@ export function mountBackupSection(deps) {
   pasteText.setAttribute('aria-label', '粘贴备份文本');
   const pasteParseBtn = el('button', 'settings__btn settings__btn--ghost', '解析并预览');
   pasteParseBtn.type = 'button';
-  const pasteHint = el('p', 'settings__hint', '粘贴上限 20MB，和文件导入同一上限；超了会拒绝解析。');
+  const pasteHint = el('p', 'settings__hint', '粘贴上限 16MB，和文件导入同一上限；超了会拒绝解析。');
   pasteBox.append(pasteHint, pasteText, pasteParseBtn);
   // 导入预览+确认区：条数/来源先看清，合并/替换语义明说再确认。
   const previewBox = el('div', 'settings__backup-preview');
@@ -443,7 +443,26 @@ export function mountBackupSection(deps) {
       renderImportPreview();
     }, { signal });
   }
-  const BACKUP_MAX_CHARS = 20 * 1024 * 1024; // 与文件导入 20MB 同帽
+  // 与 storage 备份入境帽同口径（R10-3）：16MiB 字节。旧 UI 帽
+  // 20MB 字符，16–20MB 文件过 UI 后被 storage 拒绝、口径打架；
+  // 现以入境帽为准，文件按 size 字节、粘贴按 UTF-8 字节判。
+  const BACKUP_MAX_BYTES = 16 * 1024 * 1024;
+  // UTF-8 字节数（超帽早退，不整串 encode 复制大文本）
+  const utf8BytesOver = (str, cap) => {
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      if (c < 0x80) bytes += 1;
+      else if (c < 0x800) bytes += 2;
+      else if (c >= 0xd800 && c <= 0xdbff
+        && i + 1 < str.length
+        && str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) {
+        bytes += 4; i += 1; // 代理对
+      } else bytes += 3;
+      if (bytes > cap) return true;
+    }
+    return false;
+  };
   // 预览竞态代际守卫（R7 P2）：每次发起解析（粘贴/选文件）领一个
   // 序号，只有最新序号的结果能上屏成为 pendingImport；先发起后
   // resolve 的旧结果直接丢弃，不覆盖新预览、不抢状态/焦点。
@@ -469,13 +488,13 @@ export function mountBackupSection(deps) {
     const clean = String(text || '').trim();
     // R9 P3：空/超大早退也收 busy——本 seq 已是最新（上方守卫），
     // 旧解析 finally 因 seq 被取代不清，不收会永久显示「正在解析」。
-    if (clean.length > BACKUP_MAX_CHARS) {
+    if (clean.length > BACKUP_MAX_BYTES || utf8BytesOver(clean, BACKUP_MAX_BYTES)) {
       setParsing(false);
       pendingImport = null;
       renderImportPreview();
       setStatus(backupStatus, {
         kind: 'error', title: '内容太大了，不像记忆备份',
-        detail: `${fromLabel}超过 20MB 上限（和文件导入同一上限），没有导入，现有记忆没动。请确认这是导出时存的那份备份。`,
+        detail: `${fromLabel}超过 16MB 上限（和文件导入同一上限），没有导入，现有记忆没动。请确认这是导出时存的那份备份。`,
       });
       return;
     }
@@ -530,7 +549,7 @@ export function mountBackupSection(deps) {
     renderImportPreview();
     setParsing(true, '读取选的文件');
     try {
-      if (file.size > BACKUP_MAX_CHARS) {
+      if (file.size > BACKUP_MAX_BYTES) {
         if (seq === stageSeq) setParsing(false);
         if (seq !== stageSeq) return;
         setStatus(backupStatus, {

@@ -295,12 +295,18 @@ export function mountSettings(root, props) {
   let privateMode = typeof p.privateMode === 'boolean'
     ? p.privateMode
     : llmStoreRef.privateMode === true;
+  // 私密 unknown 态（R10-3）：llm 配置损坏/未水合时 privateMode
+  // bool 显示关，但闸必须 fail-closed——测试连接/发现同拦明说，
+  // 与 llm/discover 口径一致。直看 llm 真相源：props.privateMode
+  // 是宿主从 llm.privateMode 派生的 bool，unknown 时同样为 false，
+  // 靠 props 永远看不见 unknown 态。
+  const isPrivateModeUnknown = () => llmStoreRef.privateModeUnknown === true;
   const providerSection = mountProviderSection({
     signal, later, setStatus, fmtCacheTime, fetchImpl,
     fields: { base: llmBase, key: llmKey, model: llmModel },
     statusBox: llmCard.status,
     getStore: () => llmStateRef?.store || p.llm || defaultLlm,
-    isPrivateMode: () => privateMode,
+    isPrivateMode: () => privateMode, isPrivateModeUnknown,
     onStateChange: () => llmStateRef?.refresh(),
   });
   llmCard.card.append(providerSection.presetRow, providerSection.presetHint,
@@ -407,8 +413,9 @@ export function mountSettings(root, props) {
   function renderPrivacy() {
     privateSwitch.setAttribute('aria-checked', String(privateMode));
     privateSwitch.dataset.on = String(privateMode);
-    setBadge(privacyCard.badge, privateMode ? 'warn' : 'muted',
-      privateMode ? '私密模式开 · 本地' : '私密模式关');
+    setBadge(privacyCard.badge, privateMode || isPrivateModeUnknown() ? 'warn' : 'muted',
+      privateMode ? '私密模式开 · 本地'
+        : isPrivateModeUnknown() ? '私密状态未确认 · 按私密开处理' : '私密模式关');
     pillPrivate.hidden = !privateMode;
     if (privateMode) setPill(pillPrivate, 'warn', '私密模式 · 本地');
     flowModel.whatEl.textContent = privateMode
@@ -609,7 +616,7 @@ export function mountSettings(root, props) {
     signal, later, testTimeoutMs, fetchImpl, setStatus, setBadge, setPill,
     pillLlm, pillSync, syncSummary, providerSection,
     getProps: () => p, defaultLlm, defaultSync,
-    isPrivateMode: () => privateMode,
+    isPrivateMode: () => privateMode, isPrivateModeUnknown,
     clearLater: (id) => { clearTimeout(id); timers.delete(id); },
     llmCard, syncCard, llmBtns, syncBtns,
     llmFields: { base: llmBase, model: llmModel, secret: llmKey },

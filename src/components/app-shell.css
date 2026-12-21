@@ -202,15 +202,27 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   .app-shell__name { font-size: var(--fs-m); }
   .app-shell__tab--bow { width: 64px; }
   .app-shell__bow { width: 50px; height: 50px; margin-top: -18px; }
-  /* 语义降级/离线 warn 段在场（R9 体验 P3）：360 宽下「未填模型
-     API · 点这里去配置」(196px)+「语义模型未加载 · 关键词兜底」
-     (197px) nowrap 并排 401px > 内容宽 328px，折两行 modeBar
-     54→106px 把四宫格第二行压出首屏。收 padding 救不回 73px，
-     改段并排等分、段内折两行：12px×1.3×2+padding 10px=41px <
-     --tap 44px，modeBar 仍单行 54px、热区不缩、文案全可见不
-     截断（降级明说不打折）。三段叠加（离线+降级）同理等分，
-     段内折行增高仍远小于整段换行。长状态段 is-long 不受影响
-     （整行口径不变）。:has 不支持的旧 WebView 退化为原两行。 */
+  /* modeBar 降级等分口径见下方 ≤430px 段（R10 体验 P3-1 自
+     本断点放宽，360 行为不变）。 */
+}
+
+/* ---------- modeBar 降级等分 ≤430px（R9 P3 + R10 P3-1/2） ----------
+   语义降级/离线 warn 段在场时「未填模型 API · 点这里去配置」
+   (196px)+「语义模型未加载 · 关键词兜底」(197px) nowrap 并排
+   401px > 390 内容宽 358px，折两行 modeBar 54→106px 把四宫格
+   第二行额外压出首屏（390×740 宫格底 802 vs 就绪态同高口径
+   750；430×932 亦叠 106px）。R9 只修 ≤380px，381–430 主流宽
+   漏网，本轮等分/让高口径扩到 ≤430px：段并排等分、段内折行，
+   12px×1.3×2+padding 10px=41px < --tap 44px，modeBar 仍单行
+   54px（430 两段各 200px 文案单行）、热区不缩、文案全可见不
+   截断（降级明说不打折）。长状态段 is-long 不受影响（私密整行
+   口径不变）。:has 不支持的旧 WebView 退化为原两行。
+   断词（R10 P3-2）：overflow-wrap:anywhere 曾碎词断行（「关/
+   键词兜底」「点这里去配/置」）；改 word-break:keep-all 只在
+   空格/「·」词界断（「未填模型 API · / 点这里去配置」「语义
+   模型未加载 · / 关键词兜底」词组不拆），break-word 仅当单个
+   词组宽于段内宽时兜底断开防溢出（长模型名等）。 */
+@media (max-width: 430px) {
   .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)) {
     flex-wrap: nowrap; gap: 6px;
     padding-left: calc(var(--safe-l) + var(--space-3));
@@ -224,8 +236,18 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   }
   .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long))
     .app-shell__mode-seg:not(.is-long) > span {
-    min-width: 0; overflow-wrap: anywhere;
+    min-width: 0; word-break: keep-all; overflow-wrap: break-word;
   }
+}
+/* 三段叠加（离线+降级）≤390px：段宽 108–118px，图标占 19px 后
+   段内宽 73–83px < 「语义模型未加载」84px 词组，keep-all 也被
+   break-word 兜底碎成「语义模型未加/载 ·」且图标孤悬行中
+   （R10 P3-2 三段态）。藏装饰图标让宽给文案：段内宽 92–102px，
+   三段全在「·」处干净折两行、modeBar 67→54px 与两段态同高。
+   430 三段段宽 131px 带图标已干净，不藏。 */
+@media (max-width: 390px) {
+  .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):has(> :nth-child(3))
+    .app-shell__mode-seg:not(.is-long) svg { display: none; }
 }
 
 /* ---------- 横屏矮屏：顶栏/导航收紧，对话区优先 ---------- */

@@ -217,13 +217,18 @@ export function keyFingerprint(key) {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
-// 回显变体归一化（R8 P2 E5）：大小写翻转、去横线、分隔符换成
-// _/./斜杠、编码串里插分隔符分段——截图观众照样能拼回 key。
+// 回显变体归一化（R8 P2 E5 + R10-3 全角）：大小写翻转、去横线、
+// 分隔符换成 _/./斜杠、编码串里插分隔符分段、全角字母数字
+// （ｓｋａｂｃ…照着读就能拼回）——截图观众照样能拼回 key。
 // 比对前双方都压成「小写 + 只留字母数字」再查子串，一口径覆盖
 // key 本体与全部编码形态的上述变体（base64 的 +/=、base64url 的
-// -_ 在归一化里同被剥掉，hex 大写与小写同形）。
+// -_ 在归一化里同被剥掉，hex 大写与小写同形，全角先折半角）。
+function foldFullwidth(s) {
+  return String(s).replace(/[Ａ-Ｚａ-ｚ０-９]/g,
+    (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+}
 function normalizeEcho(s) {
-  return String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return foldFullwidth(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 // 归一化子串比对的最小长度：归一化后不足 8 的 key 只做大小写
 // 不敏感精确匹配，不做去分隔符比对——否则 key='claude-3' 会
@@ -252,9 +257,26 @@ function keyEchoForms(key) {
   return forms.filter((f) => f.length >= 12);
 }
 
+// 碎片线与 scrub 对齐（R10-2）：scrub 抹 ≥31 字符的 key 碎片，
+// 模型 id 里嵌同等长度碎片（任意偏移、带前后缀、编码形态碎片）
+// 同样拒绝——旧口径只查全文 norm 子串，31–39 字符碎片作 id 放行，
+// 与 scrub 的 31 线自相矛盾。<31 碎片与 scrub 同取舍明说放行
+// （secret 形态另由 isSecretLike 拦）。
+const ECHO_FRAGMENT_MIN = 31;
+function containsEchoFragment(sNorm, norm) {
+  if (sNorm.length < ECHO_FRAGMENT_MIN || norm.length < ECHO_FRAGMENT_MIN) {
+    return false;
+  }
+  // id norm ≤200 字符，滑 31-gram 查 norm 子串有界便宜。
+  for (let i = 0; i + ECHO_FRAGMENT_MIN <= sNorm.length; i++) {
+    if (norm.includes(sNorm.slice(i, i + ECHO_FRAGMENT_MIN))) return true;
+  }
+  return false;
+}
+
 // 模型 id 可用性（R4 P1 E2 + R5 P2 E4 + R8 P2 E5）：服务端把本次
-// key（原样/嵌入/base64/hex/倒序，及各自的大小写/去横线/换分隔符
-// 变体）或 secret 形态串回显成模型 id 时一律丢弃，不许落缓存、
+// key（原样/嵌入/base64/hex/倒序，及各自的大小写/去横线/换分隔符/
+// 全角变体）或 secret 形态串回显成模型 id 时一律丢弃，不许落缓存、
 // 不许上屏（截图/分享面泄漏）。key 可传单个或数组（sanitize 存量
 // 清洗带当前全部 key，见下）。
 export function isUsableModelId(id, key = '') {
@@ -263,17 +285,19 @@ export function isUsableModelId(id, key = '') {
   if (!s || s.length > 200 || /\s/.test(s)) return false;
   const keys = (Array.isArray(key) ? key : [key])
     .filter((k) => typeof k === 'string' && k.length >= 4);
-  const sLower = s.toLowerCase();
+  const sLower = foldFullwidth(s).toLowerCase();
   const sNorm = normalizeEcho(s);
   for (const k of keys) {
     // 大小写不敏感精确子串（短 key 也查：'CLAUDE-3' 回显照拦）
-    if (sLower.includes(k.toLowerCase())) return false;
+    if (sLower.includes(foldFullwidth(k).toLowerCase())) return false;
     const kNorm = normalizeEcho(k);
     if (kNorm.length >= ECHO_NORM_MIN && sNorm.includes(kNorm)) return false;
+    if (containsEchoFragment(sNorm, kNorm)) return false;
     for (const form of keyEchoForms(k)) {
       if (sLower.includes(form.toLowerCase())) return false;
       const fNorm = normalizeEcho(form);
       if (fNorm.length >= ECHO_NORM_MIN && sNorm.includes(fNorm)) return false;
+      if (containsEchoFragment(sNorm, fNorm)) return false;
     }
   }
   if (isSecretLike(s)) return false;
@@ -383,23 +407,26 @@ export class DiscoveryError extends Error {
 // 刀：正则要全文命中，截断碎片回显靠分段扩张兜底。
 const SCRUB_BLOCK = 16;
 function scrubNormFragments(s, norm) {
+  // 短 norm（8–15）锚块取全文长：全角变体正则路径不认，靠投影
+  // 折叠全角后整段锚定抹除（R10-3）；长 norm 仍 16 字符分段。
+  const blockLen = Math.min(SCRUB_BLOCK, norm.length);
   let sNorm = '';
   const idx = []; // sNorm 下标 -> 原串下标
   for (let i = 0; i < s.length; i++) {
-    const c = s[i].toLowerCase();
+    const c = foldFullwidth(s[i]).toLowerCase();
     if (c.length === 1 && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
       sNorm += c;
       idx.push(i);
     }
   }
-  if (sNorm.length < SCRUB_BLOCK) return s;
+  if (sNorm.length < blockLen) return s;
   const spans = []; // sNorm 坐标 [a, b)
-  for (let off = 0; off + SCRUB_BLOCK <= norm.length; off += SCRUB_BLOCK) {
-    const block = norm.slice(off, off + SCRUB_BLOCK);
+  for (let off = 0; off + blockLen <= norm.length; off += blockLen) {
+    const block = norm.slice(off, off + blockLen);
     let pos = sNorm.indexOf(block);
     while (pos !== -1) {
-      let a = pos; let b = pos + SCRUB_BLOCK;
-      let na = off; let nb = off + SCRUB_BLOCK;
+      let a = pos; let b = pos + blockLen;
+      let na = off; let nb = off + blockLen;
       while (a > 0 && na > 0 && sNorm[a - 1] === norm[na - 1]) { a -= 1; na -= 1; }
       while (b < sNorm.length && nb < norm.length && sNorm[b] === norm[nb]) { b += 1; nb += 1; }
       spans.push([a, b]);
@@ -429,8 +456,14 @@ function scrubNormFragments(s, norm) {
 // （与 isUsableModelId 的 normalizeEcho 子串口径等义）；短形态只
 // 做大小写不敏感精确匹配，防把正常英文短语抹花。detail 是诊断面
 // 非用户文案，宁可多抹不可漏抹。
+// scrub 输入上限（R10-3）：detail 最终只留 160 字符（DiscoveryError
+// 构造截断），先截 8KiB 再抹——旧口径对 1MiB detail 全文跑
+// forms×分段投影耗时 ~0.6–1s，恶意端点 401+巨体可卡 UI。
+// 8KiB 内全抹后再截 160：碎片跨 8KiB 边界时锚块扩张抹到截断
+// 尾、160 内不泄；160 后被抹段拉入的字符也在 8KiB 抹除范围内。
+const SCRUB_INPUT_CAP = 8192;
 function scrub(text, key) {
-  let s = String(text ?? '');
+  let s = String(text ?? '').slice(0, SCRUB_INPUT_CAP);
   if (!key || key.length < 4) return s;
   const seen = new Set();
   const forms = [key, ...keyEchoForms(key)]
@@ -445,7 +478,8 @@ function scrub(text, key) {
       s = s.replace(new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '•••');
     }
     // norm > 512 不再回落精确匹配（R9-2 漏抹根源），只走分段归一化。
-    if (norm.length >= SCRUB_BLOCK) s = scrubNormFragments(s, norm);
+    // norm ≥8 即走投影抹除：全角变体正则不认、投影折叠后锚定（R10-3）。
+    if (norm.length >= ECHO_NORM_MIN) s = scrubNormFragments(s, norm);
   }
   return s;
 }

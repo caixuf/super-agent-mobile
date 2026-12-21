@@ -1159,3 +1159,75 @@ test('R9-2 scrub 超长 key：norm>512 变体与截断碎片全抹，正常文�
     }),
     (e) => !norm(e.detail || '').includes('echosecretkey9999'));
 });
+
+// ---------- R10-2/R10-3 对抗：碎片线对齐 / 全角 / scrub 先截 ----------
+test('R10-2 模型 id 碎片与 scrub ≥31 线对齐：31–39 碎片拒绝、30 明说取舍', () => {
+  const key = 'sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ';
+  const norm = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  for (const len of [31, 35, 39]) {
+    assert.equal(isUsableModelId(norm.slice(2, 2 + len), key), false,
+      `${len} 字符碎片作 id 应拒绝`);
+    assert.equal(isUsableModelId(`x-${norm.slice(5, 5 + len)}-pro`, key), false,
+      `${len} 字符碎片嵌入前后缀应拒绝`);
+  }
+  // 编码形态碎片同线
+  const b64 = Buffer.from(key).toString('base64').replace(/[^a-z0-9]/gi, '');
+  assert.equal(isUsableModelId(b64.slice(3, 34), key), false, 'base64 31 碎片拒绝');
+  const hex = Buffer.from(key).toString('hex');
+  assert.equal(isUsableModelId(hex.slice(4, 35), key), false, 'hex 31 碎片拒绝');
+  // <31 与 scrub 同取舍（明说）：不因碎片拒绝（secret 形态另拦）
+  assert.equal(isUsableModelId(norm.slice(2, 32), key), true, '30 碎片与 scrub 同线放行');
+  // 正常模型名不误伤
+  assert.equal(isUsableModelId('deepseek-flash', key), true);
+});
+
+test('R10-3 全角变体：模型 id 拒绝 + 错误 detail 抹除', async () => {
+  const key = 'sk-abcdef1234567890XYZ';
+  const full = (s) => [...s].map((c) => (/[a-zA-Z0-9]/.test(c)
+    ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join('');
+  assert.equal(isUsableModelId(full(key), key), false, '全角 key 作 id 应拒绝');
+  assert.equal(isUsableModelId(full('skabcdef1234567890xyz'), key), false);
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key,
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({
+          error: { message: `bad key ${full(key)} end` },
+        }),
+      }),
+    }),
+    (e) => {
+      const folded = [...(e.detail || '')].map((c) => {
+        const code = c.charCodeAt(0);
+        return code >= 0xff10 && code <= 0xff5a
+          ? String.fromCharCode(code - 0xfee0) : c;
+      }).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+      assert.ok(!folded.includes('skabcdef1234567890xyz'),
+        `全角回显必须抹除，detail=${e.detail}`);
+      return true;
+    });
+});
+
+test('R10-3 scrub 1MiB detail 先截后抹：耗时有界、碎片不泄、detail ≤160', async () => {
+  const key = 'sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ';
+  const norm = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const detail = `${norm.slice(0, 40)} ${'-'.repeat(1024 * 1024)}`;
+  const t0 = Date.now();
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key,
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({ error: { message: detail } }),
+      }),
+    }),
+    (e) => {
+      assert.ok((e.detail || '').length <= 160);
+      assert.ok(!(e.detail || '').toLowerCase().includes(norm.slice(0, 31)),
+        '巨 detail 里的碎片必须抹除');
+      return true;
+    });
+  assert.ok(Date.now() - t0 < 500,
+    `1MiB detail scrub 应先截后抹，实际 ${Date.now() - t0}ms`);
+});

@@ -1042,3 +1042,140 @@ test('C15 connect 组件：mountField 四字段文案/眼睛/错误/提交不回
   handle.destroy();
   assert.equal(root.children.length, 0, 'destroy 清空');
 });
+
+// ---------------------------------------------------------------- 评审 R10-1 对抗
+// sync/connect body 整包无界+超时只罩 headers：50MiB 灌入只拉帽内
+// +cancel、body 挂死超时 settle、dispatch 事件累积超帽明说拒绝。
+
+function floodRes(status, stats, totalBytes = 50 * 1024 * 1024) {
+  const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
+  return {
+    ok: status >= 200 && status < 300, status,
+    headers: { get: () => null },
+    body: { getReader: () => ({
+      read: async () => {
+        if (stats.pulled >= totalBytes) return { done: true };
+        stats.pulled += chunk.byteLength;
+        return { done: false, value: chunk };
+      },
+      cancel: async () => { stats.cancels += 1; },
+      releaseLock: () => {},
+    }) },
+  };
+}
+function hangRes(status, stats = { cancels: 0 }) {
+  return {
+    ok: status >= 200 && status < 300, status,
+    headers: { get: () => null },
+    body: { getReader: () => ({
+      read: () => new Promise(() => {}), // body 永挂、不理 abort
+      cancel: async () => { stats.cancels += 1; },
+      releaseLock: () => {},
+    }) },
+  };
+}
+async function configuredConnect(fetchImpl) {
+  const c = makeConnect({ fetchImpl });
+  await c.ready;
+  await c.configureManual({ base: 'http://192.168.1.10:8765', token: TOKEN });
+  return c;
+}
+const okJsonRes = (obj) => new Response(JSON.stringify(obj), { status: 200 });
+
+test('R10-1 connect readJson 50MiB 灌入：只拉 JSON_CAP+单块内、cancel、oversize 明说', async () => {
+  const stats = { pulled: 0, cancels: 0 };
+  let mode = 'probe';
+  const c = await configuredConnect(async () => (mode === 'probe'
+    ? okJsonRes({ tasks: [] }) : floodRes(200, stats)));
+  mode = 'flood';
+  await assert.rejects(c.listTasks({ retries: 0 }),
+    (e) => e.code === CONNECT_ERR.BAD_RESPONSE && e.detail === 'oversize');
+  assert.ok(stats.pulled <= 2 * 1024 * 1024 + 64 * 1024,
+    `只许拉帽+单块，实际 ${stats.pulled}`);
+  assert.ok(stats.cancels >= 1, '超帽必须 cancel 断流');
+});
+
+test('R10-1 connect 错误体 50MiB 灌入：只拉帽内+cancel，状态分类不被掩盖', async () => {
+  const stats = { pulled: 0, cancels: 0 };
+  let mode = 'probe';
+  const c = await configuredConnect(async () => (mode === 'probe'
+    ? okJsonRes({ tasks: [] }) : floodRes(500, stats)));
+  mode = 'flood';
+  await assert.rejects(c.listTasks({ retries: 0 }),
+    (e) => e.code === CONNECT_ERR.SERVER);
+  assert.ok(stats.pulled <= 2 * 1024 * 1024 + 64 * 1024,
+    `错误体只许拉帽+单块，实际 ${stats.pulled}`);
+  assert.ok(stats.cancels >= 1, '错误体超帽必须 cancel');
+});
+
+test('R10-1 connect body 挂死：timeout 罩 body 全程 settle（getJson/probe）', async () => {
+  let mode = 'probe';
+  const c = await configuredConnect(async () => (mode === 'probe'
+    ? okJsonRes({ tasks: [] }) : hangRes(200)));
+  mode = 'hang';
+  const t0 = Date.now();
+  await assert.rejects(c.listTasks({ retries: 0, timeoutMs: 120 }),
+    (e) => e.code === CONNECT_ERR.TIMEOUT && e.detail === 'timeout');
+  assert.ok(Date.now() - t0 < 2000, 'body 挂死必须在超时附近 settle');
+  // probe：headers 已达、body 挂死同样 settle 不拖死状态机
+  const t1 = Date.now();
+  const h = await c.probe({ timeoutMs: 120 });
+  assert.ok(Date.now() - t1 < 2000, 'probe body 挂死必须 settle');
+  assert.ok(h && typeof h === 'object');
+});
+
+test('R10-1 connect 错误体挂死：超时明说 timeout 不冒充状态分类', async () => {
+  let mode = 'probe';
+  const c = await configuredConnect(async () => (mode === 'probe'
+    ? okJsonRes({ tasks: [] }) : hangRes(500)));
+  mode = 'hang';
+  await assert.rejects(c.listTasks({ retries: 0, timeoutMs: 120 }),
+    (e) => e.code === CONNECT_ERR.TIMEOUT);
+});
+
+test('R10-1 dispatch dataLines 累积超事件总帽：明说拒绝+cancel，不断言假成功', async () => {
+  const stats = { cancels: 0, reads: 0 };
+  const line = `data: ${'y'.repeat(200 * 1024)}\n`; // 单行 <256KiB 帽
+  const enc = new TextEncoder();
+  let mode = 'probe';
+  const c = await configuredConnect(async () => {
+    if (mode === 'probe') return okJsonRes({ tasks: [] });
+    return {
+      ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: () => ({
+        read: async () => { // 永不发空行，事件无限累积
+          stats.reads += 1;
+          return { done: false, value: enc.encode(line) };
+        },
+        cancel: async () => { stats.cancels += 1; },
+        releaseLock: () => {},
+      }) },
+    };
+  });
+  mode = 'dispatch';
+  await assert.rejects(c.dispatch({ text: '派活', idleTimeoutMs: 5000 }),
+    (e) => e.code === CONNECT_ERR.STREAM_BROKEN && e.detail === 'oversize-event');
+  assert.ok(stats.reads <= 20, `超帽应在约 11 行处断，实际读 ${stats.reads} 块`);
+  assert.ok(stats.cancels >= 1, '超帽必须 cancel 断流');
+});
+
+test('R10-1 dispatch 错误体挂死/灌入：idle 罩 body、只拉帽内', async () => {
+  let mode = 'probe';
+  const stats = { pulled: 0, cancels: 0 };
+  const c = await configuredConnect(async () => {
+    if (mode === 'probe') return okJsonRes({ tasks: [] });
+    if (mode === 'hang') return hangRes(500);
+    return floodRes(500, stats);
+  });
+  mode = 'hang';
+  const t0 = Date.now();
+  await assert.rejects(c.dispatch({ text: '派活', idleTimeoutMs: 120 }),
+    (e) => e.code === CONNECT_ERR.TIMEOUT && e.detail === 'idle-timeout');
+  assert.ok(Date.now() - t0 < 2000, 'dispatch 错误体挂死必须 settle');
+  mode = 'flood';
+  await assert.rejects(c.dispatch({ text: '派活', idleTimeoutMs: 5000 }),
+    (e) => e.code === CONNECT_ERR.SERVER);
+  assert.ok(stats.pulled <= 2 * 1024 * 1024 + 64 * 1024,
+    `dispatch 错误体只许拉帽+单块，实际 ${stats.pulled}`);
+  assert.ok(stats.cancels >= 1);
+});

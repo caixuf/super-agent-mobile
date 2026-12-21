@@ -332,3 +332,59 @@ warmupEmbed()                                     // app.js 装配时调用一�
   理由）；DOM 测试双挂载同一组件断言 id 全集无重复、label 关联正确。
 - 状态：**实现中**。R2 实测 memory-panel `mem-panel-query/new`、tasks
   `tasks-new/tasks-*-h`、secretary `sec-*` 等固定 id 原样，双挂载仍撞。
+
+## 9. R10 上帝组件接缝与排期（secretary / tasks 明说，不无声微涨）
+
+R9 条件 1 后半句、R10 工程席复抓：connect 已真拆
+（connect.js 640 + connect-sections.js 639），但 secretary /
+tasks 仍未拆且此前无接缝/排期明说。本节把现状、预定接缝与
+触发条件钉死；**本波不真拆**——本波以稳定收工与真机内测为
+先，拆分须带 AB 截图 + 真渲染回归，不与冻结波次混跑。
+
+### 9.1 现状（R10 基线 f522a84 实测行数）
+
+| 件 | 行数 | 结构 | 同账 |
+|---|---|---|---|
+| `src/components/secretary.js`（C16） | 1062 | 纯数据层约 338 行（50–388：PERMISSION_CATALOG / norm* / normalizeSecretaryProps / deriveBriefing / relTime，零 DOM）+ mountSecretary 本体约 674 行（389 起：hero/capture/needYou/items/notifications/permissions/timeline 分区渲染 + runAction/onClick 事件委托） | 现为最大单组件 |
+| `src/components/tasks.js`（C10） | 904 | 纯数据层约 122 行（31–152：parseAddInput / normalizeStored / normalizeHost / relLabel）+ mountTasks 本体约 751 行（153 起：renderHead/Progress/Need/List/Host、taskRow/editRow、refreshHost、undo） | R10 波次 +13 行（回车提交真修复） |
+| `src/components/connect.css` | 1281 | connect 拆了 JS 没拆 CSS，单件已超原 connect.js | 同账登记，随 connect 下次改动评估按分区拆 CSS 或明说不拆理由 |
+
+### 9.2 预定接缝（按什么边界拆，照 connect-sections 先例）
+
+- **secretary**：两步。① 先抽纯数据层为
+  `secretary-model.js`（目录/归一化/简报推导/时间标签，零
+  DOM、零事件），secretary.js 再导出
+  normalizeSecretaryProps / deriveBriefing / relTime /
+  PERMISSION_CATALOG 保旧口径——此步约减 338 行，本体降至
+  约 720 行。② 若本体仍 >800 或分区继续长，再抽
+  `secretary-sections.js` 纯渲染分区（hero/needYou/items/
+  notifications/permissions/timeline 只读 ctx 渲染，事件仍由
+  容器委托，data-act 标记不变；ctx.ui 活引用问题与 connect
+  同账，拆时一并收窄/冻结）。
+- **tasks**：抽 `tasks-sections.js` 纯渲染分区
+  （renderHead/Progress/Need/List/Host + taskRow/editRow 只读
+  ctx 渲染），容器保留状态、persist、refreshHost、undo 与
+  事件委托；纯数据层（parseAddInput/normalize*）随分区件或
+  单独 `tasks-model.js`，拆时按哪边行数更均衡定。目标两件
+  各 <700 行、mount 本体 <600 行。
+- **拆分验收口径**（与 connect 同）：子模块进 smoke
+  SUBMODULES 豁免表（共享父 CSS、父 JS 真 import 对账）；
+  分区件纯度 grep（零 addEventListener、零
+  document/window/localStorage/fetch/定时器、零 ctx 赋值）；
+  家族总行数增量逐件说明（overhead 只许契约注释 + ctx 构造
+  + import/export 面）；AB 截图 + 真渲染热区量测 + 全测试绿
+  后才算拆完，不许只报单件行数。
+
+### 9.3 排期触发条件（任一触发即排入当波，不再无声微涨）
+
+1. **下波功能改动触及** secretary.js / tasks.js 任一文件：
+   先按 9.2 接缝拆、后做功能改动，不许在山上继续堆。
+2. **真机内测证据回收后第一波**：当前包真机验收通过后的
+   首个开发波次，secretary ① 步（model 层）与 tasks 分区
+   拆分排入该波（冻结解除即还账）。
+3. **行数红线**：secretary >1100 行或 tasks >950 行（任一
+   净增触发），当波必须拆或由评审席明说豁免理由，不许只
+   报「仅 +N 行」。
+
+触发前两件只许缺陷真修复级小改（且在交付报告里报行数
+变化）；新功能/新分区一律等拆分或触发条件 1 先拆后加。

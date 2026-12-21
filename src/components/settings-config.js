@@ -95,8 +95,13 @@ export function createConfigState(kind, deps) {
     signal, later, clearLater, testTimeoutMs, fetchImpl, setStatus,
     setBadge, setPill, pillLlm, pillSync, syncSummary,
     providerSection, getProps, defaultLlm, defaultSync,
-    isPrivateMode, onNotifyConfig,
+    isPrivateMode, isPrivateModeUnknown, onNotifyConfig,
   } = deps;
+  // 私密 unknown 态 fail-closed（R10-3）：配置损坏/未水合时本地
+  // bool 显示关，旧闸放行手动测试带 typed key 出站，与 llm/
+  // discover fail-closed 不一致。unknown 与私密开同拦、文案明说。
+  const privateGate = () => isPrivateMode()
+    || (typeof isPrivateModeUnknown === 'function' && isPrivateModeUnknown());
   const isLlm = kind === 'llm';
   // llm/sync 文案名词单源（同口径只换名词，不两份整句漂移）。
   const S = isLlm
@@ -450,13 +455,17 @@ export function createConfigState(kind, deps) {
     // 私密态测试连接本层拦截明说（R7 P2，与发现同口径）：不发起
     // 请求、已存 key/token 零外发；明说暂停原因+恢复路径。
     // 保存配置是本地操作不受影响。
-    if (isPrivateMode()) {
+    if (privateGate()) {
       fields.secret.remask();
+      const unknown = !isPrivateMode();
       setStatus(ui.status, {
-        kind: 'warn', title: '私密模式暂停测试连接',
-        detail: isLlm
-          ? '私密模式开着，没有向供应商发出请求（已保存的 key 没有发出去）。关掉私密模式（数据与私密）后恢复测试；现在也可以保存配置，保存只存本机。'
-          : '私密模式开着，没有向主机发出请求（已保存的连接密码没有发出去）。关掉私密模式（数据与私密）后恢复测试；现在也可以保存配置，保存只存本机。',
+        kind: 'warn',
+        title: unknown ? '私密状态未确认，暂停测试连接' : '私密模式暂停测试连接',
+        detail: unknown
+          ? '私密模式状态还没确认（配置未读完或已损坏），按私密开处理：没有发出请求，key/连接密码没有发出去。重启 App 或重新保存私密开关后再测；现在也可以保存配置，保存只存本机。'
+          : isLlm
+            ? '私密模式开着，没有向供应商发出请求（已保存的 key 没有发出去）。关掉私密模式（数据与私密）后恢复测试；现在也可以保存配置，保存只存本机。'
+            : '私密模式开着，没有向主机发出请求（已保存的连接密码没有发出去）。关掉私密模式（数据与私密）后恢复测试；现在也可以保存配置，保存只存本机。',
       });
       refresh();
       return;

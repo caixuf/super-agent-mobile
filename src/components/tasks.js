@@ -719,10 +719,17 @@ export function mountTasks(el, props = {}) {
     e.preventDefault();
     const parsed = parseAddInput(refs.input.value);
     if (parsed.error) {
+      // 空/错提交不静默（R10 体验 P3-3）：先清上一条可见反馈
+      // （「已添加/已完成…」挂屏会被误读成本次提交的反馈），
+      // 轻提示行内明说并滚进视野（表单近屏底时报错在 footer
+      // 下方屏外，只 focus 输入框读起来就是静默无反应）。
+      clearTimeout(feedbackTimer);
+      refs.feedback.textContent = '';
       refs.formErr.textContent = parsed.error;
       refs.formErr.hidden = false;
       refs.input.setAttribute('aria-invalid', 'true');
       refs.input.focus();
+      try { refs.formErr.scrollIntoView?.({ block: 'nearest' }); } catch { /* 滚不动不炸提交 */ }
       return;
     }
     refs.formErr.hidden = true;

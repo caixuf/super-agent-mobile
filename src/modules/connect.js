@@ -371,8 +371,11 @@ export function createConnect(deps = {}) {
     lastProbeAt = now();
     probeInFlight = (async () => {
       try {
-        const { res, latencyMs: lat } = await rawRequest('/api/tasks/pending', { timeoutMs, signal });
-        const body = await readJson(res).catch(() => null); // 探活只看可达+鉴权，body 坏不判死
+        const { res, latencyMs: lat, guard } = await rawRequest('/api/tasks/pending', { timeoutMs, signal });
+        // 探活只看可达+鉴权，body 坏不判死；但 body 挂死/超帽由
+        // guard 超时罩 settle（R10-1），dispose 收 timer。
+        const body = await readJson(res, guard).catch(() => null)
+          .finally(() => guard.dispose());
         noteSuccess(gen, { latency: lat, version: versionOf(res, body) });
         return health();
       } catch (e) {
@@ -470,7 +473,7 @@ export function createConnect(deps = {}) {
     try {
       let body;
       try {
-        const { res } = await rawRequest('/api/pair', {
+        const { res, guard } = await rawRequest('/api/pair', {
           method: 'POST', timeoutMs, signal, context: 'pair', auth: false,
           baseOverride: parsed.base,
           body: {
@@ -478,7 +481,7 @@ export function createConnect(deps = {}) {
             device: { id: cfg?.device_id || randomId('dev'), ...device },
           },
         });
-        body = await readJson(res);
+        try { body = await readJson(res, guard); } finally { guard.dispose(); }
       } catch (e) {
         if (e.code === CONNECT_ERR.AUTH) {
           throw makeError(CONNECT_ERR.PAIRING_REJECTED,

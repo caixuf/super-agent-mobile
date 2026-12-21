@@ -4,6 +4,7 @@
 // token 永不进错误信息：makeError/scrub 由工厂注入（secrets 精确抹除）。
 
 import { CONNECT_ERR, JSON_CAP, isObj } from './constants.js';
+import { readBodyCapped, cancelResponseBody } from '../providers.js';
 
 /**
  * ctx: {getCfg(), getGeneration(), fetchImpl, now, sleep, setTimer, clearTimer,
@@ -87,8 +88,14 @@ export function createHttpClient(ctx) {
   }
 
   /**
-   * 发请求并返回 {res, latencyMs}；非 2xx 抛分类错误（尝试读主机 error 文案，脱敏截断）。
-   * 调用方负责 noteSuccess/noteFailure 与读 body（流式派单走 dispatch 自有路径）。
+   * 发请求并返回 {res, latencyMs, guard}；非 2xx 抛分类错误（尝试读
+   * 主机 error 文案，脱敏截断）。调用方负责 noteSuccess/noteFailure
+   * 与读 body（流式派单走 dispatch 自有路径）。
+   * R10-1：timer/取消罩 headers+body 全程——旧口径 fetch 返回
+   * headers 后 finally 清 timer，body 慢滴/挂死永不 settle、整包
+   * text() 无界入内存后才判 JSON_CAP。现 guard 持有 timer 与
+   * abort 竞速，调用方读完 body 后必须 guard.dispose()（getJson/
+   * probe/pair 均 finally 收）；body 读统一 readBodyCapped 逐块帽。
    */
   async function rawRequest(path, {
     method = 'GET', body, timeoutMs = 10_000, signal, context = 'api',
@@ -104,10 +111,30 @@ export function createHttpClient(ctx) {
       if (signal.aborted) ctl.abort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
+    // 共享 abort 竞速：fetchImpl/body 不理 signal 时超时/取消也
+    // 一定 settle（与 providers/settings 同口径，单监听不累积）。
+    const abortPromise = new Promise((_, reject) => {
+      const fail = () => {
+        const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+      };
+      if (ctl.signal.aborted) { fail(); return; }
+      ctl.signal.addEventListener('abort', fail, { once: true });
+    });
+    abortPromise.catch(() => {}); // 无 race 消费时不 unhandled
+    const guard = {
+      race: (p) => Promise.race([p, abortPromise]),
+      get timedOut() { return timedOut; },
+      get callerAborted() { return !!signal?.aborted; },
+      timeoutMs,
+      dispose() {
+        if (timer !== null) clearTimer(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+      },
+    };
     const started = now();
     let res;
     try {
-      res = await fetchImpl(`${base}${path}`, fetchInit({
+      res = await guard.race(fetchImpl(`${base}${path}`, fetchInit({
         method,
         headers: {
           ...(auth ? authHeaders() : {}),
@@ -116,8 +143,9 @@ export function createHttpClient(ctx) {
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: ctl.signal,
-      }));
+      })));
     } catch (e) {
+      guard.dispose();
       if (signal?.aborted) throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { cause: e, detail: 'aborted' });
       if (timedOut) {
         throw makeError(CONNECT_ERR.TIMEOUT, `连接主机超时（${timeoutMs}ms），已降级独立助理模式`,
@@ -127,36 +155,91 @@ export function createHttpClient(ctx) {
       throw makeError(CONNECT_ERR.OFFLINE,
         '连接主机失败（主机离线/休眠或网络不通），已降级独立助理模式',
         { retryable: true, cause: e, detail });
-    } finally {
-      if (timer !== null) clearTimer(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
     }
     const latency = now() - started;
     if (!res.ok) {
       let hostMsg = '';
       try {
-        const text = await res.text();
-        if (text && text.length <= JSON_CAP) {
-          try {
-            const j = JSON.parse(text);
+        // 错误体逐块帽（R10-1）：只拉 JSON_CAP 内+cancel，超帽
+        // 不提取 hostMsg（与旧读后判帽口径一致）；guard 罩全程，
+        // 错误体挂死由超时/取消 settle、不掩盖状态码分类——但
+        // 超时本身明说 timeout 不冒充状态分类。
+        const declared = Number(res.headers?.get?.('content-length'));
+        if (Number.isFinite(declared) && declared > JSON_CAP) {
+          cancelResponseBody(res);
+        } else {
+          const { text, truncated, source } = await readBodyCapped(
+            res, JSON_CAP, { race: guard.race });
+          if (!truncated && text) {
+            try {
+              const j = JSON.parse(text);
+              hostMsg = String(j?.error?.message || j?.error || j?.message || '').slice(0, 200);
+            } catch { hostMsg = text.slice(0, 200); }
+          } else if (source === 'none' && typeof res.json === 'function') {
+            const j = await guard.race(res.json());
             hostMsg = String(j?.error?.message || j?.error || j?.message || '').slice(0, 200);
-          } catch { hostMsg = text.slice(0, 200); }
+          }
         }
-      } catch { /* 错误体读不到不掩盖状态码分类 */ }
+      } catch (e) {
+        if (signal?.aborted) {
+          guard.dispose();
+          throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { cause: e, detail: 'aborted' });
+        }
+        if (timedOut) {
+          guard.dispose();
+          throw makeError(CONNECT_ERR.TIMEOUT, `连接主机超时（${timeoutMs}ms），已降级独立助理模式`,
+            { retryable: true, cause: e, detail: 'timeout' });
+        }
+        /* 错误体读不到不掩盖状态码分类 */
+      }
+      guard.dispose();
       const err = classifyHttp(res.status, res.headers, context);
       if (hostMsg) err.message = scrub(`${err.message}（主机：${hostMsg}）`);
       throw err;
     }
-    return { res, latencyMs: latency };
+    return { res, latencyMs: latency, guard };
   }
 
-  async function readJson(res) {
-    let text;
-    try { text = await res.text(); } catch (e) {
-      throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应读取失败', { cause: e, detail: 'read-failed' });
-    }
-    if (text.length > JSON_CAP) {
+  /**
+   * 读 JSON body：readBodyCapped 逐块帽 JSON_CAP（字节口径，与
+   * providers 单一真相源一致；旧口径整包 text() 后按字符判帽，
+   * 判定前内存无界）。guard 在场时超时/取消明说分类；无 guard
+   * 的直调仍有帽、只是无超时罩（内部调用方一律传 guard）。
+   */
+  async function readJson(res, guard) {
+    const declared = Number(res.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > JSON_CAP) {
+      cancelResponseBody(res);
       throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应过大，已拒绝解析', { detail: 'oversize' });
+    }
+    let text;
+    try {
+      const r = await readBodyCapped(res, JSON_CAP,
+        guard ? { race: guard.race } : {});
+      if (r.truncated) {
+        throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应过大，已拒绝解析', { detail: 'oversize' });
+      }
+      if (r.source === 'none' && typeof res.json === 'function') {
+        // 无流式 body 的 fake/旧环境兜底：json() 已全量生成不可
+        // 控，明说不冒充有界；序列化超帽仍拒绝，race 保 settle。
+        const payload = guard ? await guard.race(res.json()) : await res.json();
+        if (new TextEncoder().encode(JSON.stringify(payload) ?? '').byteLength > JSON_CAP) {
+          throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应过大，已拒绝解析', { detail: 'oversize' });
+        }
+        return payload ?? null;
+      }
+      text = r.text;
+    } catch (e) {
+      if (e?.detail === 'oversize') throw e;
+      if (guard?.callerAborted) {
+        throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { cause: e, detail: 'aborted' });
+      }
+      if (guard?.timedOut) {
+        throw makeError(CONNECT_ERR.TIMEOUT,
+          `连接主机超时（${guard.timeoutMs}ms），已降级独立助理模式`,
+          { retryable: true, cause: e, detail: 'timeout' });
+      }
+      throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应读取失败', { cause: e, detail: 'read-failed' });
     }
     if (!text.trim()) return null;
     try { return JSON.parse(text); } catch (e) {
@@ -180,8 +263,9 @@ export function createHttpClient(ctx) {
     let lastErr = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        const { res, latencyMs: lat } = await rawRequest(path, { timeoutMs, signal });
-        const body = await readJson(res);
+        const { res, latencyMs: lat, guard } = await rawRequest(path, { timeoutMs, signal });
+        let body;
+        try { body = await readJson(res, guard); } finally { guard.dispose(); }
         ctx.noteSuccess(gen, { latency: lat, version: versionOf(res, body) });
         return body;
       } catch (e) {

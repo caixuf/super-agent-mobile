@@ -19,15 +19,14 @@ const fail = msg => { console.error('smoke FAIL:', msg); process.exit(1); };
 if (process.env.SA_SMOKE_NO_BUILD) {
   fail('SA_SMOKE_NO_BUILD 已删除（R6 假绿清零）：smoke 必须先 build 验当前 src，不许拿陈旧 dist 冒充绿');
 }
-{
-  const build = spawnSync(process.execPath, ['scripts/build.mjs'], { stdio: 'inherit' });
-  if (build.status !== 0) fail('build 失败（smoke 前置 build）');
-}
 
 // 组件拆分件（R6 条件 1 settings 拆分）：与父组件共享 CSS 的子模块
 // 不是独立组件，不逼它交假空 CSS；豁免须父 CSS 存在且父 JS 真
 // import 它（孤儿拆分件不许豁免），它一旦有独立 CSS 必须移出豁免
 // 表并静态引用。JS 存在性/dist 改名/import 对账/热区扫描照常全覆盖。
+// R10 工程 P3：豁免项对应文件不存在即陈旧豁免、显式报错，不许
+// continue 静默保留（账面不净且下次同名文件会被误豁免）。此账面
+// 检查在 build 前 fail-fast（不验 dist，无陈旧产物假绿面）。
 const SUBMODULES = new Map([
   ['settings-provider', 'settings'],
   ['settings-backup', 'settings'],
@@ -36,13 +35,21 @@ const SUBMODULES = new Map([
 ]);
 const allComponentJs = readdirSync('src/components')
   .filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));
+for (const sub of SUBMODULES.keys()) {
+  if (!allComponentJs.includes(sub)) {
+    fail(`SUBMODULES 豁免陈旧：${sub}.js 不存在，豁免项须移出豁免表，不许静默保留`);
+  }
+}
+{
+  const build = spawnSync(process.execPath, ['scripts/build.mjs'], { stdio: 'inherit' });
+  if (build.status !== 0) fail('build 失败（smoke 前置 build）');
+}
 const components = allComponentJs.filter(n => !SUBMODULES.has(n));
 if (!components.length) fail('src/components 为空');
 for (const name of components) {
   if (!existsSync(join('src/components', `${name}.css`))) fail(`组件缺 CSS: ${name}.css`);
 }
 for (const [sub, parent] of SUBMODULES) {
-  if (!allComponentJs.includes(sub)) continue;
   if (existsSync(join('src/components', `${sub}.css`))) {
     fail(`${sub} 已有独立 CSS，应移出 smoke SUBMODULES 豁免并静态引用`);
   }
@@ -50,7 +57,11 @@ for (const [sub, parent] of SUBMODULES) {
     fail(`拆分件 ${sub} 的父组件缺 CSS: ${parent}.css`);
   }
   const parentJs = readFileSync(join('src/components', `${parent}.js`), 'utf8');
-  if (!parentJs.includes(`./${sub}.js`)) {
+  // 真 import 语句判定（R10 顺手：注释/字符串里写一句
+  // './x.js' 不算 import；dist 可达性对账仍是真兜底）。
+  const importRe = new RegExp(
+    `(?:from\\s*|import\\s*\\(\\s*|import\\s+)['"]\\./${sub}\\.js['"]`);
+  if (!importRe.test(parentJs)) {
     fail(`拆分件 ${sub} 未被 ${parent}.js import，孤儿件不许豁免`);
   }
 }

@@ -4,8 +4,15 @@
 
 import { SaError } from '../errors.js';
 import { sanitizeOutboundMessages } from '../security.js';
-import { CONNECT_ERR, JSON_CAP, SSE_LINE_CAP, TEXT_CAP, EVENT_CAP, isObj } from './constants.js';
+import {
+  CONNECT_ERR, JSON_CAP, SSE_LINE_CAP, SSE_EVENT_CAP, TEXT_CAP, EVENT_CAP, isObj,
+} from './constants.js';
 import { normalizeTask } from './normalize.js';
+import { readBodyCapped, cancelResponseBody } from '../providers.js';
+
+// 无流式 body 兜底整包帽（R10-1）：旧口径 res.text() 整包无界；
+// 与 llm 流式 8MiB 帽同口径，超限明说拒绝不解析截断残体。
+const SSE_FALLBACK_CAP = 8 * 1024 * 1024;
 
 /**
  * ctx: {getCfg(), getGeneration(), gateConfigured(), gatePrivate(flow),
@@ -99,6 +106,18 @@ export function createDispatch(ctx) {
     };
     if (timeoutMs > 0) totalTimer = setTimer(() => { abortKind = 'total'; ctl.abort(); }, timeoutMs);
     armIdle();
+    // 共享 abort 竞速（R10-1）：body 读（错误体/reader/text 兜底）
+    // 与 fetch 同罩 idle/总超时/取消——fetchImpl 或 body 不理
+    // signal 时也一定 settle，不裸 await 挂死。
+    const abortPromise = new Promise((_, reject) => {
+      const fail = () => {
+        const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+      };
+      if (ctl.signal.aborted) { fail(); return; }
+      ctl.signal.addEventListener('abort', fail, { once: true });
+    });
+    abortPromise.catch(() => {}); // 无 race 消费时不 unhandled
+    const raceAbort = (p) => Promise.race([p, abortPromise]);
 
     // 代际校验（R3 P0）：清痕/unpair bump 代际后，在途 dispatch 完成
     // 一律丢弃——不外发流事件、不返回清前文本/卡片、明说作废。
@@ -148,7 +167,7 @@ export function createDispatch(ctx) {
       }
       let res;
       try {
-        res = await fetchImpl(`${ctx.getCfg().base}/api/chat/stream`, fetchInit({
+        res = await raceAbort(fetchImpl(`${ctx.getCfg().base}/api/chat/stream`, fetchInit({
           method: 'POST',
           headers: {
             ...authHeaders(),
@@ -158,7 +177,7 @@ export function createDispatch(ctx) {
           },
           body: JSON.stringify(body),
           signal: ctl.signal,
-        }));
+        })));
       } catch (e) {
         if (abortKind === 'caller') throw makeError(CONNECT_ERR.ABORTED, '派单已取消', { cause: e, partial: accText, detail: 'aborted' });
         if (abortKind) throw makeError(CONNECT_ERR.TIMEOUT, `派单${abortKind === 'idle' ? '长时间无响应' : '总超时'}`, { retryable: true, cause: e, partial: accText, detail: `${abortKind}-timeout` });
@@ -170,12 +189,34 @@ export function createDispatch(ctx) {
       if (!res.ok) {
         let hostMsg = '';
         try {
-          const t = await res.text();
-          if (t && t.length <= JSON_CAP) {
-            try { const j = JSON.parse(t); hostMsg = String(j?.error?.message || j?.error || j?.message || '').slice(0, 200); }
-            catch { hostMsg = t.slice(0, 200); }
+          // 错误体逐块帽（R10-1）：只拉 JSON_CAP 内+cancel，超帽
+          // 不提取 hostMsg（旧读后判帽口径）；idle/取消 race 罩。
+          const declared = Number(res.headers?.get?.('content-length'));
+          if (Number.isFinite(declared) && declared > JSON_CAP) {
+            cancelResponseBody(res);
+          } else {
+            const { text: t, truncated, source } = await readBodyCapped(
+              res, JSON_CAP, { race: raceAbort });
+            if (!truncated && t) {
+              try { const j = JSON.parse(t); hostMsg = String(j?.error?.message || j?.error || j?.message || '').slice(0, 200); }
+              catch { hostMsg = t.slice(0, 200); }
+            } else if (source === 'none' && typeof res.json === 'function') {
+              const j = await raceAbort(res.json());
+              hostMsg = String(j?.error?.message || j?.error || j?.message || '').slice(0, 200);
+            }
           }
-        } catch { /* noop */ }
+        } catch (e) {
+          // 错误体阶段取消/超时明说，不吞成状态分类（与 http 同口径）
+          if (abortKind === 'caller') {
+            throw makeError(CONNECT_ERR.ABORTED, '派单已取消', { cause: e, partial: accText, detail: 'aborted' });
+          }
+          if (abortKind) {
+            throw makeError(CONNECT_ERR.TIMEOUT,
+              `派单${abortKind === 'idle' ? '长时间无响应' : '总超时'}`,
+              { retryable: true, cause: e, partial: accText, detail: `${abortKind}-timeout` });
+          }
+          /* 错误体读不到不掩盖状态码分类 */
+        }
         const err = classifyHttp(res.status, res.headers, 'dispatch');
         if (hostMsg) err.message = scrub(`${err.message}（主机：${hostMsg}）`);
         err.partial = accText;
@@ -185,10 +226,12 @@ export function createDispatch(ctx) {
       // SSE 增量解析：容忍 \r\n、多行 data:、注释/keepalive、event: 类型行
       let buffer = '';
       let dataLines = [];
+      let dataChars = 0; // 当前事件 data: 累积总长（R10-1 总帽）
       let eventType = '';
       const flushEvent = () => {
         if (dataLines.length) handleData(dataLines.join('\n'), eventType);
         dataLines = [];
+        dataChars = 0;
         eventType = '';
       };
       const feedLine = (line) => {
@@ -198,8 +241,16 @@ export function createDispatch(ctx) {
         }
         if (line === '') { flushEvent(); return; }
         if (line.startsWith(':')) return; // keepalive 注释
-        if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
-        else if (line.startsWith('event:')) eventType = line.slice(6).trim();
+        if (line.startsWith('data:')) {
+          const payload = line.slice(5).replace(/^ /, '');
+          dataChars += payload.length + 1; // +1 为 join 换行
+          if (dataChars > SSE_EVENT_CAP) {
+            throw makeError(CONNECT_ERR.STREAM_BROKEN,
+              '主机流式单个事件过大，已中断拒绝（事件累积超过上限）',
+              { partial: accText, detail: 'oversize-event' });
+          }
+          dataLines.push(payload);
+        } else if (line.startsWith('event:')) eventType = line.slice(6).trim();
       };
       const feed = (chunk) => {
         buffer += chunk;
@@ -218,19 +269,41 @@ export function createDispatch(ctx) {
         if (res.body && typeof res.body.getReader === 'function') {
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (staleAfterClear()) {
-              try { await reader.cancel(); } catch { /* 丢弃路径尽力取消 */ }
-              throw clearedError();
+          try {
+            for (;;) {
+              const { done, value } = await raceAbort(reader.read());
+              if (staleAfterClear()) {
+                try { await reader.cancel(); } catch { /* 丢弃路径尽力取消 */ }
+                throw clearedError();
+              }
+              if (done) break;
+              armIdle();
+              feed(decoder.decode(value, { stream: true }));
             }
-            if (done) break;
-            armIdle();
-            feed(decoder.decode(value, { stream: true }));
+          } catch (e) {
+            // 超帽/超时/中断一律断流不悬连接（cancel 只发不等）
+            try { reader.cancel()?.catch?.(() => {}); } catch { /* 已断开 */ }
+            throw e;
+          } finally {
+            try { reader.releaseLock?.(); } catch { /* 已释放 */ }
           }
           feed(decoder.decode());
         } else {
-          feed(await res.text()); // 无流式 body 的环境兜底（整包解析）
+          // 无流式 body 兜底（R10-1）：逐块帽 8MiB+race，旧口径
+          // res.text() 整包无界且挂死不 settle；超帽明说拒绝。
+          const declared = Number(res.headers?.get?.('content-length'));
+          if (Number.isFinite(declared) && declared > SSE_FALLBACK_CAP) {
+            cancelResponseBody(res);
+            throw makeError(CONNECT_ERR.STREAM_BROKEN,
+              '主机流式响应过大，已中断拒绝', { partial: accText, detail: 'oversize-body' });
+          }
+          const { text, truncated } = await readBodyCapped(
+            res, SSE_FALLBACK_CAP, { race: raceAbort });
+          if (truncated) {
+            throw makeError(CONNECT_ERR.STREAM_BROKEN,
+              '主机流式响应过大，已中断拒绝', { partial: accText, detail: 'oversize-body' });
+          }
+          feed(text);
         }
         if (buffer.trim()) feedLine(buffer.replace(/\r$/, ''));
         flushEvent();

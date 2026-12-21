@@ -1,4 +1,4 @@
-# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订）
+# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订；R10 body 帽口径同步）
 
 > **v2 修订（评审 R2 后）**：① 1524 行单文件拆分（工厂 + `connect/` 九
 > 子模块，导出 API 不变，§8）；② 状态机显式转移表+守卫（§2）；③ 私密闸
@@ -29,6 +29,7 @@
 | 健康/版本端点 | 主机无 `/api/health`（未核实存在）。探活走已核实的 `GET /api/tasks/pending`；版本读响应头 `x-super-agent-version`（提案）或配对响应，拿不到就是 `null`（明说 unknown，不编造） |
 | 家里 Workbench 绑 `127.0.0.1:8765` | 手机直连不通是**预期卡点**：主机只听回环，局域网/Tailscale 地址连过去会被拒。解决二选一（引导文案+诊断见 §6）：① 主机改绑 `0.0.0.0:8765`（或局域网 IP）+ 防火墙放行；② `tailscale serve` 把 127.0.0.1:8765 映射为 tailnet 内 https（推荐，不改绑、不暴露公网）。真主机联调等协调者安排，本模块只用 mock server 验收 |
 | TLS 指纹校验 | WebView `fetch` 无证书 pinning API，客户端**不能**在 TLS 层验指纹。指纹的用法是带外一致性校验（§3）：二维码携带主机指纹，配对响应回显指纹，客户端本地比对后才存 token。残差明说：这防「连错主机/被引到另一台主机」，不防能实时转发真主机响应的中间人；公网形态靠 HTTPS 证书体系兜底 |
+| sync/connect body 帽（R10-1，已落地） | body 读统一 `readBodyCapped` 逐块帽（connect `JSON_CAP` 2MiB、sync `SYNC_RESPONSE_MAX_BYTES` 2MiB 同口径，helper 登记见后端契约 §4 M11）+ guard timer/共享 abort 竞速罩 headers+body 全程（headers 后不清 timer，body 慢滴/挂死在 timeoutMs 内 settle 分类报错）+ dispatch 错误体 2MiB / 无流式兜底 8MiB（`SSE_FALLBACK_CAP`）逐块帽、流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径）；口径细则见 §4「响应 body 帽」。与未迁桥是两笔账：未迁桥=CORS/redirect 裂缝照旧记账，帽落地不等于真主机已通，当前包真机未验不替背书 |
 | sync/connect 未迁原生桥（R7 架构席 P2） | M9 connect 与 M7 sync 仍走 WebView `fetch`、受主机 CORS 头约束；settings 测试连接走原生 HttpStream 桥、不受 CORS 约束。**测试通 ≠ 实际通**：主机无 CORS 放行时测试可绿、connect 探活/派单与 sync flush 仍会被拦。迁桥或主机补 CORS 头落地前，真主机联调须单独验 connect/sync 两面，不得拿测试连接通过宣称已通（口径同后端契约四闸表「sync/connect 未迁桥」） |
 | 飞书 session 鉴权 | 仅作次选：跨源 cookie 在 Capacitor WebView 大概率被第三方 cookie/CORS 策略拦，CSRF 头名 `X-CSRF-Token` 为假设（待主机侧确认）。App 主路径是 admin token / 配对长期 token |
 
@@ -279,6 +280,25 @@ connect.ready / connect.subscribe(fn) / connect.diagnose() / deploymentGuide()
 - GET 类（任务/需要你/召回）幂等：网络/5xx 默认重试 1 次退避，401/4xx 不重试。
 - 响应防御：JSON 2MB 上限、SSE 单行 256KB/累计文本 200k 字符上限；
   任务/召回形状容错（数组或 `{tasks|items|results:[...]}`），归一化保留 `raw`。
+- **响应 body 帽（R10-1 已落地，集成回核）**：JSON_CAP
+  是逐块帽不是读后判——`readJson`、错误体、pair/probe/tasks
+  全部经 `readBodyCapped` 逐块计数（帽 `JSON_CAP` 2MiB，
+  CL 预检超帽零读 cancel，超帽断流并明说分类错误，不静默
+  截断当成功；sync recall/flush 同口径帽
+  `SYNC_RESPONSE_MAX_BYTES` 2MiB，登记见后端契约 M7）；
+  guard timer/共享 abort 竞速罩 fetch 头 + body 读取全程，
+  headers 返回后不清 timer，body 慢滴/挂死在 timeoutMs 内
+  settle（GET 重试口径不变，超时不无限重试）；dispatch
+  错误体逐块帽 `JSON_CAP` 2MiB、无流式兜底逐块帽 8MiB
+  （`SSE_FALLBACK_CAP`，禁止整包 `res.text()` feed），
+  流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`
+  （2MiB 字符口径，单行 `SSE_LINE_CAP` 256KiB 之外另设，
+  永不发空行的 data: 行不许无限累积，超限明说拒绝带
+  partial；idle 120s 被 chunk 重置不构成总长界）。无 reader
+  的 fake/旧环境 `res.json()` 兜底序列化超帽仍拒绝，明说
+  不冒充有界。迁原生桥时本口径不回潮（桥队列界是窗口界
+  非总量界）；未迁桥 CORS 裂缝与当前包真机未验照旧记账，
+  帽落地不等于真主机已通。
 - `model` 未知时省略字段（不发 `null` 赌主机容错）；`conversation_id` 缺省生成
   并回传供续聊。messages 校验：非空、role 合法、content 字符串、总量上限。
 
@@ -343,7 +363,8 @@ configureSync({ connection: connect })
 ```
 
 依赖：`errors.js`（SaError）、`security.js`（secureStore/redact/validateEndpoint/
-classifyHost）。工厂 `createConnect(deps)` 供测试注入
+classifyHost）；R10-1 起另依赖 `providers.js` 的 `readBodyCapped`/`cancelResponseBody`
+（helper 寄居 M11 的 P3 记账见后端契约 §4 M11，迁出时同步改本行）。工厂 `createConnect(deps)` 供测试注入
 （secureStore/fetchImpl/now/random/timers/autoProbe/autoReconnect）；
 单例 `connect` 为默认环境组装。无环：connect 不 import sync/memory/llm。
 
@@ -363,8 +384,8 @@ classifyHost）。工厂 `createConnect(deps)` 供测试注入
 | `connect/guide.js` | 部署三档引导、按形态诊断（纯函数） |
 | `connect/normalize.js` | 任务/召回防御式归一化（纯函数） |
 | `connect/private-gate.js` | 私密闸三态判定（fail-closed） |
-| `connect/http.js` | HTTP 基础层：鉴权头/超时取消/错误分类/GET 有界重试 |
-| `connect/dispatch.js` | SSE 派单：事件归一化、partial、idle/总超时 |
+| `connect/http.js` | HTTP 基础层：鉴权头/超时取消（timer 罩 body 全程，R10-1）/错误分类/GET 有界重试/body 逐块帽（readBodyCapped） |
+| `connect/dispatch.js` | SSE 派单：事件归一化、partial、idle/总超时、错误体/兜底逐块帽+dataLines 总帽（R10-1） |
 
 子模块不持有连接状态：http/dispatch 经 ctx 回调工厂的
 noteSuccess/noteFailure（代际+转移表守卫在工厂内）。依赖无环：

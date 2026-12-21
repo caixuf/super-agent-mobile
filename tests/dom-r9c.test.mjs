@@ -152,7 +152,8 @@ test('R9C 待办输入回车提交、输入法选词回车不提交', () => {
 
 test('R9C 语义降级态小屏 modeBar 并排折行 CSS（长段排除）', () => {
   const css = readFileSync(join(rootDir, 'src/components/app-shell.css'), 'utf8');
-  const block = css.match(/@media \(max-width: 380px\) \{([\s\S]*?)\n\}/)?.[1] || '';
+  // R10 P3-1：等分口径自 ≤380px 放宽到 ≤430px，断言随口径迁移。
+  const block = css.match(/@media \(max-width: 430px\) \{([\s\S]*?)\n\}/)?.[1] || '';
   assert.match(block, /modebar:has\(\.app-shell__mode-seg\.is-warn\):not\(:has\(\.app-shell__mode-seg\.is-long\)\)/,
     'warn 段在场且无长段才并排（私密长段整行口径不破）');
   assert.match(block, /flex-wrap: nowrap/, 'modeBar 不折两行');

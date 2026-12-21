@@ -1,4 +1,4 @@
-# super-agent-mobile 后端模块契约（冻结版 v2，2026-12-21 R2 修订）
+# super-agent-mobile 后端模块契约（冻结版 v2，2026-12-21 R2 修订；R10 文档同步）
 
 > **v2 修订（评审 R2 后，2026-12-21）**：R1 修复轮新语义（evidence_sources、
 > undo-restore、秘书 M10、sync/import 入境钳制、私密闸、clearTraces 状态失效、
@@ -6,6 +6,17 @@
 > 本版把目标口径写回契约（§9 为 R2 修订总账，§1/§2/§3 同步增补）。
 > **纪律：契约写目标口径；与当前实现仍有差距的条目标注「实现中（线 X）」，
 > 不假称已落地。** 标注消失须以对应线代码+对抗测试入仓为准。
+>
+> **R10 文档同步（架构席 P2-2 销账动作）**：R9 修复波三件此前只在代码
+> 注释/README——`readBodyCapped` 逐块帽（§4 M6/M11+出站面四闸表 body
+> 帽列）、govern 收敛式契约/`governChanged`/patrol 残差计数（§4 M4）、
+> scrub 分段归一化（§4 M11）——本波登记进契约；§5 依赖图补
+> M9/M10/M12 与新边（llm→native-http、settings→providers 等）。
+> sync/connect body 帽 R10-1 已于 R10 修复集成落地回核（逐块帽
+> +timer 罩 body 全程，sync 帽 `SYNC_RESPONSE_MAX_BYTES` 2MiB 与
+> connect `JSON_CAP` 同口径，dispatch 事件总帽 `SSE_EVENT_CAP`
+> =`JSON_CAP` 2MiB 字符口径），「实现中」标注已摘除；未迁桥
+> CORS 裂缝与当前包真机未验两账照旧，不因帽落地宣称已通。
 
 > 背景：用户 2026-12-21 15:09 组织变更「前端拆分组件，后端拆分为模块，全速并行」。
 > 目标：后端架构与状态机 + 可靠性与安全双席 ≥9.5（实现者不自评）。
@@ -46,7 +57,10 @@ src/modules/
   connect/        # M9 子模块：constants/state-machine/endpoint/pairing/guide/
                   #   normalize/private-gate/http/dispatch（R2 拆分，导出面不变）
   secretary.js    # M10 贴身秘书：提醒/任务/确认/原生捕获 drain（口径见 §9.5）
-  providers.js    # M11 供应商目录+模型自动发现纯逻辑（口径见 §4 M11，R4 收录）
+  providers.js    # M11 供应商目录+模型自动发现纯逻辑（口径见 §4 M11，R4 收录；
+                  #   readBodyCapped 逐块帽 helper 现寄居于此，边界气味记账见 §4 M11）
+  native-http.js  # M12 原生 HTTP 流式桥 JS 侧（HttpStreamPlugin 适配 fetch 形态，
+                  #   llm/providers/settings 共用；口径见出站面四闸表桥面专节）
   errors.js       # 共享：错误码枚举 + SaError（唯一跨模块共享文件，改动须协调者批）
 src/memory.js     # 门面（facade）：保持现有导出签名，内部组装 M1+M3+M4，对前端零破坏
 src/llm.js        # 门面：re-export M6（签名兼容）
@@ -229,7 +243,11 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   export function approve(db, id, now): boolean
   export function forget(db, id, now): boolean          // 写墓碑、清边、audit
   export function correct(db, id, text, now): boolean   // 同 id、history 留痕、version++、conf→0.95、verified
-  export function govern(db, now): { expired, promoted, pruned, dangling_edges_removed, flagged }
+  export function govern(db, now): { expired, promoted, pruned, dangling_edges_removed, flagged,
+                                     merged, near_dup_marked, patrol_skipped_pairs,
+                                     patrol_skipped_grams, patrol_cos_unchecked_pairs }
+  export const GOVERN_DISPOSITION_KEYS  // 冻结七项处置计数（单一真相源，见下）
+  export function governChanged(counts): boolean  // 只认处置计数，残差不算变更
   export function harmfulScan(item): string[]           // 返回 flags
   export function clusterKey(text): string|null         // 「我的X是Y/我喜欢Y/X叫Y」等主题提取
   export function prune(db, {maxItems, maxBytes}): { removed }
@@ -248,6 +266,38 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   stats 暴露 edges/dangling（guanguan 悬空边 48.8% 教训，目标恒 0）。
 - prune 顺序：expired → superseded>90d → candidate>45d → 低 conf×久未召回 active
   （verified/manual 永不自动 prune，超限时报错明说而非静默删用户确认记忆）。
+- **收敛式契约（R9 明说，不称幂等）**：处置单调收敛——每跑只把条目
+  推向终态/候选/合并，不回退；无残差时同 now 第二跑处置计数全 0，
+  但巡检预算/代表配对残差下复跑可续处置（首跑合并大簇、复跑再合并
+  残余），多跑收敛到不动点，残差计数每跑明说。任何文案/注释不得
+  把 govern 称「幂等」。
+- **处置/残差计数分离（单一真相源）**：`GOVERN_DISPOSITION_KEYS`
+  冻结七项处置计数（expired/promoted/pruned/dangling_edges_removed/
+  flagged/merged/near_dup_marked，真改了库）；`patrol_*` 三项为纯
+  残差计数（没改库）。`governChanged(counts)` 只认处置：门面
+  ensureDb 启动预热纯残差非零不触发全量 saveDb/入队（簇构造库
+  每次启动多一次全量写的病灶已闭）；显式 governNow 仍无条件
+  saveDb（用户/重试意志，口径有意不同）。新增 govern 计数先定性：
+  处置进 `GOVERN_DISPOSITION_KEYS`，残差不触发落盘。
+- **patrol 残差三计数口径**：`patrol_skipped_pairs`=因代表配对/
+  classify 预算/对数上限未做 classify 的候选对数；
+  `patrol_skipped_grams`=未全配对计数的 gram posting 数；
+  `patrol_cos_unchecked_pairs`=语义 vec >250 时未进候选集、未做
+  纯 cos 全配对兜底的语义对数（=语义对总数−已进候选集语义对；
+  ≤250 全配对兜底、计数 0）。**cos 计数是下界不是上界**（R10
+  架构席 P2-3 纠正方向）：已进候选集但被 classify 预算/对数上限
+  跳过的语义对另计 `patrol_skipped_pairs`，真未巡检数 =
+  cos 计数 + 该部分，两计数合看无静默；sim 极低的纯 cos 近重
+  可能藏于未巡检对中，不冒充已巡检。代码注释（governance.js
+  两处）已于 R10 集成改下界口径，与本条一致。
+- **残差-only audit 持久性（明说）**：纯残差（处置全 0）时
+  ensureDb 不落盘，govern 本跑追加的 audit 行与
+  `meta.last_govern_at` 只在内存——无后续写则重启丢失（下次启动
+  重跑 govern 重新计数明说，不假装留痕），有后续写则随该次落盘
+  以本跑时间戳顺带持久。`stats.govern` 当次可见残差计数；
+  「进 audit 明说」的持久性随下一次落盘，不得宣称残差-only
+  audit 已落盘。patrol_* 计数不上屏为已知记账（只进
+  counts/audit/stats.govern，UI 无呈现）。
 - 验收：dream 放大器回归剧本——同簇 10 条 llm-extract 连续 admit 后 active 增量 =0、candidate ≤1；
   conf 越级注入（传 conf=1.0 的 dream）被钳到 0.6；冲突/过期/有害/悬空边/自动转正各有独立用例；
   audit 轨迹完整。
@@ -280,6 +330,13 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   （尊重 Retry-After）；**首 delta 后中断不自动重发**（防重复生成），抛 LLM_STREAM_BROKEN 带 partial 供 UI 恢复；
   idle 超时与总超时分离；AbortSignal 透传。
 - 日志脱敏：任何 console/error 不得含 key/token（M8 redact 兜底）；错误信息面向用户中文可读 + code 可查。
+- **响应 body 逐块帽（R9-1，helper 见 §4 M11）**：错误体 8KiB、
+  非流式 JSON 与无流式兜底走 `readBodyCapped` 逐块计数（帽 =
+  `maxResponseBytes` 默认 8MiB，content-length 预检超帽零读
+  `cancelResponseBody` 断流、CL 撒谎报小逐块帽兜底、每块
+  `onChunk` 重置 idle、总超时封顶慢滴）；流式正文累计双帽
+  （字符 1,000,000 / 原始字节 8MiB）不变。禁止回潮
+  `res.text()`/`res.json()` 整包读后判帽。
 - 双协议 + 模型预设（2026-12-21 核 CCP 注册表）：cfg 带 `protocol:'openai'|'anthropic'` 与
   `presetId`；`MODEL_PRESETS` 预填厂商/base/model（MiniMax-M3.1-Flash 默认秘书档、
   MiniMax-M4、deepseek-flash，均为 Anthropic 端点 api.minimax.cn/anthropic、
@@ -311,6 +368,16 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
   remote dream/llm 来源 conf 钳 ≤0.6 且强制 candidate（跨设备也不许放大）；
   冲突无法自动裁决 → conflict_with 标记进面板，不静默丢弃。
 - 鉴权：Bearer token 经 M8 安全区；401 → SYNC_AUTH 且停队（不无限重试）；队列持久化（加密后端同 M1）。
+- **响应 body 帽（R10-1 已落地，集成回核）**：
+  `hostRequest` 禁止 `res.json()` 整包无帽——统一
+  `readBodyCapped` 逐块帽，帽值 `SYNC_RESPONSE_MAX_BYTES`
+  =2MiB（与 connect `JSON_CAP` 同口径），CL 预检超帽零读
+  cancel；超时 timer 罩 headers+body 读取全程（共享 abort
+  竞速，body 慢滴/挂死在 timeoutMs 内 settle 并分类报错，
+  队列留存不假成功）；错误体不读、主动 cancel 断流；超帽
+  明说 `oversize` 拒绝，不静默截断后当成功解析。无 reader
+  的 fake/旧环境 `res.json()` 兜底序列化超帽仍拒绝，明说
+  不冒充有界（生产 fetch 恒有 reader）。
 - 验收：墓碑防复活、版本裁决确定性、离线队列断网留存/恢复发送、401 停队、remote 放大器注入被钳制。
 
 ### M8 security —— 安全区与脱敏
@@ -392,13 +459,67 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
   英文原文（原文 scrub 后只进 `error.detail`），key 不进错误/URL/日志；
   scrub 与列表过滤同变体口径（R8 E5：大小写/去横线/换分隔符/
   编码变体回显一律抹除，不进 `error.detail`）。
+- **scrub 分段归一化（R9-2）**：错误 detail 脱敏与列表过滤同
+  变体口径之外，超长 key（归一化 norm >512，JWT 形长凭据可
+  触界）不再回落精确匹配：锚点分段（norm 切 16 字符块、在
+  detail 归一化投影里找块、双向扩张到最长连续命中、按原串
+  下标映射抹整段含段内分隔符）；完整变体/截断前段/任意偏移
+  ≥31 字符碎片必抹，<31 字符碎片可能漏（与短 key 取舍同族
+  明说）；≤512 形态同样补分段一刀兜截断碎片。模型 id 过滤
+  与 scrub 的碎片线对齐为 R10 记账（id 侧 31–39 字符碎片
+  现可放行，安全席 R10-2 P3），未对齐前不宣称两面同线。
 - **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
   UI hint 必须明说（只带 key 不带对话）。
 
-#### 出站面清单（新增出站面必须登记四闸，R4 P0 机制留痕，R5 补重定向列）
+#### readBodyCapped 逐块帽登记（R9-1 单一真相源，R10 补登记）
 
-凡新增/改动出站面，先在本表登记代际/私密/清痕/重定向四闸再上线；
-未登记的出站面评审直接按漏闸处理。重定向口径（R5 P1 E2）：JS fetch
+`readBodyCapped(res, capBytes, {race, onChunk})` +
+`cancelResponseBody(res)`（现住 `providers.js`）：reader 逐块
+按 UTF-8 字节计数，累计超 cap 只保留帽内前缀并 cancel 断流
+（cancel 只发出不等 settle，挂死 cancel 不许反卡调用方）；
+单块超帽只切帽内部分入账不整块拼接（字符串块先按字符切
+room 再编码）；`race` 注入调用方超时/取消竞速，race 拒绝
+触发 reader.cancel；`onChunk(bytes)` 每块入账后回调（llm
+非流式重置 idle 用）。返回 `{text, bytes, truncated, source}`，
+`truncated=true` 调用方按各自口径拒绝/摘要。无 reader 环境
+（fake/旧 WebView）回落 text() 后立即裁帽：保留量有界，但
+生产侧全量字符串已生成不可控——生产 fetch/原生桥恒有
+getReader，此路径只作兼容兜底，明说不冒充有界；`source=
+'none'` 时 providers/settings 回落 `res.json()` 无帽（仅 fake
+形态可达，P3 记账）。多字节在帽界截断可多一个替换符
+（text 字节数超 cap ≤2，bytes 记账 = cap，摘要/拒绝口径
+无害，P3 记账）。
+
+现行收口面：llm 错误体 8KiB / 非流式 JSON 8MiB
+（CL 预检零读断流）/ 无流式兜底、providers 发现 1MiB
+（CL 预检+timer 罩 fetch+body 全程）、settings 测试连接
+1MiB（CL 预检、错误体不读直接 cancel、timer/race 罩 body）、
+sync 主机响应 2MiB（`SYNC_RESPONSE_MAX_BYTES`，R10-1）、
+connect JSON/错误体 2MiB（`JSON_CAP`，R10-1）、connect
+dispatch 错误体 2MiB / 无流式兜底 8MiB（`SSE_FALLBACK_CAP`，
+与 llm 流式同口径）逐块帽，流式事件累积总帽
+`SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径，单行帽
+`SSE_LINE_CAP` 256KiB 之外另设）。
+**新增整包读面必须走此 helper**（或其迁出后的归宿），
+禁止新写手写 reader / 整包 text()/json() 后判帽。
+
+**helper 寄居边界气味（P3 记账，R10 架构席）**：通用传输件
+现住 M11 providers（契约定义为目录/发现纯逻辑），被 llm 与
+settings 组件共用——无环、import-graph 绿，但自然归宿是
+M12 native-http 或独立 http-body 件；providers 因此
+645→782 行。迁出时同步改 §5 依赖图与本节落点，迁出前
+新调用方仍只许 import 此单源，不许复制第二份。scrub 分段
+同在 M11 与回显过滤同域，归位合理，不随 helper 迁出。
+
+#### 出站面清单（新增出站面必须登记四闸，R4 P0 机制留痕，R5 补重定向列，R10 补 body 帽列）
+
+凡新增/改动出站面，先在本表登记代际/私密/清痕/重定向四闸 +
+响应 body 帽口径（逐块帽值/timer 是否罩 body 全程，R10 架构席
+P2-2）再上线；未登记的出站面评审直接按漏闸处理。body 帽总口径：
+整包 `text()`/`json()` 读后判帽不算有帽（判定前内存无界、
+timer 只罩 headers 时 body 慢滴可无限挂死），须走
+`readBodyCapped` 逐块帽（§4 M11 登记节）且 timer/取消罩
+body 读取全程。重定向口径（R5 P1 E2）：JS fetch
 面一律 `redirect:'error'`——主机/供应商是用户自选的、重定向目标
 不是，307/308 会把 body（记忆明文/派单内容/配对码）原样转发
 第三方，自定义鉴权头（x-api-key/X-CSRF-Token/Idempotency-Key）
@@ -408,23 +529,23 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
 3xx 原样回 JS 按 HTTP 错误分类，与 `redirect:'error'` 等义
 （R7 安全席 N4 登记，桥面口径见表后专节）。
 
-| 出站面 | 代际（在途失效） | 私密闸 | 清痕 | 重定向/凭据去向 |
-|---|---|---|---|---|
-| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` |
-| llm discoverModels（M6+M11，经原生桥） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0）；⚠️ 杀进程窗口见下「E1 杀进程窗口」 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ 原生不跟随重定向（桥等义）；body 总超时/取消/1MiB 上限（R5 P1） |
-| providers discoverModels 纯函数（默认经原生桥） | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ 原生不跟随重定向（桥等义）；注入 fetch 时 `redirect:'error'`+`credentials:'omit'` |
-| settings 测试连接（经原生桥） | inflight abort（销毁） | 用户当场操作；私密态不自动触发（⚠️ 私密态手动可带 key 出站，P2 照旧记账） | 不落盘 | ✅ 原生不跟随重定向（桥等义） |
-| sync flush/fetchHostTasks/fetchHostRecall（M7，**未迁桥**，WebView fetch） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 | ✅ hostRequest `redirect:'error'`+`credentials:'omit'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 |
-| connect probe/tasks（M9，**未迁桥**，WebView fetch） | ✅ probe 过期闸 | private-gate | token 随 connect_cfg 清 | ✅ fetchInit 强制 `redirect:'error'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 |
-| connect dispatch（M9，**未迁桥**） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 |
-| connect pair（M9，POST 一次性配对码，**未迁桥**） | 配对码一次性+过期闸 | private-gate | 失败 token 不落盘 | ✅ 同 fetchInit；配对码不跨源转发 |
-| extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 | 经 llm ✅ |
-| embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 | 本地资产，无凭据 |
-| 原生语音识别 recognizeSpeech（M10+SecretaryPlugin） | 系统弹窗委托，无在途状态 | ✅ secretary 私密闸：私密开/未知拒绝明说（当场确认走证据绑定：新鲜证据对象才放行、布尔/过期/重放全拒，R7 架构席 P2-6 同步） | 识别文本只入捕获流程 | 系统服务委托：`EXTRA_PREFER_OFFLINE=true`（偏好非保证，无离线包仍可能联网，故私密硬闸在 JS 层） |
-| 原生 TTS speak（M10+SecretaryPlugin） | 无在途状态 | ✅ 同语音识别私密闸 | 不落盘 | 系统 TTS 引擎委托，可能联网取声，私密拒绝明说 |
-| 备份导出（M1 exportBackup + settings 备份区，Filesystem/Share/下载/复制文本） | 用户当场显式触发，无自动/在途出站；生成即明文快照，之后与库内状态脱钩 | ⚠️ 显式操作放行：私密开/闸未知不拦截导出（见下「备份面口径」），放行前提是明文警告当场明说 | ⚠️ 导出文件在 App 外，清痕不清导出文件（见下） | 无网络；**明文出设备**：`sa-memory-backup` schema 2 JSON + checksum（checksum 只检损坏/篡改，不是加密），拿到文件即可读全部记忆 |
-| 备份导入（M1 importBackup，入境写入面，同表登记） | 预览→确认两段，确认才落库；门面 generation bump 作废在途旧 store | ⚠️ 不受 writePause 拦截（见下「备份面口径」）：显式导入是用户意志操作，与日常写入暂停分开 | 导入写入的记忆此后属清痕范围；备份源文件在 App 外，清痕不清源文件 | 无网络；不导入凭据/连接配置/聊天/秘书/日程，入境钳制同 §9.3（verified 不入境、conf 钳制、墓碑防复活） |
-| **原生桥 HttpStream**（`HttpStreamPlugin` start/cancel + `native-http.js`，R7 安全席 N4 登记） | 桥本身无代际概念：取消靠调用方 signal→cancel，代际/私密复检全在 JS 调用方（llm/providers/settings 各行口径）；在途请求被 cancel 后响应事件丢弃 | ⚠️ 桥本身无私密闸：私密/boundOrigin/redirect 策略全靠 JS 调用方，桥是任意 URL 出站原语（见下「桥面口径」受信边界） | 不落盘、不写日志；清痕不适用（在途请求靠调用方 abort，JS 已死时靠插件 destroy 清理） | ✅ 原生 `setInstanceFollowRedirects(false)` 不跟随，3xx 原样回 JS 分类，key 不跨源转发；只收 http/https，明文 http 被 network_security_config 拦（仅 localhost 放行） |
+| 出站面 | 代际（在途失效） | 私密闸 | 清痕 | 重定向/凭据去向 | 响应 body 帽（R10 登记） |
+|---|---|---|---|---|---|
+| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 流式累计双帽（字符 1M/字节 8MiB）；错误体逐块帽 8KiB、非流式/无流式兜底逐块帽 8MiB+CL 预检零读断流（R9-1） |
+| llm discoverModels（M6+M11，经原生桥） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0）；⚠️ 杀进程窗口见下「E1 杀进程窗口」 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ 原生不跟随重定向（桥等义）；body 总超时/取消/1MiB 上限（R5 P1） | ✅ 逐块帽 1MiB+CL 预检，timer 罩 fetch+body 全程（R5/R9-1） |
+| providers discoverModels 纯函数（默认经原生桥） | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ 原生不跟随重定向（桥等义）；注入 fetch 时 `redirect:'error'`+`credentials:'omit'` | ✅ 同左（本层 timer+race 罩 body，逐块帽 1MiB） |
+| settings 测试连接（经原生桥） | inflight abort（销毁） | ✅ 私密态手动测试已拦截明说（R7 落地）；⚠️ 闸用 settings 本地 bool、不看 privateModeUnknown，配置损坏/未水合时手动测试可带 typed key 出站（R10-3 P3，手动显式点击风险低） | 不落盘 | ✅ 原生不跟随重定向（桥等义） | ✅ 逐块帽 1MiB+CL 预检，错误体不读直接 cancel，timer/race 罩 body（R9-1） |
+| sync flush/fetchHostTasks/fetchHostRecall（M7，**未迁桥**，WebView fetch） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 | ✅ hostRequest `redirect:'error'`+`credentials:'omit'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 | ✅ 逐块帽 `SYNC_RESPONSE_MAX_BYTES` 2MiB（与 `JSON_CAP` 同口径）+CL 预检+timer/race 罩 headers+body 全程，错误体不读 cancel（R10-1 已落地） |
+| connect probe/tasks（M9，**未迁桥**，WebView fetch） | ✅ probe 过期闸 | private-gate | token 随 connect_cfg 清 | ✅ fetchInit 强制 `redirect:'error'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 | ✅ `readJson`/错误体逐块帽 `JSON_CAP` 2MiB+CL 预检，guard timer/race 罩 headers+body 全程（R10-1 已落地） |
+| connect dispatch（M9，**未迁桥**） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 | ✅ 错误体逐块帽 `JSON_CAP` 2MiB、无流式兜底逐块帽 8MiB（`SSE_FALLBACK_CAP`）+CL 预检，流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径，单行 `SSE_LINE_CAP` 256KiB 之外），idle/总超时+abort 竞速罩 body（R10-1 已落地） |
+| connect pair（M9，POST 一次性配对码，**未迁桥**） | 配对码一次性+过期闸 | private-gate | 失败 token 不落盘 | ✅ 同 fetchInit；配对码不跨源转发 | ✅ 同 probe/tasks 口径（经同一 readJson/rawRequest 路径，R10-1 一并收口） |
+| extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 | 经 llm ✅ | 经 llm ✅（同聊天行） |
+| embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 | 本地资产，无凭据 | 本地资产 arrayBuffer+完整性校验，非网络面 |
+| 原生语音识别 recognizeSpeech（M10+SecretaryPlugin） | 系统弹窗委托，无在途状态 | ✅ secretary 私密闸：私密开/未知拒绝明说（当场确认走证据绑定：新鲜证据对象才放行、布尔/过期/重放全拒，R7 架构席 P2-6 同步） | 识别文本只入捕获流程 | 系统服务委托：`EXTRA_PREFER_OFFLINE=true`（偏好非保证，无离线包仍可能联网，故私密硬闸在 JS 层） | 不适用（系统委托，无 HTTP body） |
+| 原生 TTS speak（M10+SecretaryPlugin） | 无在途状态 | ✅ 同语音识别私密闸 | 不落盘 | 系统 TTS 引擎委托，可能联网取声，私密拒绝明说 | 不适用（系统委托，无 HTTP body） |
+| 备份导出（M1 exportBackup + settings 备份区，Filesystem/Share/下载/复制文本） | 用户当场显式触发，无自动/在途出站；生成即明文快照，之后与库内状态脱钩 | ⚠️ 显式操作放行：私密开/闸未知不拦截导出（见下「备份面口径」），放行前提是明文警告当场明说 | ⚠️ 导出文件在 App 外，清痕不清导出文件（见下） | 无网络；**明文出设备**：`sa-memory-backup` schema 2 JSON + checksum（checksum 只检损坏/篡改，不是加密），拿到文件即可读全部记忆 | 不适用（本地生成；信封软上限 4MB 口径见 M1） |
+| 备份导入（M1 importBackup，入境写入面，同表登记） | 预览→确认两段，确认才落库；门面 generation bump 作废在途旧 store | ⚠️ 不受 writePause 拦截（见下「备份面口径」）：显式导入是用户意志操作，与日常写入暂停分开 | 导入写入的记忆此后属清痕范围；备份源文件在 App 外，清痕不清源文件 | 无网络；不导入凭据/连接配置/聊天/秘书/日程，入境钳制同 §9.3（verified 不入境、conf 钳制、墓碑防复活） | 入境外层 16MiB 字节帽+逐条清洗（UI 粘贴/文件帽已统一 16MiB，R10 收口） |
+| **原生桥 HttpStream**（`HttpStreamPlugin` start/cancel + `native-http.js`，R7 安全席 N4 登记） | 桥本身无代际概念：取消靠调用方 signal→cancel，代际/私密复检全在 JS 调用方（llm/providers/settings 各行口径）；在途请求被 cancel 后响应事件丢弃 | ⚠️ 桥本身无私密闸：私密/boundOrigin/redirect 策略全靠 JS 调用方，桥是任意 URL 出站原语（见下「桥面口径」受信边界） | 不落盘、不写日志；清痕不适用（在途请求靠调用方 abort，JS 已死时靠插件 destroy 清理） | ✅ 原生 `setInstanceFollowRedirects(false)` 不跟随，3xx 原样回 JS 分类，key 不跨源转发；只收 http/https，明文 http 被 network_security_config 拦（仅 localhost 放行） | 桥队列 2MiB 是在途窗口界非总量界；总量帽靠 JS 调用方逐块帽（上表各行），桥本身不设 body 总帽 |
 
 **桥面口径（R7 安全席 N4 / 架构席 P2 登记，写死）**：
 
@@ -467,6 +588,20 @@ flush 与 connect 派单/探活仍会被 WebView 拦下失败。验收与
 联调须单独验 sync/connect 两面（或主机补 CORS 头，二选一
 落地前此裂缝照旧记账）。
 
+**sync/connect body 帽口径（R10-1，已落地，集成回核）**：
+两面响应 body 统一收口 `readBodyCapped` 逐块帽（sync
+`SYNC_RESPONSE_MAX_BYTES` 2MiB、connect `JSON_CAP` 2MiB，
+同口径；dispatch 错误体 2MiB、无流式兜底 8MiB）+ 超时
+timer/共享 abort 竞速罩 headers+body 读取全程（headers 后
+不清 timer，body 慢滴/挂死在 timeout 内 settle 并分类
+报错）；connect dispatch 流式 `dataLines` 累积总帽
+`SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径，单行帽
+`SSE_LINE_CAP` 256KiB 不等于事件总长帽，超限明说拒绝
+带 partial）。主机为用户配对受信端不豁免（填错地址/主机
+被攻陷/LAN 中间人与 R9-1 同威胁模型）。迁桥时帽口径不
+回潮；未迁桥 CORS 裂缝是另一笔账（见上），帽落地不等于
+真主机已通，当前包真机未验照旧记账。
+
 **E1 杀进程窗口（R7 安全席 P2 明说）**：discover 落盘的回滚写
 覆盖取消/私密复合与回滚写自身失败，但覆盖不了进程死亡——
 杀进程恰落在 discover 列表已落盘（set 完成）与私密 save/
@@ -508,19 +643,31 @@ flush 与 connect 派单/探活仍会被 WebView 拦下失败。验收与
 ## 5. 模块间依赖图（无环，箭头=依赖）
 
 ```
-errors.js ◀── 全部模块
+errors.js ◀── M1/M2/M4/M5/M6/M7/M8/M9/M10（M3/M11/M12 不直接依赖）
 security(M8) ──▶ errors
-storage(M1) ──▶ errors, security(桥)
+storage(M1) ──▶ errors, security(桥+判据单源)
 embedding(M2) ──▶ errors
-governance(M4) ──▶ errors, embedding(近重复判据的 vec 由调用方传入，M4 不直接调推理)
-recall(M3) ──▶ errors            （纯函数，零 IO）
-llm(M6) ──▶ errors, security, storage(配置落盘), providers(M11 目录/发现纯逻辑)
-providers(M11) ──▶ security(isSecretLike/validateEndpoint 单源)
-extraction(M5) ──▶ errors, llm, governance(判据复用)
-sync(M7) ──▶ errors, security, storage(队列), governance(merge 规则)
-门面 memory.js ──▶ storage, embedding, recall, governance
-门面 llm.js/api.js/embed.js ──▶ 各自模块 re-export
+recall(M3) ──▶ security(isSecretLike)        （纯函数，零 IO）
+governance(M4) ──▶ errors, security(判据单源), storage(cyrb53/itemHash/Lamport 顶)
+llm(M6) ──▶ errors, security, providers(M11 目录/发现/readBodyCapped), native-http(M12 defaultFetch)
+providers(M11) ──▶ security(isSecretLike/validateEndpoint 单源), native-http(M12 defaultFetch)
+native-http(M12) ──▶ （无模块依赖；Capacitor HttpStream 桥/回落全局 fetch）
+extraction(M5) ──▶ errors, security, llm（chat 经 configureExtraction 注入组装）
+sync(M7) ──▶ errors, security, governance(thash/lamportHealth), storage(队列/口径单源)
+             ┄▶ connect(M9) 仅运行时注入 configureSync({connection})，非 import 边
+connect(M9) ──▶ errors, security, connect/ 九子模块
+  connect/* ──▶ errors, security, connect/constants 与彼此纯函数层（无环）
+secretary(M10) ──▶ errors, security
+settings 组件 ──▶ llm 门面, providers(M11：settings-config 用
+                  readBodyCapped/cancelResponseBody/authHeaders、
+                  settings-provider 用 discoverModelsPure/providerById),
+                  native-http(M12 defaultFetch), security, sync 门面
+门面 memory.js ──▶ storage, embedding, recall, governance, extraction,
+                  llm(私密信号/chat 注入), security, sync(入队)
+门面 llm.js/api.js/embed.js/secretary.js ──▶ 各自模块 re-export
+                  （api.js 另组装 configureSync 注入 connect+storage+security）
 ```
+依赖图与实现对账口径（R10 补齐）：以 `node scripts/import-graph.mjs` 无环 + 各文件 import 头为准，新增跨模块边先登记本图再上线（settings→providers、llm/providers/settings→native-http 均为已登记边）。readBodyCapped 寄居 M11 使 llm/settings 多一条 providers 边，helper 迁 M12/独立件时本图同步改（P3 记账见 §4 M11）。
 并行派单建议波次：波1 errors+security+storage+embedding（地基）→ 波2 governance+recall+llm →
 波3 extraction+sync+门面组装 → 波4 全量测试/APK/浏览器链路回归。
 每波合并前跑该模块 tests + facade.test.mjs（签名兼容）。
