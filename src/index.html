@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Super Agent</title><link rel="stylesheet" href="style.css"></head>
+<body data-theme="xiaotao">
+<div class="phone">
+  <header>
+    <img class="avatar" id="avatar" src="assets/xiaotao-avatar.jpg" alt="">
+    <div class="who"><b id="botName">小桃 <span class="v">✓</span></b><small><i class="dot"></i><span id="botSub">在线 · 随时陪你</span></small></div>
+    <button id="themeBtn" title="切换主题">🌙</button><button>⋯</button>
+  </header>
+
+  <main id="screen-home" class="screen on">
+    <section class="hero">
+      <div class="hero-text"><h1 id="heroTitle">下午好呀，<br>我是小桃 ♡</h1><p id="heroSub">今天也要一起把生活<br>变得更美好哦～</p><span class="date" id="dateChip"></span></div>
+      <img id="heroImg" src="assets/xiaotao-card.jpg" alt="">
+    </section>
+    <div class="bubble-row"><img class="mini" src="assets/xiaotao-avatar.jpg" alt=""><p class="bubble">有什么想让我帮忙的吗？可以陪你聊天、查天气、安排日程、推荐美食哦～</p></div>
+    <div class="chips"><button>☀ 查天气</button><button>📅 今日日程</button><button>🎵 推荐音乐</button><button>✈ 旅行规划</button><button>💬 陪我聊天</button></div>
+    <section class="grid">
+      <article><span class="ic">📅</span><b>日程提醒</b><small>帮你不迟到 ♡</small></article>
+      <article><span class="ic">☀️</span><b>天气播报</b><small>实时更新</small></article>
+      <article><span class="ic">🎵</span><b>音乐推荐</b><small>治愈好心情</small></article>
+      <article><span class="ic">🎁</span><b>生活灵感</b><small>每日惊喜</small></article>
+    </section>
+    <p class="hint">✦ 猜你想问</p>
+    <div class="chips"><button>明天会下雨吗？</button><button>帮我订周末的餐厅</button><button>推荐一首歌</button></div>
+  </main>
+
+  <main id="screen-chat" class="screen">
+    <div id="msgs"></div>
+  </main>
+
+  <main id="screen-tasks" class="screen">
+    <h2>今日待办</h2><p class="sub" id="taskDate"></p>
+    <div id="taskList"></div>
+    <section class="remind"><b>🔔 15:00 提醒已设置</b><small>开会前我会轻轻提醒你哦～</small><span class="switch on"></span></section>
+  </main>
+
+  <main id="screen-me" class="screen">
+    <section class="me-hero"><img src="assets/xiaotao-hero.jpg" alt=""><div><h2>小桃 <span class="pro">PRO</span></h2><p>你的甜美专属助理 ♡</p></div></section>
+    <div class="menu">
+      <button>👤 人设与形象<small>更换服装 · 新增表情</small></button>
+      <button>🎙 声音设置<small>甜美音色 · 语音回复</small><em>已开启</em></button>
+      <button id="menuTheme">🎨 主题装扮<small>粉白 · 深空 Nova</small></button>
+      <button>💗 亲密度<small>Lv.5 · 再聊 120 次升级哦</small></button>
+      <button>⚙ 通用设置<small>消息通知 · 隐私 · 帮助</small></button>
+      <button id="backendBtn">🔌 后端连接<small id="backendState">未配置 · 演示模式</small></button>
+    </div>
+    <button class="cta" id="goodnight">和 小 桃 说 晚 安</button>
+  </main>
+
+  <footer>
+    <div class="composer"><button>＋</button><input id="input" placeholder="和 小桃 说点什么…"><button>🎙</button><button id="send">➤</button></div>
+    <nav>
+      <button data-tab="home" class="on">⌂<small>首页</small></button>
+      <button data-tab="chat">💬<small>对话</small></button>
+      <button class="bow" data-tab="chat">🎀</button>
+      <button data-tab="tasks">📅<small>日程</small></button>
+      <button data-tab="me">👤<small>我的</small></button>
+    </nav>
+  </footer>
+</div>
+<script type="module" src="app.js"></script>
+</body></html>
