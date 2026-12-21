@@ -193,6 +193,25 @@
 .settings__theme-opt[data-on="true"] .settings__theme-check { opacity: 1; transform: scale(1); }
 .settings__theme-now { margin: 0; color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
 
+/* ---------- 模型预设 ---------- */
+.settings__preset-row { display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem); }
+.settings__preset-btn {
+  min-height: 2.5rem;
+  padding: .45rem .9rem;
+  border-radius: 99px;
+  border: 1.5px solid var(--st-border);
+  background: var(--st-surface-2);
+  color: var(--st-text);
+  font-size: var(--fs-s, .875rem);
+  font-weight: 600;
+  transition: transform .16s ease, border-color .18s ease, background-color .18s ease;
+}
+.settings__preset-btn:active { transform: scale(.97); }
+.settings__preset-btn[data-on="true"] {
+  border-color: var(--st-focus);
+  background: var(--st-accent-soft);
+}
+
 /* ---------- 表单：C14 prim-field 单份，只贴合 settings 底色/圆角 ---------- */
 .settings__field { display: grid; }
 .settings .prim-field__box {

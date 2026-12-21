@@ -643,3 +643,79 @@ test('R2 P1: LAN http 本地端点明说真机 cleartext 拦截；兜底双真�
     assert.ok(!src.includes(banned), `生产代码不得残留 ${banned}`);
   }
 });
+
+// ---- CCP 预设 + Anthropic 协议（2026-12-21 核 CCP 注册表实测口径）----
+test('MODEL_PRESETS 与 CCP 配置逐字一致，默认 MiniMax 秘书档', async () => {
+  const { MODEL_PRESETS, DEFAULT_PRESET_ID } = await import('../src/modules/llm.js');
+  const byId = Object.fromEntries(MODEL_PRESETS.map((p) => [p.id, p]));
+  assert.equal(DEFAULT_PRESET_ID, 'minimax-flash');
+  assert.deepEqual(
+    [byId['minimax-flash'].base, byId['minimax-flash'].model, byId['minimax-flash'].protocol],
+    ['https://api.minimax.cn/anthropic', 'MiniMax-M3.1-Flash', 'anthropic']);
+  assert.deepEqual(
+    [byId['minimax-m4'].base, byId['minimax-m4'].model],
+    ['https://api.minimax.cn/anthropic', 'MiniMax-M4']);
+  assert.deepEqual(
+    [byId['deepseek-flash'].base, byId['deepseek-flash'].model, byId['deepseek-flash'].protocol],
+    ['https://api.deepseek.com/anthropic', 'deepseek-flash', 'anthropic']);
+  for (const p of MODEL_PRESETS) assert.ok(!('key' in p), '预设不内置 key');
+});
+
+test('Anthropic 流式：/v1/messages + x-api-key + system 抽顶层 + thinking 不混正文', async () => {
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: TEST_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', presetId: 'minimax-flash',
+  });
+  assert.equal(llm.cfg.protocol, 'anthropic');
+  assert.equal(llm.effectiveCfg.protocol, 'anthropic');
+  let seen = null;
+  const events = [
+    { type: 'message_start', message: { id: 'msg_1' } },
+    { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: '想想' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: '你好' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: '呀' } },
+    { type: 'message_stop' },
+  ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+  const deltas = [];
+  const full = await chatStream(
+    [{ role: 'system', content: '你是小桃' }, { role: 'user', content: 'hi' }],
+    (d) => deltas.push(d),
+    {
+      ...fastOpts,
+      fetchImpl: async (url, init) => {
+        seen = { url, init, body: JSON.parse(init.body) };
+        return { ok: true, status: 200, headers: {}, text: async () => events };
+      },
+    },
+  );
+  assert.equal(full, '你好呀');
+  assert.deepEqual(deltas, ['你好', '呀']);
+  assert.equal(seen.url, 'https://api.minimax.cn/anthropic/v1/messages');
+  assert.equal(seen.init.headers['x-api-key'], TEST_KEY);
+  assert.equal(seen.init.headers['anthropic-version'], '2023-06-01');
+  assert.ok(!('Authorization' in seen.init.headers), 'Anthropic 不发 Bearer');
+  assert.equal(seen.body.system, '你是小桃');
+  assert.equal(seen.body.max_tokens, 4096);
+  assert.deepEqual(seen.body.messages, [{ role: 'user', content: 'hi' }]);
+});
+
+test('Anthropic 非流式 + 402 余额不足人话分类', async () => {
+  const full = await chatComplete(MSG, {
+    ...fastOpts,
+    fetchImpl: async () => ({
+      ok: true, status: 200, headers: {},
+      text: async () => JSON.stringify({
+        type: 'message',
+        content: [
+          { type: 'thinking', thinking: '想想' },
+          { type: 'text', text: '好的' },
+        ],
+      }),
+    }),
+  });
+  assert.equal(full, '好的');
+  const bal = classifyHttpError(402, null, 'Insufficient Balance');
+  assert.equal(bal.code, 'llm/auth');
+  assert.match(bal.message, /余额不足/);
+  assert.equal(bal.retryable, false);
+});

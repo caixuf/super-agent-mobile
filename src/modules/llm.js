@@ -40,6 +40,38 @@
 
 const LEGACY_KEY = 'sa_llm_v1'; // 旧版明文配置（迁移源，迁移后抹除）
 
+// 模型预设（2026-12-21 一手核 CCP 注册表 registry/models.yaml + ccp ping 实测）：
+// CCP 的 minimax/deepseek 都是 Anthropic 协议端点，不是 OpenAI 格式，
+// 所以预设带 protocol，llm 模块双协议。MiniMax 两模型 ping 均 OK；
+// deepseek-flash 当日 ping 返回 402 余额不足，预设保留但不作默认。
+// 预设只预填厂商/base/model，用户只需填自己的 key（不内置任何 key）。
+export const MODEL_PRESETS = [
+  {
+    id: 'minimax-flash', label: 'MiniMax 秘书（推荐）', vendor: 'MiniMax',
+    protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
+    model: 'MiniMax-M3.1-Flash',
+    note: 'CCP 里给助手用的便宜档，贴身秘书默认选它；填 MiniMax 的 key。',
+  },
+  {
+    id: 'minimax-m4', label: 'MiniMax-M4 旗舰', vendor: 'MiniMax',
+    protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
+    model: 'MiniMax-M4',
+    note: 'CCP 默认编程旗舰，强但贵；填 MiniMax 的 key。',
+  },
+  {
+    id: 'deepseek-flash', label: 'DeepSeek Flash', vendor: 'DeepSeek',
+    protocol: 'anthropic', base: 'https://api.deepseek.com/anthropic',
+    model: 'deepseek-flash',
+    note: 'CCP 当前激活档；填 DeepSeek 的 key（注意账户余额）。',
+  },
+  {
+    id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
+    protocol: 'openai', base: '', model: '',
+    note: '其它 OpenAI 兼容服务，自己填地址与模型名。',
+  },
+];
+export const DEFAULT_PRESET_ID = 'minimax-flash';
+
 import { SaError, ERR } from './errors.js';
 import {
   secureStore, SECURE_KEYS, redact as redactFn,
@@ -69,7 +101,15 @@ let gateUnknownReason = null;
 
 function stripEndpointSuffix(url) {
   // 用户常把完整 endpoint 粘进来，剥掉后缀避免 /chat/completions/chat/completions
-  return url.replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/+$/, '');
+  // Anthropic 同理：base 认到 .../anthropic 为止，/v1/messages 由模块拼。
+  return url.replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/, '')
+    .replace(/\/v1\/messages$/, '')
+    .replace(/\/+$/, '');
+}
+
+function normalizeProtocol(value, fallback = 'openai') {
+  return value === 'anthropic' || value === 'openai' ? value : fallback;
 }
 
 function normalizeCfg(input, base = {}) {
@@ -80,6 +120,10 @@ function normalizeCfg(input, base = {}) {
     out[field] = typeof input[field] === 'string' ? input[field].trim() : '';
   }
   if (input.privateMode !== undefined) out.privateMode = !!input.privateMode;
+  if (input.protocol !== undefined) out.protocol = normalizeProtocol(input.protocol, out.protocol);
+  if (input.presetId !== undefined) {
+    out.presetId = typeof input.presetId === 'string' ? input.presetId.trim() : '';
+  }
   // 前端掩码回填（••••）不是真 key，保留已存 key（门面也处理，这里双保险）
   if (typeof out.key === 'string' && /^•+$/.test(out.key)) out.key = base.key || '';
   if (typeof out.localKey === 'string' && /^•+$/.test(out.localKey)) out.localKey = base.localKey || '';
@@ -88,6 +132,8 @@ function normalizeCfg(input, base = {}) {
   // 只保留已知字段，未知字段不落盘（防把杂物/凭据副本带进安全区）
   return {
     base: out.base || '', key: out.key || '', model: out.model || '',
+    protocol: normalizeProtocol(out.protocol),
+    presetId: out.presetId || '',
     localBase: out.localBase || '', localModel: out.localModel || '',
     localKey: out.localKey || '',
     privateMode: !!out.privateMode,
@@ -100,14 +146,17 @@ function normalizeCfg(input, base = {}) {
 // 发送（与 dataFlowManifest「无本地模型时拒绝发送」同一口径）。
 function effectiveCfg() {
   if (gateUnknown) {
-    return { base: '', model: '', key: '', privateMode: !!cache.privateMode,
-      local: false, gateUnknown: true };
+    return { base: '', model: '', key: '', protocol: 'openai',
+      privateMode: !!cache.privateMode, local: false, gateUnknown: true };
   }
   const local = !!(cache.privateMode && cache.localBase);
   return {
     base: cache.privateMode ? (cache.localBase || '') : (cache.base || ''),
     model: (local ? (cache.localModel || cache.model) : cache.model) || '',
     key: local ? (cache.localKey || '') : (cache.privateMode ? '' : (cache.key || '')),
+    // 私密本地端点按 OpenAI 兼容口径（Ollama 等）；远程认配置的 protocol
+    protocol: local ? 'openai' : normalizeProtocol(cache.protocol),
+    presetId: cache.presetId || '',
     privateMode: !!cache.privateMode,
     local,
   };
@@ -273,6 +322,7 @@ function notifyPrivateMode() {
 }
 
 export const llm = {
+  get presets() { return MODEL_PRESETS.map((p) => ({ ...p })); },
   get cfg() { return { ...cache }; }, // 副本：外部改返回值不污染内部状态
   // 生效配置（私密模式切本地端点后的实际去向），前端展示实际模型用
   get effectiveCfg() { return effectiveCfg(); },
@@ -474,6 +524,10 @@ export function classifyHttpError(status, headers, detail = '', nowMs = Date.now
     return makeError(ERR.LLM_AUTH,
       `模型 API 鉴权失败（${status}），检查 key 是否正确/有权限${suffix}`, { ...extra });
   }
+  if (status === 402) {
+    return makeError(ERR.LLM_AUTH,
+      `模型账户余额不足（402），去服务商后台充值后再试${suffix}`, { ...extra });
+  }
   if (status === 429) {
     return makeError(ERR.LLM_RATE_LIMIT,
       `模型 API 限流（429），稍后自动重试${suffix}`, { retryable: true, ...extra });
@@ -501,6 +555,11 @@ function classifyProviderError(errorObj) {
     return classifyHttpError(numeric, null, message);
   }
   const codeStr = String(rawCode).toLowerCase();
+  if (/insufficient.*balance|balance.*insufficient|payment/.test(`${codeStr} ${message.toLowerCase()}`)) {
+    return makeError(ERR.LLM_AUTH,
+      `模型账户余额不足，去服务商后台充值后再试${message ? `（${message.slice(0, 240)}）` : ''}`,
+      { status: 402 });
+  }
   if (/rate.?limit|too_many_requests|quota/.test(codeStr)) {
     return makeError(ERR.LLM_RATE_LIMIT, `模型 API 限流${message ? `（${message.slice(0, 240)}）` : ''}`,
       { retryable: true, status: 429 });
@@ -594,6 +653,16 @@ function contentToText(content) {
 }
 
 function deltaTextOf(json) {
+  // Anthropic 流式：content_block_delta 的 text_delta 是正文，
+  // thinking_delta 是思考链不混入；message_start/delta/stop 无正文。
+  if (json?.type === 'content_block_delta') {
+    return json.delta?.type === 'text_delta' && typeof json.delta.text === 'string'
+      ? json.delta.text : '';
+  }
+  if (json?.type === 'content_block_start') {
+    return json.content_block?.type === 'text' && typeof json.content_block.text === 'string'
+      ? json.content_block.text : '';
+  }
   const choice = json?.choices?.[0];
   if (!choice) return '';
   // reasoning_content 是思考链，不混进回答正文
@@ -741,7 +810,12 @@ async function consumeJson(res, resetIdle, limits = {}) {
     throw makeError(ERR.LLM_BAD_RESPONSE, '模型响应不是合法 JSON', { retryable: true, cause: e });
   }
   if (json?.error) throw classifyProviderError(json.error);
-  const content = contentToText(json?.choices?.[0]?.message?.content)
+  // Anthropic 非流式：content 是 [{type:'text',text}] 块数组，thinking 块不混入
+  const anthropicText = Array.isArray(json?.content)
+    ? json.content.filter((b) => b?.type === 'text').map((b) => b.text || '').join('')
+    : '';
+  const content = anthropicText
+    || contentToText(json?.choices?.[0]?.message?.content)
     || deltaTextOf(json);
   if (!content) {
     throw makeError(ERR.LLM_BAD_RESPONSE, '模型返回了空回复', { retryable: true });
@@ -876,11 +950,30 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
   const baseForUrl = endpointCheck.normalized
     ? normalizeCfg({ base: endpointCheck.normalized }, cache).base
     : eff.base;
-  const url = `${baseForUrl}/chat/completions`;
+  const anthropic = eff.protocol === 'anthropic';
+  const url = anthropic ? `${baseForUrl}/v1/messages` : `${baseForUrl}/chat/completions`;
   const extras = { ...(opts.requestExtras || {}) };
   delete extras.model; delete extras.messages; delete extras.stream; // 核心字段不可被覆盖
-  // messages 逐字透传：App 不做内容审查/改写（隐私原则），限制只来自提供方
-  const body = JSON.stringify({ model: eff.model, messages, stream, ...extras });
+  delete extras.system; delete extras.max_tokens;
+  // messages 逐字透传：App 不做内容审查/改写（隐私原则），限制只来自提供方。
+  // Anthropic 协议差异只做格式转换：system 抽到顶层、max_tokens 必填、
+  // 只留 user/assistant 轮次，文本内容一字不改。
+  let body;
+  if (anthropic) {
+    const system = messages.filter((m) => m.role === 'system')
+      .map((m) => contentToText(m.content)).filter(Boolean).join('\n\n');
+    const turns = messages.filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role, content: contentToText(m.content) }));
+    if (!turns.length) throw new TypeError('Anthropic 协议至少需要一条 user/assistant 消息');
+    body = JSON.stringify({
+      model: eff.model,
+      max_tokens: Number(opts.maxTokens) > 0 ? Number(opts.maxTokens) : 4096,
+      ...(system ? { system } : {}),
+      messages: turns, stream, ...extras,
+    });
+  } else {
+    body = JSON.stringify({ model: eff.model, messages, stream, ...extras });
+  }
 
   const state = { full: '', deltaCount: 0 };
   const emit = (text) => {
@@ -967,8 +1060,14 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
           headers: {
             'Content-Type': 'application/json',
             Accept: stream ? 'text/event-stream' : 'application/json',
-            // 本地端点免 key 时不发鉴权头；有 key 才发（远程必填，见 configured）
-            ...(eff.key ? { Authorization: `Bearer ${eff.key}` } : {}),
+            // 本地端点免 key 时不发鉴权头；有 key 才发（远程必填，见 configured）。
+            // Anthropic 协议用 x-api-key + anthropic-version（CCP 两家同口径），
+            // OpenAI 兼容用 Bearer。key 只进请求头，不进 URL/日志。
+            ...(eff.key
+              ? (anthropic
+                ? { 'x-api-key': eff.key, 'anthropic-version': '2023-06-01' }
+                : { Authorization: `Bearer ${eff.key}` })
+              : {}),
           },
           body,
           signal: ctrl.signal,

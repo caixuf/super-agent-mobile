@@ -23,7 +23,7 @@
 //   聊天拒绝发送, 不走远程。
 // 返回 { update(nextProps), destroy() }。
 
-import { llm as defaultLlm } from '../llm.js';
+import { llm as defaultLlm, MODEL_PRESETS } from '../llm.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
@@ -101,6 +101,10 @@ function classifyHttp(status, kind) {
       detail: kind === 'llm'
         ? '多半是 API 地址少了 /v1 这类路径前缀，或填成了网页地址。'
         : '主机通了但没有任务接口：检查地址和端口是不是 Workbench 的。' };
+  }
+  if (status === 402) {
+    return { kind: 'auth', title: '账户余额不足（402）',
+      detail: '地址和 Key 都对，但账户没钱了：去服务商后台充值，或换一个预设模型。' };
   }
   if (status === 429) {
     return { kind: 'ratelimit', title: '被限流了（429）',
@@ -330,7 +334,38 @@ export function mountSettings(root, props) {
     hint: '只存这台手机；测试和聊天时只发给上面的地址。',
   });
   const llmBtns = makeButtons({ saveLabel: '保存模型配置', testLabel: '测试连接', clearLabel: '清除' });
-  llmCard.card.append(llmBase.wrap, llmModel.wrap, llmKey.wrap, llmBtns.row, llmBtns.confirm, llmCard.status);
+  // 模型预设（CCP 实测口径）：点一下预填地址/模型/协议，用户只需粘 key。
+  // MiniMax/DeepSeek 在 CCP 都是 Anthropic 协议端点，协议随预设走不让用户猜。
+  const presetRow = el('div', 'settings__preset-row');
+  presetRow.setAttribute('role', 'group');
+  presetRow.setAttribute('aria-label', '模型预设');
+  const presetBtns = {};
+  let pendingProtocol = 'openai';
+  let pendingPresetId = '';
+  for (const preset of MODEL_PRESETS) {
+    const btn = el('button', 'settings__preset-btn', preset.label);
+    btn.type = 'button';
+    btn.dataset.presetId = preset.id;
+    btn.addEventListener('click', () => {
+      pendingProtocol = preset.protocol;
+      pendingPresetId = preset.id;
+      if (preset.base) llmBase.input.value = preset.base;
+      if (preset.model) llmModel.input.value = preset.model;
+      llmBase.setError(''); llmModel.setError('');
+      setStatus(llmCard.status, {
+        kind: 'info', title: `已选预设：${preset.label}`,
+        detail: `${preset.note} 粘上 key 后保存，再点测试连接。`,
+      });
+      llmStateRef?.refresh();
+      llmKey.input.focus();
+    }, { signal });
+    presetBtns[preset.id] = btn;
+    presetRow.append(btn);
+  }
+  const presetHint = el('p', 'settings__hint',
+    '预设来自你 CCP 里的实际配置：MiniMax 秘书档推荐，DeepSeek 注意账户余额。');
+  llmCard.card.append(presetRow, presetHint, llmBase.wrap, llmModel.wrap, llmKey.wrap, llmBtns.row, llmBtns.confirm, llmCard.status);
+  let llmStateRef = null;
 
   // ---------- 主机卡: 呈现收敛(R1 P1 双入口) ----------
   // 连接/配对的唯一入口是连接中心; 这里只展示状态 + 跳转。旧同步地址表单
@@ -640,7 +675,7 @@ export function mountSettings(root, props) {
     const state = {
       kind, isLlm, ui, btns, fields,
       store: (isLlm ? p.llm : p.sync) || (isLlm ? defaultLlm : defaultSync),
-      snapshot: { base: '', model: '', hasSecret: false },
+      snapshot: { base: '', model: '', hasSecret: false, protocol: 'openai', presetId: '' },
       testing: false, lastTest: null, inflight: null,
       get configured() {
         return isLlm
@@ -650,6 +685,7 @@ export function mountSettings(root, props) {
       get dirty() {
         if (fields.base.input.value.trim().replace(/\/+$/, '') !== this.snapshot.base) return true;
         if (isLlm && fields.model.input.value.trim() !== this.snapshot.model) return true;
+        if (isLlm && pendingProtocol !== this.snapshot.protocol) return true;
         return fields.secret.input.value.trim().length > 0;
       },
     };
@@ -675,6 +711,15 @@ export function mountSettings(root, props) {
       btns.clearBtn.disabled = state.testing;
 
       if (isLlm) {
+        for (const preset of MODEL_PRESETS) {
+          const on = pendingPresetId === preset.id
+            || (!pendingPresetId && preset.base
+              && fields.base.input.value.trim().replace(/\/+$/, '') === preset.base
+              && fields.model.input.value.trim() === preset.model
+              && pendingProtocol === preset.protocol);
+          presetBtns[preset.id].dataset.on = String(!!on);
+          presetBtns[preset.id].setAttribute('aria-pressed', String(!!on));
+        }
         if (state.testing) setPill(pillLlm, 'busy', '模型测试中…');
         else if (state.lastTest?.ok && !state.dirty) setPill(pillLlm, 'ok', `模型已连接 · ${state.snapshot.model}`);
         else if (state.lastTest && !state.dirty) setPill(pillLlm, 'error', '模型连接失败');
@@ -699,7 +744,13 @@ export function mountSettings(root, props) {
         base: String(cfg.base || '').replace(/\/+$/, ''),
         model: String(cfg.model || ''),
         hasSecret: !!(isLlm ? cfg.key : cfg.token),
+        protocol: cfg.protocol === 'anthropic' ? 'anthropic' : 'openai',
+        presetId: String(cfg.presetId || ''),
       };
+      if (isLlm) {
+        pendingProtocol = state.snapshot.protocol;
+        pendingPresetId = state.snapshot.presetId;
+      }
       fields.base.input.value = state.snapshot.base;
       if (isLlm) fields.model.input.value = state.snapshot.model;
       fields.secret.input.value = '';
@@ -784,6 +835,8 @@ export function mountSettings(root, props) {
         base: base.value, model, warning: base.warning || '',
         secret: secret.value || savedSecret || '',
         secretTyped: !!secret.value,
+        protocol: isLlm ? pendingProtocol : 'openai',
+        presetId: isLlm ? pendingPresetId : '',
       };
     }
 
@@ -801,7 +854,12 @@ export function mountSettings(root, props) {
       if (!v) return;
       fields.secret.remask();
       const prev = state.store.cfg || {};
-      if (isLlm) state.store.save({ ...prev, base: v.base, key: v.secret, model: v.model });
+      if (isLlm) {
+        state.store.save({
+          ...prev, base: v.base, key: v.secret, model: v.model,
+          protocol: v.protocol, presetId: v.presetId,
+        });
+      }
       else state.store.save({ ...prev, base: v.base, token: v.secret });
       const testedOk = state.lastTest?.ok;
       fillFromStore({ keepStatus: true });
@@ -880,11 +938,24 @@ export function mountSettings(root, props) {
         refresh();
       };
       try {
-        const url = v.base + (isLlm ? '/models' : '/api/tasks');
+        // Anthropic 协议（MiniMax/DeepSeek 预设）没有 OpenAI 的 /models 口径，
+        // 用一条 max_tokens=1 的最小消息真测；OpenAI 兼容走只读 /models。
+        const anthropic = isLlm && v.protocol === 'anthropic';
+        const url = v.base + (anthropic ? '/v1/messages' : isLlm ? '/models' : '/api/tasks');
         const headers = { Accept: 'application/json' };
-        if (v.secret) headers.Authorization = `Bearer ${v.secret}`;
+        if (anthropic) {
+          headers['Content-Type'] = 'application/json';
+          headers['anthropic-version'] = '2023-06-01';
+          if (v.secret) headers['x-api-key'] = v.secret;
+        } else if (v.secret) headers.Authorization = `Bearer ${v.secret}`;
         const res = await fetchImpl(url, {
-          method: 'GET', headers, signal: ctrl.signal,
+          method: anthropic ? 'POST' : 'GET', headers, signal: ctrl.signal,
+          ...(anthropic ? {
+            body: JSON.stringify({
+              model: v.model, max_tokens: 1,
+              messages: [{ role: 'user', content: 'ping' }],
+            }),
+          } : {}),
           cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
         });
         const ms = Math.max(1, Math.round(performance.now() - started));
@@ -895,6 +966,18 @@ export function mountSettings(root, props) {
         }
         let data = null;
         try { data = await res.json(); } catch { /* 下面按协议错误分类 */ }
+        if (anthropic) {
+          if (data?.type === 'message' || Array.isArray(data?.content)) {
+            finish({ ok: true, statusKind: 'ok',
+              title: `连接成功 · ${v.model} 可用`,
+              detail: `耗时 ${ms} ms · 最小消息真测通过，保存后就能聊。` });
+          } else {
+            finish({ ok: false, statusKind: 'error', label: '协议不对',
+              title: '通了，但返回的不是消息格式',
+              detail: '对方返回 200 却不是 Anthropic 消息格式：检查地址是不是预设给的那个。' });
+          }
+          return;
+        }
         if (isLlm) {
           const list = Array.isArray(data?.data) ? data.data : null;
           if (!list) {
@@ -961,6 +1044,7 @@ export function mountSettings(root, props) {
   }
 
   const llmState = makeConfigState('llm');
+  llmStateRef = llmState;
   const syncState = makeConfigState('sync');
   syncStateRef = syncState;
   renderPrivacy();
