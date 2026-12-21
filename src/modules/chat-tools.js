@@ -46,6 +46,7 @@
 
 import { PERSONAS, PERSONA_IDS, normalizeMode, setIntimacyMode } from './persona.js';
 import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
+import { parseCaptureIntent } from './secretary.js';
 
 // ---------------------------------------------------------------- 白名单
 export const CHAT_TOOL_NAMES = Object.freeze([
@@ -58,6 +59,9 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'generate_user_avatar',// 生成用户头像 {description, count=1}（确认闸）
   'set_animation',       // 活形象动画开关 {enabled}
   'set_icon',            // 桌面图标 {icon: xiaotao|yujie|heart|plain}
+  'set_reminder',        // 设提醒 {title, at}（手机能力，本地秘书）
+  'capture_note',        // 记事 {text}
+  'read_clipboard',      // 读剪贴板 {}（用户主动说才读）
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
 const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar']);
@@ -241,6 +245,30 @@ export function parseChatIntent(text) {
     return intent('set_intimacy_mode', { mode: 'assistant' }, 0.95);
   }
 
+  // ---- 手机能力：提醒 / 记事 / 剪贴板（白名单，不连后端也能用）
+  if (/^(读|看看|看一下|查看)(一下)?剪贴板/.test(t) || /^剪贴板里(有)?什么/.test(t)) {
+    return intent('read_clipboard', {}, 0.95);
+  }
+  m = t.match(/^(?:帮我)?记(?:一下|个事|事)[：:，,]?\s*(.+)$/u);
+  if (m && m[1].trim()) {
+    return intent('capture_note', { text: m[1].trim().slice(0, 500) }, 0.9);
+  }
+  if (/提醒我/u.test(t)) {
+    const parsed = parseCaptureIntent(t);
+    if (parsed.kind === 'reminder-candidate' && parsed.suggestion?.at) {
+      const title = t
+        .replace(/提醒我/u, '')
+        .replace(/^(请|麻烦)?(明天|后天|今天|今晚|今早|明早|明晚)?\s*(上午|下午|晚上)?\s*\d{1,2}[:：]\d{2}\s*/u, '')
+        .replace(/^(请|麻烦)?(明天|后天|今天|今晚|今早|明早|明晚)?\s*(上午|下午|晚上)?\s*\d{1,2}\s*点(半|一刻|三刻)?\s*/u, '')
+        .replace(/^(明天|后天|今天|今晚|今早|明早|明晚)\s*(上午|下午|晚上)?\s*/u, '')
+        .replace(/^(要|去|记得)\s*/u, '')
+        .trim() || '提醒';
+      return intent('set_reminder',
+        { title: title.slice(0, 120), at: parsed.suggestion.at }, 0.9);
+    }
+    return null; // 没解析出时间走正常聊天追问，不猜
+  }
+
   // ---- 桌面图标（先于预设：「换图标成御姐」不是换形象）
   m = t.match(/(?:换|切|改)(?:个|成|为)?(?:桌面)?图标(?:换成|切成|改成|成|为)?\s*(小桃粉白|粉白小桃|御姐金线|金线御姐|极简爱心|爱心|低调纯色|低调|纯色|小桃|御姐)/u)
     || t.match(/图标(?:换成|切成|改成|换|切)\s*(小桃粉白|粉白小桃|御姐金线|金线御姐|极简爱心|爱心|低调纯色|低调|纯色|小桃|御姐)/u)
@@ -312,6 +340,17 @@ function validateArgs(tool, args) {
       return MODES.includes(a.mode) ? { mode: a.mode } : null;
     case 'set_animation':
       return typeof a.enabled === 'boolean' ? { enabled: a.enabled } : null;
+    case 'set_reminder': {
+      const title = typeof a.title === 'string' ? a.title.trim() : '';
+      if (!title || title.length > 120 || !Number.isFinite(a.at) || a.at <= 0) return null;
+      return { title, at: Math.floor(a.at) };
+    }
+    case 'capture_note': {
+      const text = typeof a.text === 'string' ? a.text.trim() : '';
+      return text && text.length <= 500 ? { text } : null;
+    }
+    case 'read_clipboard':
+      return {};
     case 'set_icon':
       return ['xiaotao', 'yujie', 'heart', 'plain'].includes(a.icon)
         ? { icon: a.icon } : null;
@@ -564,6 +603,44 @@ export function createChatToolExecutor(deps = {}) {
             ok: true,
             receipt: receipt(deps, `桌面图标换成「${names[args.icon]}」了。桌面刷新可能慢几秒，个别桌面会重启一下 App，数据都在。`),
           };
+        }
+        case 'set_reminder': {
+          const sec = deps.secretary;
+          if (typeof sec?.createReminder !== 'function') {
+            return fail('not-wired', receipt(deps, '提醒入口还没接好，这条没设上。'));
+          }
+          const r = await sec.createReminder({
+            title: args.title, rule: { type: 'once', at: args.at }, source: 'chat',
+          });
+          let alarmNote = '';
+          if (typeof sec.syncNativeAlarms === 'function') {
+            try {
+              const s = await sec.syncNativeAlarms();
+              if (s?.mode === 'in-app-only') alarmNote = '（系统闹钟未授权，打开 App 时会提醒你）';
+            } catch { alarmNote = '（系统闹钟同步没成，打开 App 时会提醒你）'; }
+          }
+          const when = new Date(r.nextFire || args.at).toLocaleString('zh-CN',
+            { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          return { ok: true, receipt: receipt(deps, `记好了，${when} 提醒你「${args.title}」。${alarmNote}`) };
+        }
+        case 'capture_note': {
+          const sec = deps.secretary;
+          if (typeof sec?.captureText !== 'function') {
+            return fail('not-wired', receipt(deps, '记事入口还没接好，这条没记上。'));
+          }
+          await sec.captureText({ text: args.text, source: 'chat' });
+          return { ok: true, receipt: receipt(deps, `记下了：「${args.text}」，在贴身秘书里能看到。`) };
+        }
+        case 'read_clipboard': {
+          const read = deps.readClipboard;
+          if (typeof read !== 'function') {
+            return fail('not-wired', receipt(deps, '剪贴板读取还没接好，我看不到里面有什么。'));
+          }
+          let text = '';
+          try { text = String(await read() || ''); }
+          catch { return fail('clipboard-denied', receipt(deps, '剪贴板没读到，系统可能没给权限；你粘贴给我也一样。')); }
+          if (!text.trim()) return { ok: true, receipt: receipt(deps, '剪贴板是空的。') };
+          return { ok: true, receipt: receipt(deps, `剪贴板里是：「${text.slice(0, 300)}」${text.length > 300 ? '…（后面还有）' : ''}`) };
         }
         case 'generate_avatar':
         case 'generate_user_avatar':

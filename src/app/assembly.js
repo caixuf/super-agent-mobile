@@ -125,6 +125,11 @@ export function createAssembly(ctx) {
         return cfg;
       },
     },
+    secretary,
+    readClipboard: async () => {
+      if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
+      return navigator.clipboard.readText();
+    },
     confirm: info => confirmDialog({
       title: '确认生成？',
       body: `生成 ${info.count} 张「${info.args?.description || ''}」，约 ¥${info.costCny}`

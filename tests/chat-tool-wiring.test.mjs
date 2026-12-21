@@ -124,3 +124,26 @@ test('改昵称聊天真执行，用户单源同步', async () => {
   assert.equal(store.currentUser().name, '老李');
   assert.match(store.personaPrompt(), /老李/);
 });
+
+test('手机能力聊天意图：设提醒/记事/读剪贴板真执行', async () => {
+  const { createChatToolExecutor: mk, parseChatIntent: parse } =
+    await import('../src/modules/chat-tools.js');
+  const calls = [];
+  const ex = mk({
+    secretary: {
+      createReminder: async (input) => { calls.push(['reminder', input]); return { nextFire: input.rule.at }; },
+      captureText: async (input) => { calls.push(['capture', input]); return {}; },
+      syncNativeAlarms: async () => ({ mode: 'native' }),
+    },
+    readClipboard: async () => '取件码 1234',
+  });
+  const r1 = await ex.execute(parse('提醒我明天9点开会'));
+  assert.equal(r1.ok, true);
+  assert.match(r1.receipt, /开会/);
+  assert.equal(calls[0][1].title, '开会');
+  const r2 = await ex.execute(parse('记一下快递在驿站'));
+  assert.equal(r2.ok, true);
+  assert.equal(calls[1][1].text, '快递在驿站');
+  const r3 = await ex.execute(parse('读一下剪贴板'));
+  assert.match(r3.receipt, /取件码 1234/);
+});
