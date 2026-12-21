@@ -105,12 +105,55 @@ textarea { resize: none; }
   color: var(--selection-text);
 }
 
-/* 滚动条隐藏（契约 C01）：App 形态不露系统滚动条，滚动本身不受影响 */
+/* 滚动条隐藏（契约 C01，R16 用户拍板：成熟 App 不露滑动条）：
+ * 三引擎全覆盖——scrollbar-width（Firefox/新 Chromium）、
+ * -ms-overflow-style（旧 Edge/IE 内核 WebView）、::-webkit-scrollbar
+ * （Chromium/WebKit）。html/body 单列：* 不一定罩得住视口滚动条，
+ * 用户在首页实见过滑动条，宁可冗余。width/height 0 是 display:none
+ * 被个别 WebView 忽略时的第二道闸。滚动手势/惯性不受影响，
+ * 「还能滚」的提示改走下方边缘渐隐（bindScrollFade）。 */
+html,
+body,
 * {
   scrollbar-width: none;
+  -ms-overflow-style: none;
 }
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
 *::-webkit-scrollbar {
   display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 边缘渐隐滚动提示（R16）：滚动条藏了，靠渐隐告诉用户还能滚。
+ * bindScrollFade（primitives）按滚动位置写 data-fade：
+ * end=尾部还有（右/下渐隐）、start=已离头（左/上渐隐）、
+ * both=两头都有、空=滚不动或已到头，不渐隐免得末项像被裁。
+ * mask 里的 black 只取 alpha 通道，不是主题色。 */
+[data-scroll-fade="x"][data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+[data-scroll-fade="x"][data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 28px);
+  mask-image: linear-gradient(to right, transparent, black 28px);
+}
+[data-scroll-fade="x"][data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+}
+[data-scroll-fade="y"][data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
+}
+[data-scroll-fade="y"][data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 28px);
+  mask-image: linear-gradient(to bottom, transparent, black 28px);
+}
+[data-scroll-fade="y"][data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 28px, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, black 28px, black calc(100% - 28px), transparent);
 }
 
 [hidden] {
@@ -166,6 +209,13 @@ textarea { resize: none; }
   overflow-x: auto;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scroll-x::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* ---- reduced-motion 全局基线 ---------------------------------------------

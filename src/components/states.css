@@ -4,7 +4,7 @@
 :root {
   /* toast 抬升量：安全区 + tabbar/composer 预留，C02 壳落地后可按实际高度覆盖 */
   --states-toast-bottom: calc(var(--safe-b, 0px) + 8.25rem);
-  --states-ease: var(--ease-out, cubic-bezier(0.22, 0.9, 0.28, 1));
+  --states-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)); /* 回退值=token 真值，单源口径 */
 }
 
 /* ------------------------------------------------------------ empty */

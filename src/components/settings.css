@@ -239,7 +239,11 @@
 .settings__model-list {
   display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem);
   max-height: 11rem; overflow-y: auto; padding: .1rem;
+  scrollbar-width: none; -ms-overflow-style: none;
+  overscroll-behavior: contain; /* 列表滚到头不串动整屏 */
+  -webkit-overflow-scrolling: touch;
 }
+.settings__model-list::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .settings__model-meta { overflow-wrap: anywhere; }
 /* 旧列表标注（R6 体验 P2）：发现失败/stale 时降饱和，与 meta 文案同口径 */
 .settings__model-list--stale { opacity: .55; }
@@ -462,19 +466,29 @@
   border-radius: 50%;
   background: var(--st-surface);
   border: 1.5px solid var(--st-border-strong);
+  /* 合成层位移（R16）：旧 left 过渡逐帧布局，按压拉伸旧 width
+     同理改 scaleX。行程=轨宽3.5-钮1.5-两侧.3=1.4rem。 */
   transform: translateY(-50%);
-  transition: left .2s ease, background-color .2s ease, border-color .2s ease;
+  transform-origin: left center;
+  transition: transform var(--dur-2) var(--ease-spring),
+    background-color .2s ease, border-color .2s ease;
 }
 .settings__switch[data-on="true"]::before {
   background: var(--st-grad);
   border-color: transparent;
 }
 .settings__switch[data-on="true"] .settings__switch-knob {
-  left: calc(100% - 1.8rem);
+  transform: translateY(-50%) translateX(1.4rem);
+  transform-origin: right center;
   background: var(--on-accent, Canvas);
   border-color: transparent;
 }
-.settings__switch:active .settings__switch-knob { width: 1.75rem; }
+.settings__switch:active .settings__switch-knob {
+  transform: translateY(-50%) scaleX(1.17);
+}
+.settings__switch[data-on="true"]:active .settings__switch-knob {
+  transform: translateY(-50%) translateX(1.4rem) scaleX(1.17);
+}
 .settings__btn--traces { color: var(--st-danger); }
 
 /* ---------- 记忆备份导出/导入（R5） ---------- */
@@ -496,7 +510,7 @@
 .settings__backup-fold[hidden] { display: none; }
 .settings__backup-text {
   width: 100%; box-sizing: border-box;
-  min-height: 5.5rem; resize: vertical;
+  min-height: 5.5rem; resize: none; /* App 形态不露桌面拖拽柄 */
   padding: .6rem .75rem;
   border: 1.5px solid var(--st-border-strong);
   border-radius: var(--radius-s, .75rem);

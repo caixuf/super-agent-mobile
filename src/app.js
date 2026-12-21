@@ -49,6 +49,7 @@ shell = mountAppShell(document.querySelector('#phone'), {
   store,
   onThemeToggle: () => applyTheme(store.get().theme === 'nova' ? 'xiaotao' : 'nova'),
   onMenuAction: assembly.onMenuAction,
+  onAsk: text => assembly.sendText(text), // 抽屉快捷提问（首页 B 版）
 });
 applyTheme(store.get().theme);
 assembly.refreshAll();

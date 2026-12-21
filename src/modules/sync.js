@@ -11,14 +11,17 @@
 // 提案响应: { accepted_op_ids:[...], remote:{items,tombstones,edges,lamport}, server_lamport}
 // 200 但无 accepted_op_ids 视为协议错误，整队留存（不猜测已送达）。
 //
-// 依赖注入（并行线地基未落地时的诚实接法）:
-// 契约依赖图 sync ─▶ errors/security(M8)/storage(M1)/governance(M4)，但派单时
-// src/modules/ 下尚无 errors.js/security.js/storage.js，静态 import 会让本模块
-// 独立不可测。故依赖经 configureSync({storage, secureStore, fetchImpl, now, random})
-// 注入：协调者组装门面时注入 M1 storage + M8 secureStore 即获得加密后端；
-// 未注入时降级 localStorage（storageBackend 明说 'localstorage-plain'，不假装加密），
-// Node/无 localStorage 时为 'memory-test'（不持久，明说）。
-// SaError/ERR 为与冻结契约同码同形的本地实现，errors.js 落地后由协调者统一替换 import。
+// 依赖注入：storage/secureStore/connection 经
+// configureSync({storage, secureStore, fetchImpl, now, random})
+// 注入（组装门面注入 M1 storage + M8 secureStore 即获得加密后端；
+// 未注入时降级 localStorage，storageBackend 明说
+// 'localstorage-plain' 不假装加密；Node/无 localStorage 时为
+// 'memory-test' 不持久明说）。
+// 出站通道（迁桥波）：注入 fetchImpl 优先；缺省按请求解析原生
+// HttpStream 桥（与 llm/providers/connect 同通道，不受主机 CORS
+// 头约束，消 settings 测试通≠sync 实际通裂缝），桥不可用
+// （Web 环境）诚实回落全局 fetch 且受 CORS 约束，
+// syncState.transport 明说当前通道。真主机联调仍未做。
 //
 // 与 M9 connect 的分工（2026-12-21 补充，连接升为一等功能）:
 //   M9 管连接/配对/派单/健康度，M7 只是其记忆增量同步子集：只管增量队列、
@@ -45,6 +48,9 @@ import {
   LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX, lamportEntryCap,
 } from './storage.js'; // cyrb53/Lamport 口径单一来源（M1）
 import { readBodyCapped, cancelResponseBody } from './providers.js'; // 逐块读帽单一真相源（R9-1/R10-1）
+import {
+  resolveOutboundFetch, NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL,
+} from './native-http.js'; // M12 默认出站通道（桥优先/Web 回落明说）
 export { cyrb53, itemHash, LAMPORT_MAX_SKEW, LAMPORT_ABSOLUTE_MAX };
 
 export { ERR };
@@ -169,10 +175,24 @@ export const syncState = {
   get warnings() { return [...warnings]; },
   get connection_state() { return connectionState(); },
   get connection_owner() { return deps?.connection ? 'm9-connect' : 'sync-standalone'; },
+  // 当前出站通道明说（迁桥波）：native-bridge 不受 CORS 约束；
+  // web-fetch 为桥不可用回落（受主机 CORS 约束）；injected 为
+  // 测试/组装注入；none 为环境无 fetch 实现。
+  get transport() { return outbound().transport; },
 };
 
 const nowMs = () => (deps?.now ? deps.now() : Date.now());
-const fetchImpl = () => deps?.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
+// 出站通道按请求解析：注入优先；缺省桥优先、Web 回落全局
+// fetch；两者皆无时 fetchImpl=null 保既有 no-fetch 明说分类。
+function outbound() {
+  if (deps?.fetchImpl) return { fetchImpl: deps.fetchImpl, transport: 'injected' };
+  const resolved = resolveOutboundFetch();
+  if (resolved.transport === 'web-fetch' && typeof fetch === 'undefined') {
+    return { fetchImpl: null, transport: 'none' };
+  }
+  return resolved;
+}
+const fetchImpl = () => outbound().fetchImpl;
 
 // ---------- M9 connection 适配（连接状态归 M9，sync 只消费） ----------
 function connectionState() {
@@ -523,14 +543,24 @@ async function hostRequest(path, { method = 'GET', body, timeoutMs = 10000, sign
         signal: ctl.signal,
         // redirect:'error' 全出站收口（R5 P1 E2）：flush 是带记忆
         // 明文 body 的 POST，307/308 会原样转发第三方；recall/tasks
-        // GET 同口径。主机自选、重定向目标不是，拒绝不跟随。
+        // GET 同口径。主机自选、重定向目标不是，拒绝不跟随。经
+        // 原生桥时 redirect/credentials 字段被桥忽略、原生不跟随
+        // 重定向、3xx 原样回 JS 按 http-3xx 分类，与
+        // redirect:'error' 等义；Web 回落 fetch 时本字段生效。
         redirect: 'error',
         credentials: 'omit', referrerPolicy: 'no-referrer',
       }));
     } catch (e) {
-      throw classifyAbort(e)
-        || new SyncError(ERR.SYNC_OFFLINE, '连接主机失败（离线或主机不可达）',
-          { retryable: true, cause: e, detail: 'network' });
+      const abortErr = classifyAbort(e);
+      if (abortErr) throw abortErr;
+      // 桥队列超限（headers 前灌入断流）：与 fetch 路逐块帽
+      // oversize 同分类，不误报 network 离线。
+      if (e?.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL) {
+        throw new SyncError(ERR.SYNC_SERVER, '主机响应过大，已拒绝解析（队列留存）',
+          { retryable: true, cause: e, detail: 'oversize' });
+      }
+      throw new SyncError(ERR.SYNC_OFFLINE, '连接主机失败（离线或主机不可达）',
+        { retryable: true, cause: e, detail: 'network' });
     }
     if (!res.ok) {
       cancelResponseBody(res); // 错误体不读，主动断流不悬连接（R10-1）
@@ -572,8 +602,15 @@ async function hostRequest(path, { method = 'GET', body, timeoutMs = 10000, sign
       text = r.text;
     } catch (e) {
       if (e instanceof SyncError) throw e; // oversize 明说
-      throw classifyAbort(e)
-        || new SyncError(ERR.SYNC_SERVER, '主机响应读取失败', { cause: e, detail: 'bad-response' });
+      const abortErr = classifyAbort(e);
+      if (abortErr) throw abortErr;
+      // 桥队列超限先于逐块帽断流：映射回 oversize 同口径，
+      // 不误报 bad-response。
+      if (e?.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL) {
+        throw new SyncError(ERR.SYNC_SERVER, '主机响应过大，已拒绝解析（队列留存）',
+          { retryable: true, cause: e, detail: 'oversize' });
+      }
+      throw new SyncError(ERR.SYNC_SERVER, '主机响应读取失败', { cause: e, detail: 'bad-response' });
     }
     try {
       return JSON.parse(text);

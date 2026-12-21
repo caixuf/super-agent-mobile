@@ -8,7 +8,8 @@
   REGISTRY 路径样字符串拼错、动态 import 拼接/变量/模板（唯一例外
   assembly REGISTRY 模板）同样显式失败，不静默丢边。可选段：
   `SA_BUILD_VERIFY_APK=1` 时 build 后以 `--require` 串验 APK 证书，
-  验不过 build 红（发布链用；默认关，web build 不产 APK）。
+  验不过 build 红（web build 不产 APK，默认关；交付默认链验签
+  在 `npm test` 末环，见下 verify-apk 条）。
 - `import-graph.mjs` — import 图单口径：specifier 提取/解析/改名/还原/
   整图指纹算法，build 与 smoke 共用不漂移。路径样字符串（带 `/`、
   `.js/.mjs` 结尾）逐条对账存在性，拼错即 `bad-registry` 错误；
@@ -54,15 +55,18 @@
   用 apksigner 核证书 SHA-256 恒为固定值 `1089c560…`，不符 exit 非零；
   apksigner 查找 `$APKSIGNER` → PATH → `$ANDROID_HOME/build-tools` →
   `~/workspace/toolchain/android-sdk/build-tools`，找不到明说 SKIP 未验
-  （standalone 口径，exit 0）。**进链口径（R7）**：串进 test/发布链
-  必须用 `--require`（或 `SA_VERIFY_APK_REQUIRE=1`），无工具链直接
-  FAIL exit 非零，不许 SKIP 串链假绿。package.json 接线（协调者
-  集成时加，本线无 package.json 所有权）：
-
-  ```json
-  "verify:apk": "node scripts/verify-apk.mjs --require"
-  ```
-
-  发布链示例：`npm test && npm run verify:apk`，或 build 时
-  `SA_BUILD_VERIFY_APK=1 npm run build`（同 `--require` 口径）。
+  （standalone 口径，exit 0）。**默认链口径（E4）**：`npm test` 链
+  末环已串 `node scripts/verify-apk.mjs --require`（非 opt-in），
+  缺 APK/无 apksigner/指纹漂移一律链红明说，不 SKIP 假绿；验的
+  是仓根现存 APK 证书，不证明资产新鲜。单跑 `npm run verify:apk`
+  同 `--require` 口径。纯 web 开发只跑单测段时明说未验 APK，
+  交付判定看 `npm test` 全链。
+- `keystore-backup.mjs` / `keystore-restore.mjs` — debug keystore
+  仓外加密备份与恢复/演练（E4）：备份包在
+  `~/workspace/user/super-agent-mobile-keystore-backup/`（gpg 对称
+  AES256），随机口令不落盘明文、不打印，只存 X25519 包裹件
+  （包裹私钥 `~/.ssh/sa-mobile-backup-wrap.key` 600）；恢复默认
+  演练不落盘，keytool 核证书指纹 `1089c560…` 一致才 PASS，
+  `--out <path>` 真恢复（默认拒绝覆盖）。登记与残差见
+  `docs/apk-build.md`「keystore 备份登记表」。
 - `dev.mjs` / `test-*.mjs` / `embedding-*.mjs|py` — 开发与专项验证。

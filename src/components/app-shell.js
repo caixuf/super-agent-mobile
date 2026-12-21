@@ -1,11 +1,14 @@
 // C02 AppShell / 导航 / 路由 / store / 错误边界（契约 §3 C02）。
-// 职责：顶栏、底部 tabbar（中央记忆钮+角标）、hash 路由、modeBar 真状态条、
+// 职责：顶栏（抽屉钮+主题钮，首页只留这两钮、其它屏带助理身份）、
+// 左侧抽屉（次要信息唯一入口：状态/功能/快捷提问/隐私脚注，首页 B 版）、
+// 底部 tabbar（中央记忆钮+角标）、hash 路由、异常细提示条（modeBar：
+// 离线/未配置/私密暂停/语义降级才出现，正常零占屏）、
 // 错误边界（window.onerror/unhandledrejection -> C12 errBar 可恢复）、键盘顶起
 // （visualViewport -> --app-h）、安全区（CSS token）、组件未到齐占位（C12）。
 // 共享层单份（评审 M4）：图标走 C14 primitives icon()，toast/confirm/占位/
 // errBar 走 C12 states，输入栏走 C06 composer——壳内不再私造第二份。
 // 边界：不碰后端；数据只来自 props.store，动作经回调上抛装配层。
-import { iconEl as icon, el } from './primitives.js';
+import { iconEl as icon, el, bindScrollFade, refreshScrollFade } from './primitives.js';
 import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
 
 export const ROUTES = [
@@ -76,12 +79,19 @@ export function mountAppShell(root, props) {
   const store = props.store;
   const onThemeToggle = props.onThemeToggle || (() => {});
   const onMenuAction = props.onMenuAction || (() => {});
+  const onAsk = props.onAsk || (() => {}); // 抽屉快捷提问发送完整文案
   const $ = sel => root.querySelector(sel);
   const screens = {};
   for (const r of ROUTES) screens[r.key] = $(`#screen-${r.key}`);
   const scrollSaved = {};
+  // 长列表底部渐隐提示（R16 滚动条隐藏配套）：chat 屏是内层
+  // chat-stream 自滚，main 本身不滚，不绑渐隐免得淡掉末条消息。
+  for (const r of ROUTES) {
+    if (r.key !== 'chat' && screens[r.key]) bindScrollFade(screens[r.key], 'y');
+  }
   const screenState = {}; // route -> {status:'loading'|'missing'|'error'|'ready', error, onRetry}
-  let menuOpen = false;
+  let drawerOpen = false;
+  let prevRoute = null; // 转场方向判定（C13）
   let destroyed = false;
   let lastTabRoute = TAB_ROUTES.some(r => r.key === store.get().route) ? store.get().route : 'home';
 
@@ -102,54 +112,224 @@ export function mountAppShell(root, props) {
   subRow.append(dot, subTx);
   who.append(nameRow, subRow);
   const themeBtn = el('button', 'app-shell__iconbtn'); themeBtn.type = 'button';
-  const moreBtn = el('button', 'app-shell__iconbtn'); moreBtn.type = 'button';
-  moreBtn.setAttribute('aria-label', '更多操作');
-  moreBtn.setAttribute('aria-haspopup', 'menu');
-  moreBtn.setAttribute('aria-expanded', 'false');
-  moreBtn.append(icon('more'));
-  const menu = el('div', 'app-shell__menu m-pop'); menu.setAttribute('role', 'menu'); menu.hidden = true;
-  const menuItems = [
-    ['clear-chat', 'trash', '清空对话记录'],
-    ['settings', 'sliders', '模型与同步设置'],
-    ['about', 'info', '关于本地记忆'],
-  ].map(([action, ic, label]) => {
-    const b = el('button'); b.type = 'button'; b.setAttribute('role', 'menuitem');
-    b.append(icon(ic), el('span', '', label));
-    b.addEventListener('click', () => { setMenu(false); onMenuAction(action); });
-    menu.append(b);
-    return b;
-  });
-  topbar.append(avatar, who, themeBtn, moreBtn, menu);
+  // 抽屉钮（首页 B 版）：次要信息的唯一入口，常驻可见；原「···」菜单删除，
+  // 其动作（设置/关于/清空对话）并入抽屉「功能」组。
+  const drawerBtn = el('button', 'app-shell__iconbtn app-shell__drawerbtn');
+  drawerBtn.type = 'button';
+  drawerBtn.setAttribute('aria-label', '打开侧边栏');
+  drawerBtn.setAttribute('aria-haspopup', 'dialog');
+  drawerBtn.setAttribute('aria-expanded', 'false');
+  drawerBtn.setAttribute('aria-controls', 'appDrawer');
+  drawerBtn.append(icon('menu'));
+  topbar.append(drawerBtn, avatar, who, themeBtn);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
-  moreBtn.addEventListener('click', e => setMenu(!menuOpen, e.detail === 0)); // 键盘触发才移焦
-  function setMenu(open, focusFirst = false) {
-    menuOpen = open; menu.hidden = !open;
-    moreBtn.setAttribute('aria-expanded', String(open));
-    if (open && focusFirst) menuItems[0].focus();
+  drawerBtn.addEventListener('click', () => setDrawer(!drawerOpen));
+
+  // ---------- 左侧抽屉（308px）：状态 / 功能 / 快捷提问 / 隐私脚注 ----------
+  const scrim = el('div', 'app-shell__scrim');
+  scrim.setAttribute('aria-hidden', 'true');
+  const drawer = el('aside', 'app-shell__drawer');
+  drawer.id = 'appDrawer';
+  drawer.setAttribute('role', 'dialog');
+  drawer.setAttribute('aria-modal', 'true');
+  drawer.setAttribute('aria-label', '侧边栏');
+  drawer.setAttribute('aria-hidden', 'true');
+  const drawerHead = el('div', 'app-shell__drawer-head');
+  const drawerAvatar = el('img', 'app-shell__drawer-avatar');
+  drawerAvatar.alt = ''; drawerAvatar.width = 52; drawerAvatar.height = 52;
+  const drawerWho = el('div', 'app-shell__who');
+  const drawerNameRow = el('div', 'app-shell__name');
+  const drawerNameTx = el('span');
+  const drawerVbadge = el('span', 'app-shell__vbadge');
+  drawerVbadge.setAttribute('role', 'img');
+  drawerVbadge.setAttribute('aria-label', '本地独立运行');
+  drawerVbadge.append(icon('check'));
+  drawerNameRow.append(drawerNameTx, drawerVbadge);
+  const drawerSubRow = el('div', 'app-shell__sub');
+  const drawerDot = el('i', 'app-shell__dot'); drawerDot.setAttribute('aria-hidden', 'true');
+  const drawerSubTx = el('span');
+  drawerSubRow.append(drawerDot, drawerSubTx);
+  drawerWho.append(drawerNameRow, drawerSubRow);
+  const drawerClose = el('button', 'app-shell__iconbtn app-shell__drawer-close');
+  drawerClose.type = 'button';
+  drawerClose.setAttribute('aria-label', '关闭侧边栏');
+  drawerClose.append(icon('x'));
+  drawerHead.append(drawerAvatar, drawerWho, drawerClose);
+  const drawerBody = el('div', 'app-shell__drawer-body');
+  drawer.append(drawerHead, drawerBody);
+  root.append(scrim, drawer);
+  // 抽屉滚动容器与首页屏同口径：滚动条三件套（app-shell.css）+ 边缘渐隐。
+  bindScrollFade(drawerBody, 'y');
+
+  function setDrawer(open, { focus = true } = {}) {
+    drawerOpen = open;
+    drawer.classList.toggle('is-open', open);
+    scrim.classList.toggle('is-open', open);
+    drawer.setAttribute('aria-hidden', String(!open));
+    drawerBtn.setAttribute('aria-expanded', String(open));
+    drawerBtn.setAttribute('aria-label', open ? '关闭侧边栏' : '打开侧边栏');
+    if (!focus) return;
+    if (open) drawerClose.focus({ preventScroll: true });
+    else drawerBtn.focus({ preventScroll: true });
   }
-  // 菜单方向键导航（评审 M9）：上下/Home/End 在菜单项间移动，Tab 关闭。
-  menu.addEventListener('keydown', e => {
-    const idx = menuItems.indexOf(document.activeElement);
-    let next = null;
-    if (e.key === 'ArrowDown') next = menuItems[(idx + 1) % menuItems.length];
-    else if (e.key === 'ArrowUp') next = menuItems[(idx - 1 + menuItems.length) % menuItems.length];
-    else if (e.key === 'Home') next = menuItems[0];
-    else if (e.key === 'End') next = menuItems[menuItems.length - 1];
-    else if (e.key === 'Tab') { setMenu(false); return; }
-    if (next) { e.preventDefault(); next.focus(); }
+  drawerClose.addEventListener('click', () => setDrawer(false));
+  scrim.addEventListener('click', () => setDrawer(false));
+  // 焦点管理：Esc 关闭回抽屉钮；Tab 在抽屉内循环不漏到被遮住的屏。
+  drawer.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); setDrawer(false); return; }
+    if (e.key !== 'Tab') return;
+    const focusables = [...drawer.querySelectorAll('button')];
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
+    }
   });
-  const onDocPointer = e => { if (menuOpen && !topbar.contains(e.target)) setMenu(false); };
   const onDocKey = e => {
-    if (e.key === 'Escape' && menuOpen) { setMenu(false); moreBtn.focus(); }
+    if (e.key === 'Escape' && drawerOpen) setDrawer(false);
   };
-  document.addEventListener('pointerdown', onDocPointer);
   document.addEventListener('keydown', onDocKey);
 
-  // ---------- 状态条 modeBar ----------
+  // 快捷提问：只放真能做的事(陪聊/安排/回忆/晚安)，点击发送完整文案。
+  const QUICK_ASKS = [
+    { icon: 'chat', label: '陪我聊聊', ask: '陪我聊聊今天吧' },
+    { icon: 'calendar', label: '安排今天', ask: '帮我安排一下今天的事情' },
+    { icon: 'brain', label: '你记住了什么', ask: '你都记住了我的什么？' },
+    { icon: 'moon', label: '晚安', ask: '晚安' },
+  ];
+
+  let drawerSig = '';
+  function renderDrawer(s) {
+    const meta = themeMeta(s.theme);
+    const c = s.counts || {};
+    const privateSaved = !!s.llmSavedConfigured && !!s.privateMode;
+    const modelRow = privateSaved
+      ? { sub: `${s.modelName || '已配置'} · 私密模式暂停远程`, pill: ['私密暂停', 'warn'], goto: 'me' }
+      : s.llmConfigured
+        ? { sub: `${s.modelName || '已配置'} · 已配置`, pill: ['正常', 'ok'], goto: 'chat' }
+        : s.llmSavedConfigured
+          ? { sub: '已配置 · 当前未生效，点开检查', pill: ['未生效', 'warn'], goto: 'me' }
+          : { sub: '未配置 · 点这里填自己的 API', pill: ['未配置', 'warn'], goto: 'me' };
+    const embedRow = s.embed?.ready
+      ? { sub: '只存本机，不出手机', pill: ['就绪', 'ok'] }
+      : s.embed?.error
+        ? { sub: '语义模型未加载 · 关键词兜底', pill: ['降级', 'warn'] }
+        : { sub: '语义模型加载中…', pill: null };
+    const hostRow = s.connectState === 'connected'
+      ? { sub: '已连接 · 可选增强', pill: ['已连接', 'ok'] }
+      : s.syncConfigured
+        ? { sub: '已配置 · 未连接', pill: null }
+        : { sub: '未连接 · 可选增强', pill: null };
+    const groups = [
+      ['状态', [
+        { key: 'model', icon: 'sparkles', title: '模型状态', ...modelRow },
+        { key: 'embed', icon: 'brain', title: '本地语义记忆', goto: 'memory', ...embedRow },
+        { key: 'host', icon: 'server', title: '连接主机', goto: 'connect', ...hostRow },
+        {
+          key: 'memory', icon: 'heart', title: '我的记忆', goto: 'memory',
+          sub: `${c.memoryActive || 0} 条已记住${c.memoryCandidate > 0 ? ` · ${c.memoryCandidate} 条待确认` : ''}`,
+          badge: c.memoryCandidate || 0,
+        },
+      ]],
+      ['功能', [
+        { key: 'secretary', icon: 'bell', title: '贴身秘书', sub: '提醒与捕获', goto: 'secretary' },
+        { key: 'settings', icon: 'sliders', title: '模型与同步设置', sub: 'API · 私密模式 · 备份', action: 'settings' },
+        {
+          key: 'theme', icon: meta.toggleIcon,
+          title: s.theme === 'nova' ? '切换小桃粉白' : '切换深空 Nova',
+          sub: `当前 · ${s.theme === 'nova' ? '深空 Nova' : '小桃粉白'}`,
+          action: 'theme',
+        },
+        { key: 'about', icon: 'info', title: '关于本地记忆', sub: '数据存在哪里、怎么删', action: 'about' },
+        // 原「···」菜单的清空对话并入功能组，不因删菜单丢入口。
+        { key: 'clear-chat', icon: 'trash', title: '清空对话记录', sub: '只清对话，不动记忆与待办', action: 'clear-chat' },
+      ]],
+    ];
+    const sig = JSON.stringify([s.theme, s.online, groups]);
+    if (sig === drawerSig) return; // 签名不变不重建，保住焦点与滚动位置
+    drawerSig = sig;
+    if (drawerAvatar.getAttribute('src') !== meta.avatarSrc) drawerAvatar.src = meta.avatarSrc;
+    drawerAvatar.alt = `${meta.name}头像`;
+    drawerNameTx.textContent = meta.name;
+    drawerSubTx.textContent = s.online ? meta.sub : meta.subOff;
+    drawerDot.classList.toggle('is-off', !s.online);
+
+    // 重建时保住抽屉内焦点（按 data-key 找回），切主题不把焦点丢出抽屉。
+    const active = document.activeElement;
+    const focusKey = drawerOpen && active && drawerBody.contains(active)
+      ? (active.dataset.key || '') : '';
+
+    drawerBody.replaceChildren();
+    for (const [groupLabel, rows] of groups) {
+      drawerBody.append(el('h2', 'app-shell__drawer-h', groupLabel));
+      const face = el('div', 'app-shell__drawer-group');
+      for (const r of rows) {
+        const b = el('button', 'app-shell__drawer-row');
+        b.type = 'button';
+        b.dataset.key = r.key;
+        b.setAttribute('aria-label', `${r.title}：${r.sub}${r.pill ? `，${r.pill[0]}` : ''}`);
+        const ic = el('span', 'app-shell__drawer-ic');
+        ic.append(icon(r.icon));
+        b.append(ic);
+        const body = el('span', 'app-shell__drawer-rowbody');
+        body.append(el('span', 'app-shell__drawer-rowtitle', r.title));
+        body.append(el('span', 'app-shell__drawer-rowsub', r.sub));
+        b.append(body);
+        if (r.pill) {
+          const pill = el('span', `app-shell__drawer-pill is-${r.pill[1]}`);
+          pill.append(el('i', 'app-shell__drawer-pilldot'), el('span', '', r.pill[0]));
+          b.append(pill);
+        }
+        if (r.badge > 0) {
+          const badge = el('i', 'app-shell__drawer-badge', capBadge(r.badge));
+          badge.setAttribute('aria-hidden', 'true');
+          b.append(badge);
+        }
+        b.append(icon('chevron-right', 'app-shell__drawer-chev'));
+        b.addEventListener('click', () => {
+          if (r.action === 'theme') { onThemeToggle(); return; } // 切主题抽屉不关，即时看效果
+          setDrawer(false, { focus: false });
+          if (r.action) onMenuAction(r.action);
+          else if (r.goto) navigate(r.goto);
+        });
+        face.append(b);
+      }
+      drawerBody.append(face);
+    }
+    drawerBody.append(el('h2', 'app-shell__drawer-h', '快捷提问'));
+    const chips = el('div', 'app-shell__drawer-chips');
+    for (const q of QUICK_ASKS) {
+      const b = el('button', 'app-shell__drawer-chip');
+      b.type = 'button';
+      b.dataset.key = `ask:${q.ask}`;
+      b.append(icon(q.icon), el('span', '', q.label));
+      b.addEventListener('click', () => { setDrawer(false, { focus: false }); onAsk(q.ask); });
+      chips.append(b);
+    }
+    drawerBody.append(chips);
+    drawerBody.append(el('p', 'app-shell__drawer-foot',
+      '记忆与待办都存在这台手机里，不出手机。'));
+    refreshScrollFade(drawerBody);
+    if (focusKey) {
+      const next = [...drawerBody.querySelectorAll('button')]
+        .find((b) => b.dataset.key === focusKey);
+      if (next) next.focus({ preventScroll: true });
+    }
+  }
+
+  // ---------- 异常细提示条 modeBar（首页 B 版） ----------
+  // 正常状态（已接模型/语义就绪/同步已配置）不再常驻占屏，进抽屉
+  // 「状态」组；只有异常（离线/模型未配置或未生效/私密暂停/语义
+  // 降级）才在顶部出现一条细提示，正常时整条 hidden 零占屏。
   const modebar = el('div', 'app-shell__modebar');
+  modebar.hidden = true;
   modebar.setAttribute('role', 'status'); modebar.setAttribute('aria-live', 'polite');
   $('#modeBarMount').replaceChildren(modebar);
+  bindScrollFade(modebar, 'x'); // 窄屏/横屏横滚时右缘渐隐提示
   let modeSig = '';
   function renderModebar(s) {
     const segs = [];
@@ -180,26 +360,25 @@ export function mountAppShell(root, props) {
           : '记忆写入已暂停，新的记不进去；已有记忆照常可查 · 点这里去检查私密模式与模型配置',
       });
     }
-    if (!privateSaved) {
-      if (s.llmConfigured) segs.push({ ic: 'sparkles', tx: `已接模型 ${s.modelName || ''}`.trim(), cls: 'is-ok' });
-      else if (s.llmSavedConfigured) {
-        segs.push({ ic: 'sparkles', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
-      } else segs.push({ ic: 'sparkles', tx: '未填模型 API · 点这里去配置', action: 'me' });
+    if (!privateSaved && !s.llmConfigured) {
+      if (s.llmSavedConfigured) {
+        segs.push({ ic: 'sparkles', cls: 'is-warn', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
+      } else segs.push({ ic: 'sparkles', cls: 'is-warn', tx: '未填模型 API · 点这里去配置', action: 'me' });
     }
     if (!s.online) segs.push({ ic: 'wifi-off', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
-    if (s.embed?.ready) segs.push({ ic: 'brain', tx: '本地语义记忆就绪', cls: 'is-ok' });
-    else if (s.embed?.error) segs.push({ ic: 'brain', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
-    else segs.push({ ic: 'brain', tx: '语义模型加载中…' });
-    if (s.syncConfigured) segs.push({ ic: 'database', tx: '主机同步已配置（可选增强）' });
+    // 语义加载中是瞬态不算异常（抽屉状态组明说），只有降级才上细提示。
+    if (s.embed?.error) segs.push({ ic: 'brain', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
     const sig = JSON.stringify(segs);
     if (sig === modeSig) return; // 签名不变不重建，保住焦点与滚动位置
     modeSig = sig;
+    modebar.hidden = segs.length === 0; // 正常态零占屏
     modebar.replaceChildren(...segs.map(seg => {
       const node = el(seg.action ? 'button' : 'span', `app-shell__mode-seg ${seg.cls || ''}`.trim());
       if (seg.action) { node.type = 'button'; node.addEventListener('click', () => navigate(seg.action)); }
       node.append(icon(seg.ic), el('span', '', seg.tx));
       return node;
     }));
+    refreshScrollFade(modebar); // 段内容变了但容器尺寸未变，手动刷新渐隐
   }
 
   // ---------- 错误边界：C12 errBar 单份出口 ----------
@@ -332,13 +511,28 @@ export function mountAppShell(root, props) {
   // ---------- 键盘顶起：visualViewport -> --app-h（rAF 合并，评审 M16） ----------
   const vv = window.visualViewport;
   let viewportFrame = null;
+  let lastAppH = 0;
+  let kbOpen = false;
   function applyViewport() {
     if (viewportFrame !== null) return;
     viewportFrame = requestAnimationFrame(() => {
       viewportFrame = null;
-      const h = vv ? vv.height : window.innerHeight;
-      root.style.setProperty('--app-h', `${Math.round(h)}px`);
-      root.classList.toggle('is-kb-open', window.innerHeight - h > 120);
+      const h = Math.round(vv ? vv.height : window.innerHeight);
+      // vv.scroll 在键盘动画/页面微滚时会连发，高度没真变就不写
+      // --app-h，避免整壳逐帧重排（输入栏抖动/掉帧的来源之一）。
+      if (Math.abs(h - lastAppH) >= 1) {
+        lastAppH = h;
+        root.style.setProperty('--app-h', `${h}px`);
+        // body min-height 也读 --app-h（base.css），同步到 html
+        // 免得键盘弹起时 body 比壳高、整页还能滚一截。
+        document.documentElement.style.setProperty('--app-h', `${h}px`);
+      }
+      // 滞回：键盘动画中间帧高度在阈值附近晃，tabbar 不许闪烁
+      // 开关（开 >120、关 <80，中间带保持原态）。
+      const kbGap = window.innerHeight - h;
+      if (!kbOpen && kbGap > 120) kbOpen = true;
+      else if (kbOpen && kbGap < 80) kbOpen = false;
+      root.classList.toggle('is-kb-open', kbOpen);
     });
   }
   if (vv) {
@@ -368,15 +562,36 @@ export function mountAppShell(root, props) {
     }
     if (!changed || changed.includes('route')) {
       if (tabBtns[s.route]) lastTabRoute = s.route;
+      // 首页 B 版：顶栏只留抽屉钮+主题钮（身份在 hero 与抽屉头部，
+      // 不再重复）；其它屏保留头像/名字/在线态。路由切换关抽屉。
+      topbar.classList.toggle('is-home', s.route === 'home');
+      if (drawerOpen) setDrawer(false, { focus: false });
+      // 转场方向感（C13）：按 tab 顺序判左右，往右的屏从右进、
+      // 往左的从左进，手指方向与画面方向一致才灵动不晕。
+      const dirCls = prevRoute && prevRoute !== s.route
+        ? (ROUTE_KEYS.indexOf(s.route) > ROUTE_KEYS.indexOf(prevRoute)
+          ? 'm-screen-enter--from-right' : 'm-screen-enter--from-left')
+        : '';
       for (const r of ROUTES) {
         const on = r.key === s.route;
         const screen = screens[r.key];
         if (on && screen.hidden) {
           screen.hidden = false;
-          screen.classList.remove('m-screen-enter');
+          screen.classList.remove('m-screen-enter',
+            'm-screen-enter--from-right', 'm-screen-enter--from-left');
           void screen.offsetWidth; // 重启动画（C13 m-* 单份）
           screen.classList.add('m-screen-enter');
+          if (dirCls) screen.classList.add(dirCls);
+          // 动画结束摘类：will-change 合成层不常驻（省显存/帧率）
+          const onEnterEnd = (e) => {
+            if (e.target !== screen) return; // 子元素动画冒泡不算
+            screen.removeEventListener('animationend', onEnterEnd);
+            screen.classList.remove('m-screen-enter',
+              'm-screen-enter--from-right', 'm-screen-enter--from-left');
+          };
+          screen.addEventListener('animationend', onEnterEnd);
           screen.scrollTop = scrollSaved[r.key] || 0;
+          refreshScrollFade(screen); // 内容异步装配后渐隐态对账
         } else if (!on) {
           screen.hidden = true;
         }
@@ -390,6 +605,7 @@ export function mountAppShell(root, props) {
       }
       // 输入栏只在首页/对话出现，其余屏给内容让位
       $('#composerMount').hidden = !(s.route === 'home' || s.route === 'chat');
+      prevRoute = s.route;
     }
     if (!changed || changed.includes('counts')) {
       const c = s.counts || {};
@@ -413,6 +629,9 @@ export function mountAppShell(root, props) {
     if (!changed || changed.some(k => ['llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);
     }
+    if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState'].includes(k))) {
+      renderDrawer(s);
+    }
   }
   const unsubscribe = store.subscribe(render);
 
@@ -429,7 +648,7 @@ export function mountAppShell(root, props) {
       const s = store.get();
       const sig = JSON.stringify([s.route, s.theme, s.online, s.llmConfigured,
         s.llmSavedConfigured, s.privateMode,
-        s.modelName, s.syncConfigured, s.embed, s.counts, s.writePause]);
+        s.modelName, s.syncConfigured, s.connectState, s.embed, s.counts, s.writePause]);
       if (sig === lastUpdateSig) return;
       lastUpdateSig = sig;
       render(s, null);
@@ -441,7 +660,6 @@ export function mountAppShell(root, props) {
     destroy() {
       if (destroyed) return; destroyed = true;
       unsubscribe();
-      document.removeEventListener('pointerdown', onDocPointer);
       document.removeEventListener('keydown', onDocKey);
       window.removeEventListener('error', onWindowError, true);
       window.removeEventListener('unhandledrejection', onRejection);
@@ -452,9 +670,11 @@ export function mountAppShell(root, props) {
       if (vv) { vv.removeEventListener('resize', applyViewport); vv.removeEventListener('scroll', applyViewport); }
       if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
       hideErrBar();
-      // destroy 拆壳自有 DOM（顶栏/状态条/tabbar），不留孤儿节点；
+      // destroy 拆壳自有 DOM（顶栏/抽屉/状态条/tabbar），不留孤儿节点；
       // 各屏组件 DOM 归装配层各自 destroy，壳不越权清屏内容。
       topbar.remove();
+      scrim.remove();
+      drawer.remove();
       modebar.remove();
       tabbar.remove();
     },

@@ -15,7 +15,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
-    "test": "node --test tests/*.test.mjs && node scripts/smoke.mjs && node scripts/e2e-gate.mjs",
+    "test": "node --test tests/*.test.mjs && node scripts/smoke.mjs && node scripts/e2e-gate.mjs && node scripts/verify-apk.mjs --require",
     "test:e2e": "node tests/integration-e2e.mjs",
     "verify:apk": "node scripts/verify-apk.mjs --require"
   },

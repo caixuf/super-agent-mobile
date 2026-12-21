@@ -162,6 +162,8 @@ const PATHS = {
   database: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
   activity: '<path d="M3 12h4l2.5-6 4 12L16 12h5"/>',
   more: '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
+  // 首页 B 版抽屉钮（C14 注册表新增）：三线不等长，与设计稿汉堡一致。
+  menu: '<path d="M3.5 6.5h17"/><path d="M3.5 12h11"/><path d="M3.5 17.5h14"/>',
   smile: '<circle cx="12" cy="12" r="9.5"/><path d="M8.2 14.2a4.8 4.8 0 0 0 7.6 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-4.8-4.8L7 20.5"/>',
   'file-text': '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8.5 13h7M8.5 17h5"/>',
@@ -236,6 +238,63 @@ export function el(tag, cls, text) {
   if (cls) node.className = cls;
   if (text != null) node.textContent = text;
   return node;
+}
+
+/**
+ * 边缘渐隐滚动提示（R16，C14 共享单份）：滚动条全 App 隐藏后，
+ * 靠渐隐告诉用户「还能滚」。按滚动位置写 data-fade（样式在
+ * base.css）：end=尾部还有内容、start=已离开头部、both=两头
+ * 都有、''=滚不动/已到头不渐隐。scroll 被动监听 + rAF 合并，
+ * ResizeObserver 跟尺寸变化；内容增减但尺寸不变的容器由调用方
+ * 在重渲染后调 refreshScrollFade。重复 bind 同一元素只刷新。
+ */
+const scrollFadeUpdaters = new WeakMap();
+export function bindScrollFade(node, axis = 'x') {
+  if (!node || !node.dataset) return node;
+  const existing = scrollFadeUpdaters.get(node);
+  if (existing) { existing(); return node; }
+  node.dataset.scrollFade = axis;
+  let frame = null;
+  let wasConnected = false;
+  let mo = null;
+  let ro = null;
+  const update = () => {
+    frame = null;
+    // 元素被重渲染摘掉后断开观察，不让闭包钉住旧节点（chips
+    // 每轮 render 新建，RO 在摘除时尺寸归零会触发到这里）。
+    if (node.isConnected) wasConnected = true;
+    else if (wasConnected) { mo?.disconnect(); ro?.disconnect(); return; }
+    const max = axis === 'x'
+      ? node.scrollWidth - node.clientWidth
+      : node.scrollHeight - node.clientHeight;
+    const pos = axis === 'x' ? node.scrollLeft : node.scrollTop;
+    const fade = max <= 4 ? '' : pos <= 4 ? 'end' : pos >= max - 4 ? 'start' : 'both';
+    if (node.dataset.fade !== fade) node.dataset.fade = fade;
+  };
+  const queue = () => {
+    if (frame !== null) return;
+    frame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(update)
+      : setTimeout(update, 0);
+  };
+  scrollFadeUpdaters.set(node, queue);
+  node.addEventListener?.('scroll', queue, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(queue);
+    ro.observe(node);
+  }
+  // 内容异步装配（懒加载屏进屏后才挂内容、列表增删）时容器
+  // 尺寸不变、RO 不触发，靠 childList 变化对账渐隐态；只看
+  // childList 不看 attributes，自己写 data-fade 不会自触发。
+  if (typeof MutationObserver === 'function') {
+    mo = new MutationObserver(queue);
+    mo.observe(node, { childList: true, subtree: true });
+  }
+  queue();
+  return node;
+}
+export function refreshScrollFade(node) {
+  scrollFadeUpdaters.get(node)?.();
 }
 
 /** 字节数人话格式（health/settings 共用一份）；无效/负数返回 null 由调用方决定文案。 */

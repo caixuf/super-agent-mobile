@@ -185,7 +185,7 @@ test('R8 热区三构造：合规/禁用隐藏态/装饰层不误报', () => {
   }
 });
 
-test('R8 横屏 CSS：长状态段换行不截断 + chips 渐隐 + 长段在场压缩', () => {
+test('R8 横屏 CSS：长状态段换行不截断 + B 版并排 + 长段在场压缩', () => {
   const shell = readFileSync(join(root, 'src/components/app-shell.css'), 'utf8');
   const home = readFileSync(join(root, 'src/components/home.css'), 'utf8');
   const landShell = shell.slice(shell.lastIndexOf('@media (orientation: landscape)'));
@@ -196,9 +196,10 @@ test('R8 横屏 CSS：长状态段换行不截断 + chips 渐隐 + 长段在场�
   assert.match(longRule, /min-width:\s*0/);
   assert.match(landShell, /\.app-shell__mode-seg\.is-long > span\s*\{[^}]*overflow-wrap:\s*anywhere/);
   const landHome = home.slice(home.lastIndexOf('@media (orientation: landscape)'));
-  assert.match(landHome, /\.home-chips:not\(\.home-chips--guess\)\s*\{[^}]*mask-image:\s*linear-gradient\(to right/,
-    '横屏 chips 右缘渐隐滚动提示');
-  assert.match(landHome, /\.phone:has\(\.app-shell__mode-seg\.is-long\) \.home-hero/,
-    '长段在场首页让高，四宫格仍首屏');
-  assert.match(landHome, /\.phone:has\(\.app-shell__mode-seg\.is-long\) \.home-card__sub\s*\{\s*display:\s*none/);
+  // 首页 B 版横屏：hero 与「今天」左右并排（chips 已进抽屉，无横滑渐隐需求）
+  assert.match(landHome, /\.home\s*\{[^}]*flex-direction:\s*row/,
+    '横屏 hero/今天并排');
+  assert.match(landHome, /\.phone:has\(\.app-shell__mode-seg\.is-long\) \.home-today__row/,
+    '长段在场首页让高，今天两行仍首屏');
+  assert.match(landHome, /\.phone:has\(\.app-shell__mode-seg\.is-long\) \.home-today__sub\s*\{\s*display:\s*none/);
 });

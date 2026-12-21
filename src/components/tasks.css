@@ -401,9 +401,11 @@ button.tasks__need-row:active { transform: scale(0.985); }
   background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
 }
 .tasks__host-bar-fill {
-  display: block; height: 100%; border-radius: inherit;
+  display: block; height: 100%; width: 100%; border-radius: inherit;
   background: var(--grad-accent);
-  transition: width var(--dur-3) var(--ease-out);
+  /* 合成层进度（R16）：JS 写 scaleX 而非 width，不逐帧布局 */
+  transform-origin: left center;
+  transition: transform var(--dur-3) var(--ease-out);
 }
 .tasks__host-note { margin: var(--space-2) 0 0; font-size: var(--fs-s); color: var(--muted); }
 .tasks__error {

@@ -44,6 +44,9 @@
 }
 .m-screen-enter {
   animation: m-screen-in var(--dur-3) var(--ease-out) both;
+  /* 合成层提示：转场只走 transform/opacity 不重绘整屏；
+     C02 动画结束摘类，will-change 不常驻占显存。 */
+  will-change: transform, opacity;
 }
 .m-screen-enter--from-right {
   animation-name: m-screen-in-right;
@@ -64,6 +67,7 @@
 .m-bubble-in {
   transform-origin: 12% 100%;
   animation: m-bubble-in var(--dur-2) var(--ease-spring) both;
+  will-change: transform, opacity;
 }
 .m-bubble-in--me {
   transform-origin: 88% 100%;
@@ -116,10 +120,18 @@
 .m-press,
 .m-press-soft,
 .m-press-icon {
+  /* 松手走弹簧曲线回弹（灵动感来源），按下时下方 :active
+     把时长/曲线切回快速 ease-out，跟手不拖。 */
   transition:
-    transform var(--dur-1) var(--ease-out),
+    transform var(--dur-2) var(--ease-spring),
     background-color var(--dur-1) var(--ease-out),
     color var(--dur-1) var(--ease-out);
+}
+.m-press:active,
+.m-press-soft:active,
+.m-press-icon:active {
+  transition-duration: var(--dur-1), var(--dur-1), var(--dur-1);
+  transition-timing-function: var(--ease-out), var(--ease-out), var(--ease-out);
 }
 .m-press:active       { transform: scale(0.97); }
 .m-press-soft:active  { transform: scale(0.985); }
@@ -323,6 +335,15 @@
     animation: none;
     opacity: 1;
     transform: none;
+  }
+  /* R3 收敛入场类（组件以 animation: m-rise 等名字引用，
+     无对应工具类）：名字级停动画靠 base 全局兜底，这里把
+     工具类面补全并关主题切换过渡。 */
+  .m-theme-switching,
+  .m-theme-switching *,
+  .m-theme-switching *::before,
+  .m-theme-switching *::after {
+    transition: none !important;
   }
   .m-shimmer::after {
     animation: none;

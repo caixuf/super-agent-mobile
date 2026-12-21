@@ -998,7 +998,8 @@
 /* ------------------------------------------------------------ 派单 */
 .connect__dispatch-input {
   width: 100%;
-  resize: vertical;
+  resize: none; /* App 形态不露桌面拖拽柄，超高内部滚（滚动条已隐藏） */
+  overscroll-behavior: contain;
   min-height: 5.5rem;
   max-height: 11rem;
   padding: var(--space-3) var(--space-4);

@@ -5,6 +5,7 @@
 
 import { CONNECT_ERR, JSON_CAP, isObj } from './constants.js';
 import { readBodyCapped, cancelResponseBody } from '../providers.js';
+import { NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL } from '../native-http.js';
 
 /**
  * ctx: {getCfg(), getGeneration(), fetchImpl, now, sleep, setTimer, clearTimer,
@@ -29,7 +30,10 @@ export function createHttpClient(ctx) {
     // dispatch 全部经此 init。307/308 会把 body（派单内容/一次性
     // 配对码）原样转发第三方，X-CSRF-Token/Idempotency-Key 自定义
     // 头跨源不剥——主机是用户自选的、重定向目标不是，一律拒绝
-    // 不跟随（与 llm/providers 同口径，extra 不许覆盖）。
+    // 不跟随（与 llm/providers 同口径，extra 不许覆盖）。经原生
+    // 桥时 redirect 字段被桥忽略、原生不跟随重定向、3xx 原样回
+    // JS 按 HTTP 错误分类（detail http-3xx），与 redirect:'error'
+    // 等义且分类更明说；Web 回落 fetch 时本字段生效。
     init.redirect = 'error';
     return init;
   }
@@ -38,9 +42,13 @@ export function createHttpClient(ctx) {
   function networkDetail(err) {
     const code = err?.cause?.code || err?.code || '';
     const msg = `${code} ${err?.cause?.message || err?.message || ''}`;
-    if (/ECONNREFUSED/.test(msg)) return 'refused';
-    if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)) return 'dns';
+    // 原生桥错误只带异常类名+固定文案（HttpStreamPlugin
+    // safeMessage），类名同口径细分供 diagnose 分流；浏览器
+    // fetch 不暴露 cause 时仍落 'network' 不断言根因。
+    if (/ECONNREFUSED|ConnectException/.test(msg)) return 'refused';
+    if (/ENOTFOUND|EAI_AGAIN|getaddrinfo|UnknownHostException/i.test(msg)) return 'dns';
     if (/CERT|TLS|SSL|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(msg)) return 'tls';
+    if (/SocketTimeoutException/.test(msg)) return 'timeout';
     if (/ECONNRESET|EPIPE|socket/i.test(msg)) return 'reset';
     return 'network';
   }
@@ -151,6 +159,12 @@ export function createHttpClient(ctx) {
         throw makeError(CONNECT_ERR.TIMEOUT, `连接主机超时（${timeoutMs}ms），已降级独立助理模式`,
           { retryable: true, cause: e, detail: 'timeout' });
       }
+      // 桥队列超限（headers 前灌入断流）：与 fetch 路逐块帽
+      // oversize 同分类，不误报 offline 可重试刷主机。
+      if (e?.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL) {
+        throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应过大，已拒绝解析',
+          { cause: e, detail: 'oversize' });
+      }
       const detail = networkDetail(e);
       throw makeError(CONNECT_ERR.OFFLINE,
         '连接主机失败（主机离线/休眠或网络不通），已降级独立助理模式',
@@ -231,6 +245,12 @@ export function createHttpClient(ctx) {
       text = r.text;
     } catch (e) {
       if (e?.detail === 'oversize') throw e;
+      // 桥队列超限先于逐块帽断流（生产者快过消费者 2MiB
+      // 窗口）：映射回 oversize 同口径，不误报 read-failed。
+      if (e?.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL) {
+        throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机响应过大，已拒绝解析',
+          { cause: e, detail: 'oversize' });
+      }
       if (guard?.callerAborted) {
         throw makeError(CONNECT_ERR.ABORTED, '请求已取消', { cause: e, detail: 'aborted' });
       }

@@ -15,11 +15,22 @@
 //   - 家里 Workbench 绑 127.0.0.1:8765 时手机直连不通是预期卡点，
 //     解决为改绑或 tailscale serve，diagnose() 给排查清单不冒充已通。
 //   - 局域网 http 在真机大概率被 Android cleartext 策略直接拦截（仅
-//     localhost 放行）；warning 明说，解决路径 HTTPS（tailscale serve）/
+//     localhost 放行，原生桥与 WebView fetch 同受 network_security_config
+//     约束）；warning 明说，解决路径 HTTPS（tailscale serve）/
 //     Tailscale 地址（与 M6 llm 本地端点同口径）。
-//   - WebView fetch 无证书 pinning：指纹只做带外一致性校验（二维码 fp 与
-//     配对响应回显比对后才存 token），不宣称 TLS 层防中间人。
-//   - 飞书 session 鉴权为次选（跨源 cookie/CSRF 头名待主机确认），主路径 token。
+//   - 出站通道（迁桥波）：bearer 主路径默认走原生 HttpStream 桥
+//     （与 llm/providers/settings 测试连接同通道，不受主机 CORS 头
+//     约束，消「测试通≠实际通」裂缝）；桥不可用（Web 环境/插件未
+//     注册）诚实回落全局 fetch 且受 CORS 约束，health.transport
+//     明说当前通道（native-bridge/web-fetch/injected）。真主机联调
+//     仍未做，迁桥不等于已通。
+//   - 无证书 pinning（桥与 WebView fetch 均无 pinning API 暴露）：
+//     指纹只做带外一致性校验（二维码 fp 与配对响应回显比对后才存
+//     token），不宣称 TLS 层防中间人。
+//   - 飞书 session 鉴权为次选（跨源 cookie/CSRF 头名待主机确认），
+//     主路径 token。桥无 cookie jar、credentials 字段被桥忽略，
+//     该模式保留 WebView fetch（credentials:'include'，仍受 CORS
+//     约束，transport 明说 web-fetch），不盲迁静默打断。
 //
 // 安全纪律：长期 token 只进 M8 secureStore（键 connect_cfg_v1），cfg 回显
 // 永不带 token 本体；错误 message 过 redact 且精确抹除当前 token/配对码；
@@ -36,7 +47,8 @@
 // 对外导出 API 不变（新增 CONNECT_TRANSITIONS/isLegalConnectTransition）。
 //
 // 依赖（无环）：errors（SaError）、security（secureStore/redact）、
-// connect/* 子模块。工厂 createConnect(deps) 供测试注入，单例 connect 为
+// native-http（M12 resolveOutboundFetch 默认出站通道）、connect/*
+// 子模块。工厂 createConnect(deps) 供测试注入，单例 connect 为
 // 默认环境组装；M7 经 configureSync({connection: connect}) 消费。
 
 import { SaError } from './errors.js';
@@ -60,6 +72,7 @@ import { normalizeTask, normalizeRecallItem, extractList } from './connect/norma
 import { readPrivateGate, privateGateReasonLabel } from './connect/private-gate.js';
 import { createHttpClient } from './connect/http.js';
 import { createDispatch } from './connect/dispatch.js';
+import { resolveOutboundFetch } from './native-http.js';
 
 export {
   CONNECT_ERR, CONNECT_STATES, STATE_LABELS, CONNECT_TRANSITIONS,
@@ -74,7 +87,9 @@ export { HOST_ENDPOINTS } from './connect/constants.js';
 
 /**
  * 创建连接实例。deps 注入（测试/组装）：
- * {secureStore, fetchImpl, now, random, sleep, setTimeout, clearTimeout,
+ * {secureStore, fetchImpl（注入优先；缺省按请求解析原生桥→全局
+ *  fetch 回落，飞书 session 例外见文件头）, now, random, sleep,
+ *  setTimeout, clearTimeout,
  *  autoProbe=true, autoReconnect=true, maxReconnectAttempts=8,
  *  isPrivateMode?():boolean（缺省读 llm_cfg.privateMode 单一真相源；
  *  抛错/返回非布尔/配置损坏/未水合一律 fail-closed 拒绝出站并明说）,
@@ -83,7 +98,6 @@ export { HOST_ENDPOINTS } from './connect/constants.js';
  */
 export function createConnect(deps = {}) {
   const secureStore = deps.secureStore || defaultSecureStore;
-  const fetchImpl = deps.fetchImpl || ((...args) => globalThis.fetch(...args));
   const now = deps.now || Date.now;
   const random = deps.random || Math.random;
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -128,6 +142,24 @@ export function createConnect(deps = {}) {
   }
   const listeners = new Set();
   const secrets = new Set(); // 当前 token/配对码，错误信息精确抹除
+
+  // 出站通道按请求解析（迁桥波）：注入 fetchImpl 优先不变；
+  // 缺省原生 HttpStream 桥优先（与 llm/providers 同通道，绕
+  // CORS），桥不可用（Web 环境）回落全局 fetch。飞书 session
+  // 靠 WebView cookie jar（fetchInit 置 credentials:'include'），
+  // 桥无 cookie 存储且忽略 credentials——该次选模式保留全局
+  // fetch 不盲迁，health.transport 明说 web-fetch。逐请求解析
+  // 而非工厂期冻结：桥晚注入/环境切换不被单例创建时间锁死。
+  function transport() {
+    if (deps.fetchImpl) return 'injected';
+    if (cfg?.auth === 'feishu-session') return 'web-fetch';
+    return resolveOutboundFetch().transport;
+  }
+  const fetchImpl = (url, init) => {
+    if (deps.fetchImpl) return deps.fetchImpl(url, init);
+    if (init?.credentials === 'include') return globalThis.fetch(url, init);
+    return resolveOutboundFetch().fetchImpl(url, init);
+  };
 
   function safePlatform() {
     try { return globalThis.Capacitor?.getPlatform?.() || 'web'; } catch { return 'web'; }
@@ -215,6 +247,10 @@ export function createConnect(deps = {}) {
       rejected_transitions: rejectedTransitions,
       expires_at: cfg?.expires_at ?? null,
       token_expired: tokenExpired(),
+      // 当前出站通道明说（迁桥波）：native-bridge 不受 CORS
+      // 约束；web-fetch 为桥不可用回落或飞书 session cookie
+      // 例外，受主机 CORS 约束；injected 为测试/组装注入。
+      transport: transport(),
       storage_backend: secureStore.backend || 'unknown',
       warnings: [...warnings],
     };

@@ -1,4 +1,4 @@
-# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订；R15 收口集成同步）
+# M9 connect 契约（连接 super-agent 后端，一等功能，2026-12-21；v2 R2 修订；R15 收口集成同步；安全冲 9.5 迁桥波同步）
 
 > **v2 修订（评审 R2 后）**：① 1524 行单文件拆分（工厂 + `connect/` 九
 > 子模块，导出 API 不变，§8）；② 状态机显式转移表+守卫（§2）；③ 私密闸
@@ -28,12 +28,12 @@
 | 配对端点 `POST /api/pair` | **提案契约，主机未实现**（§3）。主机返回 404 时客户端显式报错并引导手动配置，绝不假成功 |
 | 健康/版本端点 | 主机无 `/api/health`（未核实存在）。探活走已核实的 `GET /api/tasks/pending`；版本读响应头 `x-super-agent-version`（提案）或配对响应，拿不到就是 `null`（明说 unknown，不编造） |
 | 家里 Workbench 绑 `127.0.0.1:8765` | 手机直连不通是**预期卡点**：主机只听回环，局域网/Tailscale 地址连过去会被拒。解决二选一（引导文案+诊断见 §6）：① 主机改绑 `0.0.0.0:8765`（或局域网 IP）+ 防火墙放行；② `tailscale serve` 把 127.0.0.1:8765 映射为 tailnet 内 https（推荐，不改绑、不暴露公网）。真主机联调等协调者安排，本模块只用 mock server 验收 |
-| TLS 指纹校验 | WebView `fetch` 无证书 pinning API，客户端**不能**在 TLS 层验指纹。指纹的用法是带外一致性校验（§3）：二维码携带主机指纹，配对响应回显指纹，客户端本地比对后才存 token。残差明说：这防「连错主机/被引到另一台主机」，不防能实时转发真主机响应的中间人；公网形态靠 HTTPS 证书体系兜底 |
-| sync/connect body 帽（R10-1，已落地） | body 读统一 `readBodyCapped` 逐块帽（connect `JSON_CAP` 2MiB、sync `SYNC_RESPONSE_MAX_BYTES` 2MiB 同口径，helper 登记见后端契约 §4 M11）+ guard timer/共享 abort 竞速罩 headers+body 全程（headers 后不清 timer，body 慢滴/挂死在 timeoutMs 内 settle 分类报错）+ dispatch 错误体 2MiB / 无流式兜底 8MiB（`SSE_FALLBACK_CAP`）逐块帽、流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径）；口径细则见 §4「响应 body 帽」。与未迁桥是两笔账：未迁桥=CORS/redirect 裂缝照旧记账，帽落地不等于真主机已通，当前包真机未验不替背书 |
+| TLS 指纹校验 | 原生桥与 WebView `fetch` 均无证书 pinning API 暴露，客户端**不能**在 TLS 层验指纹。指纹的用法是带外一致性校验（§3）：二维码携带主机指纹，配对响应回显指纹，客户端本地比对后才存 token。残差明说：这防「连错主机/被引到另一台主机」，不防能实时转发真主机响应的中间人；公网形态靠 HTTPS 证书体系兜底 |
+| sync/connect body 帽（R10-1，已落地） | body 读统一 `readBodyCapped` 逐块帽（connect `JSON_CAP` 2MiB、sync `SYNC_RESPONSE_MAX_BYTES` 2MiB 同口径，helper 登记见后端契约 §4 M11）+ guard timer/共享 abort 竞速罩 headers+body 全程（headers 后不清 timer，body 慢滴/挂死在 timeoutMs 内 settle 分类报错）+ dispatch 错误体 2MiB / 无流式兜底 8MiB（`SSE_FALLBACK_CAP`）逐块帽、流式 `dataLines` 累积总帽 `SSE_EVENT_CAP`=`JSON_CAP`（2MiB 字符口径）；口径细则见 §4「响应 body 帽」。迁桥波后帽口径未回潮（桥队列超限映射 oversize 同分类）；帽与迁桥落地均不等于真主机已通，真主机联调/真机未验不替背书 |
 | dispatch 留存/probe 三态（R11-2/R11-3 已落地，R12 复评实证真闭） | dispatch `cards` 留存有界：`normalizeTask`/`normalizeRecallItem` 移除 `raw` 字段、id/status/时间戳等字段截断限型（单卡 ~1KB 量级），张数帽 `CARD_CAP=1000`，超帽新卡不留存+`truncated=true`+结果 `cards_dropped` 计数明说，已留存卡更新不受限；dispatch 默认总时限 1h（`DISPATCH_DEFAULT_TIMEOUT_MS=60*60*1000`，keepalive 重置 idle 逃不掉，显式 `timeoutMs:0` 才无限、signal 取消照旧）。probe body 阶段超时/取消/超帽三态不吞成 connected：取消原样上抛（不回写 connected/不清 lastError）、超时/超帽走 noteFailure 明说状态，body 坏 JSON/读失败仍不判死。GET 重试 sleep 段罩 caller abort，取消不干等 retryAfter |
-| dispatch 小 chunk 长行拼接（R12-1 强 P3，已落地、R13 复评探针实证真闭：250KiB 行 256B chunk 1ms） | dispatch `feed` 旧 `buffer += chunk`+逐行 slice 与 llm `SseParser.push` 同型二次方（250KiB 行 1KiB chunk 181ms、256B 289ms；llm 侧 2MiB 长行桥上限 16KiB chunk 367ms、1KiB 6.5s），现两解析器同源 providers `SseLineBuffer`：parts 数组+只扫新到文本找换行+凑齐行 join 一次+parts 几何合并，行帽 256KiB/`SSE_EVENT_CAP` 口径不变（登记见后端契约文首 R12 修复集成同步与 §4 M6）。R12-2 同波落地、R13 实证：cards_dropped/`cards_id_truncated`/truncated 成功与失败（清痕作废除外）同带明说，卡 id 超长截断加全长哈希后缀防同前缀静默覆盖，raw 事件收窄 ≤500 字符 preview+`preview_truncated` 不外发整对象。R13 新抓 P3 边角已落地、R14 复评实证真闭：恰帽行 CRLF 跨 chunk 误拒已修、crafted-id 截断形态同键覆盖记账（主机掌控 id，完整性边角）。R14 架构 P3 已落地、R15 复评实证真闭：readOnlyUiView 深冻结 WeakSet 记忆+迭代遍历并自 C15 容器抽为独立共享件 `read-only-view.js`（connect 只 import+再导出，ctx.ui/p/config 只读口径不变）；R15 收口波未触 connect 本体，sync/connect 未迁桥账原样 |
-| sync/connect 未迁原生桥（R7 架构席 P2） | M9 connect 与 M7 sync 仍走 WebView `fetch`、受主机 CORS 头约束；settings 测试连接走原生 HttpStream 桥、不受 CORS 约束。**测试通 ≠ 实际通**：主机无 CORS 放行时测试可绿、connect 探活/派单与 sync flush 仍会被拦。迁桥或主机补 CORS 头落地前，真主机联调须单独验 connect/sync 两面，不得拿测试连接通过宣称已通（口径同后端契约四闸表「sync/connect 未迁桥」） |
-| 飞书 session 鉴权 | 仅作次选：跨源 cookie 在 Capacitor WebView 大概率被第三方 cookie/CORS 策略拦，CSRF 头名 `X-CSRF-Token` 为假设（待主机侧确认）。App 主路径是 admin token / 配对长期 token |
+| dispatch 小 chunk 长行拼接（R12-1 强 P3，已落地、R13 复评探针实证真闭：250KiB 行 256B chunk 1ms） | dispatch `feed` 旧 `buffer += chunk`+逐行 slice 与 llm `SseParser.push` 同型二次方（250KiB 行 1KiB chunk 181ms、256B 289ms；llm 侧 2MiB 长行桥上限 16KiB chunk 367ms、1KiB 6.5s），现两解析器同源 providers `SseLineBuffer`：parts 数组+只扫新到文本找换行+凑齐行 join 一次+parts 几何合并，行帽 256KiB/`SSE_EVENT_CAP` 口径不变（登记见后端契约文首 R12 修复集成同步与 §4 M6）。R12-2 同波落地、R13 实证：cards_dropped/`cards_id_truncated`/truncated 成功与失败（清痕作废除外）同带明说，卡 id 超长截断加全长哈希后缀防同前缀静默覆盖，raw 事件收窄 ≤500 字符 preview+`preview_truncated` 不外发整对象。R13 新抓 P3 边角已落地、R14 复评实证真闭：恰帽行 CRLF 跨 chunk 误拒已修、crafted-id 截断形态同键覆盖记账（主机掌控 id，完整性边角）。R14 架构 P3 已落地、R15 复评实证真闭：readOnlyUiView 深冻结 WeakSet 记忆+迭代遍历并自 C15 容器抽为独立共享件 `read-only-view.js`（connect 只 import+再导出，ctx.ui/p/config 只读口径不变）；R15 收口波未触 connect 本体；其后迁桥波 sync/connect 已迁原生桥（见下行） |
+| sync/connect 已迁原生桥（迁桥波，取代 R7 未迁桥账） | M9 connect（probe/tasks/dispatch/pair，bearer 主路径）与 M7 sync（flush/tasks/recall）默认出站走原生 HttpStream 桥，与 settings 测试连接同通道、不受主机 CORS 头约束，「测试通≠实际通」裂缝已消。注入 fetchImpl 优先；桥不可用（Web 环境）诚实回落全局 fetch 且受 CORS 约束，`health.transport`/`syncState.transport` 明说通道；飞书 session 次选因桥无 cookie jar 保留 WebView fetch 明说降级（见下行）。逐块帽/timer 罩 body/私密闸/错误分类不回归（桥队列超限映射 oversize、3xx 原样 `http-3xx` 分类不跟随），对抗套件 `tests/sync-connect-bridge.test.mjs`。**真主机联调与真机仍未做**，迁桥不等于已通，联调须单独验 connect/sync 两面真链路（口径同后端契约四闸表「sync/connect 已迁桥」） |
+| 飞书 session 鉴权 | 仅作次选：跨源 cookie 在 Capacitor WebView 大概率被第三方 cookie/CORS 策略拦，CSRF 头名 `X-CSRF-Token` 为假设（待主机侧确认）。桥无 cookie jar 且忽略 `credentials`，该模式保留 WebView fetch（`credentials:'include'`，仍受 CORS 约束，`health.transport` 报 `web-fetch` 明说），不盲迁静默打断；旧配置为飞书 session 时 pair 同随此例外路径，配对成功切 bearer 后探活起走桥。App 主路径是 admin token / 配对长期 token（经桥） |
 
 ## 0.1 后端零特供原则（2026-12-21 16:07 用户口径）
 
@@ -181,8 +181,12 @@ version 裁决规则对所有客户端一致，不为 mobile 定制合并语义�
 健康度 `health()`：`{state, mode, form, tier, base, host_name, host_version,
 latency_ms, last_ok_at, last_probe_at, last_error:{code,message,at}|null,
 consecutive_failures, next_retry_at, fingerprint_short, auth, has_token,
-storage_backend, warnings[], private_mode_paused, private_mode_unknown,
-private_gate_reason, rejected_transitions}`。`subscribe(fn)` 订阅状态/健康
+transport, storage_backend, warnings[], private_mode_paused,
+private_mode_unknown, private_gate_reason, rejected_transitions}`。
+`transport` 为当前出站通道明说（迁桥波）：`native-bridge`
+（不受 CORS 约束）/`web-fetch`（桥不可用回落或飞书 session
+cookie 例外，受主机 CORS 约束）/`injected`（测试/组装注入
+fetchImpl）。`subscribe(fn)` 订阅状态/健康
 变更（快照副本，监听器异常不打断状态机）。配置代际（generation）守卫：
 配置变更后旧在途请求的结果不许回写状态（防竞态把新连接打回 offline）。
 
@@ -270,6 +274,17 @@ connect.health() / connect.state / connect.mode / connect.cfg / connect.configur
 connect.ready / connect.subscribe(fn) / connect.diagnose() / deploymentGuide()
 ```
 
+- **出站通道（迁桥波）**：probe/tasks/dispatch/pair 默认走原生
+  HttpStream 桥（与 llm/providers/settings 测试连接同通道，
+  不受主机 CORS 头约束）；通道按请求解析，注入 fetchImpl
+  优先不变，桥不可用（Web 环境）诚实回落全局 fetch 且
+  `health.transport` 明说。飞书 session 次选因桥无 cookie
+  jar 保留 WebView fetch（`credentials:'include'`）明说降级。
+  原生不跟随重定向，3xx 原样回 JS 分类 detail `http-3xx`
+  （fetch 回落时 `redirect:'error'` 生效），token/派单内容/
+  配对码/Idempotency-Key 不跨源转发。桥错误只带异常类名+
+  固定文案，`networkDetail` 据类名细分 refused/dns/tls/reset
+  供诊断。真主机联调仍未做，迁桥不等于已通。
 - 派单 SSE 事件归一化：文本增量（`delta/content/text/choices[0].delta.content`
   等常见形状）→ `{kind:'delta', text}`；卡片/任务进度（`type:card|task|progress`
   或带 `card/task` 对象）→ `{kind:'card', card:{id,title,status,progress,...}}`
@@ -298,9 +313,12 @@ connect.ready / connect.subscribe(fn) / connect.diagnose() / deploymentGuide()
   永不发空行的 data: 行不许无限累积，超限明说拒绝带
   partial；idle 120s 被 chunk 重置不构成总长界）。无 reader
   的 fake/旧环境 `res.json()` 兜底序列化超帽仍拒绝，明说
-  不冒充有界。迁原生桥时本口径不回潮（桥队列界是窗口界
-  非总量界）；未迁桥 CORS 裂缝与当前包真机未验照旧记账，
-  帽落地不等于真主机已通。
+  不冒充有界。迁桥波本口径未回潮：桥队列界 2MiB 是窗口界
+  非总量界，生产者快过消费者先于逐块帽断流时队列超限标记
+  映射回 oversize 同分类（dispatch 为 stream-broken
+  `oversize-body` 带 partial），不误报 read-failed/network；
+  挂死/取消经 abort→cancel 原生同口径 settle。帽与迁桥
+  落地均不等于真主机已通，真主机联调/真机未验照旧记账。
 - `model` 未知时省略字段（不发 `null` 赌主机容错）；`conversation_id` 缺省生成
   并回传供续聊。messages 校验：非空、role 合法、content 字符串、总量上限。
 
@@ -352,8 +370,12 @@ connect.ready / connect.subscribe(fn) / connect.diagnose() / deploymentGuide()
 - **loopback 填错**：127.0.0.1 在手机上是手机自己，改填局域网/Tailscale 地址。
 
 检测边界明说：浏览器 fetch 的网络错误不区分 refused/timeout/DNS/TLS，
-`detail` 只能在运行时暴露 cause code 时细分；诊断给的是按形态排序的排查清单，
-不是断言根因。真机/真主机验证归协调者联调，本模块 mock 覆盖全状态机与错误路径。
+`detail` 只能在运行时暴露 cause code 时细分；原生桥错误带异常
+类名（ConnectException/UnknownHostException/SSLException/
+SocketException），`networkDetail` 据此细分 refused/dns/tls/
+reset，桥面诊断分流比 Web 回落面更准，但仍是排查清单排序
+依据、不是断言根因。真机/真主机验证归协调者联调，本模块
+mock 覆盖全状态机与错误路径（含桥通道对抗套件）。
 
 ## 7. 与 M7 sync 的注入形状（已对齐 sync.js 现有消费面）
 
@@ -370,7 +392,11 @@ classifyHost）；R10-1 起另依赖 `providers.js`（M11）的
 同源 `SseLineBuffer`（同边扩面、无新边）——具体为 `connect/http.js`
 与 `connect/dispatch.js` 两处 import（R11 对账登记，后端契约
 §5 依赖图 connect/* 行同步；helper 寄居 M11、外部消费者五处
-清单与 P3 记账见后端契约 §4 M11，迁出时同步改本行）。
+清单与 P3 记账见后端契约 §4 M11，迁出时同步改本行）。迁桥波
+另依赖 `native-http.js`（M12）：工厂组装层 `resolveOutboundFetch`
+解析默认通道，http/dispatch 引队列超限标记映射 oversize
+（后端契约 §5 同步登记）。M7 sync 同波迁桥（`syncState.transport`
+明说通道），与 connect 共用同一桥、互不 import。
 工厂 `createConnect(deps)` 供测试注入
 （secureStore/fetchImpl/now/random/timers/autoProbe/autoReconnect）；
 单例 `connect` 为默认环境组装。无环：connect 不 import sync/memory/llm。
@@ -383,7 +409,7 @@ classifyHost）；R10-1 起另依赖 `providers.js`（M11）的
 
 | 文件 | 职责 |
 |---|---|
-| `connect.js` | 工厂组装：状态/健康度/订阅、重连退避、探活、配置生命周期（手动/配对/解除/断开）、任务面、水合、公共面与单例 |
+| `connect.js` | 工厂组装：状态/健康度（含 transport 通道明说）/订阅、重连退避、探活、配置生命周期（手动/配对/解除/断开）、任务面、水合、公共面与单例；出站通道按请求解析（桥优先/Web 回落/飞书 cookie 例外，迁桥波） |
 | `connect/constants.js` | 错误码别名、主机端点清单、内部上限 |
 | `connect/state-machine.js` | 状态词表、显式转移表、转移守卫 |
 | `connect/endpoint.js` | 地址形态分类与端点校验（含 LAN http 明说） |
@@ -391,8 +417,8 @@ classifyHost）；R10-1 起另依赖 `providers.js`（M11）的
 | `connect/guide.js` | 部署三档引导、按形态诊断（纯函数） |
 | `connect/normalize.js` | 任务/召回防御式归一化（纯函数） |
 | `connect/private-gate.js` | 私密闸三态判定（fail-closed） |
-| `connect/http.js` | HTTP 基础层：鉴权头/超时取消（timer 罩 body 全程，R10-1）/错误分类/GET 有界重试/body 逐块帽（readBodyCapped） |
-| `connect/dispatch.js` | SSE 派单：事件归一化、partial、idle/总超时、错误体/兜底逐块帽+dataLines 总帽（R10-1） |
+| `connect/http.js` | HTTP 基础层：鉴权头/超时取消（timer 罩 body 全程，R10-1）/错误分类（桥异常类名细分+队列超限映射 oversize，迁桥波）/GET 有界重试/body 逐块帽（readBodyCapped） |
+| `connect/dispatch.js` | SSE 派单：事件归一化、partial、idle/总超时、错误体/兜底逐块帽+dataLines 总帽（R10-1）；桥队列超限映射 oversize-body 带 partial（迁桥波） |
 
 子模块不持有连接状态：http/dispatch 经 ctx 回调工厂的
 noteSuccess/noteFailure（代际+转移表守卫在工厂内）。依赖无环：
@@ -400,5 +426,7 @@ noteSuccess/noteFailure（代际+转移表守卫在工厂内）。依赖无环�
 其中 http/dispatch 另依赖 `providers.js`（M11）的
 `readBodyCapped`/`cancelResponseBody`（R10-1 新增边，R11
 对账登记；dispatch 另用 `SseLineBuffer`，R12-1 同边扩面；
-旧表述「只依赖 errors/security/constants」作废）。
+旧表述「只依赖 errors/security/constants」作废），迁桥波
+另依赖 `native-http.js`（M12）队列超限标记，工厂组装层
+依赖其 `resolveOutboundFetch`。
 connect 不 import sync/memory/llm（§7）。

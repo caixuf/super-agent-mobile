@@ -25,7 +25,7 @@ body {
   --prim-field-line: var(--border-strong, color-mix(in srgb, var(--border) 45%, var(--muted)));
   --prim-focus: var(--focus, var(--prim-accent-text));
   --prim-ring: color-mix(in srgb, var(--prim-focus) 30%, transparent);
-  --prim-ease: var(--ease-out, cubic-bezier(0.22, 0.9, 0.28, 1));
+  --prim-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)); /* 回退值=token 真值，单源口径 */
 }
 
 .prim-icon { flex: none; display: inline-block; vertical-align: middle; }
@@ -51,7 +51,7 @@ body {
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
-  transition: transform 160ms var(--prim-ease), box-shadow 160ms var(--prim-ease),
+  transition: transform 160ms var(--prim-ease),
     background-color 160ms var(--prim-ease), border-color 160ms var(--prim-ease),
     color 160ms var(--prim-ease), opacity 160ms var(--prim-ease);
 }
@@ -276,7 +276,7 @@ body {
   background: var(--surface);
   border: 1.5px solid var(--prim-field-line);
   border-radius: var(--radius-m, 0.875rem);
-  transition: border-color 150ms var(--prim-ease), box-shadow 150ms var(--prim-ease);
+  transition: border-color 150ms var(--prim-ease);
 }
 .prim-field__box:focus-within {
   border-color: var(--prim-accent-text);
@@ -401,7 +401,7 @@ body {
   user-select: none;
   touch-action: manipulation;
   transition: transform 150ms var(--prim-ease), background-color 150ms var(--prim-ease),
-    color 150ms var(--prim-ease), box-shadow 150ms var(--prim-ease);
+    color 150ms var(--prim-ease); /* box-shadow 不进 transition：逐帧重绘 */
 }
 .prim-seg__item:active:not(:disabled) { transform: scale(0.97); }
 .prim-seg__item.is-on {

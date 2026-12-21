@@ -629,7 +629,7 @@ export function mountTasks(el, props = {}) {
           bar.setAttribute('aria-valuenow', String(Math.round(item.progress)));
           bar.setAttribute('aria-label', `${item.title} 进度`);
           const fill = h('i', 'tasks__host-bar-fill');
-          fill.style.width = `${item.progress}%`;
+          fill.style.transform = `scaleX(${Math.min(100, Math.max(0, item.progress)) / 100})`;
           bar.append(fill);
           main.append(bar);
         }

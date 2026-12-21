@@ -152,16 +152,18 @@
   gap: 2px var(--space-1, 4px);
   max-height: 0;
   opacity: 0; /* 不用 visibility:hidden：键盘 Tab 到复制钮靠 focus-within 显现 */
+  transform: translateY(-3px);
   overflow: hidden;
   pointer-events: none;
   transition: max-height var(--dur-2, 220ms) var(--ease-out, ease),
-    opacity var(--dur-1, 160ms) ease;
+    opacity var(--dur-1, 160ms) ease, transform var(--dur-2, 220ms) var(--ease-out, ease);
 }
 .message-bubble:hover .message-bubble__ops,
 .message-bubble:focus-within .message-bubble__ops,
 .message-bubble.is-meta-open .message-bubble__ops {
   max-height: var(--tap, 44px);
   opacity: 1;
+  transform: translateY(0);
   pointer-events: auto;
 }
 @media (prefers-reduced-motion: reduce) {

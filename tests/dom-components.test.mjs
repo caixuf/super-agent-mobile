@@ -69,26 +69,27 @@ test('二级屏 tablist 键盘可达：恰一个 tab 可 Tab，方向键可导�
   shell.destroy();
 });
 
-test('顶栏菜单方向键导航 + Esc 焦点归还（M9）', () => {
+test('抽屉键盘：打开聚焦关闭钮 + Tab 陷阱 + Esc 焦点归还（M9，B 版替菜单）', () => {
   const phone = freshPhone();
   const store = makeStore();
-  const actions = [];
-  const shell = mountAppShell(phone, { store, onMenuAction: a => actions.push(a) });
-  const moreBtn = phone.querySelector('[aria-label="更多操作"]');
-  moreBtn.focus();
-  dom.fire(moreBtn, 'click', { detail: 0 }); // 键盘触发
-  const items = phone.querySelectorAll('.app-shell__menu button');
-  assert.equal(items.length, 3);
-  assert.equal(document.activeElement, items[0], '打开即聚焦首项');
-  dom.keydown(items[0], 'ArrowDown');
-  assert.equal(document.activeElement, items[1]);
-  dom.keydown(items[1], 'ArrowUp');
-  assert.equal(document.activeElement, items[0]);
-  dom.keydown(items[0], 'End');
-  assert.equal(document.activeElement, items[2]);
+  const shell = mountAppShell(phone, { store });
+  const drawerBtn = phone.querySelector('[aria-label="打开侧边栏"]');
+  drawerBtn.focus();
+  dom.fire(drawerBtn, 'click', {});
+  const drawer = phone.querySelector('.app-shell__drawer');
+  assert.ok(drawer.classList.contains('is-open'));
+  const closeBtn = phone.querySelector('.app-shell__drawer-close');
+  assert.equal(document.activeElement, closeBtn, '打开即聚焦关闭钮');
+  const focusables = drawer.querySelectorAll('button');
+  const last = focusables[focusables.length - 1];
+  last.focus();
+  dom.keydown(last, 'Tab');
+  assert.equal(document.activeElement, closeBtn, 'Tab 在抽屉内循环不漏出');
+  dom.keydown(closeBtn, 'Tab', { shiftKey: true });
+  assert.equal(document.activeElement, last, 'Shift+Tab 反向循环');
   dom.fire(document, 'keydown', { key: 'Escape' });
-  assert.equal(phone.querySelector('.app-shell__menu').hidden, true);
-  assert.equal(document.activeElement, moreBtn, 'Esc 后焦点还给菜单钮');
+  assert.ok(!drawer.classList.contains('is-open'), 'Esc 关闭抽屉');
+  assert.equal(document.activeElement, drawerBtn, 'Esc 后焦点还给抽屉钮');
   shell.destroy();
 });
 

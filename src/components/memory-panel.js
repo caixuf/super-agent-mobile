@@ -12,7 +12,7 @@ import { memory as defaultMemory, embedState } from '../memory.js';
 import { memoryWritePauseInfo } from '../modules/llm.js';
 import { mountMemoryItem, stripMemoryPrefix, isDocItem as isDoc } from './memory-item.js';
 import { mountMemoryHealth } from './memory-health.js';
-import { el, iconEl, mountSegmented, mountField, chip, UNDO_WINDOW_MS } from './primitives.js';
+import { el, iconEl, mountSegmented, mountField, chip, UNDO_WINDOW_MS, bindScrollFade, refreshScrollFade } from './primitives.js';
 import { toast as statesToast, renderEmpty, renderError, renderSkeleton } from './states.js';
 
 const PAGE = 20;
@@ -86,6 +86,7 @@ export function mountMemoryPanel(root, props = {}) {
   const chips = el('div', 'mem-panel__chips');
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', '按来源筛选');
+  bindScrollFade(chips, 'x');
   chips.addEventListener('click', e => {
     const btn = e.target.closest?.('[data-value]');
     if (!btn || !chips.contains(btn)) return;
@@ -104,6 +105,7 @@ export function mountMemoryPanel(root, props = {}) {
       .map(([key, label]) => chip({
         label, count: counts[key], selected: state.source === key, dataValue: key,
       })).join('');
+    refreshScrollFade(chips);
   }
 
   // 搜索 / 手动添加：C14 mountField 单份（清除钮/图标/aria 都走共享层）

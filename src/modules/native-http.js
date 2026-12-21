@@ -6,9 +6,14 @@
 // 启用会丢流式增量与 idle 超时语义且全局 patch 所有 fetch，
 // 故自有原生插件 HttpStream（HttpURLConnection 不跟重定向、
 // 分块事件回传）做真流式桥；JS 侧适配成 fetch 形态，llm /
-// providers 发现 / 设置测试连接共用。无原生插件（浏览器开发/
-// 测试注入）时回落全局 fetch + Bearer 头口径（见 providers.js
-// authHeaders，MiniMax/DeepSeek 预检实测放行 Authorization）。
+// providers 发现 / 设置测试连接 / sync / connect 共用（后两面
+// 安全冲 9.5 迁桥波接入，消「测试通≠实际通」CORS 裂缝；
+// connect 飞书 session 次选靠 WebView cookie jar、桥无 cookie
+// 存储，该模式保留全局 fetch 并在 health.transport 明说）。
+// 无原生插件（浏览器开发/测试注入）时回落全局 fetch + Bearer
+// 头口径（见 providers.js authHeaders，MiniMax/DeepSeek 预检
+// 实测放行 Authorization）；回落即受 CORS 约束，调用方以
+// transport 字段明说当前通道，不冒充桥面。
 //
 // 安全口径：key 只进请求头经桥传原生层，不进 URL/日志/事件
 // 回传；重定向不跟随（原生 setInstanceFollowRedirects(false)，
@@ -36,6 +41,12 @@
 
 // JS 侧 chunk 队列字节上限（原生单块 16KiB，约 128 块窗口）。
 export const NATIVE_HTTP_QUEUE_MAX_BYTES = 2 * 1024 * 1024;
+
+// 队列超限错误 detail 标记（迁桥波）：生产者快过消费者 2MiB
+// 窗口时桥先于调用方逐块帽断流，调用方（sync/connect）据此
+// 映射回与 fetch 路同口径的 oversize 分类，不误报 read-failed/
+// network。llm/providers 既有文案分类不变（标记为增量字段）。
+export const NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL = 'native-queue-oversize';
 
 let seq = 0;
 
@@ -231,9 +242,11 @@ export function createNativeFetch(plugin) {
           const data = String(ev.data || '');
           if (!data) return;
           if (queuedBytes + b64DecodedLength(data) > NATIVE_HTTP_QUEUE_MAX_BYTES) {
-            terminateWithError(new Error(
+            const err = new Error(
               `原生桥响应队列超过上限（${NATIVE_HTTP_QUEUE_MAX_BYTES} 字节），`
-              + '消费者太慢或响应过大，已中断请求'));
+              + '消费者太慢或响应过大，已中断请求');
+            err.detail = NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL;
+            terminateWithError(err);
             return;
           }
           let bytes;
@@ -311,8 +324,20 @@ export function nativeFetchOrNull(env = globalThis) {
   }
 }
 
+// 默认出站通道解析：原生桥优先（绕 CORS），否则全局 fetch。
+// transport 明说当前通道（'native-bridge' | 'web-fetch'），
+// sync/connect 的 health/syncState 据此诚实暴露回落状态——
+// Web 环境回落 fetch 即受主机 CORS 约束，不冒充桥面已通。
+export function resolveOutboundFetch(env = globalThis) {
+  const native = nativeFetchOrNull(env);
+  if (native) return { fetchImpl: native, transport: 'native-bridge' };
+  return {
+    fetchImpl: (...args) => env.fetch(...args),
+    transport: 'web-fetch',
+  };
+}
+
 // 默认出站 fetch：原生桥优先（绕 CORS），否则全局 fetch。
 export function defaultFetch(env = globalThis) {
-  return nativeFetchOrNull(env)
-    || ((...args) => env.fetch(...args));
+  return resolveOutboundFetch(env).fetchImpl;
 }

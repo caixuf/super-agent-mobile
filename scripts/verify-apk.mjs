@@ -16,13 +16,13 @@
 // exit 非零。SA_VERIFY_APK_NO_TOOLCHAIN=1 可关 toolchain 兜底
 // （测 SKIP 路径 / 纯 PATH 环境口径）。
 //
-// 进链口径（R7）：standalone SKIP exit 0 一旦串进 npm test/发布链
-// 就是假绿（链绿但证书没验）。进链必须用 --require（或
-// SA_VERIFY_APK_REQUIRE=1）：无 apksigner 直接 FAIL exit 非零
-// 明说未验。接线方式见 scripts/README（package.json 由协调者接：
-// "verify:apk": "node scripts/verify-apk.mjs --require"）。build
-// 可选段：SA_BUILD_VERIFY_APK=1 时 build 末尾以 --require 串验，
-// 验不过 build 红。
+// 进链口径（R7 立、E4 落地）：standalone SKIP exit 0 一旦串进
+// npm test/发布链就是假绿（链绿但证书没验）。进链必须用
+// --require（或 SA_VERIFY_APK_REQUIRE=1）：无 apksigner 直接 FAIL
+// exit 非零明说未验。npm test 默认链末环已串 --require（非
+// opt-in，缺 APK 同样链红明说）；验的是仓根现存 APK 证书，不
+// 证明资产新鲜。build 可选段 SA_BUILD_VERIFY_APK=1 保留（web
+// build 不产 APK，默认关）。
 import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';

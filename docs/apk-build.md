@@ -1,41 +1,48 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
-（仓根副本 `super-agent-mobile-debug.apk`，同字节），当前包
-R15 收口集成产物（评审基线 `e88987a` + 富文本 P3 三处 +
-工程 P3 批修复重打；App 内代码增量仅 `renderInlineMd`，
-工程转义/计时在审计脚本与测试、不进 APK），含
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），当前包为
+R16 攻坚波集成重打（基线 `ecd361c`；集成线 `npm run build`+
+`npx cap sync android`+assembleDebug，含体验滚动条/组件细账、
+sync/connect 迁桥、E4、首页 B 版压缩+抽屉四线增量；E4 线
+恢复演练实证包为上一包 `63543f15…`，见备份登记表），含
 @capacitor/filesystem+share 6.0.4 补装；下述字节/sha256
-为当前包数字（集成线重打实测，`npm run verify:apk` PASS）
-25,937,194 字节（约 24.7 MiB，含
+为当前包数字（实测，`npm run verify:apk` PASS）
+25,910,486 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `f71251dc4fab0e533f0a85d51155ca6907af7f9c4364707b9bfe7ee99b35e214`，
-包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
+sha256 `bfc79ca924c77d006f8366632e5aaf94a3a3d4e7b615ca9d228f58c46283e0d2`，
+包名 `top.caixuf.superagent`，versionCode 22 / versionName 1.0.22
+（git 提交数派生，aapt2 badging 实测；`debuggable=true` xmltree
+实测），minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
-（见下「签名固定」；build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
-当前包真机未装、UI 全链路复验未走完；模拟器原包全链证据对应评审基线包 `913064b2…`（25,917,402 B，`report/emu-verify-r15-20261221.md`，含气泡粗体+斜体边界真渲染），本收口新包 App 内仅富文本 P3 增量、无模拟器/真机运行证据，待复测或真机验，不冒充。未验项总账见 `README.md`「未验项与残差」。
+（见下「签名固定」；assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。
+与 E4 线包 `63543f15…`（25,890,694 B，未 cap sync）字节差
++19,792 B（cap sync 同步四线 App 内增量），不冒充同包。
+当前包真机未装、UI 全链路复验未走完；模拟器原包全链证据对应评审基线包 `913064b2…`（25,917,402 B，`report/emu-verify-r15-20261221.md`，含气泡粗体+斜体边界真渲染），当前包无模拟器/真机运行证据，待复测或真机验，不冒充。未验项总账见 `README.md`「未验项与残差」。
 
 > **R15 分数账口径（2026-12-21，基线 `e88987a`）**：R15 四席
 > 体验 9.4 / 工程 9.5 守线 / 架构 9.5 守线 / 安全 9.49，
 > 供应商单列 9.4，整体未达 9.5（分数表加 R15 列与冲 9.5
 > 条件见 `README.md` 顶部，报告 `report/review-r15/`）。
-> 本文字节/sha256 为 R15 收口集成当前包数字（富文本 P3+
-> 工程 P3 批集成重打实测，`npm run verify:apk` PASS）；分数为
-> R15 分。R15 新抓 P3 批已集成落地、评审基线包
-> `913064b2…` 模拟器原包全链已落地
+> 本文字节/sha256 为 R16 攻坚波集成重打当前包数字（实测，
+> `npm run verify:apk` PASS）；分数为 R15 分。R15 新抓 P3 批
+> 已集成落地、评审基线包 `913064b2…` 模拟器原包全链已落地
 > （`report/emu-verify-r15-20261221.md`），均待 R16 复评、
-> 未复评不改分；收口新包与模拟器已验包 sha 不同，App 内
-> 仅富文本 P3 增量待模拟器复测或真机验。
+> 未复评不改分；当前包与模拟器已验包 sha 不同，待模拟器
+> 复测或真机验。
 > 重打新包后须按
 > 「构建后指纹对账」更新本文数字，不得沿用本包数字冒充新包。
-> 与本文相关的冲 9.5 两账原样未闭：①真机运行证据为零
+> 与本文相关的冲 9.5 两账：①真机运行证据为零
 > （基线包 `913064b2…` 模拟器原包全链已落地、只是安全席
-> 底线，体验完整账仍要真机，模拟器不冒充真机；收口新包
-> 无模拟器/真机证据待复测）；②E4 签名存量
-> （旧包处置/keystore 仓外备份登记+恢复演练/verify-apk
-> 进默认交付链非 opt-in，见「签名存量口径」），两账不清
-> 安全席不给 9.5。其余冲 9.5 条件（sync/connect 未迁桥、
-> R15 新抓 P3 批已集成落地待 R16 复评）见 README。
+> 底线，体验完整账仍要真机，模拟器不冒充真机；当前包
+> 无模拟器/真机证据待复测）；②E4 签名存量能清项已清
+> （verify 进默认链、仓外加密备份登记+恢复演练、versionCode
+> 递增、release 自用 signingConfig、旧包处置红线落字，见
+> 「签名存量口径」），剩手机旧包本身处置（等用户装机确认/
+> 执行迁移或明说放弃保数据）与用户侧离机托管，两项未闭前
+> 不宣称 E4 全闭、安全席分数待 R16 复评。其余冲 9.5 条件
+> （sync/connect 已迁桥、R15 新抓 P3 批与 R16 四线已集成
+> 落地待 R16 复评，未复评不改分）见 README。
 
 ## 为什么不能直接 sdkmanager / gradlew 联网
 
@@ -100,9 +107,10 @@ keystore 恢复到上表位置（或设 `SUPER_AGENT_DEBUG_KEYSTORE` 指向它�
 
 丢失后果（明说）：keystore 一旦丢失且无副本，证书不可再生——新打的包必然是
 新证书，已装包无法 `install -r` 升级，只能走下面「旧证书包数据迁移」
-（导出备份 → 卸载 → 装新包 → 导入）。所以请给
-`~/workspace/toolchain/debug.keystore` 留一份仓外私有备份（不要提交进任何
-git 仓、不要发到公开渠道）。
+（导出备份 → 卸载 → 装新包 → 导入）。仓外加密备份已落地
+`~/workspace/user/super-agent-mobile-keystore-backup/`（见备份
+登记表；不要提交进任何 git 仓、不要发到公开渠道，用户侧离机
+托管仍待办）。
 
 验证记录（2026-12-21）：两次重建（增量 + clean）APK 逐字节一致
 （25,815,844 B，sha256 `2f74ed97…cba66`），证书均为 `1089c560…`；
@@ -112,15 +120,20 @@ git 仓、不要发到公开渠道）。
 
 ## 签名存量口径（写死，R6 安全席 E4）
 
-当前交付形态是 **debug 自用包**，不是正式发布包。以下口径在 release
-签名落地前恒成立，文档/汇报不得把 debug 包说成可分发成品：
+当前交付形态是 **debug 自用包**，不是正式发布包。E4 能清项已清
+（2026-12-21 线 3：verify 进默认链、仓外加密备份+恢复演练、
+versionCode 递增、release 自用 signingConfig 落地、旧包处置红线
+落字）；仍悬的只有手机旧包本身处置（等用户装机时确认/执行）与
+用户侧离机托管，见文末残差。文档/汇报不得把 debug 包说成可
+分发成品：
 
 | 项 | 现状口径 | 风险/后果明说 |
 |---|---|---|
-| 构建类型 | 只有 debug 包（`assembleDebug`），release 无 signingConfig、未签名 | release 签名未落地；上架/对外分发前必须另做 release 签名与混淆评估 |
-| debuggable | `debuggable=true`（AGP debug 构建类型默认，Manifest 未显式关闭；R6 安全席 APK xmltree 实测） | 物理接触 + adb 授权下 `adb run-as` 可读 App 私有数据（含加密库文件与明文附件）；只适合自用/内测，不要把 debug 包发给他人长期使用 |
-| versionCode | 恒 `1`（versionName 恒 `1.0`，`android/app/build.gradle` 写死） | 系统不靠 versionCode 区分新旧：同签名 `install -r` 覆盖任意新旧包，装错旧包无系统拦截，靠人核 sha256/构建时间；商店/自动更新渠道不可用 |
-| 签名证书 | 固定 Android Debug 证书 `1089c560…`（见「签名固定」） | 证书与 keystore 绑定，丢失且无副本即不可再生（见备份登记表） |
+| 构建类型 | debug 包（`assembleDebug`）为当前交付；release 自用包已落地并实打（`assembleRelease`，同固定 keystore 签名、`debuggable=false` xmltree 无 debuggable 属性、minify 关；产物 `android/app/build/outputs/apk/release/app-release.apk` 23,859,015 B，sha256 `5694d0e5c8bb36b0f7d50040468320fe4395d8e6e2878437eef3c251757b45e9`，versionCode 22，verify PASS；未拷仓根、不作当前交付包） | release 是**自用包边界**不是分发签名：证书仍是 Android Debug 证书、无混淆；上架/对外分发前必须另做专用 release keystore 与混淆评估。同证书使 release 可 `install -r` 覆盖 debug 包保数据。release 构建需本地 Maven 补 `org.json:json:20231013`、`org.mockito:mockito-core:5.14.1`、`androidx.core:core-ktx:1.9.0` 等 lint 模型坐标（prefetch 已补进本地仓） |
+| debuggable | debug 包 `debuggable=true`（`build.gradle` 显式写死，APK xmltree 实测）；release 自用包 `debuggable=false`（显式） | debug 包物理接触 + adb 授权下 `adb run-as` 可读 App 私有数据（含加密库文件与明文附件）；只适合自用/内测，不要把 debug 包发给他人长期使用。长期自用可切 release 自用包堵 run-as |
+| versionCode | 按 git 提交数生成（`git rev-list --count HEAD`，`build.gradle` 派生；versionName `1.0.<提交数>`；`SA_VERSION_CODE`/`SA_VERSION_NAME` 可显式覆盖；git 不可用且无覆盖时构建显式失败，不回退 1） | 沿历史单调递增、同提交重打可复现；系统可拦截旧包覆盖新包（降级须 `install -r -d` 显式）。未提交改动重打 versionCode 不变，仍靠 sha256 对账区分；商店渠道仍不可用 |
+| 签名证书 | 固定 Android Debug 证书 `1089c560…`（见「签名固定」） | 证书与 keystore 绑定；仓外加密备份已登记+演练（见备份登记表），整机丢失仍需用户侧离机托管兜底 |
+| 验签门禁 | `npm test` 默认链末环 `verify-apk --require`（非 opt-in）：缺 APK/无 apksigner/指纹漂移一律链红明说，不 SKIP 假绿 | 验的是仓根现存 APK 证书，不证明资产新鲜度；新鲜度靠重打+sha256 登记对账 |
 
 ### keystore 备份登记表（如实登记，状态未确认不许写已备份）
 
@@ -130,20 +143,25 @@ git 仓、不要发到公开渠道）。
 | 证书 SHA-256 指纹 | `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75` |
 | keystore 文件 sha256 | `fdb02274e5a49b5e159c0a1bd553337330347e1639c82c53b1f918124cffb023` |
 | alias | `androiddebugkey`（口令为 Android debug 标准值，非秘密；keystore 本体仍不外发） |
-| 仓外加密备份位置 | **未确认**（只有「请留一份」的建议，无已备份登记证据） |
-| 备份状态 | **未确认**：是否已有仓外副本、副本是否加密、放在哪，均无登记 |
-| 恢复演练 | **未做**：未验过用备份副本在另一位置构建出同证书包 |
+| 仓外加密备份位置 | `~/workspace/user/super-agent-mobile-keystore-backup/`（toolchain 与仓之外，目录 700）：`debug.keystore.gpg`（gpg 对称 AES256，2623 B，包 sha256 `e1a09971589615012419883ba75b2e0e3608be0fe421b1adf5d821faabb43d2e`，2026-12-21 13:21 UTC 生成）+ `manifest.json` + `passphrase.wrap.json` + `wrap-public-key.pem` |
+| 备份状态 | **已备份**：`scripts/keystore-backup.mjs` 生成，加密后内存回读解密 sha256 与原 keystore 一致才落登记；已有备份默认拒绝覆盖（`--force` 才重做） |
+| 口令托管 | 随机口令只在进程内存出现，未落盘明文、未打印；落盘的只有 X25519 包裹密文（`passphrase.wrap.json`），包裹私钥 `~/.ssh/sa-mobile-backup-wrap.key`（600，与 SSH 私钥同托管口径，不进 workspace/git）。防 toolchain 误删 + workspace 单独泄漏；整机/home 丢失时包裹私钥与备份包同失——**用户侧离机托管仍待办**（把 `.gpg` 包拷回家机/密码管理器并自设口令重加密），未做前不宣称异地容灾 |
+| 恢复演练 | **已做 PASS**（2026-12-21）：`scripts/keystore-restore.mjs` 演练解包裹→解密→keytool 核证书 SHA-256 `1089c560…` 与固定指纹一致、keystore sha256 与登记一致，临时件覆写清理；再以恢复件 `--out` 到临时位置、`SUPER_AGENT_DEBUG_KEYSTORE` 指向它真打 `assembleDebug` 成功，产物验签 PASS（见文首当前包），演练临时件已清理 |
 
-备份落地后回填上表（位置只写介质/保险库名，不写口令），并做一次恢复
-演练（副本指向 `SUPER_AGENT_DEBUG_KEYSTORE` 构建 + 下节指纹对账）再把
-状态改已确认。在此之前，keystore 单点丢失 = 证书不可再生 = 已装包
-无法 `install -r` 升级，只能走数据迁移。
+重做备份/再演练：`node scripts/keystore-backup.mjs [--force]` /
+`node scripts/keystore-restore.mjs [--out <path>]`（真恢复默认拒绝
+覆盖已有文件，指纹核过才写）。keystore 轮换/重生成后必须重做
+备份并更新本表包 sha256，旧备份随即作废明说。
 
-### 构建后指纹对账（每次交付/装机前必做）
+### 构建后指纹对账（默认链自动 + 装机前人工复核）
 
-构建本身**没有**指纹断言门禁：`SUPER_AGENT_DEBUG_KEYSTORE` 若指向
-异证 keystore，构建照常成功、证书悄悄变。所以每次重打后、装机前
-人工对账，不符停装、先查 keystore 指向：
+`npm test` 默认链末环已串 `node scripts/verify-apk.mjs --require`
+（E4 进默认链，非 opt-in）：仓根 APK 缺失、无 apksigner、验签失败
+或证书漂移一律链红并明说原因，不 SKIP 假绿。注意它验的是仓根
+现存 APK 的证书，不证明 App 资产新鲜——重打后须把新产物拷到仓根
+并更新本文 sha256，再跑链。`SUPER_AGENT_DEBUG_KEYSTORE` 若指向异证
+keystore，构建照常成功、证书悄悄变，靠此门禁拦下；装机前仍人工
+复核一次，不符停装、先查 keystore 指向：
 
 ```bash
 apksigner verify --print-certs super-agent-mobile-debug.apk
@@ -157,7 +175,42 @@ sha256sum super-agent-mobile-debug.apk   # 与交付记录的 sha256 对账
 
 手机上若装的是旧证书（`8a38516a…`）签的包，`adb install -r` 新包会因签名
 不一致失败。唯一路径是先导出、再卸载、装新包、导入恢复——**顺序不可换，
-卸载即清数据**（`allowBackup=false`）：
+卸载即清数据**（`allowBackup=false`）。
+
+**处置红线（E4 写死，违反即数据不可逆丢失）**：
+
+1. **导出未确认落 App 外之前，禁止卸载、禁止清除数据、禁止
+   `pm clear`**。确认标准：备份文件已在下载目录/电脑/云盘可见、
+   非空、且留两份（手机外一份）；只看到 App 内「导出成功」提示
+   不算确认（分区存储兜底路径可能只写进 App 缓存，卸载即随删）。
+2. **禁止先卸后想**：旧包是否含导出 UI 未确认时不许卸载试错；
+   无导出 UI 的更早旧包卸了无恢复路径，只能明说放弃保数据或
+   另寻提取（见下），由用户拍板，不许代卸。
+3. **禁止用 `install -r` 硬撞旧证书包后转卸载**：签名不一致时
+   系统拒绝覆盖、旧数据还在，这是保护不是故障；不要为了「装上
+   新包」顺手卸载。
+4. 新包装前先核证书 `1089c560…`（`npm run verify:apk` 或下节
+   apksigner 命令），对不上停装、禁止卸载旧包。
+
+**动手前先确认手机现包身份**（只读命令，不动数据）：
+
+```bash
+adb shell dumpsys package top.caixuf.superagent | grep -E 'versionCode|versionName|firstInstallTime|lastUpdateTime'
+adb shell pm path top.caixuf.superagent   # 拿到 base.apk 路径
+adb pull <base.apk路径> /tmp/installed.apk
+apksigner verify --print-certs /tmp/installed.apk   # 核已装包证书是 8a38516a… 还是 1089c560…
+```
+
+已装证书若已是 `1089c560…`，无需迁移，直接 `install -r` 升级保
+数据；若是 `8a38516a…` 或其它，走下面四步。导出路径在旧包内：
+设置→数据与私密→记忆备份→导出（原生 Filesystem DOCUMENTS，
+Android 11+ 被分区存储拒时自动兜底 CACHE+原生 Share 选保存
+位置，再兜底系统分享/下载/复制文本）；导出后按红线 1 在 App 外
+确认文件（文件名含备份标识、非空），再继续。无导出 UI 时的
+提取评估：旧包若为 debuggable debug 包，`adb run-as
+top.caixuf.superagent` 理论可读私有文件，但记忆库为加密落盘、
+密钥与 App 安装绑定，提取文件大概率无法在新包解密恢复——只作
+最后评估手段，不保证保数据，明说后再由用户决定。
 
 0. **前置确认（先看这条）**：导出/导入 UI 已上线（设置→数据与私密→
    记忆备份，备份格式 `sa-memory-backup` schema 2 + checksum；
@@ -249,17 +302,17 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
 
 ## 未验 / 残差
 
-- 当前包（R15 收口集成重打，`f71251dc…`）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（模拟器原包全链证据对应评审基线包 `913064b2…`，见 `report/emu-verify-r15-20261221.md`；新包 App 内仅富文本 P3 增量待复测/真机验，模拟器不冒充真机；旧版真机证据见 `device-verify-20261221/`，
+- 当前包（R16 攻坚波集成重打，`bfc79ca9…`，versionCode 22）真机/模拟器运行证据为零、真机 UI 全链路复验未走完（模拟器原包全链证据对应评审基线包 `913064b2…`，见 `report/emu-verify-r15-20261221.md`；模拟器不冒充真机；旧版真机证据见 `device-verify-20261221/`，
   不代表当前包）。装机命令：`adb install -r super-agent-mobile-debug.apk`
   （同包名同签名升级保留数据；前提是手机上已是固定证书 `1089c560…` 的包）。
-- release 包 / 正式签名未做，当前为 debug 自用包口径（`debuggable=true`、
-  versionCode 恒 1，风险见「签名存量口径」）；keystore 仓外备份未确认、
-  恢复演练未做（见备份登记表）；构建无自动指纹断言，靠构建后人工
-  对账 `1089c560…`。debug 签名已固定（见「签名固定」），证书 SHA-256
-  `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
-  （`apksigner verify --print-certs` 实测，两次重建一致）。手机上若还是旧证书
-  `8a38516a…` 的包，须走「旧证书包数据迁移」一次性切换；导出/导入 UI
-  已上线，四步在旧包含导出 UI 时可执行，无导出 UI 的更早旧包不要
-  直接卸载（见迁移节前置确认）。原生 Filesystem/Share 真机导出
-  未验（无头/mock + APK 内插件注册/dex 类证据，见 README 残差）。
+- E4 能清项已清（verify 进 `npm test` 默认链、仓外加密备份+
+  恢复演练 PASS、versionCode 提交数递增、release 自用
+  signingConfig 落地、旧包处置红线落字，见「签名存量口径」）。
+  仍悬明说：①手机旧包（`8a38516a…`）本身处置未执行——版本/
+  导出 UI 确认与一次真迁移（或明说放弃保数据）等用户装机时
+  按红线走，确认前迁移不可执行、无导出 UI 不要卸载；②keystore
+  备份用户侧离机托管未做（整机丢失仍无兜底）；③正式分发签名
+  未做，release 仅自用包边界（Android Debug 证书、无混淆）。
+  原生 Filesystem/Share 真机导出未验（无头/mock + APK 内插件
+  注册/dex 类证据，见 README 残差）。
 - 交付前按上面命令重打并重新验签/量字节，勿引用旧包数字（约 1 分钟）。

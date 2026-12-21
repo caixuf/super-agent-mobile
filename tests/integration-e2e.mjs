@@ -197,8 +197,9 @@ try {
   step('私密态已配置文案（modeBar+引导卡）');
   await click('#tab-me');
   await click('#screen-me [aria-label="私密模式"]');
-  await waitFor('关私密恢复', `document.querySelector('.app-shell__modebar').innerText.includes('已接模型')`);
-  step('关私密恢复已接模型');
+  // B 版：正常态细提示整条 hidden 零占屏（已接模型进抽屉状态组）
+  await waitFor('关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
+  step('关私密恢复（异常细提示消失）');
 
   // 私密冷启动（R7 条件 6）：私密开→落盘→reload 冷启动（同
   // profile 真重载，非会话内开关）→进 settings 明说暂停，且发现
@@ -240,7 +241,7 @@ try {
   await shot('xiaotao-settings-private-coldstart.png');
   step('私密冷启动：落盘→reload→settings 明说暂停+发现/测试零外发');
   await click('#screen-me [aria-label="私密模式"]');
-  await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').innerText.includes('已接模型')`);
+  await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
 
   // 双主题
   await evaluate(`document.querySelector('[aria-label="切换到深空 Nova 主题"]')?.click()`);
@@ -264,21 +265,21 @@ try {
   await shot('xiaotao-connect.png');
   step('连接中心二级屏装配（未配置诚实态）');
 
-  // 横屏（R4 P2）：932×430 首页四宫格进首屏（卡底在 footer 之上）
+  // 横屏（R4 P2 / B 版）：932×430 首页 hero+「今天」两行进首屏（面底在 footer 之上）
   await cdp('Emulation.setDeviceMetricsOverride', { width: 932, height: 430, deviceScaleFactor: 2, mobile: true });
   await click('#tab-home');
   await sleep(700);
   const land = await evaluate(`(() => {
-    const cards = [...document.querySelectorAll('#screen-home .home-card')];
+    const cards = [...document.querySelectorAll('#screen-home .home-today__row')];
     const footer = document.querySelector('#footerMount');
-    if (cards.length !== 4 || !footer) return { ok: false, why: 'cards=' + cards.length };
+    if (cards.length !== 2 || !footer) return { ok: false, why: 'rows=' + cards.length };
     const bottom = Math.max(...cards.map(c => c.getBoundingClientRect().bottom));
     const top = footer.getBoundingClientRect().top;
     return { ok: bottom <= top + 1, bottom: Math.round(bottom), footerTop: Math.round(top) };
   })()`);
   await shot('xiaotao-home-landscape-932x430.png');
-  if (!land.ok) throw new Error(`横屏四宫格未进首屏: ${JSON.stringify(land)}`);
-  step(`横屏四宫格进首屏（卡底 ${land.bottom} ≤ footer ${land.footerTop}）`);
+  if (!land.ok) throw new Error(`横屏今天两行未进首屏: ${JSON.stringify(land)}`);
+  step(`横屏今天两行进首屏（行底 ${land.bottom} ≤ footer ${land.footerTop}）`);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 430, height: 932, deviceScaleFactor: 2, mobile: true });
 
   const embed = await evaluate(`window.__sa ? document.body.innerText.slice(0,80) : ''`);

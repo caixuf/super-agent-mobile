@@ -17,7 +17,7 @@ import { PROVIDERS } from '../llm.js';
 // 注入的 fake store 无 discoverModels 时的纯发现兜底（真 store 走
 // llm.discoverModels 同闸+缓存）；目录/发现逻辑单一真相源在 providers.js。
 import { discoverModels as discoverModelsPure, providerById } from '../modules/providers.js';
-import { el } from './primitives.js';
+import { el, bindScrollFade, refreshScrollFade } from './primitives.js';
 
 const originOf = (url) => { try { return new URL(String(url || '').trim()).origin; } catch { return ''; } };
 // 剥括号里英文原文（Failed to fetch/上游 error），屏面只留人话（R4 体验 P1）。
@@ -156,6 +156,7 @@ export function mountProviderSection(deps) {
   const modelMeta = el('p', 'settings__hint settings__model-meta');
   modelMeta.setAttribute('aria-live', 'polite');
   modelPanel.append(modelPanelHead, modelListEl, modelMeta);
+  bindScrollFade(modelListEl, 'y'); // 长模型列表底部渐隐（滚动条已隐藏）
   let discoverySeq = 0;
   let discoveryTimer = null;
 
@@ -197,6 +198,7 @@ export function mountProviderSection(deps) {
     fallback: '已帮你选推荐的，可改选', first: '没有便宜档，已先选列表第一个，可改选' };
   function renderModelList(models, metaText, { stale = false } = {}) {
     modelPanel.hidden = false;
+    refreshScrollFade(modelListEl);
     // 旧列表视觉标注（R6 体验 P2）：失败/stale 时列表降饱和，
     // 与 meta「旧列表」文案同口径，不冒充刚拉到的。
     modelListEl.classList.toggle('settings__model-list--stale', stale);

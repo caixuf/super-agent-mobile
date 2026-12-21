@@ -1,5 +1,29 @@
 apply plugin: 'com.android.application'
 
+// versionCode mechanism (E4): derived from git commit count of HEAD, so it
+// only grows along history and rebuilds of the same commit are reproducible
+// (same code, byte-identical APK). No longer pinned to 1: the system can
+// now reject installing an older package over a newer one. Override with
+// SA_VERSION_CODE / SA_VERSION_NAME for manual release numbering. If git
+// is unavailable and no override is set, fail explicitly instead of
+// silently falling back to 1 (that would reintroduce the downgrade hole).
+// ASCII only in messages: gradle-inprocess.sh pins -Dfile.encoding=US-ASCII.
+def saVersionCode = {
+    def env = System.getenv('SA_VERSION_CODE')
+    if (env) return env.toInteger()
+    def proc = ['git', '-C', "${rootDir}/..", 'rev-list', '--count', 'HEAD'].execute()
+    def out = proc.inputStream.text
+    proc.waitFor()
+    if (proc.exitValue() != 0 || !out.trim().isInteger()) {
+        throw new GradleException(
+            "cannot derive versionCode from git commit count (git -C ${rootDir}/.. " +
+            "rev-list --count HEAD failed). Build inside the git repo, or set " +
+            "SA_VERSION_CODE explicitly. Refusing to fall back to versionCode 1.")
+    }
+    return out.trim().toInteger()
+}()
+def saVersionName = System.getenv('SA_VERSION_NAME') ?: "1.0.${saVersionCode}"
+
 android {
     namespace "top.caixuf.superagent"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +31,8 @@ android {
         applicationId "top.caixuf.superagent"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode saVersionCode
+        versionName saVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -49,9 +73,22 @@ android {
     }
     buildTypes {
         debug {
+            // Explicit (was AGP default): debuggable=true means adb run-as
+            // can read app-private data with physical + adb access. Debug
+            // package is for self-use/internal testing only.
+            debuggable true
             signingConfig signingConfigs.debug
         }
         release {
+            // Self-use release package (E4 boundary, explicit): signed
+            // with the same pinned keystore as debug so install -r over
+            // the debug package keeps data, but debuggable=false closes
+            // the adb run-as read path. This is NOT a distribution
+            // signing setup: the certificate is the Android Debug cert,
+            // minify/obfuscation is off. Store/public distribution
+            // requires a dedicated release keystore + review first.
+            debuggable false
+            signingConfig signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

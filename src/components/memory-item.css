@@ -115,7 +115,9 @@
 
 .mem-item__edit { display: grid; gap: var(--space-2); }
 .mem-item__textarea {
-  width: 100%; resize: vertical; min-height: calc(var(--tap) * 1.6);
+  width: 100%; resize: none; /* App 形态不露桌面拖拽柄 */
+  overscroll-behavior: contain;
+  min-height: calc(var(--tap) * 1.6);
   border: 1px solid var(--border); border-radius: var(--radius-m);
   background: var(--surface-2); color: var(--text);
   font-size: var(--fs-m); line-height: 1.55; padding: var(--space-3);

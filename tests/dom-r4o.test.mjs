@@ -76,7 +76,7 @@ test('私密态已配置：聊天引导卡明说，发送回执不说还没接',
   chat.destroy();
 });
 
-test('私密态已配置：首页模型卡已配置+暂停远程，不推配置引导', () => {
+test('私密态已配置：首页 B 版不推配置引导，模型状态在抽屉明说暂停', () => {
   const phone = freshPhone();
   const root = phone.querySelector('#screen-home');
   const home = mountHome(root, {
@@ -86,11 +86,22 @@ test('私密态已配置：首页模型卡已配置+暂停远程，不推配置�
     counts: { memoryActive: 2, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
     onAsk: () => {}, onGoto: () => {},
   });
-  const card = root.querySelector('[data-key="model"]');
-  assert.match(card.textContent, /已配置/);
-  assert.match(card.textContent, /私密模式暂停远程与记忆写入/);
-  assert.doesNotMatch(root.textContent, /配置模型 API，就能真聊真记/);
+  // B 版首页无模型卡；私密暂停由壳异常细提示 + 抽屉状态组明说（下条/新套件）
+  assert.equal(root.querySelector('[data-key="model"]'), null);
+  assert.doesNotMatch(root.textContent, /配置模型 API，就能真聊真记|未填|还没接/);
   home.destroy();
+  const store = createStore({
+    route: 'home', theme: 'xiaotao', online: true,
+    llmConfigured: false, llmSavedConfigured: true, privateMode: true,
+    modelName: 'mock-flash-1',
+    embed: { ready: true, error: null }, syncConfigured: false,
+    counts: { memoryActive: 2, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
+  });
+  const shell = mountAppShell(phone, { store });
+  const row = phone.querySelector('.app-shell__drawer-row[data-key="model"]');
+  assert.match(row.textContent, /mock-flash-1 · 私密模式暂停远程/);
+  assert.match(row.textContent, /私密暂停/);
+  shell.destroy();
 });
 
 test('规则记住与抽取候选同内容去重：脚注不重复报，候选不重复记', async () => {

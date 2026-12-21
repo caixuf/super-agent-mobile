@@ -145,17 +145,17 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 - 验收：双主题 token 对照表（含对比度实测值）；任意组件截图中无硬编码颜色（grep 审计：components/*.css 出现 hex 即打回，白名单仅 C01）。
 
 ### C02 AppShell / 导航 / 路由 / store — `components/app-shell.js/.css` + `index.html` + `app.js`
-- 职责：顶栏（头像/名字/在线态/主题钮/更多菜单）、底部 tabbar（中央记忆钮+角标）、五屏路由（hash 同步、返回行为）、modeBar 状态条、错误边界（window.onerror → C12 errBar + 可恢复）、键盘顶起（visualViewport → `--app-h`）、安全区、store 实现与装配各组件。
-- props：`{ store, routes }`；事件：`onRouteChange(route)`、`onThemeToggle()`、菜单动作回调。
-- 守约：修复旧 hash 代码误粘 bug；死按钮清零（`⋯` 菜单须有真实动作：清空对话/去设置/关于）；tab 用 `role=tablist/tab + aria-selected`；触控 ≥44px。
-- 后端接口：读 `llm.configured/cfg.model`、`sync.configured`、`embedState`、`memory.stats()` 填充 store/modeBar（只读）。
-- 验收：五屏切换截图（双主题）；小屏 360×640 tabbar 不挤压；键盘弹起 composer 不被遮（真机项标注未验）；角标数字与真数据一致。
+- 职责：顶栏（抽屉钮+主题钮；首页只留这两钮，其它屏带头像/名字/在线态）、左侧抽屉 308px（次要信息唯一入口：头部身份、状态组=模型状态/本地语义记忆/连接主机/我的记忆条数+待确认角标、功能组=贴身秘书/模型与同步设置/切换主题/关于本地记忆/清空对话记录、快捷提问、隐私脚注；Esc/遮罩关闭、Tab 陷阱、焦点归还）、底部 tabbar（中央记忆钮+角标）、五屏路由（hash 同步、返回行为）、异常细提示条 modeBar（只报离线/模型未配置或未生效/私密暂停/语义降级，正常态整条 hidden 零占屏；正常状态进抽屉状态组）、错误边界（window.onerror → C12 errBar + 可恢复）、键盘顶起（visualViewport → `--app-h`）、安全区、store 实现与装配各组件。原「···」菜单删除，其动作并入抽屉功能组。
+- props：`{ store, routes }`；事件：`onRouteChange(route)`、`onThemeToggle()`、菜单动作回调 `onMenuAction(action)`、抽屉快捷提问 `onAsk(text)`（发送完整文案）。
+- 守约：修复旧 hash 代码误粘 bug；死按钮清零（抽屉每行须有真实动作：跳转/设置/关于/清空对话/切主题/快捷提问）；tab 用 `role=tablist/tab + aria-selected`；触控 ≥44px；抽屉滚动容器与屏容器同口径滚动条三件套+边缘渐隐。
+- 后端接口：读 `llm.configured/cfg.model`、`sync.configured`、`embedState`、`memory.stats()` 填充 store/抽屉状态组/异常细提示（只读）。
+- 验收：五屏切换截图（双主题）；小屏 360×640 tabbar 不挤压；键盘弹起 composer 不被遮（真机项标注未验）；角标数字与真数据一致；正常态 modeBar 零占屏、异常态细提示可见。
 
 ### C03 首页 — `components/home.js/.css`
-- 职责：hero（按真实时段问候：早/午/晚/夜、真实日期 chip、无天气暗示）、人物图裁切、引导气泡、快捷 chips、四宫格真数据卡（待办数/记忆数+候选角标/模型状态/需要你数）、猜你想问。
-- props：`{ theme, greeting, dateLabel, counts, llmConfigured, onAsk(text), onGoto(route) }`。
-- 红线：天气/穿搭/音乐等无数据源卡不出现；卡片数字必须来自 store 真计数；chips 点击发送完整文案（禁止正则剥字）。
-- 验收：与设计稿首页 AB 并排（布局层级/间距/圆角/字号逐项差距表）；双主题；空数据（0 记忆 0 待办）与有数据两态。
+- 职责（B 版压缩，2026-12-21 拍板）：hero（助理形象+按真实时段问候：早/午/晚/夜、真实日期、无天气暗示、一句助理口吻今日总结）、人物图裁切、「今天」一张面两行（需要你：总数+分项、今日待办：剩余件数+逾期）。首屏其余只有壳的抽屉钮+主题钮与输入栏+tabbar；模型状态/记忆条数/连接/功能入口/快捷提问在 C02 抽屉，猜你想问删除。
+- props：`{ theme, greeting, dateLabel, counts, onGoto(route), onRetry() }`（状态类 props 不再进首页，异常由 C02 细提示明说）。
+- 红线：天气/穿搭/音乐等无数据源卡不出现；数字必须来自 store 真计数，需要你总数与分项必须对得上（差额明说其它待确认）；总结句只报事不报状态，不与细提示/抽屉重复。
+- 验收：与 B 版原型并排（`report/home-density-ab/`，落地截图 `landed-shots/`）；双主题；空数据（0 记忆 0 待办）与有数据两态；overflowX=0。
 
 ### C04 聊天流 — `components/chat-stream.js/.css`
 - 职责：消息列表渲染与持久化（localStorage `sa_chat_v1`，上限 100 条，含时间戳）、自动滚底策略（用户上翻时不抢滚 + 「回到底部」钮）、空状态（C12）、未填 key / 离线时的内联引导卡（CTA 去设置）、发送编排（本地指令→规则抽取落盘→召回注入→流式→模型抽取进候选）。
@@ -207,7 +207,7 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 - props：`{ theme, onThemeChange(key), onGoto(route), onConfigChange() }`。
 - 后端接口：`llm.cfg/configured/save(cfg)`、`sync.cfg/configured/save(cfg)`；测试连接 = 前端直连 `GET {base}/models`（带 key、超时 8s、结果明说），不新增后端接口；key 回填禁止 `••••` 前缀 hack——已保存 key 输入框留空 + placeholder「已保存，留空不改」。
 - 红线：删除假亲密度/假语音「已开启」；PRO 角标保留仅作设计稿视觉元素时须在 AB 表中标注为装饰。
-- 验收：未配置/已配置/校验错误/测试失败四态截图（双主题）；保存后 modeBar 与首页卡即时更新。
+- 验收：未配置/已配置/校验错误/测试失败四态截图（双主题）；保存后抽屉状态组与异常细提示即时更新。
 
 ### C12 状态体系 — `components/states.js/.css`
 - 职责：empty（图/文案/CTA）、skeleton（列表/卡片骨架，shimmer）、error 块（文案+重试）、offline 横幅、toast（成功/失败/带撤销动作，队列不叠爆）、confirm dialog（原生 `<dialog>` 封装）、errBar。

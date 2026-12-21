@@ -10,6 +10,7 @@ import {
 } from './constants.js';
 import { normalizeTask } from './normalize.js';
 import { readBodyCapped, cancelResponseBody, SseLineBuffer } from '../providers.js';
+import { NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL } from '../native-http.js';
 
 // 无流式 body 兜底整包帽（R10-1）：旧口径 res.text() 整包无界；
 // 与 llm 流式 8MiB 帽同口径，超限明说拒绝不解析截断残体。
@@ -211,6 +212,12 @@ export function createDispatch(ctx) {
       } catch (e) {
         if (abortKind === 'caller') throw makeError(CONNECT_ERR.ABORTED, '派单已取消', { cause: e, partial: accText, detail: 'aborted' });
         if (abortKind) throw makeError(CONNECT_ERR.TIMEOUT, `派单${abortKind === 'idle' ? '长时间无响应' : '总超时'}`, { retryable: true, cause: e, partial: accText, detail: `${abortKind}-timeout` });
+        // 桥队列超限（headers 前灌入）：stream-broken 明说，
+        // 不误报 offline 未发出（请求其实已发出，不自动重发）。
+        if (e?.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL) {
+          throw makeError(CONNECT_ERR.STREAM_BROKEN, '主机流式响应过大，已中断拒绝',
+            { cause: e, partial: accText, detail: 'oversize-body' });
+        }
         throw makeError(CONNECT_ERR.OFFLINE, '连接主机失败，派单未发出（已降级独立助理模式）',
           { retryable: true, cause: e, partial: accText, detail: networkDetail(e) });
       }
@@ -340,6 +347,12 @@ export function createDispatch(ctx) {
           throw makeError(CONNECT_ERR.TIMEOUT,
             `派单${abortKind === 'idle' ? '长时间无新进度（idle 超时）' : '总超时'}，已生成部分保留`,
             { retryable: true, cause: e, partial: accText, detail: `${abortKind}-timeout` });
+        }
+        // 桥队列超限先于事件/行帽断流：oversize 明说带 partial，
+        // 与 fetch 路超帽同口径，不误报网络中断。
+        if (e?.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL) {
+          throw makeError(CONNECT_ERR.STREAM_BROKEN, '主机流式响应过大，已中断拒绝',
+            { cause: e, partial: accText, detail: 'oversize-body' });
         }
         throw makeError(CONNECT_ERR.STREAM_BROKEN, '主机流式连接中断，已生成部分保留（未自动重发，防重复派单）',
           { retryable: true, cause: e, partial: accText, detail: networkDetail(e) });

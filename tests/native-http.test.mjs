@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { authHeaders } from '../src/modules/providers.js';
 import {
-  createNativeFetch, nativeFetchOrNull, NATIVE_HTTP_QUEUE_MAX_BYTES,
+  createNativeFetch, nativeFetchOrNull, resolveOutboundFetch,
+  NATIVE_HTTP_QUEUE_MAX_BYTES, NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL,
 } from '../src/modules/native-http.js';
 
 test('authHeaders 头集合钉子（CORS 预检口径）', () => {
@@ -427,4 +428,48 @@ test('原生桥 R8-3：墓碑终态 error 到达时 fetch 立即 settle', async 
   await assert.rejects(
     createNativeFetch(plugin)('https://x.example/', {}), /墓碑命中/);
   assert.equal(plugin.listeners.size, 0);
+});
+
+// ---- 迁桥波：通道解析明说 + 队列超限打标（sync/connect 映射 oversize）。
+
+test('resolveOutboundFetch：桥在场 native-bridge，无桥 web-fetch 明说回落', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    emit({ kind: 'done' });
+  });
+  const bridged = resolveOutboundFetch({
+    Capacitor: { Plugins: { HttpStream: plugin }, isNativePlatform: () => true },
+    fetch: async () => { throw new Error('桥面不许走全局 fetch'); },
+  });
+  assert.equal(bridged.transport, 'native-bridge');
+  const res = await bridged.fetchImpl('https://host.example/api/tasks', {});
+  assert.equal(res.status, 200);
+  assert.equal(plugin.calls.start.length, 1);
+
+  let webCalls = 0;
+  const web = resolveOutboundFetch({
+    fetch: async () => { webCalls += 1; return { ok: true, status: 200 }; },
+  });
+  assert.equal(web.transport, 'web-fetch', 'Web 回落明说，不冒充桥面');
+  await web.fetchImpl('https://host.example/api/tasks', {});
+  assert.equal(webCalls, 1);
+
+  // 非原生平台（浏览器 Capacitor 壳）同样回落，不误报桥面。
+  const shell = resolveOutboundFetch({
+    Capacitor: { Plugins: { HttpStream: plugin }, isNativePlatform: () => false },
+    fetch: async () => ({ ok: true, status: 200 }),
+  });
+  assert.equal(shell.transport, 'web-fetch');
+});
+
+test('原生桥队列超限错误带 detail 标记，供 sync/connect 映射 oversize', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    for (let i = 0; i < 256; i += 1) emit({ kind: 'chunk', data: CHUNK_16K_B64 });
+  });
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  await assert.rejects(res.text(),
+    (e) => e.detail === NATIVE_HTTP_QUEUE_OVERSIZE_DETAIL
+      && /队列超过上限/.test(e.message));
+  assert.equal(plugin.calls.cancel.length, 1);
 });
