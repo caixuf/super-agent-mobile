@@ -495,3 +495,14 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   .phone, .app-shell__iconbtn, .app-shell__tab, .app-shell__bow,
   .app-shell__drawer, .app-shell__scrim, .app-shell__drawer-chip { transition: none; }
 }
+
+/* 形象状态联动（工具层 A 方案）：状态不只换副标题，形象本体有动作 */
+.app-shell__avatar[data-state="thinking"],
+.app-shell__avatar[data-state="busy"] { animation: avatar-breathe 1.6s ease-in-out infinite; }
+.app-shell__avatar[data-state="attention"] { animation: avatar-attention 1.1s ease-in-out infinite; box-shadow: 0 0 0 3px var(--accent-soft, rgba(255,150,180,.45)); }
+.app-shell__avatar[data-state="happy"] { animation: avatar-happy .7s ease-in-out 2; }
+.app-shell__avatar[data-state="sorry"] { filter: saturate(.55); }
+.app-shell__avatar[data-state="offline"] { filter: grayscale(.5); opacity: .75; }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell__avatar[data-state] { animation: none; }
+}

@@ -182,21 +182,20 @@ try { return JSON.parse(raw);} catch { return { __unparsed: raw.slice(0, 500)};}
 // {"tool":"delegate_task","args":{...}}（可带 ```json 围栏）。
 // 解析失败/形状不对一律返回 null 当普通聊天，不假装调用。
 export function parseJsonIntent(text) {
-if (typeof text!== 'string' ||!text.includes('"tool"')) return null;
-const candidates = [];
-const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-if (fence) candidates.push(fence[1]);
-const start = text.indexOf('{');
-const end = text.lastIndexOf('}');
-if (start >= 0 && end > start) candidates.push(text.slice(start, end + 1));
-for (const c of candidates) {
+// 严格整段：trim 后整条消息就是单个 JSON 对象或独占围栏才算意图。
+// 带前言/举例/引用一律当普通聊天，防文本即命令误派（评审 P0）。
+if (typeof text!== 'string') return null;
+let t = text.trim();
+const fence = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+if (fence) t = fence[1].trim();
+if (!t.startsWith('{') || !t.endsWith('}')) return null;
 try {
-const obj = JSON.parse(c);
-if (obj && typeof obj.tool === 'string' && byName.has(obj.tool)) {
-return { id: '', name: obj.tool, args: obj.args?? {}, via: 'json-intent', raw: c};
+const obj = JSON.parse(t);
+if (obj && typeof obj.tool === 'string' && byName.has(obj.tool)
+&& Object.keys(obj).every((k) => k === 'tool' || k === 'args')) {
+return { id: '', name: obj.tool, args: obj.args?? {}, via: 'json-intent', raw: text };
 }
-} catch { /* 继续试下一个候选 */}
-}
+} catch { /* 不是意图 */ }
 return null;
 }
 
@@ -231,7 +230,7 @@ const FAILED = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled', '
 export function capsuleFromTask(task, { personaName = '小桃'} = {}) {
 const status = String(task?.status || 'unknown').toLowerCase();
 const needsYou = task?.needs_you === true
-|| ['waiting', 'pending', 'blocked', 'needs-input', 'awaiting'].includes(status);
+|| ['waiting', 'pending', 'blocked', 'needs-input', 'awaiting', 'needs-you', 'needs_you', 'waiting-confirm', 'confirm'].includes(status);
 const phase = needsYou? 'needs-you'
 : DONE.has(status)? 'done'
 : FAILED.has(status)? 'failed': 'running';
@@ -239,7 +238,7 @@ const title = String(task?.title || '后台任务').slice(0, 80);
 const pct = typeof task?.progress === 'number'
 ? ` ${Math.round(task.progress * 100)}%`: '';
 const line = {
-running: `${personaName}在处理：${title}${pct}`,
+running: `交给我啦，我来办：${title}${pct}`,
 'needs-you': `需要你确认：${title}`,
 done: `搞定啦：${title}`,
 failed: `卡住了：${title}`,
@@ -260,7 +259,7 @@ return { phase: cap.phase, capsule: cap, avatar: avatarForPhase(cap.phase)};
 if (ev.kind === 'error') {
 return {
 phase: 'failed', avatar: 'sorry',
-line: `${personaName}这边收到后台报错了，我看看怎么回事`,
+line: '后台报错了，我看看怎么回事',
 rawText: String(ev.message || '').slice(0, 2000),
 };
 }
@@ -299,7 +298,7 @@ export function createToolLayer(deps = {}) {
 const connect = deps.connect;
 if (!connect) throw new TypeError('createToolLayer 需要 connect');
 const now = deps.now || Date.now;
-const personaName = deps.personaName || '小桃';
+const personaName = typeof deps.personaName === 'function' ? deps.personaName() : (deps.personaName || '小桃');
 const storage = deps.storage || {
 get: (k) => { try { return globalThis.localStorage?.getItem(k)?? null;} catch { return null;}},
 set: (k, v) => { try { globalThis.localStorage?.setItem(k, v);} catch { /* 明说靠返回值 */}},
@@ -322,7 +321,10 @@ const arr = raw? JSON.parse(raw): [];
 return Array.isArray(arr)? arr.filter((q) => q && q.id && q.args): [];
 } catch { return [];}
 }
-function saveQueue(q) { storage.set(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_CAP)));}
+function saveQueue(q) {
+try { return storage.set(QUEUE_KEY, JSON.stringify(q))!== false; }
+catch { return false; }
+}
 try {
 const q0 = loadQueue();
 if (q0.some((x) => x.status === 'sending')) {
@@ -344,7 +346,7 @@ function startDispatch(localId, args, { fromQueue = false} = {}) {
 const title = args.title || args.task.slice(0, 40);
 const capsule = {
 id: localId, title, status: 'running', phase: 'running',
-progress: null, line: `${personaName}在处理：${title}`, needsYou: false,
+progress: null, line: `交给我啦，我来办：${title}`, needsYou: false,
 };
 active.set(localId, capsule);
 emit({ type: 'accepted', capsule, avatar: 'busy'});
@@ -366,13 +368,22 @@ emit({ type: 'progress',...r, capsule: active.get(localId)});
 },
 });
 const cards = res?.cards || [];
+const lastCard = cards[cards.length - 1];
+const lastPhase = lastCard ? capsuleFromTask(lastCard, { personaName }).phase : null;
+if (lastPhase === 'needs-you') {
+active.delete(localId);
+emit({ type: 'needs-you', avatar: 'attention',
+capsule: { ...capsuleFromTask(lastCard, { personaName }), id: localId },
+rawText: String(res?.text || '').slice(0, 20000), cards });
+return { ok: true, phase: 'needs-you', text: res?.text || '' };
+}
 const cardFailed = cards.length > 0
 && cards.every((c) => FAILED.has(String(c.status || '').toLowerCase()));
-if (cardFailed) {
+if (cardFailed || (!cards.length && !String(res?.text || '').trim())) {
 active.delete(localId);
 emit({ type: 'failed', avatar: 'sorry',
 capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `卡住了：${title}`, needsYou: false },
-rawText: String(res?.text || '').slice(0, 20000), cards });
+rawText: String(res?.text || '').slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
 return { ok: false, phase: 'failed', text: res?.text || '' };
 }
 const doneCap = {
@@ -390,7 +401,7 @@ return { ok: true, phase: 'done', text: res?.text || ''};
 active.delete(localId);
 const code = e?.code || '';
 // 发出前失败（未配置/鉴权/私密闸）：任务没被受理，可明说重来。
-const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected', 'connect/offline']
+const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected', 'connect/offline', 'connect/busy', 'connect/pairing-expired', 'connect/pairing-invalid', 'connect/pairing-rejected', 'security/insecure-url', 'connect/weak-token', 'connect/endpoint-missing']
 .includes(code);
 const phase = notAccepted? 'failed': 'unknown';
 emit({
@@ -415,7 +426,7 @@ async function execute(call) {
 const v = validateToolCall(call?.name, call?.args);
 if (!v.ok) return { ok: false, error: v.error, forModel: `工具调用被拒绝：${v.error}`};
 const { tool, args} = v;
-if (privatePaused() && tool.name!== 'needs_you') {
+if (privatePaused()) { // 私密暂停全部主机工具，与文案口径一致
 const msg = '私密模式开着，后台工具已暂停（派单和主机召回都不走），关掉私密模式再让我办';
 return { ok: false, error: msg, forModel: msg};
 }
@@ -472,12 +483,14 @@ return { ok: false, error: 'auth-failed', forModel: msg};
 if (st === 'offline' || st === 'connecting' || st === 'pairing') {
 // 断连队列：排队明示、可取消；连上由 flushQueue 顺序办。
 const q = loadQueue();
-if (q.length >= QUEUE_CAP) {
+if (q.filter((x) => x.status === 'queued').length >= QUEUE_CAP) {
 return { ok: false, error: 'queue-full', forModel: `排队已经满了（${QUEUE_CAP} 件），先等连上办完再派新的。`};
 }
 const id = `q${now().toString(36)}${(seq += 1)}`;
 q.push({ id, args, queuedAt: now(), status: 'queued'});
-saveQueue(q);
+if (!saveQueue(q)) {
+return { ok: false, error: 'queue-storage', forModel: '排队没存上（本地存储满了），我不假装排上了。清一下空间再派。'};
+}
 const capsule = {
 id, title, status: 'queued', phase: 'queued', progress: null,
 line: `排队中，连上就办：${title}`, needsYou: false,
@@ -499,6 +512,7 @@ forModel: `已派给后台：${title}。告诉用户交给我了、办好喊他�
 
 // 连上后冲队列：顺序派，发出后失败的标 unknown 不重发（非幂等）。
 async function flushQueue() {
+if (privatePaused()) return { flushed: 0, remaining: loadQueue().length, reason: 'private-paused' };
 if (flushing) return { flushed: 0, remaining: loadQueue().length, reason: 'busy' };
 if (!connect.configured || connect.state!== 'connected') {
 return { flushed: 0, remaining: loadQueue().length, reason: 'not-connected'};
@@ -548,8 +562,15 @@ line: '已取消排队', needsYou: false,
 return true;
 }
 
+function clearUnknown(id) {
+const q = loadQueue();
+const item = q.find((x) => x.id === id && x.status === 'unknown');
+if (!item) return false;
+return saveQueue(q.filter((x) => x.id!== id));
+}
+
 return {
-execute, flushQueue, cancelQueued,
+execute, flushQueue, cancelQueued, clearUnknown,
 queue: () => loadQueue(),
 activeCapsules: () => [...active.values()],
 subscribe(fn) {

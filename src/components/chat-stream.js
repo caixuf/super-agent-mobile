@@ -295,7 +295,17 @@ export function mountChatStream(el, props = {}) {
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
       onFootnote: m.capsulePhase === 'queued' && deps.toolLayer
         ? () => { deps.toolLayer.cancelQueued(m.capsuleId); }
-        : (m.footnote && onGotoMemory && !m.capsuleId ? () => onGotoMemory() : undefined),
+        : m.capsulePhase === 'needs-you' && deps.onOpenHost
+          ? () => { deps.onOpenHost(); }
+          : m.capsuleRaw
+            ? () => {
+              m.capsuleExpanded = !m.capsuleExpanded;
+              m.text = m.capsuleLine + (m.capsuleExpanded
+                ? `\n\n原文：\n${m.capsuleRaw}`
+                : `\n\n原文预览：\n${m.capsuleRaw.slice(0, 600)}${m.capsuleRaw.length > 600 ? '\n…（点脚注看全文）' : ''}`);
+              syncView(m); save(true);
+            }
+            : (m.footnote && onGotoMemory && !m.capsuleId ? () => onGotoMemory() : undefined),
     };
   }
 
@@ -486,15 +496,22 @@ export function mountChatStream(el, props = {}) {
     const tools = toolsForProtocol(protocol);
     let msgs = [{ role: 'system', content: sys }, ...history];
     let lastText = '';
+    let totalCalls = 0;
+    let delegateCount = 0;
     for (let round = 0; round < 3; round += 1) {
       let held = '';
-      let gateOpen = round > 0; // 后续轮是转述，不再是意图 JSON
+      let gateOpen = round > 0; // 意图只认第 0 轮，后续轮纯转述/原生
       const gatedDelta = (d) => {
         if (gateOpen) { onDelta(d); return; }
         held += d;
         const t = held.trimStart();
         if (t.length < 3) return;
-        if (t.startsWith('{') || t.startsWith('```')) return; // 疑似意图，继续缓冲
+        // 只缓冲疑似意图前缀（{ 或 ```json/{）；普通代码块立即放行不冻屏
+        if (t.startsWith('{')) return;
+        if (t.startsWith('```')) {
+          const rest = t.slice(3);
+          if ('json'.startsWith(rest.trim()) || /^json\s*\{/.test(rest) || rest.trimStart().startsWith('{')) return;
+        }
         gateOpen = true;
         onDelta(held);
         held = '';
@@ -516,7 +533,7 @@ export function mountChatStream(el, props = {}) {
       lastText = String(res?.text || '');
       let calls = Array.isArray(res?.toolCalls) ? res.toolCalls : [];
       let intent = null;
-      if (!calls.length) {
+      if (!calls.length && round === 0) {
         intent = parseJsonIntent(lastText);
         if (intent) {
           calls = [intent];
@@ -543,6 +560,12 @@ export function mountChatStream(el, props = {}) {
       // 执行工具（串行，权限闸在 tool-layer 内），结果喂回模型转述。
       const results = [];
       for (const call of calls) {
+        totalCalls += 1;
+        if (totalCalls > 4 || (call.name === 'delegate_task' && delegateCount >= 1)) {
+          results.push({ call, r: { ok: false, error: 'call-cap', forModel: '这轮工具调用太多了，我先停一下，告诉用户一次办一件。' } });
+          continue;
+        }
+        if (call.name === 'delegate_task') delegateCount += 1;
         const r = await deps.toolLayer.execute(call);
         results.push({ call, r });
       }
@@ -793,7 +816,8 @@ export function mountChatStream(el, props = {}) {
         })}`
         : '');
     const history = messages
-      .filter((m) => m.status === 'done' && m.text.trim())
+      // 胶囊原文不进模型历史：后台产物不污染人格上下文（评审 P1）
+      .filter((m) => m.status === 'done' && m.text.trim() && !m.capsuleId)
       .slice(-12)
       .map((m) => ({ role: m.role, content: m.text }));
 
@@ -968,12 +992,23 @@ export function mountChatStream(el, props = {}) {
       const cap = r.capsule;
       const cid = cap.localId || cap.id;
       let m = messages.find((x) => x.capsuleId === cid);
-      const raw = r.rawText ? `\n\n原文：\n${String(r.rawText).slice(0, 3000)}` : '';
-      const text = cap.line + (['done', 'failed', 'unknown'].includes(r.type) ? raw : '');
+      const rawFull = ['done', 'failed', 'unknown', 'needs-you'].includes(r.type) && r.rawText
+        ? String(r.rawText).slice(0, 3000) : '';
+      const text = cap.line + (rawFull
+        ? `\n\n原文预览：\n${rawFull.slice(0, 600)}${rawFull.length > 600 ? '\n…（点脚注看全文）' : ''}`
+        : '');
       const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
-        : cap.phase === 'needs-you' ? '等你确认 · 去「连接」页或电脑上确认'
-          : r.type === 'done' ? '后台办完 · 原文在上'
+        : cap.phase === 'needs-you' ? '等你确认 · 点按去连接页'
+          : r.type === 'done' ? '后台办完 · 点按看原文全文'
             : r.type === 'unknown' ? '状态未明 · 不重复派' : '';
+      const terminal = ['done', 'failed', 'unknown', 'needs-you', 'cancelled'].includes(r.type);
+      if (m && terminal && messages.indexOf(m) < messages.length - 2) {
+        // 终态冒泡到底部：办完邀功不能静默改旧气泡（评审 P1）
+        messages = messages.filter((x) => x !== m);
+        views.get(m.id)?.destroy(); views.delete(m.id);
+        renderAll();
+        m = null;
+      }
       if (!m) {
         m = addMessage({
           id: uid(), role: 'assistant', text, at: Date.now(), status: 'done',
@@ -983,6 +1018,9 @@ export function mountChatStream(el, props = {}) {
         m.text = text; m.footnote = footnote; m.capsulePhase = cap.phase;
         syncView(m);
       }
+      m.capsuleLine = cap.line;
+      m.capsuleRaw = rawFull || m.capsuleRaw || '';
+      m.capsuleExpanded = false;
       maybeScroll();
       save(true);
     });

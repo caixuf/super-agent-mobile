@@ -115,7 +115,7 @@ test('提示词段：连接态三档明说，不假装', () => {
 test('胶囊与回执翻译：小桃口吻、阶段映射', () => {
   const run = capsuleFromTask({ id: 't1', title: '修 CI', status: 'running', progress: 0.5 });
   assert.equal(run.phase, 'running');
-  assert.match(run.line, /小桃在处理：修 CI 50%/);
+  assert.match(run.line, /交给我啦，我来办：修 CI 50%/);
   assert.equal(capsuleFromTask({ title: 'x', status: 'waiting' }).phase, 'needs-you');
   assert.equal(capsuleFromTask({ title: 'x', status: 'done' }).phase, 'done');
   assert.equal(capsuleFromTask({ title: 'x', status: 'failed' }).phase, 'failed');
@@ -353,4 +353,36 @@ test('修复波：connect/offline 未发出回队列不丢单', async () => {
   await layer.flushQueue();
   assert.equal(layer.queue().length, 1);
   assert.equal(layer.queue()[0].status, 'queued');
+});
+
+test('修复波2：意图严格整段、needs-you 终态不报 done、私密冲队列留队', async () => {
+  assert.equal(parseJsonIntent('好嘞 {"tool":"delegate_task","args":{"task":"x"}}'), null);
+  assert.equal(parseJsonIntent('举例：\n```json\n{"tool":"delegate_task","args":{"task":"x"}}\n```\n就这样'), null);
+  assert.ok(parseJsonIntent('{"tool":"delegate_task","args":{"task":"x"}}'));
+  assert.ok(parseJsonIntent('```json\n{"tool":"task_status","args":{}}\n```'));
+  assert.equal(parseJsonIntent('{"tool":"delegate_task","args":{"task":"x"},"extra":1}'), null);
+
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() {
+        return { text: '等确认', cards: [{ id: 't1', title: '删文件', status: 'needs-you' }] };
+      },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r),
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: 'x' } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(receipts.at(-1).type, 'needs-you');
+
+  let paused = false;
+  const conn = fakeConnect({ state: 'offline' });
+  const layer2 = createToolLayer({
+    connect: conn, storage: memStorage(), isPrivatePaused: () => paused,
+  });
+  await layer2.execute({ name: 'delegate_task', args: { task: '重活' } });
+  conn.state = 'connected'; paused = true;
+  const r = await layer2.flushQueue();
+  assert.equal(r.reason, 'private-paused');
+  assert.equal(layer2.queue().length, 1, '私密暂停队列留存不丢');
 });

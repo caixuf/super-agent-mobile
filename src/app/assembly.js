@@ -68,29 +68,31 @@ export function createAssembly(ctx) {
   // 工具层（A 方案）：小桃前台+后端纯能力层。回执推形象状态到壳层；
   // 连上自动冲断连队列。私密闸与 connect 同源（llm.memoryWritePaused
   // 含私密+闸未知 fail-closed）。
+  let avatarHoldUntil = 0;
+  const syncAvatar = (holdMs = 0) => {
+    if (holdMs) avatarHoldUntil = Date.now() + holdMs;
+    const st = toolLayer.avatarState({ chatStreaming: store.get().chatBusy === true });
+    if (store.get().avatarState !== st) store.set({ avatarState: st });
+  };
   const toolLayer = createToolLayer({
     connect,
+    personaName: () => themeMeta(store.get().theme).name,
     isPrivatePaused: () => llm.memoryWritePaused === true,
     onReceipt: (r) => {
-      const st = r.avatar || toolLayer.avatarState();
-      if (store.get().avatarState !== st) store.set({ avatarState: st });
-      if (r.type === 'done') {
-        setTimeout(() => {
-          if (store.get().avatarState === 'happy') {
-            store.set({ avatarState: toolLayer.avatarState() });
-          }
-        }, 4000);
+      // 回执只触发重算（deriveAvatarState 优先级），不直接覆盖状态
+      if (r.type === 'done') { store.set({ avatarState: 'happy' }); avatarHoldUntil = Date.now() + 4000; }
+      else if (['failed', 'unknown'].includes(r.type)) { store.set({ avatarState: 'sorry' }); avatarHoldUntil = Date.now() + 8000; }
+      else syncAvatar();
+      if (['done', 'failed', 'unknown'].includes(r.type)) {
+        setTimeout(() => { if (Date.now() >= avatarHoldUntil) syncAvatar(); }, 8100);
       }
     },
   });
   connect.subscribe?.(() => {
     if (connect.state === 'connected') void toolLayer.flushQueue();
-    const st = toolLayer.avatarState();
-    if (store.get().avatarState !== st
-      && !['happy', 'sorry'].includes(store.get().avatarState)) {
-      store.set({ avatarState: st });
-    }
+    if (Date.now() >= avatarHoldUntil) syncAvatar();
   });
+  if (connect.state === 'connected') void toolLayer.flushQueue();
 
   const propsFor = createProps({
     store,
