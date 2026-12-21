@@ -136,7 +136,8 @@ test('规则记住与抽取同内容去重：自动记住直接生效，脚注�
     { text: '我喜欢喝冰美式', status: 'active' },
     { text: '用户周末喜欢爬山', status: 'active' },
   ], '同内容不重复记，真新事实自动记住');
-  assert.match(root.textContent, /已记住 1 条/);
+  assert.match(root.textContent, /已记住 2 条/, '规则段+抽取段合并计数');
+  assert.doesNotMatch(root.textContent, /已记住 1 条 · 已记住/, '不双段并列报数');
   assert.doesNotMatch(root.textContent, /待你确认/, '自动记住不索要确认');
   chat.destroy();
 });

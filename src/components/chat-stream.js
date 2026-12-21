@@ -362,11 +362,20 @@ export function mountChatStream(el, props = {}) {
         }
         const active = m.memRefs.filter((id) => byId.get(id) === 'active').length;
         const cand = m.memRefs.filter((id) => byId.get(id) === 'candidate').length;
+        // 规则段与抽取段各报「已记住 N 条」会读成记了两遍：base 头段
+        // 的条数并进抽取段合并报（旧消息已持久化的双段脚注也由此修正）。
+        let base = m.footnoteBase || '';
+        let activeTotal = active;
+        const baseMatch = active ? base.match(/^已记住 (\d+) 条(?: · (.*))?$/) : null;
+        if (baseMatch) {
+          activeTotal += Number(baseMatch[1]);
+          base = baseMatch[2] || '';
+        }
         const seg = [
-          active ? `已记住 ${active} 条` : '',
+          activeTotal ? `已记住 ${activeTotal} 条` : '',
           cand ? `${cand} 条待你确认` : '',
         ].filter(Boolean).join(' · ');
-        const next = [m.footnoteBase, seg].filter(Boolean).join(' · ');
+        const next = [base, seg].filter(Boolean).join(' · ');
         if (next && next !== m.footnote) { m.footnote = next; syncView(m); dirty = true; }
       } else if (m.footnote.includes('待你确认')) {
         if (candTotal === null) {
@@ -780,13 +789,21 @@ export function mountChatStream(el, props = {}) {
           // 脚注可点跳记忆面板确认, 且贴底滚动保证它在视口内不被折叠线吞掉。
           const base = writePaused ? notSavedFootnote(pause)
             : ruledSaved ? savedFootnote('') : '';
+          // 规则段已报「已记住 N 条」时与抽取段合并计数，不双段并列。
+          let displayBase = base;
+          let activeTotal = activeAdded;
+          const baseMatch = activeAdded ? base.match(/^已记住 (\d+) 条(?: · (.*))?$/) : null;
+          if (baseMatch) {
+            activeTotal += Number(baseMatch[1]);
+            displayBase = baseMatch[2] || '';
+          }
           const seg = [
-            activeAdded ? `已记住 ${activeAdded} 条` : '',
-            candAdded ? (activeAdded ? `另有 ${candAdded} 条待你确认` : `学到 ${candAdded} 条新记忆 · 待你确认`) : '',
+            activeTotal ? `已记住 ${activeTotal} 条` : '',
+            candAdded ? (activeTotal ? `另有 ${candAdded} 条待你确认` : `学到 ${candAdded} 条新记忆 · 待你确认`) : '',
           ].filter(Boolean).join(' · ');
           out.footnoteBase = base;
           out.footnote = added
-            ? [base, seg].filter(Boolean).join(' · ')
+            ? [displayBase, seg].filter(Boolean).join(' · ')
             : (base || `学到的 ${seenFacts.size - ruled.length} 条没存上 · ${pauseInfo().reason || '记忆写入已暂停'}`);
           syncView(out);
           save(true);
