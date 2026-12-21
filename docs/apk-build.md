@@ -1,5 +1,15 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
+> **v1.1.0 当前包（2026-12-22 实测）**：App 名「小桃」，包名
+> `top.caixuf.superagent`，versionCode 30 / versionName 1.1.0
+> （`SA_VERSION_CODE=30 SA_VERSION_NAME=1.1.0` 显式覆盖，aapt2
+> badging 实测 label=小桃），32,319,294 字节，sha256
+> `57caf57688f47251ef637851d310972baa3af75ec15721348ed1e3697dc30e1c`，
+> debug 签名证书 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
+> （verify-apk PASS）。919 测试 + smoke + e2e-gate 全绿后构建。
+> 模拟器证据 `report/avatar-v11/emu/`；真机未装新包，不冒充。
+> 以下为 R16/R17 历史包账，保留备查。
+
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
 （仓根副本 `super-agent-mobile-debug.apk`，同字节），当前包为
 R16 修复波集成重打（基线 `42eae2d`；集成线 `npm run build`+
