@@ -5,6 +5,7 @@ import {
 import { join, dirname } from 'node:path';
 import {
   hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, rewriteSpecifiers, graphHashOf,
+  registryMountErrors,
 } from './import-graph.mjs';
 const bytes = (s) => Buffer.byteLength(s, 'utf8');
 // 预检（评审 M15）：index.html 静态引用的 CSS/JS 缺一即构建失败，不把缺文件打进包。
@@ -45,6 +46,17 @@ for (const f of walkJsEarly('src')) {
     process.exit(1);
   }
   jsOutputs.set(rel, result.outputText);
+}
+// registry mounts 静态对账（R8 工程 P3）：REGISTRY 条目互换
+// （home↔me）时两模块都可达、路径都存在，旧口径 build+smoke
+// 双绿、运行时进屏才爆。转译产物上核 mounts 与目标 export
+// 绑定，删 dist 之前判定，互换不许出包。
+{
+  const mountErrors = registryMountErrors(jsOutputs);
+  if (mountErrors.length) {
+    for (const e of mountErrors) console.error('build FAIL:', e);
+    process.exit(1);
+  }
 }
 // vendor ort 预检（R6 条件 3）：onnxruntime-web 是已声明 dependency，
 // 缺失即环境坏，明说失败——旧口径 WARN 后照常出包，embedding 的

@@ -380,11 +380,18 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
   丢弃、负 age 不算新鲜；sanitize 只留模型 id/时间戳/身份/指纹，
   条目/模型数双上限，sanitize 带当前 key 列表过滤存量嵌入/
   base64/hex/倒序回显 id。模型 id 过 secret 形态+含本次 key
-  （含编码形态）过滤（服务端回显 key 不落缓存不上屏）。
+  （含编码形态）过滤（服务端回显 key 不落缓存不上屏）；回显
+  比对含变体口径（R8 E5）：key 本体与 base64/base64url/hex/
+  倒序形态的大小写翻转、去横线、分隔符换 _/./斜杠、编码串
+  插分隔符分段，一律按「小写+只留字母数字」归一化子串过滤；
+  归一化后不足 8 的短 key 只做大小写不敏感精确匹配（防
+  `claude-3` 类 key 误伤正常模型名，去分隔符回显明说取舍）。
   `cachedModels` 读路径永不抛（私密无本地返回 null），settings
   进屏/点供应商不炸、关私密恢复路径可达。
 - **错误分类**：kind 九类+key-mismatch 明说，message 人话不拼上游
-  英文原文（原文 scrub 后只进 `error.detail`），key 不进错误/URL/日志。
+  英文原文（原文 scrub 后只进 `error.detail`），key 不进错误/URL/日志；
+  scrub 与列表过滤同变体口径（R8 E5：大小写/去横线/换分隔符/
+  编码变体回显一律抹除，不进 `error.detail`）。
 - **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
   UI hint 必须明说（只带 key 不带对话）。
 

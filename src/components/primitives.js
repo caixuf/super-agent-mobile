@@ -300,6 +300,11 @@ export function card({ title = '', sub = '', icon: iconName = '', tone = 'accent
 //         onInput(value), onClear(), onEnter()}
 // 返回 {update(patch), destroy(), getValue(), setValue(v), focus(), input,
 //       hintEl, errEl, remask(), syncSecretBtns()}
+// update 契约（R8 全生效）：label/icon/required/ariaLabel/hint/error/
+// value/placeholder/disabled/readOnly/clearable/type（非 secret）/
+// inputMode/enterKeyHint/maxLength/autocomplete/secretLabel 与回调
+// 均当场生效，含从无到有/从有到无（label/icon 节点常驻 hidden 切换，
+// 不靠调用方重建分区兜底）。仅 id/secret 是挂载期身份，改它请重挂。
 let fieldSeq = 0;
 const FIELD_TYPES = ['text', 'password', 'search', 'url', 'email', 'tel', 'number'];
 export function mountField(el, props = {}) {
@@ -309,15 +314,15 @@ export function mountField(el, props = {}) {
   const id = safeAttrToken(p.id) || `prim-field-${++fieldSeq}`;
   const hintId = `${id}-hint`;
   const errId = `${id}-err`;
-  const secretLabel = p.secretLabel || '密钥';
+  let secretLabel = p.secretLabel || '密钥';
 
   el.innerHTML = `
     <div class="prim-field">
-      ${p.label ? `<label class="prim-field__label" for="${id}">${esc(p.label)}${p.required ? '<span class="prim-field__req" aria-hidden="true">*</span>' : ''}</label>` : ''}
+      <label class="prim-field__label" for="${id}" ${p.label ? '' : 'hidden'}><span class="prim-field__label-tx">${esc(p.label || '')}</span><span class="prim-field__req" aria-hidden="true" ${p.required ? '' : 'hidden'}>${p.required ? '*' : ''}</span></label>
       <span class="prim-field__box">
-        ${p.icon ? `<span class="prim-field__ic">${icon(p.icon, { size: 18 })}</span>` : ''}
+        <span class="prim-field__ic" ${p.icon ? '' : 'hidden'}>${p.icon ? icon(p.icon, { size: 18 }) : ''}</span>
         <input class="prim-field__input${p.secret ? ' prim-field__input--secret' : ''}" id="${id}" type="${p.type}"
-          ${p.ariaLabel ? `aria-label="${esc(p.ariaLabel)}"` : ''}
+          ${p.ariaLabel ? `aria-label="${esc(p.ariaLabel)}"` : ''} ${p.required ? 'aria-required="true"' : ''}
           ${p.placeholder ? `placeholder="${esc(p.placeholder)}"` : ''}
           autocomplete="${esc(p.autocomplete || (p.secret ? 'new-password' : 'off'))}"
           autocapitalize="none"
@@ -326,13 +331,17 @@ export function mountField(el, props = {}) {
           ${p.maxLength ? `maxlength="${clampNum(p.maxLength, 1, 100000, 100000)}"` : ''}
           ${p.disabled ? 'disabled' : ''} ${p.readOnly ? 'readonly' : ''}
           spellcheck="false">
-        ${p.clearable ? `<button type="button" class="prim-field__clear" aria-label="${p.secret ? `清空刚输入的${esc(secretLabel)}` : '清空输入'}" hidden>${icon('x', { size: 16 })}</button>` : ''}
+        <button type="button" class="prim-field__clear" aria-label="${p.secret ? `清空刚输入的${esc(secretLabel)}` : '清空输入'}" hidden>${icon('x', { size: 16 })}</button>
         ${p.secret ? `<button type="button" class="prim-field__eye" aria-pressed="false" aria-label="显示刚输入的${esc(secretLabel)}" disabled>${icon('eye', { size: 18 })}</button>` : ''}
       </span>
       <p class="prim-field__hint" id="${hintId}" ${p.hint ? '' : 'hidden'}>${esc(p.hint || '')}</p>
       <p class="prim-field__err" id="${errId}" role="alert" ${p.error ? '' : 'hidden'}>${p.error ? icon('alert-triangle', { size: 15 }) : ''}<span>${esc(p.error || '')}</span></p>
     </div>`;
 
+  const labelEl = el.querySelector('.prim-field__label');
+  const labelTx = el.querySelector('.prim-field__label-tx');
+  const reqEl = el.querySelector('.prim-field__req');
+  const iconElBox = el.querySelector('.prim-field__ic');
   const input = el.querySelector('.prim-field__input');
   const clearBtn = el.querySelector('.prim-field__clear');
   const eyeBtn = el.querySelector('.prim-field__eye');
@@ -361,7 +370,7 @@ export function mountField(el, props = {}) {
     if (!has) remask();
   }
   function sync() {
-    if (clearBtn) clearBtn.hidden = !(input.value && !input.disabled && !input.readOnly);
+    if (clearBtn) clearBtn.hidden = !(p.clearable && input.value && !input.disabled && !input.readOnly);
     const describedBy = [p.error ? errId : '', p.hint ? hintId : ''].filter(Boolean).join(' ');
     if (describedBy) input.setAttribute('aria-describedby', describedBy);
     else input.removeAttribute('aria-describedby');
@@ -430,16 +439,59 @@ export function mountField(el, props = {}) {
       sync();
     },
     update(patch = {}) {
-      const { value, error, hint, disabled, ...rest } = patch;
       p = { ...p, ...patch };
-      if (value != null && value !== input.value) input.value = value;
-      if (disabled != null) input.disabled = Boolean(disabled);
-      if (hint !== undefined) { hintEl.textContent = hint || ''; hintEl.hidden = !hint; }
-      if (error !== undefined) {
-        errEl.hidden = !error;
-        errEl.innerHTML = error ? `${icon('alert-triangle', { size: 15 })}<span>${esc(error)}</span>` : '';
+      if (patch.value != null && patch.value !== input.value) input.value = patch.value;
+      if (patch.disabled != null) input.disabled = Boolean(patch.disabled);
+      if (patch.readOnly != null) input.readOnly = Boolean(patch.readOnly);
+      if (patch.placeholder !== undefined) input.placeholder = patch.placeholder || '';
+      if (patch.label !== undefined) {
+        labelTx.textContent = patch.label || '';
+        labelEl.hidden = !patch.label;
       }
-      if (rest.placeholder !== undefined) input.placeholder = rest.placeholder || '';
+      if (patch.required !== undefined) {
+        reqEl.hidden = !patch.required;
+        reqEl.textContent = patch.required ? '*' : '';
+        if (patch.required) input.setAttribute('aria-required', 'true');
+        else input.removeAttribute('aria-required');
+      }
+      if (patch.icon !== undefined) {
+        iconElBox.innerHTML = patch.icon ? icon(patch.icon, { size: 18 }) : '';
+        iconElBox.hidden = !patch.icon || !iconElBox.innerHTML;
+      }
+      if (patch.ariaLabel !== undefined) {
+        if (patch.ariaLabel) input.setAttribute('aria-label', patch.ariaLabel);
+        else input.removeAttribute('aria-label');
+      }
+      if (patch.type !== undefined && !p.secret) {
+        input.type = pickEnum(patch.type, FIELD_TYPES, 'text');
+      }
+      if (patch.inputMode !== undefined) {
+        if (patch.inputMode) input.setAttribute('inputmode',
+          pickEnum(patch.inputMode, ['text', 'url', 'email', 'tel', 'numeric', 'decimal', 'search'], 'text'));
+        else input.removeAttribute('inputmode');
+      }
+      if (patch.enterKeyHint !== undefined) {
+        if (patch.enterKeyHint) input.setAttribute('enterkeyhint',
+          pickEnum(patch.enterKeyHint, ['enter', 'done', 'go', 'next', 'previous', 'search', 'send'], 'enter'));
+        else input.removeAttribute('enterkeyhint');
+      }
+      if (patch.maxLength !== undefined) {
+        if (patch.maxLength) input.setAttribute('maxlength', String(clampNum(patch.maxLength, 1, 100000, 100000)));
+        else input.removeAttribute('maxlength');
+      }
+      if (patch.autocomplete !== undefined) {
+        input.setAttribute('autocomplete', patch.autocomplete || (p.secret ? 'new-password' : 'off'));
+      }
+      if (patch.secretLabel !== undefined && p.secret) {
+        secretLabel = patch.secretLabel || '密钥';
+        clearBtn?.setAttribute('aria-label', `清空刚输入的${secretLabel}`);
+        remask();
+      }
+      if (patch.hint !== undefined) { hintEl.textContent = patch.hint || ''; hintEl.hidden = !patch.hint; }
+      if (patch.error !== undefined) {
+        errEl.hidden = !patch.error;
+        errEl.innerHTML = patch.error ? `${icon('alert-triangle', { size: 15 })}<span>${esc(patch.error)}</span>` : '';
+      }
       sync();
     },
     destroy() {

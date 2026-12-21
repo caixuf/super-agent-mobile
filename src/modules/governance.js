@@ -21,6 +21,12 @@
 // active 近重/嫌疑相近者降 candidate 标记交面板，不静默双 active；
 // import/sync 整包直落不经 admit，govern 巡检存量近重对（硬近重
 // 合并、嫌疑档降 candidate 标记，不自动合并嫌疑档）。
+// 巡检有界（R8 P1）：硬近重（sim≥0.85）走 bigram 前缀过滤精确找候选，
+// 语义嫌疑（sim≥0.15）走 gram 采样估 sim；posting 超限只与代表配对，
+// 计数增量与 classify 成本双预算封顶，超预算跳过计数进 counts+audit
+// 明说，入境上限簇构造不许同步挂数秒。主体互换同偏好（赵敏/李龙飞
+// 喜欢喝冰美式）是两条不同事实，守卫放行双 active 不误降 candidate；
+// trusted 来源被降的待裁决候选不吃 45d 自动过期（见 govern 过期步）。
 // 3. 佐证独立性（R2 第二刀）：渠道 ≠ 独立来源。佐证按「认识论类别」计：
 // manual/chat-rule/undo-restore 各一类（且须本机记账背书，见下），
 // dream+llm-extract 合计只算一类 untrusted（同一模型幻觉经蒸馏与抽取
@@ -90,6 +96,16 @@ export const GOV_LIMITS = Object.freeze({
   // 不触发嫌疑档，只走文本判据。
   semanticNearDupCosine: 0.75,
   semanticNearDupMinSim: 0.15,
+  // govern 巡检有界预算（R8 P1）：posting 超过 cap 只与 rank 前
+  // representatives 个代表配对（大簇靠胜者代表吸收/降候选，不做
+  // 全配对计数）；计数增量总预算与 classify 成本预算（gram 查表
+  // 等价量，vec cos 按 dim/16 折算）双封顶，超限跳过明说计数。
+  patrolPostingCap: 24,
+  patrolRepresentatives: 4,
+  patrolCountBudget: 3000000,
+  patrolClassifyBudget: 1200000,
+  patrolMaxClassifyPairs: 30000,
+  patrolSampleGrams: 32, // 语义档每条采样 gram 目标数（短文全取）
   autoPromoteEvidence: 2, // 佐证类别数下限（evidence 派生值口径，见头注释 3）
   autoPromoteSources: 2, // 认识论类别下限且须含 trusted 类（传输/test 不计）
   autoPromoteDays: 2,
@@ -351,8 +367,9 @@ export function canonicalText(text) {
   const raw = String(text ?? '');
   return cached('c:' + raw, () => {
     let s = normalizeText(raw);
-    for (const [from, to] of SYNONYMS) s = s.split(from).join(to);
-    for (const w of STOP_WORDS) s = s.split(w).join('');
+    // includes 预检：长文多数同义词不在场，免 split 数组分配（R8 冷启动）
+    for (const [from, to] of SYNONYMS) if (s.includes(from)) s = s.split(from).join(to);
+    for (const w of STOP_WORDS) if (s.includes(w)) s = s.split(w).join('');
     s = s.replace(STOP_CHARS, '');
     // 情态/语气/展开类填充词不承载事实差异
     s = s.replace(/要|应|需|请|尽量|保持|做到|注意|直接|风格|展开|细节|解释|优先|再|后|喝|吃|听|看/g, '');
@@ -684,11 +701,9 @@ function scrubRefs(db, removedIds) {
   }
 }
 function unlinkConflict(db, a, b) {
-  for (const it of db.items) {
-    if (!it || typeof it !== 'object') continue;
-    if (it.id === a.id) it.conflict_with = (it.conflict_with || []).filter((x) => x !== b.id);
-    if (it.id === b.id) it.conflict_with = (it.conflict_with || []).filter((x) => x !== a.id);
-  }
+  // 只清 a/b 双方引用（原全表扫描等价但合并簇时 O(n²)，R8 有界）
+  a.conflict_with = (a.conflict_with || []).filter((x) => x !== b.id);
+  b.conflict_with = (b.conflict_with || []).filter((x) => x !== a.id);
   db.edges = db.edges.filter((e) => !(e.rel === 'conflicts'
     && ((e.from === a.id && e.to === b.id) || (e.from === b.id && e.to === a.id))));
 }
@@ -794,6 +809,15 @@ function itemProfile(item) {
   itemProfileCache.set(item, { text: item.text, prof });
   return prof;
 }
+// cluster 按文本重算结果缓存（巡检逐对 classify 不重复跑正则组）
+const itemClusterCache = new WeakMap();
+function clusterOfItem(item) {
+  const hit = itemClusterCache.get(item);
+  if (hit && hit.text === item.text) return hit.cluster;
+  const cluster = clusterKey(item.text);
+  itemClusterCache.set(item, { text: item.text, cluster });
+  return cluster;
+}
 function similarityOf(pa, pb) {
   if (!pa.canon || !pb.canon) return 0;
   if (pa.canon === pb.canon) return 1;
@@ -845,9 +869,88 @@ export function isConflict(aText, aCluster, bText, bCluster, sim = null) {
   return conflictOf(aText, aCluster, pa, bText, bCluster, pb, s);
 }
 
+// 主体互换守卫（R8 P2-4）：「赵敏喜欢喝冰美式」与「李龙飞喜欢喝
+// 冰美式」主体不同、同偏好，是两条都真的不同事实——嫌疑档/硬近重/
+// 冲突判据都不得把后者降 candidate 或吸收合并。只认结构明确的主体
+// （喜好/住所/属格槽位三类句式）；代词他/她指代不明，与人名/自称
+// 相比不放行（可能同指一人），他 vs 她互比才算主体不同；自称
+// （我/用户/我们）与明确人名相比算主体不同。提取不到主体不放行，
+// 沿用原判据交面板裁决。
+const SUBJECT_SYNONYMS = {
+  '妈妈': '母亲', '爸爸': '父亲', '女朋友': '伴侣', '女友': '伴侣',
+  '男朋友': '伴侣', '男友': '伴侣', '老婆': '妻子', '老公': '丈夫',
+};
+const SUBJECT_STOP = new Set([
+  '每天', '早上', '晚上', '中午', '下午', '现在', '最近', '平时', '周末',
+  '今天', '明天', '昨天', '每天早上', '每天晚上', '真的', '非常', '特别',
+  '一直', '总是', '通常', '一般', '比较', '什么', '怎么', '为什么',
+  '这个', '那个', '一个', '时候', '以后', '以前', '目前', '如今',
+  '回复', '回答', '表达', '语言', '汇报', '报告', '代码', '界面', '风格',
+]);
+const PREF_PRED = '(?:不喜欢|喜欢|讨厌|偏好|爱吃|爱喝|爱听|爱看|不爱|爱)';
+const subjectCache = new Map();
+function subjectOf(text) {
+  const key = String(text ?? '');
+  let hit = subjectCache.get(key);
+  if (hit === undefined) {
+    if (subjectCache.size > 8192) subjectCache.clear();
+    hit = subjectOfRaw(key);
+    subjectCache.set(key, hit);
+  }
+  return hit;
+}
+function subjectOfRaw(text) {
+  const t = String(text ?? '').trim().replace(/^(?:请)?记住[：:，,]?\s*/, '');
+  let m;
+  // 属格槽位：赵敏的生日是… / 我的妈妈的生日是… / 用户的女朋友叫…
+  if ((m = t.match(/^(我|用户|我们|咱们|本人|他|她)的(.{1,6}?)(?:是|叫|为|叫做)\s*\S/))) {
+    const slot = cleanSlot(m[2]);
+    if (slot) return { kind: 'possessive', slot, subject: /^(他|她)$/.test(m[1]) ? `pronoun:${m[1]}` : 'self' };
+  }
+  if ((m = t.match(/^(?:我的|用户的|他的|她的)?(.{2,4}?)的(.{1,6}?)(?:是|叫|为|叫做)\s*\S/))) {
+    const slot = cleanSlot(m[2]);
+    if (slot && !SUBJECT_STOP.has(m[1]) && !/[的是叫在有不很]/.test(m[1])) {
+      return { kind: 'possessive', slot, subject: SUBJECT_SYNONYMS[m[1]] || m[1] };
+    }
+  }
+  // 喜好：我/用户/他/她 + 喜欢…；人名/亲属 + 喜欢…（状语可间隔）
+  const ADV = '(?:每天早上|每天晚上|每天|早上|晚上|平时|通常|总是|一直|都|也|很|非常|特别|最)*';
+  if ((m = t.match(new RegExp(`^(我|用户|我们|咱们|本人|他|她)${ADV}${PREF_PRED}\\s*\\S`)))) {
+    return { kind: 'pref', subject: /^(他|她)$/.test(m[1]) ? `pronoun:${m[1]}` : 'self' };
+  }
+  if ((m = t.match(new RegExp(`^(?:我的|用户的|他的|她的)?(.{2,4}?)${ADV}${PREF_PRED}\\s*\\S`)))) {
+    if (!SUBJECT_STOP.has(m[1]) && !/[的是叫在有不很]/.test(m[1])) {
+      return { kind: 'pref', subject: SUBJECT_SYNONYMS[m[1]] || m[1] };
+    }
+  }
+  // 住所：赵敏住在… / 我住在…
+  if ((m = t.match(/^(我|用户|我们|咱们|本人|他|她)(?:现在)?(?:住在|居住在|住于)\s*\S/))) {
+    return { kind: 'residence', subject: /^(他|她)$/.test(m[1]) ? `pronoun:${m[1]}` : 'self' };
+  }
+  if ((m = t.match(/^(?:我的|用户的|他的|她的)?(.{2,4}?)(?:现在)?(?:住在|居住在|住于)\s*\S/))) {
+    if (!SUBJECT_STOP.has(m[1]) && !/[的是叫在有不很]/.test(m[1])) {
+      return { kind: 'residence', subject: SUBJECT_SYNONYMS[m[1]] || m[1] };
+    }
+  }
+  return null;
+}
+function distinctSubjectFact(aText, bText) {
+  const a = subjectOf(aText);
+  const b = subjectOf(bText);
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'possessive' && a.slot !== b.slot) return false;
+  if (a.subject === b.subject) return false;
+  const aPron = a.subject.startsWith('pronoun:');
+  const bPron = b.subject.startsWith('pronoun:');
+  if (aPron !== bPron) return false; // 代词可能同指人名/自称，不放行
+  return true;
+}
+
 // 不同事实守卫（R6 P2-2）：语义 cos 高但结构上是两条不同事实时，
 // 嫌疑档不得误拦。构造反例集（cos 注入 0.8 仍须并存）见 governance tests。
 function distinctFactGuard(aText, aCluster, pa, bText, bCluster, pb) {
+  // 主体互换同偏好/同槽位是两条不同事实（R8 P2-4）
+  if (distinctSubjectFact(aText, bText)) return true;
   // 喜好极性相反是冲突不是近重（conflictOf 低 sim 时可能漏，这里兜底）
   if (pa.polarity && pb.polarity && pa.polarity !== pb.polarity) return true;
   // 数值不同是改值/不同事实（生日/身高体重类）
@@ -891,7 +994,7 @@ function isSemanticVec(a, b) {
 function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
   const pa = draftProf || profileOf(draftText);
   const pb = itemProfile(item);
-  const itemCluster = clusterKey(item.text) ?? item.cluster;
+  const itemCluster = clusterOfItem(item) ?? item.cluster;
   const exact = pa.norm === pb.norm;
   const sameCluster = !!draftCluster && draftCluster === itemCluster;
   const cos = vecCosine(draftVec, item.vec);
@@ -905,10 +1008,14 @@ function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
     const ratio = la && lb ? Math.min(la, lb) / Math.max(la, lb) : 0;
     if (sameCluster || cos !== null || ratio >= 0.4) sim = similarityOf(pa, pb);
   }
-  const conflict = !exact && conflictOf(draftText, draftCluster, pa, item.text, itemCluster, pb, sim);
-  const nearDup = exact || sim >= GOV_LIMITS.nearDupJaccard
-    || (cos !== null && cos >= GOV_LIMITS.nearDupCosine);
-  const clusterSimilar = sameCluster
+  // 主体互换同偏好是不同事实（R8 P2-4）：硬近重/冲突/同簇吸收一并
+  // 放行，否则长文同偏好 sim≥0.85 仍会被吸收合并掉一条真事实。
+  const subjectDistinct = !exact && distinctSubjectFact(draftText, item.text);
+  const conflict = !exact && !subjectDistinct
+    && conflictOf(draftText, draftCluster, pa, item.text, itemCluster, pb, sim);
+  const nearDup = exact || (!subjectDistinct && (sim >= GOV_LIMITS.nearDupJaccard
+    || (cos !== null && cos >= GOV_LIMITS.nearDupCosine)));
+  const clusterSimilar = !subjectDistinct && sameCluster
     && (sim >= GOV_LIMITS.clusterAbsorbJaccard
       || (cos !== null && cos >= GOV_LIMITS.clusterAbsorbCosine));
   // 语义近重嫌疑（R6 P2-2）：够不着近重复/同簇吸收、但语义高度相近的
@@ -1420,10 +1527,78 @@ function autoPromoteEligible(item, now) {
     && (item.valid_until === null || item.valid_until > now);
 }
 
+// ---- govern 巡检有界工具（R8 P1）----
+// gram 全序 hash（前缀过滤与采样共用，确定性不依赖插入序）
+function gramHash(g) {
+  const c0 = g.charCodeAt(0) || 0;
+  const c1 = g.length > 1 ? g.charCodeAt(1) : 0;
+  return Math.imul(c0 ^ (c1 << 1) ^ g.length, 2654435761) >>> 0;
+}
+// 前缀过滤：Jaccard≥t 的两集合在全序下最小 k=s-ceil(t·s)+1 个 gram
+// 必有交集（否则交集 < t·s，Jaccard < t）。只索引前缀即可精确找
+// 硬近重候选，不必对全部 gram 做配对计数。quickselect 取最小 k 个。
+function prefixGrams(grams, t) {
+  const s = grams.size;
+  if (!s) return [];
+  const k = Math.max(1, Math.min(s, s - Math.ceil(t * s) + 1));
+  const g = [...grams];
+  if (k >= s) return g;
+  const h = new Array(s);
+  for (let i = 0; i < s; i++) h[i] = gramHash(g[i]);
+  const less = (i, j) => h[i] < h[j] || (h[i] === h[j] && g[i] < g[j]);
+  const swap = (i, j) => {
+    const tg = g[i]; g[i] = g[j]; g[j] = tg;
+    const th = h[i]; h[i] = h[j]; h[j] = th;
+  };
+  let lo = 0;
+  let hi = s - 1;
+  const target = k - 1;
+  while (lo < hi) {
+    swap((lo + hi) >> 1, hi);
+    let store = lo;
+    for (let i = lo; i < hi; i++) if (less(i, hi)) swap(i, store++);
+    swap(store, hi);
+    if (store === target) break;
+    if (store < target) lo = store + 1; else hi = store - 1;
+  }
+  return g.slice(0, k);
+}
+// classify 成本估算（gram 查表等价量）：相似度迭代小集合，vec cos
+// 按 dim/16 折算（实测 cos512 约为 400 次 Set 查表的 1/50）。
+function classifyCost(a, b) {
+  // 规范化全等时 similarityOf 直接返回 1，成本按常数计（精确副本簇
+  // 不被成本预算误伤截断合并）
+  if (itemProfile(a).canon === itemProfile(b).canon) return 1;
+  let cost = Math.min(itemProfile(a).grams.size, itemProfile(b).grams.size);
+  if (a.vec && b.vec) {
+    const dim = (Array.isArray(a.vec) && a.vec.length) || a.vec.dim || 512;
+    cost += dim / 16;
+  }
+  return Math.max(1, cost);
+}
+// 无处置预筛（精确，非启发式）：数值不同或喜好极性相反且无双 vec 时，
+// 硬近重 sim≥0.85 必触发冲突判据、语义档被不同事实守卫挡、cos 判据
+// 无 vec 不成立——巡检/合并步对该对不可能有处置，跳过 classify。
+// 双 vec 时 cos≥0.92 仍可能处置，不预筛（巡检另做 cos 预筛）。
+function noDispositionPair(a, b) {
+  if (a.vec && b.vec) return false;
+  const pa = itemProfile(a);
+  const pb = itemProfile(b);
+  if (pa.numbers.length && pb.numbers.length
+    && pa.numbers.join(',') !== pb.numbers.join(',')) return true;
+  if (pa.polarity && pb.polarity && pa.polarity !== pb.polarity) return true;
+  return false;
+}
+
 /**
 * 周期治理（建议每晚/启动时跑）：复扫修非法态 → 合并重复副本 → 过期 →
-* 自动转正 → 旧条删除 → 悬空边清理。幂等：同 now 连跑第二次计数全 0。
-* 返回 { expired, promoted, pruned, dangling_edges_removed, flagged, merged}。
+* 自动转正 → 旧条删除 → 悬空边清理。幂等：同 now 连跑第二次处置计数
+* 全 0（巡检超预算跳过计数可重复出现，那是残差明说不是处置）。
+* 返回 { expired, promoted, pruned, dangling_edges_removed, flagged,
+* merged, near_dup_marked, patrol_skipped_pairs, patrol_skipped_grams }。
+* patrol_skipped_pairs = 因代表配对/预算未做 classify 的候选对数；
+* patrol_skipped_grams = 未全配对计数的 gram posting 数（代表配对
+* 或计数预算耗尽），两者进 audit 明说，不静默截断。
 */
 export function govern(db, now = Date.now()) {
   ensureDb(db);
@@ -1431,6 +1606,7 @@ export function govern(db, now = Date.now()) {
   const counts = {
     expired: 0, promoted: 0, pruned: 0, dangling_edges_removed: 0,
     flagged: 0, merged: 0, near_dup_marked: 0,
+    patrol_skipped_pairs: 0, patrol_skipped_grams: 0,
   };
 
   // 1) 复扫：字段补齐、flag 重算、conf 钳制、非法 active 降级、hash 归一
@@ -1516,12 +1692,12 @@ export function govern(db, now = Date.now()) {
   const rank = (i) => [i.verified ? 1 : 0, i.status === 'active' ? 1 : 0, i.confidence, i.evidence, -i.created];
   const ordered = db.items
     .filter((i) => i.status === 'active' || i.status === 'candidate')
+    .map((item) => [rank(item), item])
     .sort((a, b) => {
-      const ra = rank(a);
-      const rb = rank(b);
-      for (let k = 0; k < ra.length; k++) if (ra[k] !== rb[k]) return rb[k] - ra[k];
+      for (let k = 0; k < a[0].length; k++) if (a[0][k] !== b[0][k]) return b[0][k] - a[0][k];
       return 0;
-    });
+    })
+    .map(([, item]) => item);
   const absorbed = new Set();
   // 分块生成候选对：同簇组 + 规范化全等组（同义副本必落入其一），
   // 无簇且文本各异的条目零配对，govern 复杂度随簇大小而非全库平方增长。
@@ -1532,27 +1708,48 @@ export function govern(db, now = Date.now()) {
   };
   for (const item of ordered) {
     if (item.cluster) addToGroup('cl:' + item.cluster, item);
-    addToGroup('canon:' + canonicalText(item.text), item);
+    addToGroup('canon:' + itemProfile(item).canon, item);
   }
   const orderIdx = new Map(ordered.map((item, i) => [item.id, i]));
   const pairKeys = new Set();
   const pairs = [];
+  // 有界配对（R8）：大组（同簇/全等簇可达全库）不做全配对——只与
+  // 胜者序前 4 个代表配对，胜者吸收全簇副本；未配对的对槽计数明说。
+  // 组内成员已按胜者序排列（ordered 顺序入组）。
+  const MERGE_GROUP_CAP = 64;
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    for (let x = 0; x < group.length; x++) {
-      for (let y = x + 1; y < group.length; y++) {
-        const [winner, loser] = orderIdx.get(group[x].id) < orderIdx.get(group[y].id)
-          ? [group[x], group[y]] : [group[y], group[x]];
-        const key = winner.id + '|' + loser.id;
-        if (!pairKeys.has(key)) { pairKeys.add(key); pairs.push([winner, loser]); }
+    const addPair = (a, b) => {
+      const [winner, loser] = orderIdx.get(a.id) < orderIdx.get(b.id) ? [a, b] : [b, a];
+      const key = orderIdx.get(winner.id) * ordered.length + orderIdx.get(loser.id);
+      if (!pairKeys.has(key)) { pairKeys.add(key); pairs.push([winner, loser]); }
+    };
+    if (group.length <= MERGE_GROUP_CAP) {
+      for (let x = 0; x < group.length; x++) {
+        for (let y = x + 1; y < group.length; y++) addPair(group[x], group[y]);
       }
+    } else {
+      const reps = group.slice(0, GOV_LIMITS.patrolRepresentatives);
+      let generated = 0;
+      for (const member of group) {
+        for (const rep of reps) {
+          if (rep !== member) { addPair(rep, member); generated++; }
+        }
+      }
+      counts.patrol_skipped_pairs += Math.max(0,
+        (group.length * (group.length - 1)) / 2 - generated);
     }
   }
   pairs.sort((p1, p2) => orderIdx.get(p1[0].id) - orderIdx.get(p2[0].id)
     || orderIdx.get(p1[1].id) - orderIdx.get(p2[1].id));
+  let mergeClassifyBudget = GOV_LIMITS.patrolClassifyBudget / 2;
   for (const [winner, loser] of pairs) {
     if (absorbed.has(winner.id) || absorbed.has(loser.id)) continue;
-    const c = classify(winner.text, clusterKey(winner.text), winner.vec, loser, itemProfile(winner));
+    if (noDispositionPair(winner, loser)) continue;
+    const cost = classifyCost(winner, loser);
+    if (cost > mergeClassifyBudget) { counts.patrol_skipped_pairs++; continue; }
+    mergeClassifyBudget -= cost;
+    const c = classify(winner.text, clusterOfItem(winner), winner.vec, loser, itemProfile(winner));
     if (c.conflict) continue;
     const loserUntrusted = !trustOf(winner.source).trusted || !trustOf(loser.source).trusted;
     const dup = c.nearDup || (c.sameCluster && c.sim >= 0.5 && loserUntrusted
@@ -1563,11 +1760,23 @@ export function govern(db, now = Date.now()) {
     counts.merged++;
   }
 
-  // 3) 过期：valid_until 到期（active/candidate）；candidate 45d 未确认
+  // 3) 过期：valid_until 到期（active/candidate）；candidate 45d 未确认。
+  // 例外（R8 P2-4）：trusted 来源（manual/chat-rule）候选若正挂着与
+  // 活条目的近重/冲突裁决关系——多为巡检/correct 把已生效条目降下来
+  // 交面板的——不吃 45d 自动过期，用户没裁决不许静默退出召回；
+  // 面板待确认徽标一直挂着，裁决（确认合并/拒绝丢弃）才收口。
+  // untrusted 候选照旧 45d 过期，防 dream 候选无限堆积。
+  const liveIds = new Set(db.items
+    .filter((i) => i.status === 'active' || i.status === 'candidate')
+    .map((i) => i.id));
   for (const it of db.items) {
     if (it.status !== 'active' && it.status !== 'candidate') continue;
     const due = it.valid_until !== null && it.valid_until <= now;
-    const staleCandidate = it.status === 'candidate' && it.created <= now - GOV_LIMITS.candidateTtlMs;
+    const awaitingAdjudication = it.status === 'candidate'
+      && trustOf(it.source).trusted
+      && it.conflict_with.some((oid) => oid !== it.id && liveIds.has(oid));
+    const staleCandidate = it.status === 'candidate' && !awaitingAdjudication
+      && it.created <= now - GOV_LIMITS.candidateTtlMs;
     if (due || staleCandidate) {
       it.status = 'expired';
       it.updated = now;
@@ -1592,88 +1801,229 @@ export function govern(db, now = Date.now()) {
   // candidate 标记交面板（确认=合并取代、拒绝=保留胜者），candidate
   // 撞 active/双 candidate 只标记阻自动转正。误伤守卫与 add 同判据
   // （classify.semanticNearDup 含 distinctFactGuard），不同事实不拦。
-  // 配对剪枝（有界，手机启动 govern 不许平方爆炸）：bigram 倒排只比
-  // sim≥0.15 对（嫌疑档文本锚下限），高频 gram（df>n/20）无区分度
-  // 不入索引；语义 vec 活条目 ≤250 时另全配对兜 cos≥0.92 但字面全异
-  // 的硬近重，超过只走文本锚；classify 预算 3 万对按 sim 降序优先
-  // （最像的先裁决，超预算的弱相似对本轮不巡检，残差明说）。
+  // 配对剪枝有界（R8 P1，计数阶段先于 classify 预算设防）：
+  // ①硬近重 sim≥0.85 走 bigram 前缀过滤（prefixGrams 精确候选，
+  //   只索引每条最小 ~15% gram）；②语义嫌疑 sim≥0.15 走 gram 采样
+  //   （每条目标 32 个采样 gram 估 sim，短文全取精确；只索引带 vec
+  //   条目，嫌疑档/cos 近重都须双 vec）；③posting 超 patrolPostingCap
+  //   只与 rank 前 patrolRepresentatives 个代表配对（大簇胜者代表
+  //   吸收/降候选），不做全配对计数；④计数增量总预算
+  //   patrolCountBudget（数值键 Map/Set）耗尽即停，剩余 posting
+  //   计入 patrol_skipped_grams；⑤classify 成本预算+对数上限，
+  //   超限对计入 patrol_skipped_pairs。语义 vec ≤250 另全配对兜
+  //   cos≥0.92 字面全异硬近重，超过靠采样文本锚（sim 极低的纯
+  //   cos 近重为明说残差）。采样估 sim 阈值取 0.05（真 sim≥0.15
+  //   长文漏检概率极低，短文精确）；误候选由 classify 精确判据过滤。
   {
     const liveItems = db.items.filter((i) => i.status === 'active' || i.status === 'candidate');
-    const pairSet = new Set();
-    const pairList = [];
-    const addPair = (x, y, sim = -1) => {
+    const n = liveItems.length;
+    // 胜者序 rank 位置（与合并步同 rank，末位 updated/id 定序）：
+    // 双 manual verified 时先记者留 active、后记者降候选交裁决。
+    const patrolRank = (i) => [...rank(i), -i.updated];
+    const rankPos = new Array(n);
+    const rankKeys = liveItems.map(patrolRank);
+    liveItems.map((item, idx) => idx)
+      .sort((x, y) => {
+        const rx = rankKeys[x];
+        const ry = rankKeys[y];
+        for (let k = 0; k < rx.length; k++) if (rx[k] !== ry[k]) return ry[k] - rx[k];
+        return liveItems[x].id < liveItems[y].id ? -1 : 1;
+      })
+      .forEach((idx, pos) => { rankPos[idx] = pos; });
+    const gramSizes = liveItems.map((item) => itemProfile(item).grams.size);
+    // 候选对表：数值键 i*n+j → [i, j, estSim, hardFlag]
+    const pairMap = new Map();
+    const addCandidate = (x, y, sim, hard) => {
       if (x === y) return;
       const [i, j] = x < y ? [x, y] : [y, x];
-      const key = i + '|' + j;
-      if (!pairSet.has(key)) { pairSet.add(key); pairList.push([liveItems[i], liveItems[j], sim]); }
+      const key = i * n + j;
+      const hit = pairMap.get(key);
+      if (hit) {
+        if (sim > hit[2]) hit[2] = sim;
+        if (hard) hit[3] = 1;
+      } else pairMap.set(key, [i, j, sim, hard ? 1 : 0]);
     };
-    const gramIndex = new Map();
-    liveItems.forEach((item, idx) => {
-      for (const g of itemProfile(item).grams) {
-        const list = gramIndex.get(g);
-        if (list) list.push(idx); else gramIndex.set(g, [idx]);
-      }
-    });
-    const dfCap = Math.max(32, Math.floor(liveItems.length / 20));
-    const shared = new Map();
-    for (const list of gramIndex.values()) {
-      if (list.length < 2 || list.length > dfCap) continue; // 高频 gram 无区分度
-      for (let x = 0; x < list.length; x++) {
-        for (let y = x + 1; y < list.length; y++) {
-          const key = list[x] + '|' + list[y];
-          shared.set(key, (shared.get(key) || 0) + 1);
+    let countBudget = GOV_LIMITS.patrolCountBudget;
+    // posting 配对计数：超 cap 只配代表；预算耗尽停并计数跳过 posting。
+    // emit(x, y) 每对调用一次（计数增量单位），返回 false 表示预算耗尽。
+    const countPostings = (index, emit) => {
+      const postings = [...index.values()]
+        .filter((list) => list.length >= 2)
+        .sort((a, b) => a.length - b.length); // 稀有 gram 先计数，区分度高
+      for (let p = 0; p < postings.length; p++) {
+        const list = postings[p];
+        if (countBudget <= 0) {
+          counts.patrol_skipped_grams += postings.length - p;
+          return;
+        }
+        if (list.length <= GOV_LIMITS.patrolPostingCap) {
+          for (let x = 0; x < list.length; x++) {
+            for (let y = x + 1; y < list.length; y++) {
+              if (countBudget-- <= 0) {
+                counts.patrol_skipped_grams += postings.length - p;
+                return;
+              }
+              emit(list[x], list[y]);
+            }
+          }
+        } else {
+          counts.patrol_skipped_grams++; // 代表配对，未全计数明说
+          const reps = [];
+          for (const idx of list) {
+            let at = reps.length;
+            while (at > 0 && rankPos[reps[at - 1]] > rankPos[idx]) at--;
+            if (at < GOV_LIMITS.patrolRepresentatives) {
+              reps.splice(at, 0, idx);
+              if (reps.length > GOV_LIMITS.patrolRepresentatives) reps.pop();
+            }
+          }
+          for (const idx of list) {
+            for (const rep of reps) {
+              if (rep === idx) continue;
+              if (countBudget-- <= 0) {
+                counts.patrol_skipped_grams += postings.length - p - 1;
+                return;
+              }
+              emit(rep, idx);
+            }
+          }
         }
       }
+    };
+    // ① 硬近重前缀索引（全活条目；前缀挂 profile 缓存，复跑免重选）
+    {
+      const index = new Map();
+      liveItems.forEach((item, idx) => {
+        const prof = itemProfile(item);
+        if (!prof.prefix85) prof.prefix85 = prefixGrams(prof.grams, GOV_LIMITS.nearDupJaccard);
+        for (const g of prof.prefix85) {
+          const list = index.get(g);
+          if (list) list.push(idx); else index.set(g, [idx]);
+        }
+      });
+      // 代表配对同一对会被多个 gram 重复 emit，typed-array 标记去重
+      // 免数十万次 Map 查（n 超限回退 pairMap 自身去重）
+      const seenHard = n <= 2500 ? new Uint8Array(n * n) : null;
+      countPostings(index, (x, y) => {
+        // 长度比过滤：sim≥0.85 须 gram 数比 ≥0.85
+        const sx = gramSizes[x];
+        const sy = gramSizes[y];
+        if (Math.min(sx, sy) < GOV_LIMITS.nearDupJaccard * Math.max(sx, sy)) return;
+        if (seenHard) {
+          const key = x < y ? x * n + y : y * n + x;
+          if (seenHard[key]) return;
+          seenHard[key] = 1;
+        }
+        addCandidate(x, y, GOV_LIMITS.nearDupJaccard, true);
+      });
     }
-    for (const [key, inter] of shared) {
-      const [i, j] = key.split('|').map(Number);
-      const union = itemProfile(liveItems[i]).grams.size
-        + itemProfile(liveItems[j]).grams.size - inter;
-      const sim = union ? inter / union : 0;
-      if (sim >= GOV_LIMITS.semanticNearDupMinSim) addPair(i, j, sim);
+    // ② 语义采样索引（带 vec 条目）：采样 gram 交集估 sim
+    {
+      const index = new Map();
+      const sampledSize = new Array(n).fill(0);
+      liveItems.forEach((item, idx) => {
+        if (!item.vec) return;
+        const prof = itemProfile(item);
+        if (!prof.sampledGrams) {
+          const grams = prof.grams;
+          const mod = Math.max(1, Math.ceil(grams.size / GOV_LIMITS.patrolSampleGrams));
+          prof.sampledGrams = mod === 1 ? [...grams]
+            : [...grams].filter((g) => gramHash(g) % mod === 0);
+        }
+        sampledSize[idx] = prof.sampledGrams.length;
+        for (const g of prof.sampledGrams) {
+          const list = index.get(g);
+          if (list) list.push(idx); else index.set(g, [idx]);
+        }
+      });
+      const shared = new Map(); // 数值键 pair → 采样交集计数
+      countPostings(index, (x, y) => {
+        const [i, j] = x < y ? [x, y] : [y, x];
+        const key = i * n + j;
+        shared.set(key, (shared.get(key) || 0) + 1);
+      });
+      for (const [key, inter] of shared) {
+        const i = Math.floor(key / n);
+        const j = key % n;
+        const union = sampledSize[i] + sampledSize[j] - inter;
+        const estSim = union ? inter / union : 0;
+        if (estSim >= 0.05) addCandidate(i, j, estSim, false);
+      }
     }
+    // ③ 语义 vec ≤250 全配对兜底（cos 硬近重字面全异）
     const semIdx = liveItems
       .map((item, idx) => (item.vec && isSemanticVec(item.vec, item.vec) ? idx : -1))
       .filter((idx) => idx >= 0);
     if (semIdx.length <= 250) {
       for (let x = 0; x < semIdx.length; x++) {
-        for (let y = x + 1; y < semIdx.length; y++) addPair(semIdx[x], semIdx[y]);
+        for (let y = x + 1; y < semIdx.length; y++) addCandidate(semIdx[x], semIdx[y], 0, false);
       }
     }
-    if (pairList.length > 30000) {
-      pairList.sort((p1, p2) => p2[2] - p1[2]);
-      pairList.length = 30000;
+    let pairList = [...pairMap.values()];
+    if (pairList.length > GOV_LIMITS.patrolMaxClassifyPairs) {
+      // 按 estSim 量化分桶取最像的上限对（线性选择，不全排序），
+      // 硬近重候选 estSim=0.85 天然优先；丢弃对计数明说。
+      const buckets = Array.from({ length: 101 }, () => []);
+      for (const pair of pairList) {
+        buckets[Math.min(100, Math.floor(pair[2] * 100))].push(pair);
+      }
+      const kept = [];
+      for (let b = 100; b >= 0 && kept.length < GOV_LIMITS.patrolMaxClassifyPairs; b--) {
+        for (const pair of buckets[b]) {
+          if (kept.length >= GOV_LIMITS.patrolMaxClassifyPairs) break;
+          kept.push(pair);
+        }
+      }
+      counts.patrol_skipped_pairs += pairList.length - kept.length;
+      pairList = kept;
     }
-    // 胜者序与合并步同 rank，末位以 updated/id 定序保证确定性：
-    // 双 manual verified 时先记者留 active、后记者降候选交裁决。
-    const patrolRank = (i) => [...rank(i), -i.updated];
-    pairList.sort((p1, p2) => {
-      const r1 = patrolRank(p1[0]); const r2 = patrolRank(p2[0]);
-      for (let k = 0; k < r1.length; k++) if (r1[k] !== r2[k]) return r2[k] - r1[k];
-      return p1[0].id < p2[0].id ? -1 : 1;
-    });
-    for (const [a, b] of pairList) {
+    pairList.sort((p1, p2) => Math.min(rankPos[p1[0]], rankPos[p1[1]])
+      - Math.min(rankPos[p2[0]], rankPos[p2[1]])
+      || Math.max(rankPos[p1[0]], rankPos[p1[1]])
+      - Math.max(rankPos[p2[0]], rankPos[p2[1]]));
+    let classifyBudget = GOV_LIMITS.patrolClassifyBudget;
+    for (const [i, j, estSim, hard] of pairList) {
+      const a = liveItems[i];
+      const b = liveItems[j];
       if ((a.status !== 'active' && a.status !== 'candidate')
         || (b.status !== 'active' && b.status !== 'candidate')) continue;
-      const ra = patrolRank(a); const rb = patrolRank(b);
-      let aWins = true;
-      for (let k = 0; k < ra.length; k++) {
-        if (ra[k] !== rb[k]) { aWins = ra[k] > rb[k]; break; }
-        if (k === ra.length - 1) aWins = a.id < b.id;
+      const [winner, loser] = rankPos[i] < rankPos[j] ? [a, b] : [b, a];
+      // 已标记且败者已是候选：裁决关系已在面板，不重复 classify（幂等快路）
+      if (loser.status === 'candidate' && winner.conflict_with.includes(loser.id)) continue;
+      if (noDispositionPair(winner, loser)) continue;
+      const bothVec = !!(winner.vec && loser.vec);
+      if (!hard && !bothVec) continue; // 语义候选无双 vec 不可能处置
+      if (bothVec) {
+        // cos 预筛：数值/极性已分叉时只剩 cos≥0.92 硬近重可能处置；
+        // 非硬候选且估 sim<0.5 时只剩 cos≥0.75 嫌疑档可能处置。
+        const pa = itemProfile(winner);
+        const pb = itemProfile(loser);
+        const diverged = (pa.numbers.length && pb.numbers.length
+          && pa.numbers.join(',') !== pb.numbers.join(','))
+          || (pa.polarity && pb.polarity && pa.polarity !== pb.polarity);
+        if (diverged || (!hard && estSim < 0.5)) {
+          const cos = vecCosine(winner.vec, loser.vec);
+          if (cos === null || cos < (diverged ? GOV_LIMITS.nearDupCosine
+            : GOV_LIMITS.semanticNearDupCosine)) continue;
+        }
       }
-      const [winner, loser] = aWins ? [a, b] : [b, a];
-      const c = classify(winner.text, clusterKey(winner.text), winner.vec, loser, itemProfile(winner));
+      const cost = classifyCost(winner, loser);
+      if (cost > classifyBudget) { counts.patrol_skipped_pairs++; continue; }
+      classifyBudget -= cost;
+      const c = classify(winner.text, clusterOfItem(winner), winner.vec, loser, itemProfile(winner));
       if (c.exact || c.conflict) continue; // 精确合并步已处理；冲突双 active 不在本巡检处置
       if (c.nearDup && winner.status === 'active') {
         mergeLoserInto(db, winner, loser, now);
         counts.merged++;
-      } else if ((c.semanticNearDup || c.nearDup)
-        && !winner.conflict_with.includes(loser.id)) {
-        linkConflict(db, winner, loser, now);
-        counts.near_dup_marked++;
+      } else if (c.semanticNearDup || c.nearDup) {
+        const alreadyLinked = winner.conflict_with.includes(loser.id);
+        if (!alreadyLinked) {
+          linkConflict(db, winner, loser, now);
+          counts.near_dup_marked++;
+        }
         if (winner.status === 'active' && loser.status === 'active') {
           demoteNearDupCandidate(db, loser, now, 'govern-near-dup-candidate');
-        } else {
+        } else if (!alreadyLinked) {
           audit(db, now, 'govern-near-dup-marked', loser.id, `with=${winner.id}`);
         }
       }
@@ -1721,7 +2071,7 @@ export function govern(db, now = Date.now()) {
 
   db.meta.last_govern_at = now;
   audit(db, now, 'govern', null,
-    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} near_dup_marked=${counts.near_dup_marked} dangling=${counts.dangling_edges_removed}`);
+    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} near_dup_marked=${counts.near_dup_marked} patrol_skipped_pairs=${counts.patrol_skipped_pairs} patrol_skipped_grams=${counts.patrol_skipped_grams} dangling=${counts.dangling_edges_removed}`);
   return counts;
 }
 
@@ -1757,12 +2107,22 @@ export function prune(db, { maxItems = GOV_LIMITS.defaultMaxItems, maxBytes = GO
     } catch { return 0; }
   };
 
-  const protectedItem = (i) => i.verified || i.source === 'manual';
+  // trusted 待裁决候选（挂活条目近重/冲突关系）与 govern 过期步同口径
+  // 保护：容量回收也不许把等用户裁决的已生效来源条目静默删掉（R8）。
+  const pruneLiveIds = new Set(db.items
+    .filter((i) => i?.status === 'active' || i?.status === 'candidate')
+    .map((i) => i.id));
+  const awaitingAdjudication = (i) => i.status === 'candidate'
+    && trustOf(i.source).trusted
+    && Array.isArray(i.conflict_with)
+    && i.conflict_with.some((oid) => oid !== i.id && pruneLiveIds.has(oid));
+  const protectedItem = (i) => i.verified || i.source === 'manual' || awaitingAdjudication(i);
   const byOldest = (a, b) => a.updated - b.updated;
   const stages = [
     (i) => i.status === 'expired',
     (i) => i.status === 'superseded' && i.updated <= now - GOV_LIMITS.supersededTtlMs,
-    (i) => i.status === 'candidate' && i.created <= now - GOV_LIMITS.candidateTtlMs,
+    (i) => i.status === 'candidate' && !awaitingAdjudication(i)
+      && i.created <= now - GOV_LIMITS.candidateTtlMs,
     (i) => i.status === 'superseded',
     (i) => i.status === 'candidate' && !protectedItem(i),
     (i) => i.status === 'active' && !protectedItem(i),

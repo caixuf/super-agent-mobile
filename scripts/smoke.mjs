@@ -12,6 +12,7 @@ import { auditTapTargets } from './audit-tap-targets.mjs';
 import {
   hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, unrenameRel,
   extractSpecifiers, resolveSpecifier, unrewriteCode, graphHashOf,
+  registryMountErrors,
 } from './import-graph.mjs';
 
 const fail = msg => { console.error('smoke FAIL:', msg); process.exit(1); };
@@ -30,6 +31,7 @@ if (process.env.SA_SMOKE_NO_BUILD) {
 const SUBMODULES = new Map([
   ['settings-provider', 'settings'],
   ['settings-backup', 'settings'],
+  ['settings-config', 'settings'],
 ]);
 const allComponentJs = readdirSync('src/components')
   .filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));
@@ -157,6 +159,14 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
   if (entries.length !== srcRels.length) {
     fail(`dist JS 数 ${entries.length} 与 src ${srcRels.length} 不一致（多/漏模块）`);
   }
+  // registry mounts 对账（R8 工程 P3）：build 已核 src 转译产物，
+  // 此处在 dist 产物上再核一遍（registry 字符串带指纹，函数内
+  // 剥指纹对账）——产物被改/互换条目混进 dist 同样红。
+  {
+    const mountErrors = registryMountErrors(
+      new Map(entries.map(([rel, code]) => [rel, code])));
+    if (mountErrors.length) fail(mountErrors.join('\n'));
+  }
   // vendor 三件：ort 入口改名带指纹，兄弟件固定名；内容哈希进整图
   const vendorHashes = [];
   for (const f of VENDOR_FILES) {
@@ -167,8 +177,9 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
   }
   // import 目标存在性逐条对账：specifier 必须带同指纹、解析目标
   // 必须在 dist 真实存在；registry 路径字符串同查。坏 import 红。
-  // R7：路径样字符串拼错（bad-registry）/动态 import 非字面量
-  // （bad-dynamic）在此同红，不许 build 漏了 smoke 还绿；边逐条
+  // R7/R8：registry/相对路径样字符串拼错（bad-registry，裸路径
+  // 文案已收窄不对账）/动态 import 非字面量（bad-dynamic）在此
+  // 同红，不许 build 漏了 smoke 还绿；边逐条
   // 入图做可达性对账，整行删 registry 使模块变孤儿也红（边数
   // 静默减少不许只靠数字变小没人报）。
   const edgeGraph = new Map(entries.map(([rel]) => [rel, new Set()]));

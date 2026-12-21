@@ -26,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -54,6 +53,18 @@ import javax.net.ssl.SSLException;
  * idle/总超时为主口径，JS 已死时原生线程不无限期阻塞）；
  * handleOnDestroy 断全部在途连接并关池。JS 侧 chunk 队列
  * 上限见 native-http.js（背压界在 JS 队列）。
+ *
+ * 取消时序语义（R8-1/R8-3）：墓碑命中除不发请求外还发终态
+ * error 事件——真取消时 JS 已 settle、事件被丢弃无害；陈旧
+ * 墓碑误吞新请求时 JS 立即 settle 不靠超时（JS id 另带会话
+ * 随机前缀防撞，双保险）。run 内在 connect() 建立连接后、
+ * 写 body / 取响应码（请求字节真正发出点）前复查 cancelled：
+ * cancel 落在复查之前 => 零请求字节发出（硬保证）；cancel
+ * 落在复查之后、字节刷出之前 => disconnect() 中断发起中
+ * 的连接，Android OkHttp 底座下后续写/读应失败而非重发，
+ * 但此微秒窗不作硬保证（真机时序未测）；字节已刷出后
+ * cancel 与 fetch abort 同义——断连停读、不再交付事件，
+ * 已到达服务器的请求不回收。
  */
 @CapacitorPlugin(name = "HttpStream")
 public class HttpStreamPlugin extends Plugin {
@@ -68,20 +79,34 @@ public class HttpStreamPlugin extends Plugin {
     private static final class Inflight {
         volatile HttpURLConnection conn;
         volatile boolean cancelled;
+        // 排队中任务引用：cancel 时可从池队列摘除，立刻释放
+        // 队列位，不等被线程取出才发现已取消（R8-4）。
+        volatile Runnable task;
     }
 
-    // 线程数与排队均有界：聊天流+发现+测试连接并发远低于此，
-    // 满载走 RejectedExecution 明说拒绝，不无界堆线程/任务。
-    private final ExecutorService pool = new ThreadPoolExecutor(
-            2, 8, 60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
-            runnable -> {
-                Thread t = new Thread(runnable, "http-stream");
-                t.setDaemon(true);
-                return t;
-            },
-            new ThreadPoolExecutor.AbortPolicy());
+    // 线程数与排队均有界（R8-4）：core=max=8，前 8 个并发流
+    // 立刻上线程——聊天长流+发现+测试连接同开不互相排队等
+    // 长流结束（旧 core=2 时第 3 流排队等前两流，注释与实际
+    // 不符）。第 9 起进 32 队列，满载 RejectedExecution 明说
+    // 拒绝。allowCoreThreadTimeOut：空闲 60s 线程回收，不常驻。
+    private final ThreadPoolExecutor pool = createPool();
+
+    private static ThreadPoolExecutor createPool() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                8, 8, 60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
+                runnable -> {
+                    Thread t = new Thread(runnable, "http-stream");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
     private final Map<String, Inflight> inflight = new ConcurrentHashMap<>();
-    // cancel 先于 start 的墓碑：LRU 有界，id 由 JS 单调生成不复用。
+    // cancel 先于 start 的墓碑：LRU 有界；id 带 JS 会话随机
+    // 前缀，页面重载不复用旧 id 空间（R8-3），陈旧墓碑靠
+    // LRU 淘汰，误吞时终态 error 让 JS 立即 settle。
     private final Map<String, Boolean> cancelledIds = Collections.synchronizedMap(
             new LinkedHashMap<String, Boolean>(16, 0.75f, true) {
                 @Override
@@ -127,9 +152,17 @@ public class HttpStreamPlugin extends Plugin {
             return;
         }
         call.resolve();
-        if (outcome == 1) return;
+        if (outcome == 1) {
+            // R8-3：墓碑命中发终态 error。真 cancel-before-start
+            // 时 JS 已 finished、事件被丢弃；陈旧墓碑误吞时 JS
+            // fetch 立即 reject settle，不靠调用方超时。
+            emitError(id, "原生桥请求已被取消（墓碑命中），未发出");
+            return;
+        }
+        Runnable task = () -> run(id, url, method, headers, body, holder);
+        holder.task = task;
         try {
-            pool.execute(() -> run(id, url, method, headers, body, holder));
+            pool.execute(task);
         } catch (RejectedExecutionException e) {
             inflight.remove(id, holder);
             if (!holder.cancelled) emitError(id, "原生桥请求队列已满，已拒绝");
@@ -150,11 +183,37 @@ public class HttpStreamPlugin extends Plugin {
             }
         }
         if (holder != null) {
-            holder.cancelled = true;
-            HttpURLConnection conn = holder.conn;
-            if (conn != null) conn.disconnect();
+            markCancelled(holder);
+            // 仍在池队列排队则摘除立刻释放队列位（R8-4）；
+            // 摘除成功 run 永不执行，inflight 由这里清理；
+            // 已被线程取出则 remove 返回 false，run 自行收尾。
+            Runnable task = holder.task;
+            if (task != null && pool.remove(task)) {
+                inflight.remove(id, holder);
+            }
         }
         call.resolve();
+    }
+
+    // cancelled 置位与 run 内复查闸同锁（holder 监视器）：闸
+    // 内读到 cancelled=false 时，cancel 的置位必在闸后，
+    // disconnect 随即中断发起中的连接（语义见类注释 R8-1）。
+    private static void markCancelled(Inflight holder) {
+        HttpURLConnection conn;
+        synchronized (holder) {
+            holder.cancelled = true;
+            conn = holder.conn;
+        }
+        if (conn != null) conn.disconnect();
+    }
+
+    // 发请求前复查闸：已取消则断连并返回 true（零字节发出）。
+    private static boolean cancelledGate(Inflight holder, HttpURLConnection conn) {
+        synchronized (holder) {
+            if (!holder.cancelled) return false;
+        }
+        conn.disconnect();
+        return true;
     }
 
     @Override
@@ -167,9 +226,7 @@ public class HttpStreamPlugin extends Plugin {
             cancelledIds.clear();
         }
         for (Inflight holder : holders) {
-            holder.cancelled = true;
-            HttpURLConnection conn = holder.conn;
-            if (conn != null) conn.disconnect();
+            markCancelled(holder);
         }
         pool.shutdownNow();
         super.handleOnDestroy();
@@ -227,16 +284,25 @@ public class HttpStreamPlugin extends Plugin {
                 String k = keys.next();
                 conn.setRequestProperty(k, headers.optString(k, ""));
             }
-            if (body != null && !body.isEmpty()) {
-                if (holder.cancelled) return;
-                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            byte[] bodyBytes = (body != null && !body.isEmpty())
+                    ? body.getBytes(StandardCharsets.UTF_8) : null;
+            if (bodyBytes != null) {
                 conn.setDoOutput(true);
-                conn.setFixedLengthStreamingMode(bytes.length);
+                conn.setFixedLengthStreamingMode(bodyBytes.length);
+            }
+            // R8-1：显式 connect 只建 TCP/TLS、不发请求字节；
+            // 连接建立后复查 cancelled 再写 body/取响应码，
+            // cancel 落在复查前 => 零请求字节发出（硬保证），
+            // 落在复查后由 disconnect 中断（语义见类注释）。
+            if (cancelledGate(holder, conn)) return;
+            conn.connect();
+            if (cancelledGate(holder, conn)) return;
+            if (bodyBytes != null) {
                 try (OutputStream os = conn.getOutputStream()) {
-                    os.write(bytes);
+                    os.write(bodyBytes);
                 }
             }
-            if (holder.cancelled) return;
+            if (cancelledGate(holder, conn)) return;
             int status = conn.getResponseCode();
             if (holder.cancelled) return;
             JSObject head = new JSObject();

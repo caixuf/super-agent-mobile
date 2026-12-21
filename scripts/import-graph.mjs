@@ -12,17 +12,27 @@
 // 与 smoke 对账两处都红，不许双绿。
 //
 // R7 条件 2/3 残口收口（registry 拼错 + 动态拼接双绿）：
-// - 路径样字符串（带 /、以 .js/.mjs 结尾，如 REGISTRY 的
-//   'components/settings.js'）逐条对账：不在 knownPaths（或相对
-//   解析后不在）即 bad-registry 显式错误，不再当普通字符串放行
-//   静默丢边。裸文件名（无 /，如文案里提 'settings.js'）不是路径
-//   样，不对账——registry 值恒带目录，这是明说口径下限。
+// - 路径样字符串逐条对账：不在 knownPaths（或相对解析后不在）
+//   即 bad-registry 显式错误，不再当普通字符串放行静默丢边。
+//   R8 收窄误报（工程 P3）：裸路径样（无 ./ ../ 前缀，如文案里
+//   的 'docs/guide.js'）只在 registry 形态下对账——即 file:
+//   值位（REGISTRY 条目形态）；普通文案字符串不入边不报错、
+//   也不改写。相对形态（'./x.js'/'../x.js'）是
+//   specifier 形态（存变量后动态 import 的唯一合法来源），
+//   任何文件出现都对账，文案写相对路径样仍会红，这是明说
+//   口径。裸文件名（无 /，如 'settings.js'）不是路径样。
 // - 动态 import 非字面量（拼接 import('./a-'+'b.js')、变量、
 //   模板）一律 bad-dynamic 显式失败。唯一例外：app/assembly.js
-//   的 REGISTRY 模板 import(`../${reg.file}...`)，其目标由
-//   registry 路径字符串逐条对账覆盖；其它文件同形态也红。
-// - 边数静默减少：path-like 字符串必入边或报错（上条），整行删
-//   registry 条目由 smoke 可达性对账抓（模块变孤儿即红）。
+//   的 REGISTRY 模板 import(`../${reg.file}...`)（R8：插值
+//   绑死 reg.file，换变量名/任意表达式即红），其目标由
+//   registry 路径字符串 + mounts 对账覆盖；其它文件同形态红。
+// - registry mounts 静态对账（R8 工程 P3）：REGISTRY 每条
+//   mounts 声明须与 file 目标模块的 export 表绑定（至少一个
+//   mount 符号真导出，与运行时 find 语义同口径），home↔me
+//   互换在 build 与 smoke 双红，不靠 E2E 兜。见
+//   registryMountErrors。
+// - 边数静默减少：registry/相对路径样字符串必入边或报错，
+//   整行删 registry 条目由 smoke 可达性对账抓（变孤儿即红）。
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
@@ -145,9 +155,12 @@ function classifyDynamicArg(code, argStart, importerRel, scanTemplate) {
   if (c === '`') {
     const { statics } = scanTemplate(i, code.length);
     // REGISTRY 模板形态：静态头恒 '../'，其后静态段只许空或
-    // ?query（retry 后缀）；目标文件由 registry 字符串对账。
+    // ?query（retry 后缀），且首个插值绑死 reg.file（R8：任意
+    // 变量/表达式拼路径无法与 REGISTRY 对账，不放行）；目标
+    // 文件由 registry 字符串 + mounts 对账覆盖。
     const registryShape = statics[0] === '../'
-      && statics.slice(1).every(s => s === '' || s.startsWith('?'));
+      && statics.slice(1).every(s => s === '' || s.startsWith('?'))
+      && /^`\.\.\/\$\{\s*reg\.file\s*\}/.test(code.slice(i, i + 40));
     if (registryShape && importerRel === 'app/assembly.js') return 'registry-template';
     return 'bad';
   }
@@ -187,6 +200,13 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
     if (!isPathLikeModuleString(s)) continue;
     const start = m.index + 1;
     if (found.some(f => start >= f.start && start < f.end)) continue;
+    // R8 收窄：裸路径样只在 registry 形态（file: 值位）对账，
+    // 文案里的 'docs/guide.js' 类普通字符串不入边不报错；
+    // 相对形态是 specifier 形态，恒对账。
+    const relativeShape = s.startsWith('./') || s.startsWith('../');
+    const registryPosition = /(?:^|[{,]\s*)file\s*:\s*$/
+      .test(code.slice(Math.max(0, m.index - 40), m.index));
+    if (!relativeShape && !registryPosition) continue;
     if (knownPaths.has(s)) {
       found.push({ spec: s, start, end: start + s.length, kind: 'registry', target: s });
       continue;
@@ -319,4 +339,85 @@ export function graphHashOf(entries, cssMin, vendorHashes) {
   const sorted = [...entries].sort(([a], [b]) => a.localeCompare(b));
   return hash8(sorted.map(([rel, out]) => `${rel}\0${out}`).join('\0')
     + '\0' + cssMin + '\0' + vendorHashes.join('\0'));
+}
+
+/**
+ * 模块 export 表（静态）：export function/const/let/var/class 名、
+ * export {a, b as c}（含 from 再导出，取导出名）、export default。
+ * 输入应为转译产物（注释已去）；export const 多声明符只取首名
+ * （mount 符号恒为函数声明，此为明说下限）。
+ */
+export function moduleExports(code) {
+  const names = new Set();
+  for (const m of code.matchAll(/\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g)) {
+    names.add(m[1]);
+  }
+  for (const m of code.matchAll(/\bexport\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) {
+    names.add(m[1]);
+  }
+  for (const m of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+    for (const part of m[1].split(',')) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const as = /^[\w$]+\s+as\s+([\w$]+)$/.exec(seg);
+      names.add(as ? as[1] : seg);
+    }
+  }
+  if (/\bexport\s+default\b/.test(code)) names.add('default');
+  return names;
+}
+
+/**
+ * registry mounts 静态对账（R8 工程 P3）：app/assembly.js 的
+ * REGISTRY 每条 {file, mounts} 须满足——file 目标模块存在，
+ * 且 mounts 至少一个符号在目标 export 表内（与运行时
+ * mounts.map(find typeof function) 同口径：备选名可缺席，
+ * 全缺席即装配必爆）。home↔me 互换时两条 mounts 在对方模块
+ * 全缺席，build 与 smoke 双红，不靠 E2E 运行时兜。
+ * moduleCodes: Map<src根相对rel, 转译产物>；dist 产物 registry
+ * 字符串带整图指纹，file 值先剥指纹段再对账。REGISTRY 解析
+ * 为空/条目形态非静态字面量一律显式错误，不静默跳过对账。
+ * 返回人话错误数组，空 = 对账通过。
+ */
+export function registryMountErrors(moduleCodes) {
+  const assembly = moduleCodes.get('app/assembly.js');
+  if (assembly == null) return ['app/assembly.js 缺失，registry mounts 无法对账'];
+  const block = /\bREGISTRY\s*=\s*\{([\s\S]*?)\n\};/.exec(assembly);
+  if (!block) return ['app/assembly.js 未解析到 REGISTRY 表，mounts 对账不许静默跳过'];
+  const errors = [];
+  const entries = [];
+  for (const m of block[1].matchAll(/([A-Za-z_$][\w$]*)\s*:\s*\{([^}]*)\}/g)) {
+    const [, route, body] = m;
+    const file = /\bfile\s*:\s*(['"])([^'"]+)\1/.exec(body)?.[2];
+    const mountsRaw = /\bmounts\s*:\s*\[([^\]]*)\]/.exec(body)?.[1];
+    const mounts = mountsRaw == null ? null
+      : [...mountsRaw.matchAll(/(['"])([^'"]+)\1/g)].map(x => x[2]);
+    if (!file || !mounts || !mounts.length) {
+      errors.push(`registry ${route}: file/mounts 非静态字面量形态，无法静态对账（file=${file || '缺'} mounts=${mountsRaw ?? '缺'}）`);
+      continue;
+    }
+    entries.push({ route, file, mounts });
+  }
+  if (!entries.length && !errors.length) {
+    errors.push('REGISTRY 解析为空表，mounts 对账不许静默跳过');
+  }
+  const seenRoutes = new Set();
+  for (const { route, file, mounts } of entries) {
+    if (seenRoutes.has(route)) errors.push(`registry ${route}: 路由条目重复`);
+    seenRoutes.add(route);
+    const target = file.replace(/\.[0-9a-f]{8}(\.[^.]+)$/, '$1');
+    const targetCode = moduleCodes.get(target);
+    if (targetCode == null) {
+      errors.push(`registry ${route}: file 目标不存在: ${file}`);
+      continue;
+    }
+    const exported = moduleExports(targetCode);
+    if (!mounts.some(name => exported.has(name))) {
+      const mountExports = [...exported].filter(n => n.startsWith('mount'));
+      errors.push(`registry ${route}: mounts [${mounts.join(', ')}] 与目标 ${file} `
+        + `export 不绑定（目标导出 mount*: [${mountExports.join(', ') || '无'}]），`
+        + '条目互换/拼错不许绿');
+    }
+  }
+  return errors;
 }

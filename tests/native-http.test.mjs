@@ -301,3 +301,130 @@ test('原生桥：坏 base64 chunk 明说错误不静默丢块', async () => {
   await assert.rejects(res.text(), /损坏的数据块/);
   assert.equal(plugin.calls.cancel.length, 1);
 });
+
+// ---- R8 对抗组：并发 read 排队 / text-json 对称 / id 防撞墓碑。
+
+function manualPlugin() {
+  const calls = { start: [], cancel: [] };
+  let emitFn = null;
+  let currentId = null;
+  return {
+    calls,
+    emit: (ev) => emitFn({ id: currentId, ...ev }),
+    async addListener(name, fn) {
+      emitFn = (ev) => fn(ev);
+      return { remove() {} };
+    },
+    async start(opts) {
+      calls.start.push(opts);
+      currentId = opts.id;
+      queueMicrotask(() => emitFn({ id: opts.id, kind: 'headers', status: 200, headers: {} }));
+    },
+    async cancel(opts) { calls.cancel.push(opts); },
+  };
+}
+const tick = () => new Promise((r) => { setTimeout(r, 0); });
+
+test('原生桥 R8-2：并发 read() 按序排队逐个 settle 不挂死', async () => {
+  const plugin = manualPlugin();
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  const reader = res.body.getReader();
+  const p1 = reader.read();
+  const p2 = reader.read();
+  const p3 = reader.read();
+  await tick();
+  plugin.emit({ kind: 'chunk', data: b64('one') });
+  plugin.emit({ kind: 'chunk', data: b64('two') });
+  plugin.emit({ kind: 'done' });
+  const dec = new TextDecoder();
+  assert.equal(dec.decode((await p1).value), 'one');
+  assert.equal(dec.decode((await p2).value), 'two');
+  assert.equal((await p3).done, true);
+  assert.equal((await reader.read()).done, true, 'done 后 read 仍 done');
+});
+
+test('原生桥 R8-2：并发 read() 遇 abort 全部 settle，error 粘性', async () => {
+  const plugin = manualPlugin();
+  const ctrl = new AbortController();
+  const res = await createNativeFetch(plugin)('https://x.example/', { signal: ctrl.signal });
+  const reader = res.body.getReader();
+  const p1 = reader.read();
+  const p2 = reader.read();
+  await tick();
+  ctrl.abort();
+  await assert.rejects(p1, (e) => e.name === 'AbortError');
+  await assert.rejects(p2, (e) => e.name === 'AbortError',
+    '排队中的第二个 read 也 settle 且同错，不挂死不假报 done');
+  await assert.rejects(reader.read(), (e) => e.name === 'AbortError');
+});
+
+test('原生桥 R8-2：text() 与 json() 并发都 settle 且同数据', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    emit({ kind: 'chunk', data: b64('{"a":1}') });
+    emit({ kind: 'done' });
+  });
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  const [text, json] = await Promise.all([res.text(), res.json()]);
+  assert.equal(text, '{"a":1}');
+  assert.deepEqual(json, { a: 1 });
+});
+
+test('原生桥形态：text 后 json / json 后 text 对称可重读', async () => {
+  const mk = () => fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    emit({ kind: 'chunk', data: b64('{"b":2}') });
+    emit({ kind: 'done' });
+  });
+  const r1 = await createNativeFetch(mk())('https://x.example/', {});
+  assert.equal(await r1.text(), '{"b":2}');
+  assert.deepEqual(await r1.json(), { b: 2 }, 'text 后 json 不裸抛');
+  const r2 = await createNativeFetch(mk())('https://x.example/', {});
+  assert.deepEqual(await r2.json(), { b: 2 });
+  assert.equal(await r2.text(), '{"b":2}', 'json 后 text 不回空串');
+});
+
+test('原生桥形态：getReader 只许一次，锁定后整包读明说拒绝', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    emit({ kind: 'chunk', data: b64('x') });
+    emit({ kind: 'done' });
+  });
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  const reader = res.body.getReader();
+  assert.throws(() => res.body.getReader(), TypeError, '二次 getReader 按 locked 语义抛');
+  await assert.rejects(res.text(), TypeError, '锁定后 text 明说拒绝不抢块');
+  await assert.rejects(res.json(), TypeError);
+  assert.equal(new TextDecoder().decode((await reader.read()).value), 'x',
+    'reader 本身不受影响');
+  const r2 = await createNativeFetch(plugin)('https://x.example/', {});
+  assert.equal(await r2.text(), 'x');
+  assert.throws(() => r2.body.getReader(), TypeError, '整包读后 getReader 同样锁定');
+});
+
+test('原生桥 R8-3：id 带会话随机前缀，模块重载不撞旧墓碑 id 空间', async () => {
+  const plugin = manualPlugin();
+  await createNativeFetch(plugin)('https://x.example/', {});
+  const id1 = plugin.calls.start[0].id;
+  assert.match(id1, /^hs[0-9a-z]+-\d+$/, 'id 不是裸 hs<seq>');
+  assert.notEqual(id1, 'hs1');
+  // 模拟页面重载：新模块实例 seq 归零，前缀必须不同。
+  const reloaded = await import('../src/modules/native-http.js?r8-reload=1');
+  const plugin2 = manualPlugin();
+  await reloaded.createNativeFetch(plugin2)('https://x.example/', {});
+  const id2 = plugin2.calls.start[0].id;
+  assert.match(id2, /^hs[0-9a-z]+-1$/, '重载后 seq 从 1 起');
+  assert.notEqual(id2.split('-')[0], id1.split('-')[0],
+    '会话前缀不同，陈旧墓碑 hs 旧空间吞不到新请求');
+});
+
+test('原生桥 R8-3：墓碑终态 error 到达时 fetch 立即 settle', async () => {
+  // Java 墓碑命中发 error 终态（读码核对）；JS 侧须直接 reject，
+  // 不等调用方超时。无 signal 也能 settle 是关键。
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'error', message: '原生桥请求已被取消（墓碑命中），未发出' });
+  });
+  await assert.rejects(
+    createNativeFetch(plugin)('https://x.example/', {}), /墓碑命中/);
+  assert.equal(plugin.listeners.size, 0);
+});

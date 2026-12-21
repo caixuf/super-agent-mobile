@@ -237,6 +237,13 @@ export function mountMemoryItem(root, props) {
         }
         root.append(el('p', 'mem-item__meta',
           '确认记住 = 用这条取代上面那条，合并成一条；拒绝 = 保留上面那条，这条丢弃。两条都想留，先纠正成能区分的说法再确认。'));
+        // trusted 来源被降待裁决不吃 45d 自动过期（R8）：明说不会
+        // 静默消失，用户不裁决就一直挂待确认，不制造过期焦虑。
+        if (item.source === 'manual' || item.source === 'chat-rule'
+          || item.source === '手动' || item.source === '聊天') {
+          root.append(el('p', 'mem-item__meta',
+            '这条是你确认过的说法，先不裁决也不会自动过期消失，会一直留在这里等你决定。'));
+        }
       } else if (item.source === 'import') {
         root.append(el('p', 'mem-item__meta',
           '为什么待确认：这是转发/导入内容，还没当你的话记住；确认后才生效，拒绝就丢弃。'));

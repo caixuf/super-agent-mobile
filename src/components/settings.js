@@ -1,31 +1,24 @@
-// C11 设置 / 用自己的模型 API / 主机同步 / 主题选择。
-// 契约: docs/frontend-components-contract.md §3 C11、§2.3 组件形态、§4 后端接口面。
-//
-// 安全口径(本组件的硬线):
-// - 已保存的 key/token 永不回填进 DOM: 输入框留空 + placeholder「已保存，留空不改」,
-//   不用旧版 `••••` 前缀 hack, 也不展示尾号。保存时才从 store 读出原值透传。
-// - key/token 只进 Authorization 请求头, 不进 URL、不进状态文案、不写日志
-//   (本文件零 console 调用); 错误文案只报状态码与分类, 不回显响应体。
-// - 显隐眼睛只作用于「刚输入还没保存」的值; 显示后 10 秒自动重新掩码,
-//   失焦/切后台/保存/开始测试/销毁时立即掩码。
-//
-// props: { theme, onThemeChange(key) /* 必填：主题单写权归宿主，缺失时主题钮禁用明说，不静默不一致 */, onGoto(route), onConfigChange(info),
-//          onGoodnight?(), counts?, storage?, assetsBase?,
-//          llm?, sync?, fetchImpl?, testTimeoutMs? }
-//   counts/storage 来自 C02 store 真数据; 缺失时菜单不编数字。
-//   llm/sync/fetchImpl 可注入(验收 harness 用), 缺省走后端模块与全局 fetch。
-// 隐私(路线图「隐私原则」): 数据流向明说; 私密模式经后端 llm.setPrivateMode
-// 落盘（llm_cfg.privateMode 单一真相源，组件不直写存储键）并经
-//   onPrivateModeChange 通知壳层(聊天页据此暂停记忆写入/不发模型 API);
-//   清痕接 M8 clearTraces 真实现: 对话痕迹 scope=session, 「清除全部本机
-//   数据」scope=all 二次确认; 报告 verified 才报清净, 失败明列不假报。
-//   onClearTraces prop 可注入覆盖(验收 harness)。私密模式无本地端点时
-//   聊天拒绝发送, 不走远程。
-// 返回 { update(nextProps), destroy() }。
+// C11 设置 / 用自己的模型 API / 主机同步 / 主题选择（只装配：
+// 供应商区 settings-provider.js、配置卡状态机 settings-config.js、
+// 备份区 settings-backup.js）。契约 docs/frontend-components-contract.md §3 C11。
+// 安全硬线：已存 key/token 永不回填 DOM（留空+「已保存，留空不改」
+// 占位，不展示尾号），保存时才从 store 读原值透传；只进请求头，
+// 不进 URL/状态文案/日志，错误只报状态码分类不回显响应体；眼睛只看
+// 刚输入值，10 秒/失焦/切后台/保存/测试/销毁立即掩码。
+// props: { theme, onThemeChange(key) 必填（主题单写权归宿主，缺失禁用
+//   明说）, onGoto(route), onConfigChange(info), onGoodnight?(),
+//   counts?, storage?, assetsBase?, llm?, sync?, fetchImpl?, testTimeoutMs? }
+//   counts/storage 来自 C02 store 真数据，缺失不编数字；llm/sync/fetchImpl
+//   可注入（验收 harness），缺省走后端模块与全局 fetch。
+// 隐私：私密模式经 llm.setPrivateMode 落盘（llm_cfg.privateMode 单一
+// 真相源）并 onPrivateModeChange 通知壳层；清痕接 M8 clearTraces
+// （session/all 二次确认，verified 才报清净）；无本地端点时私密拒绝
+// 发送聊天，不走远程。返回 { update(nextProps), destroy() }。
 
 import { llm as defaultLlm } from '../llm.js';
-// R6 真拆分：供应商区+配置卡状态机 / 备份区独立模块，本文件只装配。
-import { mountProviderSection, createConfigState } from './settings-provider.js';
+// R6/R8 真拆分：供应商区 / 配置卡状态机 / 备份区独立模块，本文件只装配。
+import { mountProviderSection } from './settings-provider.js';
+import { createConfigState } from './settings-config.js';
 import { mountBackupSection } from './settings-backup.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
@@ -35,21 +28,11 @@ import { defaultFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
 
 const THEMES = {
-  xiaotao: {
-    name: '小桃', label: '小桃粉白', desc: '甜美柔和',
-    sub: '你的甜美专属助理 ♡', hero: 'xiaotao-hero-crop.jpg',
-    thumb: 'xiaotao-card-crop.jpg', cta: '和 小 桃 说 晚 安',
-  },
-  nova: {
-    name: 'Nova', label: '深空 Nova', desc: '星云靛蓝',
-    sub: '你的星际智能助手', hero: 'nova-hero-crop.jpg',
-    thumb: 'nova-hero-crop.jpg', cta: '和 Nova 说晚安',
-  },
+  xiaotao: { name: '小桃', label: '小桃粉白', desc: '甜美柔和', sub: '你的甜美专属助理 ♡',
+    hero: 'xiaotao-hero-crop.jpg', thumb: 'xiaotao-card-crop.jpg', cta: '和 小 桃 说 晚 安' },
+  nova: { name: 'Nova', label: '深空 Nova', desc: '星云靛蓝', sub: '你的星际智能助手',
+    hero: 'nova-hero-crop.jpg', thumb: 'nova-hero-crop.jpg', cta: '和 Nova 说晚安' },
 };
-
-
-export { mountProviderSection, createConfigState } from './settings-provider.js';
-export { mountBackupSection } from './settings-backup.js';
 
 let uidSeq = 0;
 
@@ -99,15 +82,18 @@ export function mountSettings(root, props) {
   }
 
   // ---------- 通用卡片骨架 ----------
+  const chipOf = (iconName, cls = 'settings__card-chip') => {
+    const chip = el('span', cls);
+    chip.append(iconEl(iconName, { className: 'settings__icon' }));
+    return chip;
+  };
   function makeCard({ iconName, title, desc }) {
     const card = el('section', 'settings__card');
     const head = el('div', 'settings__card-head');
-    const chip = el('span', 'settings__card-chip');
-    chip.append(iconEl(iconName, { className: 'settings__icon' }));
-    const titleEl = el('h3', 'settings__card-title', title);
+    const chip = chipOf(iconName);
     const badge = el('span', 'settings__badge');
     badge.setAttribute('role', 'status');
-    head.append(chip, titleEl, badge);
+    head.append(chip, el('h3', 'settings__card-title', title), badge);
     const descEl = el('p', 'settings__card-desc', desc);
     const status = el('div', 'settings__status');
     status.setAttribute('aria-live', 'polite');
@@ -302,7 +288,7 @@ export function mountSettings(root, props) {
     hint: '只存这台手机。粘上 key 后约 1 秒会自动向上面这家地址拉一次模型列表（只带 key，不带对话）；测试和聊天也只发给这个地址。',
   });
   const llmBtns = makeButtons({ saveLabel: '保存模型配置', testLabel: '测试连接', clearLabel: '清除' });
-  // 供应商区 + 配置卡状态机在 settings-provider.js（R6 真拆分）；
+  // 供应商区在 settings-provider.js、配置卡状态机在 settings-config.js；
   // 本文件只装配。llmStateRef/privateMode 先声明供回调闭包引用。
   let llmStateRef = null;
   const llmStoreRef = p.llm || defaultLlm;
@@ -363,7 +349,6 @@ export function mountSettings(root, props) {
   syncActions.append(syncGotoBtn, syncAdvancedBtn);
   syncCard.card.append(syncSummary, syncActions, syncAdvanced, syncCard.status);
 
-
   // ---------- 数据与私密(路线图隐私原则) ----------
   const privacyCard = makeCard({
     iconName: 'shield', title: '数据与私密',
@@ -371,8 +356,7 @@ export function mountSettings(root, props) {
   });
   function flowRow(iconName, where, what) {
     const row = el('div', 'settings__flow-row');
-    const chip = el('span', 'settings__flow-chip');
-    chip.append(iconEl(iconName, { className: 'settings__icon' }));
+    const chip = chipOf(iconName, 'settings__flow-chip');
     const tx = el('div', 'settings__flow-tx');
     const whatEl = el('span', null, what);
     tx.append(el('b', null, where), whatEl);
@@ -409,9 +393,7 @@ export function mountSettings(root, props) {
   const backupBox = backupSection.box;
 
   const tracesBtns = makeButtons({ saveLabel: '清除对话痕迹', testLabel: 'x', clearLabel: 'x' });
-  tracesBtns.testBtn.remove();
-  tracesBtns.clearBtn.remove();
-  tracesBtns.discardBtn.remove();
+  tracesBtns.testBtn.remove(); tracesBtns.clearBtn.remove(); tracesBtns.discardBtn.remove();
   tracesBtns.saveBtn.className = 'settings__btn settings__btn--ghost settings__btn--traces';
   tracesBtns.saveBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除对话痕迹'));
   const tracesAllBtn = el('button', 'settings__btn settings__btn--danger-ghost settings__btn--traces');
@@ -439,6 +421,15 @@ export function mountSettings(root, props) {
       : '还没连主机，这条不发生；连了也只在你自己的设备之间流动。';
   }
   let syncStateRef = null;
+  // 私密状态卡单源（开关点击/外部 update 共用，不两处写文案漂移）。
+  function showPrivateStatus() {
+    setStatus(privacyCard.status, privateMode
+      ? { kind: 'warn', title: '私密模式已开启',
+          detail: hasLocalEndpoint()
+            ? '记忆写入已暂停，模型已切本地端点；关掉即恢复。'
+            : '记忆写入与同步/派单已暂停；本地模型端点未设置，聊天将被拒绝发送（不走远程）。' }
+      : { kind: 'info', title: '私密模式已关闭', detail: '恢复正常聊天与记忆写入。' });
+  }
 
   privateSwitch.addEventListener('click', async () => {
     const next = !privateMode;
@@ -459,13 +450,7 @@ export function mountSettings(root, props) {
     }
     renderPrivacy();
     llmStateRef?.refresh(); // pill 同步「已配置 · 私密暂停远程」，不报未配置
-    setStatus(privacyCard.status, privateMode
-      ? { kind: 'warn', title: '私密模式已开启',
-          detail: hasLocalEndpoint()
-            ? '记忆写入已暂停，模型已切本地端点；关掉即恢复。'
-            : '记忆写入与同步/派单已暂停；本地模型端点未设置，聊天将被拒绝发送（不走远程）。' }
-      : { kind: 'info', title: '私密模式已关闭',
-          detail: '恢复正常聊天与记忆写入。' });
+    showPrivateStatus();
     if (typeof p.onPrivateModeChange === 'function') p.onPrivateModeChange(privateMode);
   }, { signal });
 
@@ -528,8 +513,7 @@ export function mountSettings(root, props) {
   function menuRow(iconName, title) {
     const btn = el('button', 'settings__menu-row');
     btn.type = 'button';
-    const chip = el('span', 'settings__card-chip');
-    chip.append(iconEl(iconName, { className: 'settings__icon' }));
+    const chip = chipOf(iconName);
     const tx = el('span', 'settings__menu-tx');
     const sub = el('small');
     tx.append(el('b', null, title), sub);
@@ -545,10 +529,10 @@ export function mountSettings(root, props) {
   menuStorage.btn.setAttribute('aria-expanded', 'false');
   const storageDetail = el('div', 'settings__storage-detail');
   storageDetail.hidden = true;
-  menuMem.btn.addEventListener('click', () => goto('memory'), { signal });
-  menuTasks.btn.addEventListener('click', () => goto('tasks'), { signal });
-  menuSecretary.btn.addEventListener('click', () => goto('secretary'), { signal });
-  menuConnect.btn.addEventListener('click', () => goto('connect'), { signal });
+  for (const [row, route] of [[menuMem, 'memory'], [menuTasks, 'tasks'],
+    [menuSecretary, 'secretary'], [menuConnect, 'connect']]) {
+    row.btn.addEventListener('click', () => goto(route), { signal });
+  }
   menuStorage.btn.addEventListener('click', () => {
     const open = storageDetail.hidden;
     storageDetail.hidden = !open;
@@ -591,12 +575,8 @@ export function mountSettings(root, props) {
   // 本地占用真数字: 只读各键长度估算(UTF-16 约 2 字节/字), 不读内容进文案。
   function storageParts() {
     if (p.storage && Array.isArray(p.storage.parts)) return p.storage.parts;
-    const groups = [
-      ['记忆库', ['sa_mem_v1']],
-      ['对话记录', ['sa_chat_v1']],
-      ['本地待办', ['sa_tasks_v1']],
-      ['配置与主题', ['sa_llm_v1', 'sa_sync_v1', 'sa_theme']],
-    ];
+    const groups = [['记忆库', ['sa_mem_v1']], ['对话记录', ['sa_chat_v1']],
+      ['本地待办', ['sa_tasks_v1']], ['配置与主题', ['sa_llm_v1', 'sa_sync_v1', 'sa_theme']]];
     try {
       return groups.map(([label, keys]) => ({
         label,
@@ -624,7 +604,6 @@ export function mountSettings(root, props) {
     storageDetail.replaceChildren(...rows, note);
     renderStorageSub();
   }
-
 
   const configDeps = {
     signal, later, testTimeoutMs, fetchImpl, setStatus, setBadge, setPill,
@@ -688,13 +667,7 @@ export function mountSettings(root, props) {
         renderPrivacy();
         llmState.refresh();
         syncState.refresh();
-        setStatus(privacyCard.status, privateMode
-          ? { kind: 'warn', title: '私密模式已开启',
-              detail: hasLocalEndpoint()
-                ? '记忆写入已暂停，模型已切本地端点；关掉即恢复。'
-                : '记忆写入与同步/派单已暂停；本地模型端点未设置，聊天将被拒绝发送（不走远程）。' }
-          : { kind: 'info', title: '私密模式已关闭',
-              detail: '恢复正常聊天与记忆写入。' });
+        showPrivateStatus();
       }
       // 外部换了 store 且用户没在编辑时才回填, 不冲掉正在填的内容。
       if (next.llm && next.llm !== llmState.store && !llmState.dirty) {

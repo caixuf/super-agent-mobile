@@ -487,10 +487,10 @@
 }
 .settings__backup-head { display: grid; gap: .1rem; }
 .settings__backup-head small { color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
-.settings__backup-out, .settings__backup-preview {
+.settings__backup-out, .settings__backup-preview, .settings__backup-parse {
   display: grid; gap: var(--space-2, .5rem);
 }
-.settings__backup-out[hidden], .settings__backup-preview[hidden] { display: none; }
+.settings__backup-out[hidden], .settings__backup-preview[hidden], .settings__backup-parse[hidden] { display: none; }
 /* 导出裸 JSON 默认折叠（R6 体验 P2）：展开才占屏 */
 .settings__backup-fold { display: grid; gap: var(--space-2, .5rem); }
 .settings__backup-fold[hidden] { display: none; }
@@ -504,7 +504,7 @@
   font-size: var(--fs-xs, .75rem); line-height: 1.45;
   overflow-wrap: anywhere; word-break: break-all;
 }
-.settings__backup-preview {
+.settings__backup-preview, .settings__backup-parse {
   padding: var(--space-3, .75rem);
   border-radius: var(--radius-m, .875rem);
   background: var(--st-surface);

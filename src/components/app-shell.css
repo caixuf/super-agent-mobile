@@ -221,24 +221,30 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
 }
 
 /* 横屏保留 modeBar 状态段（R7 体验 P2-6）：此前 max-height 段整条
-   display:none，横屏看不到已接模型/私密状态。横屏压成单行横滑
-   （长状态段同单行、靠横滑看全，不再整行换行撑高），段热区仍
-   ≥44px（--tap 不缩）；高度回收靠顶栏/main/footer padding 收紧
-   + 首页气泡/chips 并排（home.css），四宫格仍须首屏（E2E 横屏
-   断言卡底 ≤ footer 顶）。短竖屏（键盘顶起类）仍走上面隐藏口径。 */
+   display:none，横屏看不到已接模型/私密状态。短段单行 pill 排，
+   长状态段（私密/写入暂停）横屏允许段内换行（R8 体验 P2-1）：
+   此前压成 nowrap 单行横滑，段宽 856px > 可视 760px，恢复路径
+   尾句与语义段全在屏外且无滚动提示。现长段 flex 收缩占满剩余
+   宽、文案折两行（12px×1.3×2+padding 8px=39px < --tap 44px，
+   modeBar 高度不涨），短段 flex:none 全可见，整条不横滑；
+   段热区仍 ≥44px（--tap 不缩）。高度回收靠顶栏/main/footer
+   padding 收紧 + 首页气泡/chips 并排（home.css），长段在场时
+   首页再压缩 hero/卡片（home.css :has 口径），四宫格仍须首屏
+   （E2E 横屏断言卡底 ≤ footer 顶）。短竖屏（键盘顶起类）仍走
+   上面隐藏口径。 */
 @media (orientation: landscape) and (max-height: 500px) {
   .app-shell__topbar { padding-top: calc(var(--safe-t) + 2px); }
   .app-shell__modebar {
-    display: flex; flex-wrap: nowrap; overflow-x: auto;
+    display: flex; flex-wrap: nowrap; overflow-x: auto; align-items: center;
     padding-top: 0; padding-bottom: 2px;
   }
   .app-shell__mode-seg { min-height: var(--tap); padding: 4px 11px; }
   .app-shell__mode-seg.is-long {
-    flex: none; white-space: nowrap; align-items: center;
-    border-radius: 99px; padding: 4px 11px; line-height: 1.3;
+    flex: 1 1 auto; min-width: 0; white-space: normal; align-items: center;
+    border-radius: var(--radius-m, 14px); padding: 4px 11px; line-height: 1.3;
   }
   .app-shell__mode-seg.is-long svg { margin-top: 0; }
-  .app-shell__mode-seg.is-long > span { flex: none; overflow-wrap: normal; }
+  .app-shell__mode-seg.is-long > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #phone > main { padding-top: 2px; }
   #footerMount {
     padding-top: 2px;

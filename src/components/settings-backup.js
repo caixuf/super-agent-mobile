@@ -1,24 +1,16 @@
-// C11 设置·记忆备份导出/导入区（R6 自 settings.js 真拆分，行为不变
-// 除 R6 口径修复：明文警告/预览单源引擎/粘贴大小帽/文本默认折叠）。
-// 引擎 memory.exportBackup/importBackup + storage.previewBackup
-// （校验与计数单一真相源，本模块不手抄校验）；换签名/卸载重装/
-// 换机前必须先导出：原生 Filesystem/Share 在场走原生保存+分享，
-// Web 形态走系统分享/下载，全部失败时备份文本可展开复制——
-// 任何一路都不许假报「已导出」。
-//
+// C11 设置·记忆备份导出/导入区。引擎 memory.exportBackup/
+// importBackup + storage.previewBackup（校验与计数单一真相源，本模块
+// 不手抄校验）；导出裁剪计数（counts.trimmed/exportTrimmed）三处上屏
+// 明说。换签名/卸载/换机前先导出：原生 Filesystem/Share 在场走原生
+// 保存+分享，Web 走系统分享/下载，全部失败时备份文本可展开复制——
+// 任何一路都不许假报「已导出」。解析在途有 busy 明说+取消可达。
 // mountBackupSection(deps) -> { box }
-//   deps: { signal, later, uid, setStatus, fmtCacheTime,
-//           getProps(), onImported() }
+//   deps: { signal, later, uid, setStatus, fmtCacheTime, getProps(), onImported() }
 
 import { el, iconEl } from './primitives.js';
 
 export function mountBackupSection(deps) {
   const { signal, later, uid, setStatus, fmtCacheTime, getProps, onImported } = deps;
-  // 记忆备份导出/导入（R5 收工关键路径，R6 自 settings.js 真拆分）
-  // 引擎 memory.exportBackup/importBackup 已就绪；此处只做 UI 接线。
-  // 换签名/卸载重装/换机前必须先导出：原生 Filesystem/Share 插件若
-  // 在场走原生保存+分享，Web 形态走系统分享/下载，全部失败时备份
-  // 文本常驻可复制——任何一路都不许假报「已导出」。
   const backupBox = el('div', 'settings__backup');
   const backupHead = el('div', 'settings__backup-head');
   backupHead.append(
@@ -112,11 +104,21 @@ export function mountBackupSection(deps) {
   importCancelBtn.type = 'button';
   previewBtnRow.append(importConfirmBtn, importCancelBtn);
   previewBox.append(previewTitle, previewSummary, modeGroup, previewSemantics, previewBtnRow);
+  // 解析在途 busy/取消（R8 工程 P3）：大文件解析慢时不明说=静默，
+  // 取消钮不能随预览区 hidden 不可达——独立 busy 区，取消 bump
+  // stageSeq，晚到结果按代际丢弃不复活。
+  const parseBox = el('div', 'settings__backup-parse');
+  parseBox.hidden = true;
+  parseBox.setAttribute('aria-live', 'polite');
+  const parseTx = el('p', 'settings__hint', '');
+  const parseCancelBtn = el('button', 'settings__btn settings__btn--ghost', '取消解析');
+  parseCancelBtn.type = 'button';
+  parseBox.append(parseTx, parseCancelBtn);
   const backupStatus = el('div', 'settings__status');
   backupStatus.setAttribute('aria-live', 'polite');
   backupStatus.hidden = true;
   backupBox.append(backupHead, backupDesc, backupBtnRow, importFile,
-    exportOut, pasteBox, previewBox, backupStatus);
+    exportOut, pasteBox, parseBox, previewBox, backupStatus);
 
   const backupEnv = () => getProps().backupEnv || {};
   async function backupMemory() {
@@ -125,11 +127,11 @@ export function mountBackupSection(deps) {
     const mod = await import('../memory.js');
     return mod.memory;
   }
-  const SOURCE_LABEL = {
-    manual: '手动记的', 'chat-rule': '聊天里记的', 'llm-extract': '模型整理记的',
-    import: '导入的', sync: '同步的', dream: '整理生成的',
-    'undo-restore': '撤销恢复的', test: '测试的',
-  };
+  const SOURCE_LABEL = { manual: '手动记的', 'chat-rule': '聊天里记的', 'llm-extract': '模型整理记的',
+    import: '导入的', sync: '同步的', dream: '整理生成的', 'undo-restore': '撤销恢复的', test: '测试的' };
+  // 备份错误人话单源（预览解析/导入确认共用口径，不两处漂移）。
+  const backupErrorTx = (msg, tail, fallback) => /checksum|完整性/.test(msg)
+    ? `备份文件完整性校验不过（已损坏或被改过），${tail}请重新导出一份再试。` : fallback;
   // 备份预览（只读不导入，R6 单源）：校验与计数只走引擎
   // previewBackup(text) -> {kind,schema,exported_at,counts,checksumOk}，
   // 校验失败抛 SaError；本模块不手抄 kind/schema/checksum/items
@@ -150,13 +152,9 @@ export function mountBackupSection(deps) {
       }
     } catch (e) {
       const msg = String(e?.message || e || '');
-      if (/checksum|完整性/.test(msg)) {
-        return { error: '备份文件完整性校验不过（已损坏或被改过），不能导入；请重新导出一份再试。' };
-      }
-      if (/JSON|解析不出|不是合法/.test(msg)) {
-        return { error: '这不是合法的备份文本（解析不出内容），可能没复制全或选错了文件。' };
-      }
-      return { error: '这不是本 App 导出的记忆备份文件（格式对不上），请确认选的是导出时存的那个文件。' };
+      return { error: backupErrorTx(msg, '不能导入；', /JSON|解析不出|不是合法/.test(msg)
+        ? '这不是合法的备份文本（解析不出内容），可能没复制全或选错了文件。'
+        : '这不是本 App 导出的记忆备份文件（格式对不上），请确认选的是导出时存的那个文件。') };
     }
     if (!preview || preview.checksumOk === false || !preview.counts) {
       return { error: '备份文件完整性校验不过（已损坏或被改过），不能导入；请重新导出一份再试。' };
@@ -175,7 +173,19 @@ export function mountBackupSection(deps) {
       }
       sources = Object.entries(bySource).sort((a, b) => b[1] - a[1]);
     } catch { sources = []; }
+    // 导出裁剪计数上屏（R8 arch P2）：counts.trimmed=条目+墓碑+边，
+    // exportTrimmed 分项；引擎计数齐全，UI 三处（导出句/预览/导入
+    // 结果）必须明说，不许 legacy 库首导出静默少条目。
+    const etRaw = preview.exportTrimmed && typeof preview.exportTrimmed === 'object'
+      ? preview.exportTrimmed : null;
+    const et = etRaw ? Object.fromEntries(
+      ['items', 'live_items', 'tombstones', 'edges', 'audit', 'history_entries',
+        'evidence_ledger_entries', 'vec', 'version_renumbered', 'sanitized_fields']
+        .map((k) => [k, Math.max(0, Math.floor(num(etRaw[k])))])) : null;
     return {
+      trimmed: Number.isFinite(counts.trimmed) ? Math.max(0, Math.floor(counts.trimmed))
+        : et ? et.items + et.tombstones + et.edges : 0,
+      exportTrimmed: et,
       total: num(counts.items),
       active: num(counts.active),
       candidate: num(counts.candidate),
@@ -193,6 +203,34 @@ export function mountBackupSection(deps) {
   // preview counts 是 replace 落地口径，merge 实际可多落地
   // （同 id 异文高 version 当忘掉后新记带回并清墓碑），文案
   // 不宣称 merge 下 invalid 必跳过。
+  // 裁剪明说句（导出/预览/导入结果共用）：被裁的不在备份里；
+  // 导出时本机还在、卸载换机后就没了，导入时也不会回来。
+  function trimmedSentence(preview, mode) {
+    const et = preview.exportTrimmed || {};
+    const trimmed = Number.isFinite(preview.trimmed) ? preview.trimmed
+      : (et.items || 0) + (et.tombstones || 0) + (et.edges || 0);
+    let tx = '';
+    if (trimmed > 0) {
+      const detail = [
+        et.items ? `记忆条目 ${et.items} 条${et.live_items ? `（其中还没忘掉的 ${et.live_items} 条）` : ''}` : '',
+        et.tombstones ? `已忘掉记录 ${et.tombstones} 条` : '',
+        et.edges ? `关联边 ${et.edges} 条` : '',
+      ].filter(Boolean).join('、');
+      tx = `注意：这份备份导出时因超过上限裁掉了 ${trimmed} 条${detail ? `（${detail}）` : ''}，`
+        + '被裁掉的不在备份文件里'
+        + (mode === 'export'
+          ? '；本机记忆还在，但卸载/换机后被裁掉的就找不回来了，备份不算完整。'
+          : '，导入也不会回来。');
+    }
+    const aux = [
+      et.vec ? `向量 ${et.vec} 条` : '', et.history_entries ? `历史记录 ${et.history_entries} 条` : '',
+      et.evidence_ledger_entries ? `证据账本 ${et.evidence_ledger_entries} 条` : '',
+      et.audit ? `审计记录 ${et.audit} 条` : '',
+    ].filter(Boolean).join('、');
+    if (aux) tx += `导出时还舍弃了部分附带数据（${aux}），记忆条文本身${trimmed > 0 ? '除上面裁掉的外' : ''}没少。`;
+    if (et.sanitized_fields) tx += `另有 ${et.sanitized_fields} 个异常字段导出时被清洗掉。`;
+    return tx;
+  }
   function countsSentence(preview, mode) {
     const invalidTx = preview.invalid
       ? (mode === 'merge'
@@ -212,7 +250,7 @@ export function mountBackupSection(deps) {
       + (preview.expiredOrSuperseded
         ? ` · 已过期/已被替代 ${preview.expiredOrSuperseded}（导入后也不会被想起）` : '')
       + `），已忘掉记录 ${preview.tombstones} 条。`
-      + invalidTx;
+      + invalidTx + trimmedSentence(preview, mode);
   }
   function backupFilename(now = new Date()) {
     const pad = (n) => String(n).padStart(2, '0');
@@ -225,6 +263,7 @@ export function mountBackupSection(deps) {
     if (exportBusy) return;
     exportBusy = true;
     exportBtn.disabled = true;
+    exportBtn.setAttribute('aria-busy', 'true');
     try {
       const memory = await backupMemory();
       const text = memory.exportBackup();
@@ -307,35 +346,26 @@ export function mountBackupSection(deps) {
           savedHow = 'download';
         } catch { savedHow = ''; }
       }
-      if (savedHow === 'native' || savedHow === 'native-share') {
-        setStatus(backupStatus, {
-          kind: 'ok', title: `备份已保存：${filename}`,
-          detail: `共 ${preview.total} 条记忆，已存到手机文档目录${savedHow === 'native-share' ? '并打开了分享' : ''}。确认文件真的在，再卸载旧版或换机。`,
-        });
-      } else if (savedHow === 'share' || savedHow === 'native-cache-share') {
-        setStatus(backupStatus, {
-          kind: 'ok', title: '已打开系统分享',
-          detail: `请把 ${filename} 存到文件/网盘/发给自己，确认存好再卸载旧版。`
-            + (savedHow === 'native-cache-share'
-              ? '备份文件暂存在 App 缓存里，卸载会一起清掉，必须先分享存到 App 外。'
-              : '没存成的话点「查看备份文本」展开复制。'),
-        });
-      } else if (savedHow === 'download') {
-        setStatus(backupStatus, {
-          kind: 'warn', title: `已触发下载：${filename}`,
-          detail: '请确认文件真的下载存好了再卸载旧版；如果 App 内没弹出保存，点「查看备份文本」展开后用「复制备份文本」保存。这是明文备份，妥善保管。',
-        });
-      } else if (shareCancelled) {
-        setStatus(backupStatus, {
-          kind: 'warn', title: '你取消了分享，备份还没导出',
-          detail: '完整备份文本可点「查看备份文本」展开复制，保存好再卸载旧版；也可以再点一次导出。',
-        });
-      } else {
-        setStatus(backupStatus, {
-          kind: 'warn', title: '文件没能自动保存，可展开备份文本复制',
-          detail: '点「查看备份文本」展开，再点「复制备份文本」粘贴保存到文件/备忘录，确认存好再卸载旧版。这是明文备份，妥善保管。',
-        });
-      }
+      const exportOutcome = {
+        native: ['ok', `备份已保存：${filename}`,
+          `共 ${preview.total} 条记忆，已存到手机文档目录。确认文件真的在，再卸载旧版或换机。`],
+        'native-share': ['ok', `备份已保存：${filename}`,
+          `共 ${preview.total} 条记忆，已存到手机文档目录并打开了分享。确认文件真的在，再卸载旧版或换机。`],
+        share: ['ok', '已打开系统分享',
+          `请把 ${filename} 存到文件/网盘/发给自己，确认存好再卸载旧版。没存成的话点「查看备份文本」展开复制。`],
+        'native-cache-share': ['ok', '已打开系统分享',
+          `请把 ${filename} 存到文件/网盘/发给自己，确认存好再卸载旧版。备份文件暂存在 App 缓存里，卸载会一起清掉，必须先分享存到 App 外。`],
+        download: ['warn', `已触发下载：${filename}`,
+          '请确认文件真的下载存好了再卸载旧版；如果 App 内没弹出保存，点「查看备份文本」展开后用「复制备份文本」保存。这是明文备份，妥善保管。'],
+      }[savedHow] || (shareCancelled
+        ? ['warn', '你取消了分享，备份还没导出',
+          '完整备份文本可点「查看备份文本」展开复制，保存好再卸载旧版；也可以再点一次导出。']
+        : ['warn', '文件没能自动保存，可展开备份文本复制',
+          '点「查看备份文本」展开，再点「复制备份文本」粘贴保存到文件/备忘录，确认存好再卸载旧版。这是明文备份，妥善保管。']);
+      setStatus(backupStatus, {
+        kind: exportOutcome[0], title: exportOutcome[1],
+        detail: exportOutcome[2] + trimmedSentence(preview, 'export'),
+      });
     } catch (e) {
       setStatus(backupStatus, {
         kind: 'error', title: '导出没成功',
@@ -345,6 +375,7 @@ export function mountBackupSection(deps) {
     } finally {
       exportBusy = false;
       exportBtn.disabled = false;
+      exportBtn.removeAttribute('aria-busy');
     }
   }, { signal });
 
@@ -419,6 +450,20 @@ export function mountBackupSection(deps) {
   // 发起新解析即作废旧预览（确认按钮只绑当前预览，不许在新解析
   // 在途时确认旧备份）；取消同样 bump 序号防晚到复活。
   let stageSeq = 0;
+  function setParsing(on, label = '') {
+    parseBox.hidden = !on;
+    if (on) parseTx.textContent = `正在${label}…大备份可能要等一会儿，现有记忆没动；不想等了点「取消解析」。`;
+  }
+  parseCancelBtn.addEventListener('click', () => {
+    stageSeq += 1; // 在途解析晚到不许复活已取消的预览
+    setParsing(false);
+    pendingImport = null;
+    renderImportPreview();
+    setStatus(backupStatus, {
+      kind: 'info', title: '已取消解析',
+      detail: '没有导入，现有记忆没动。',
+    });
+  }, { signal });
   async function stageImport(text, fromLabel, seq = ++stageSeq) {
     if (seq !== stageSeq) return; // 已被更新的一次发起取代
     const clean = String(text || '').trim();
@@ -442,7 +487,13 @@ export function mountBackupSection(deps) {
     }
     pendingImport = null;
     renderImportPreview();
-    const preview = await parseBackupPreview(clean);
+    setParsing(true, `解析${fromLabel}`);
+    let preview;
+    try {
+      preview = await parseBackupPreview(clean);
+    } finally {
+      if (seq === stageSeq) setParsing(false);
+    }
     if (seq !== stageSeq) return; // 旧结果丢弃，新预览/新状态不被覆盖
     if (preview.error) {
       pendingImport = null;
@@ -473,8 +524,10 @@ export function mountBackupSection(deps) {
     const seq = ++stageSeq;
     pendingImport = null;
     renderImportPreview();
+    setParsing(true, '读取选的文件');
     try {
       if (file.size > BACKUP_MAX_CHARS) {
+        if (seq === stageSeq) setParsing(false);
         if (seq !== stageSeq) return;
         setStatus(backupStatus, {
           kind: 'error', title: '文件太大了，不像记忆备份',
@@ -493,6 +546,7 @@ export function mountBackupSection(deps) {
       await stageImport(text, '选的文件', seq);
     } catch {
       if (seq !== stageSeq) return;
+      setParsing(false);
       setStatus(backupStatus, {
         kind: 'error', title: '文件没读出来',
         detail: '没有导入，现有记忆没动。可以改用「粘贴文本导入」把备份文本粘进来。',
@@ -535,6 +589,8 @@ export function mountBackupSection(deps) {
     }
     importBusy = true;
     importConfirmBtn.disabled = true;
+    importConfirmBtn.setAttribute('aria-busy', 'true');
+    importConfirmBtn.textContent = '导入中…';
     try {
       const memory = await backupMemory();
       const r = memory.importBackup(target.text, { mode });
@@ -543,6 +599,12 @@ export function mountBackupSection(deps) {
       const tombstoned = r?.tombstoned ?? 0;
       const rejected = r?.rejected ?? 0;
       const nearMarked = r?.govern?.near_dup_marked ?? 0;
+      // 导入结果明说裁剪（R8 arch P2）：引擎结果若带 trimmed/
+      // exportTrimmed 以它为准，否则用确认绑定的预览计数（同一份备份）。
+      const resultTrimmed = trimmedSentence({
+        trimmed: typeof r?.trimmed === 'number' ? r.trimmed : target.preview.trimmed,
+        exportTrimmed: r?.exportTrimmed || target.preview.exportTrimmed,
+      }, 'import');
       if (pendingImport === target) {
         pendingImport = null;
         renderImportPreview();
@@ -552,18 +614,17 @@ export function mountBackupSection(deps) {
         kind: 'ok',
         title: mode === 'merge' ? '合并导入完成' : '替换导入完成',
         detail: mode === 'merge'
-          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。${nearMarked ? `另有 ${nearMarked} 条和已记住的太像，已放成待你确认。` : ''}去记忆页能看到导入的记忆。`
-          : `记忆库已替换为备份内容：共 ${added} 条，已忘掉记录 ${tombstoned} 条，跳过 ${skipped} 条无效，拒绝 ${rejected} 条异常条目。原有记忆已被替换。`,
+          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。${nearMarked ? `另有 ${nearMarked} 条和已记住的太像，已放成待你确认。` : ''}去记忆页能看到导入的记忆。${resultTrimmed}`
+          : `记忆库已替换为备份内容：共 ${added} 条，已忘掉记录 ${tombstoned} 条，跳过 ${skipped} 条无效，拒绝 ${rejected} 条异常条目。原有记忆已被替换。${resultTrimmed}`,
       });
       if (typeof getProps().onBackupImported === 'function') getProps().onBackupImported();
       onImported?.();
     } catch (e) {
       const msg = String(e?.message || e || '');
-      const detail = /checksum|完整性/.test(msg)
-        ? '备份文件完整性校验不过（已损坏或被改过），没有导入，现有记忆没动。请重新导出一份再试。'
-        : /JSON|格式|结构|kind|schema|payload/.test(msg)
+      const detail = backupErrorTx(msg, '没有导入，现有记忆没动。',
+        /JSON|格式|结构|kind|schema|payload/.test(msg)
           ? '这不是本 App 导出的记忆备份文件，没有导入，现有记忆没动。'
-          : '导入没完成，请重试；不确定现有记忆状态时，先导出一份当前备份再试。';
+          : '导入没完成，请重试；不确定现有记忆状态时，先导出一份当前备份再试。');
       setStatus(backupStatus, {
         kind: 'error', title: '导入没成功', detail,
         techDetail: msg && !detail.includes(msg) ? msg : '',
@@ -571,6 +632,8 @@ export function mountBackupSection(deps) {
     } finally {
       importBusy = false;
       importConfirmBtn.disabled = false;
+      importConfirmBtn.removeAttribute('aria-busy');
+      renderImportPreview(); // 恢复确认钮文案（成功时预览已清、保持 hidden）
     }
   }, { signal });
   return { box: backupBox };

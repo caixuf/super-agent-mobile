@@ -6,7 +6,10 @@
 // 口径下限：冷启动空数据态的主屏面；弹窗/展开态/有数据列表不在
 // 此量测内（静态审计 + E2E 交互步覆盖）。clip-path inset 裁剪
 // rect 看不见，量测内按 computed inset 扣减（R7）；非 inset
-// clip 形态由静态审计不可证口径抓，量测不重复判。sr-only 1x1 视觉隐藏件、
+// clip 形态由静态审计不可证口径抓，量测不重复判。pointer-
+// events:none / content-visibility:hidden 的可见可点元素 rect
+// 达标但点不到（R8），按 computed 值判，禁用态与祖先
+// opacity:0 收起态（如消息 ops 默认收起）豁免。sr-only 1x1 视觉隐藏件、
 // hidden 屏、tabindex=-1 非原生件不算热区；checkbox/radio 本体小
 // 但 label 热区 ≥44 时按 label 判。无 Chromium 直接红，不假绿
 // （e2e-gate 已先行门禁，此处 standalone 同口径）。
@@ -93,6 +96,23 @@ const MEASURE = `(() => {
     if (r.width === 0 || r.height === 0 || cs.visibility === 'hidden' || cs.display === 'none') continue;
     if (r.width <= 1 && r.height <= 1) continue; // sr-only 视觉隐藏件
     visible++;
+    // 不可点构造（R8）：computed pointer-events:none /
+    // content-visibility:hidden，rect 达标也点不到。禁用态与
+    // 祖先 opacity:0 收起态豁免（收起件显现时须恢复 auto，
+    // 由静态审计 + 交互步覆盖）。
+    const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
+    let ancestorHidden = false;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (getComputedStyle(p).opacity === '0') { ancestorHidden = true; break; }
+    }
+    if (!disabled && !ancestorHidden
+      && (cs.pointerEvents === 'none' || cs.contentVisibility === 'hidden')) {
+      bad.push(el.tagName.toLowerCase() + '.' + String(el.className || '').split(' ').join('.')
+        + ' "' + (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 24) + '" '
+        + '不可点（pointer-events:' + cs.pointerEvents
+        + ' content-visibility:' + cs.contentVisibility + '）');
+      continue;
+    }
     let w = r.width; let h = r.height;
     const type = el.getAttribute('type') || '';
     if (el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio')) {

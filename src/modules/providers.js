@@ -26,7 +26,8 @@
 // R4 线 N 硬化：纯 discoverModels 自带端点安全闸（公网 http/非 http(s)
 // 拒绝、剥 userinfo/query、redirect:'error' 防 x-api-key 跨源转发），
 // 不靠调用方自觉；模型 id 过 secret 形态/本此 key 过滤（服务端回显
-// key 不许落缓存/上屏）；缓存条目绑 key 指纹（换 key 不吃新鲜缓存掩盖
+// key 含大小写/去分隔符/编码变体不许落缓存/上屏/进错误，R8 E5）；
+// 缓存条目绑 key 指纹（换 key 不吃新鲜缓存掩盖
 // 鉴权失败）、fetchedAt 未来毒化丢弃。key 绑定来源不变量（已存 key
 // 只发已存 origin）在 llm.js 接线层，契约 M11/§9.12。
 import { isSecretLike, validateEndpoint } from './security.js';
@@ -216,9 +217,24 @@ export function keyFingerprint(key) {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
+// 回显变体归一化（R8 P2 E5）：大小写翻转、去横线、分隔符换成
+// _/./斜杠、编码串里插分隔符分段——截图观众照样能拼回 key。
+// 比对前双方都压成「小写 + 只留字母数字」再查子串，一口径覆盖
+// key 本体与全部编码形态的上述变体（base64 的 +/=、base64url 的
+// -_ 在归一化里同被剥掉，hex 大写与小写同形）。
+function normalizeEcho(s) {
+  return String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+// 归一化子串比对的最小长度：归一化后不足 8 的 key 只做大小写
+// 不敏感精确匹配，不做去分隔符比对——否则 key='claude-3' 会
+// 误伤正常模型名 'claude3-sonnet'（归一化含 claude3）。
+// 真实 API key 远长于此，短 key 的去分隔符回显是明说取舍。
+const ECHO_NORM_MIN = 8;
+
 // key 的编码回显形态（R5 P2 E4 纵深）：服务端已持有 key，把它
 // base64/base64url/hex/倒序后塞进模型 id，截图观众可解码还原——
 // 与原样/嵌入回显同口径过滤。只生成足够长的形态（短串误伤正常 id）。
+// 大小写/去分隔符变体不在此枚举，由 normalizeEcho 比对层覆盖。
 function keyEchoForms(key) {
   const forms = [];
   if (!key || key.length < 8) return forms;
@@ -236,19 +252,29 @@ function keyEchoForms(key) {
   return forms.filter((f) => f.length >= 12);
 }
 
-// 模型 id 可用性（R4 P1 E2 + R5 P2 E4）：服务端把本次 key（原样/
-// 嵌入/base64/hex/倒序）或 secret 形态串回显成模型 id 时一律丢弃，
-// 不许落缓存、不许上屏（截图/分享面泄漏）。key 可传单个或数组
-// （sanitize 存量清洗带当前全部 key，见下）。
+// 模型 id 可用性（R4 P1 E2 + R5 P2 E4 + R8 P2 E5）：服务端把本次
+// key（原样/嵌入/base64/hex/倒序，及各自的大小写/去横线/换分隔符
+// 变体）或 secret 形态串回显成模型 id 时一律丢弃，不许落缓存、
+// 不许上屏（截图/分享面泄漏）。key 可传单个或数组（sanitize 存量
+// 清洗带当前全部 key，见下）。
 export function isUsableModelId(id, key = '') {
   if (typeof id !== 'string') return false;
   const s = id.trim();
   if (!s || s.length > 200 || /\s/.test(s)) return false;
   const keys = (Array.isArray(key) ? key : [key])
     .filter((k) => typeof k === 'string' && k.length >= 4);
+  const sLower = s.toLowerCase();
+  const sNorm = normalizeEcho(s);
   for (const k of keys) {
-    if (s.includes(k)) return false;
-    for (const form of keyEchoForms(k)) if (s.includes(form)) return false;
+    // 大小写不敏感精确子串（短 key 也查：'CLAUDE-3' 回显照拦）
+    if (sLower.includes(k.toLowerCase())) return false;
+    const kNorm = normalizeEcho(k);
+    if (kNorm.length >= ECHO_NORM_MIN && sNorm.includes(kNorm)) return false;
+    for (const form of keyEchoForms(k)) {
+      if (sLower.includes(form.toLowerCase())) return false;
+      const fNorm = normalizeEcho(form);
+      if (fNorm.length >= ECHO_NORM_MIN && sNorm.includes(fNorm)) return false;
+    }
   }
   if (isSecretLike(s)) return false;
   return true;
@@ -348,11 +374,29 @@ export class DiscoveryError extends Error {
   }
 }
 
+// 错误 detail 脱敏（R8 P2 E5 与列表同口径）：key 本体与编码形态的
+// 大小写/去横线/换分隔符/分段插入变体一律抹掉，不进 error.detail。
+// 归一化足够长的形态用「字符间可插任意非字母数字」的正则匹配
+// （与 isUsableModelId 的 normalizeEcho 子串口径等义）；短形态只
+// 做大小写不敏感精确匹配，防把正常英文短语抹花。detail 是诊断面
+// 非用户文案，宁可多抹不可漏抹。
 function scrub(text, key) {
   let s = String(text ?? '');
-  if (key && key.length >= 4) {
-    s = s.split(key).join('•••');
-    for (const form of keyEchoForms(key)) s = s.split(form).join('•••');
+  if (!key || key.length < 4) return s;
+  const seen = new Set();
+  const forms = [key, ...keyEchoForms(key)]
+    .sort((a, b) => normalizeEcho(b).length - normalizeEcho(a).length);
+  for (const form of forms) {
+    const norm = normalizeEcho(form);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    let re;
+    if (norm.length >= ECHO_NORM_MIN && norm.length <= 512) {
+      re = new RegExp([...norm].join('[^A-Za-z0-9]*'), 'gi');
+    } else {
+      re = new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    }
+    s = s.replace(re, '•••');
   }
   return s;
 }

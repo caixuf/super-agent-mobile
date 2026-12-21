@@ -32,15 +32,24 @@
 - `tap-render-check.mjs` — 真渲染热区量测：Chromium 390x844 逐屏量
   可见可点元素 rect（含 clip-path inset 扣减），<44px 即红
   （静态审计的级联兜底，进 e2e-gate）。
-- `e2e-gate.mjs` — E2E 常规门禁（在 `npm test` 链内）：build + 真 Chromium
-  跑 `tests/integration-e2e.mjs`（含私密冷启动步：私密落盘→reload→
-  进 settings 明说暂停+发现/双测试连接 mock 账本零外发）+ 热区
-  量测，截图隔离到 `/tmp/sa-e2e-shots`。
+- `e2e-gate.mjs` — **E2E 唯一门禁**（在 `npm test` 链末环，合并/达标
+  判定看这条）：自带 build（不吃陈旧 dist）+ 真 Chromium 跑
+  `tests/integration-e2e.mjs` 15 步（含私密冷启动步：私密落盘→reload→
+  进 settings 明说暂停+发现/双测试连接 mock 账本零外发）+ 真渲染
+  热区量测，截图隔离到 `/tmp/sa-e2e-shots`（`SA_E2E_OUT`），不覆写
+  仓内截图。
   条件：需本机 Chromium（`CHROME` 环境变量可指定；缺省找 puppeteer
   chrome-headless-shell 或 `/opt/meta-chromium/chrome`）；找不到门禁
-  直接红，确需跳过显式 `SA_E2E_ALLOW_SKIP=1` 明说未验。手动跑仓内
-  截图版：`npm run build && npm run test:e2e`（覆写
-  `report/integration-20261221`）。
+  直接红，确需跳过显式 `SA_E2E_ALLOW_SKIP=1` 明说未验（跳过≠验过）。
+- `npm run test:e2e`（package.json）— **不是门禁、不是第二套 E2E**：
+  手动单跑入口，直跑同一份 `tests/integration-e2e.mjs`，保留理由只有
+  两个：单独调试 E2E 步、刷新仓内验收截图。它与门禁的差异明说：
+  ①不自带 build（须先 `npm run build`，dist 缺失直接报错退出，吃
+  陈旧 dist 也不拦）；②不跑真渲染热区量测；③截图默认覆写仓内
+  `report/integration-20261221/`（门禁隔离到 /tmp）；④不在 `npm test`
+  链内。**单跑绿 ≠ 门禁绿**（少 build 新鲜度+热区两环），汇报/合并
+  不许拿 `test:e2e` 单跑结果冒充 E2E 门禁通过；要门禁口径跑
+  `npm test`（或单独 `node scripts/e2e-gate.mjs`）。
 - `verify-apk.mjs` — APK 证书指纹对账：`node scripts/verify-apk.mjs [apk]`
   用 apksigner 核证书 SHA-256 恒为固定值 `1089c560…`，不符 exit 非零；
   apksigner 查找 `$APKSIGNER` → PATH → `$ANDROID_HOME/build-tools` →

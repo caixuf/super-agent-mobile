@@ -18,7 +18,7 @@ const {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
   modelsUrl, parseModelsPayload, pickDefaultModel, discoverModels,
   DiscoveryError, MODELS_CACHE_TTL_MS, sanitizeModelsCache, isCacheFresh,
-  keyFingerprint,
+  keyFingerprint, isUsableModelId,
 } = await import('../src/modules/providers.js');
 const { llm } = await import('../src/modules/llm.js');
 const { secureStore } = await import('../src/modules/security.js');
@@ -910,4 +910,124 @@ test('R6 E1 落盘窗口取消后紧跟合法 save：最终以新 save 为准且
       '回滚写不覆盖更新的合法 save');
     assert.equal(llm.cfg.model, 'MiniMax-M4');
   } finally { hang.restore(); }
+});
+
+// ---------- R8 线 5 对抗：E5 回显大小写/去分隔符变体 ----------
+
+test('R8 E5 回显变体不进列表不落缓存：大写/去横线/换分隔符/编码变体', async () => {
+  const echoKey = 'echo-secret-key-99999';
+  const b64 = Buffer.from(echoKey).toString('base64');
+  const b64url = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const hex = Buffer.from(echoKey).toString('hex');
+  const reversed = [...echoKey].reverse().join('');
+  const variants = [
+    echoKey.toUpperCase(), // 全大写
+    'Echo-Secret-Key-99999', // 大小写混合
+    echoKey.replace(/-/g, ''), // 去横线
+    echoKey.replace(/-/g, '').toUpperCase(), // 去横线+大写
+    'echo_secret_key_99999', // 分隔符换下划线
+    'echo.secret.key.99999', // 分隔符换点
+    'echo/secret/key/99999', // 分隔符换斜杠
+    `x-${echoKey.toUpperCase()}-pro`, // 变体嵌入正常前后缀
+    b64.toUpperCase(), // base64 大写
+    b64url.toUpperCase(), // base64url 大写
+    b64.replace(/(.{4})/g, '$1-'), // base64 插横线分段
+    hex.toUpperCase(), // hex 大写
+    hex.replace(/(.{8})/g, '$1-'), // hex 插横线分段
+    reversed.toUpperCase(), // 倒序大写
+    reversed.replace(/-/g, '_'), // 倒序换分隔符
+  ];
+  for (const v of variants) {
+    assert.equal(isUsableModelId(v, echoKey), false, `变体应过滤: ${v}`);
+  }
+  // 发现列表：变体全过滤，只剩正常 id
+  const r = await discoverModels({
+    base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+    fetchImpl: async () => ({
+      ok: true, status: 200,
+      json: async () => ({
+        data: [...variants.map((id) => ({ id })), { id: 'good-model-1' }],
+      }),
+    }),
+  });
+  assert.deepEqual(r.models, ['good-model-1']);
+  // 存量缓存清洗同口径（多 key 数组路径）
+  const clean = sanitizeModelsCache({
+    k: { models: [...variants, 'good-model-1'], fetchedAt: Date.now(),
+      providerId: 'x', base: 'https://x.example', protocol: 'openai' },
+  }, Date.now(), [echoKey]);
+  assert.deepEqual(clean.k.models, ['good-model-1']);
+});
+
+test('R8 E5 回显变体不进错误 detail：401 原文与网络错误同口径抹除', async () => {
+  const echoKey = 'echo-secret-key-99999';
+  const b64 = Buffer.from(echoKey).toString('base64');
+  const hex = Buffer.from(echoKey).toString('hex');
+  const leaked = [
+    echoKey.toUpperCase(),
+    echoKey.replace(/-/g, ''),
+    'echo_secret_key_99999',
+    b64.toUpperCase(),
+    hex.toUpperCase(),
+  ];
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  // 401 错误体原文带变体回显：detail 抹除、message 本就不拼原文
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({
+          error: { message: `bad key ${leaked.join(' ')}` },
+        }),
+      }),
+    }),
+    (e) => {
+      assert.equal(e.kind, 'auth');
+      for (const v of leaked) {
+        assert.ok(!e.detail.includes(v), `detail 不许含变体: ${v}`);
+        assert.ok(!norm(e.detail).includes(norm(v)),
+          `detail 归一化后不许含变体: ${v}`);
+        assert.ok(!e.message.includes(v), `message 不许含变体: ${v}`);
+      }
+      return true;
+    });
+  // 网络错误 message 带变体回显：同样抹除
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+      fetchImpl: async () => {
+        throw new Error(`connect failed for ${echoKey.toUpperCase()}`);
+      },
+    }),
+    (e) => e.kind === 'network'
+      && !norm(e.detail || '').includes(norm(echoKey)));
+});
+
+test('R8 E5 正常模型名不误伤：与 key 共享词元/短 key 阈值反例', async () => {
+  // key 与正常模型名共享词元（minimax/flash/secret/99999），
+  // 归一化子串不成立的正常名一律放行
+  const echoKey = 'echo-secret-key-99999';
+  const normals = [
+    'MiniMax-M3.1-Flash', 'MiniMax-M4', 'deepseek-flash', 'glm-5.2',
+    'claude-sonnet-4-5', 'gpt-5-mini', 'echo-model-1',
+    'secret-model-99999', 'key-model-99999',
+  ];
+  for (const id of normals) {
+    assert.equal(isUsableModelId(id, echoKey), true, `正常名应放行: ${id}`);
+  }
+  const r = await discoverModels({
+    base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+    fetchImpl: async () => ({
+      ok: true, status: 200,
+      json: async () => ({ data: normals.map((id) => ({ id })) }),
+    }),
+  });
+  assert.deepEqual(r.models, normals);
+  // 短 key（归一化 <8）只做大小写不敏感精确匹配：大写回显照拦，
+  // 但去分隔符后与正常名撞串不误伤（明说取舍，真实 key 远长于此）
+  assert.equal(isUsableModelId('CLAUDE-3', 'claude-3'), false);
+  assert.equal(isUsableModelId('claude3-sonnet', 'claude-3'), true);
+  assert.equal(isUsableModelId('abcd12-pro', 'ab-cd-12'), true);
+  assert.equal(isUsableModelId('AB-CD-12', 'ab-cd-12'), false);
 });

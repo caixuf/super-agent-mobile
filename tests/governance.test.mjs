@@ -1114,3 +1114,173 @@ describe('R7 近重旁路收口（correct/import/清候选明说）', () => {
     assert.equal(byStatus(db, 'candidate').length, 0);
   });
 });
+
+// ---------------------------------------------------------------- R8 巡检有界 + 主体互换
+// be-architecture R8 P1：巡检 shared-gram 配对计数无预算，入境上限簇
+// 构造（2000 条×400 字）govern 同步挂 6–12s 且每次启动重跑；
+// P2-4：主体互换同偏好被嫌疑档误降 candidate，45d 后静默过期。
+describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', () => {
+  const qvec = (arr) => ({
+    model: 'bge-small-zh-v1.5-quantized', dim: arr.length, q: 'i8',
+    d: Buffer.from(Uint8Array.from(arr.map((x) => Math.round(x * 127) & 0xff))).toString('base64'),
+  });
+  const V1 = () => qvec([1, 0, 0, 0]);
+  const V08 = () => qvec([0.8, 0.6, 0, 0]); // cos≈0.8 嫌疑档
+
+  // 对抗簇构造：groups×per 条，组内共享 len 个 CJK gram、编号数值
+  // 各异（冲突判据下不处置，旧版纯计数就挂数秒）。manual active
+  // 直落模拟 import 整包入境。
+  function clusterDb(groups, per, len, { numbers = true } = {}) {
+    const db = mkDb();
+    let seqNo = 0;
+    for (let g = 0; g < groups; g++) {
+      let base = '';
+      for (let k = 0; k < len; k++) base += String.fromCodePoint(0x5000 + g * len + k);
+      for (let i = 0; i < per; i++) {
+        seqNo++;
+        fixture(db, {
+          id: `mcluster${seqNo}`,
+          text: numbers ? `${base}编号${seqNo}` : base + String.fromCodePoint(0x9000 + seqNo),
+          source: 'manual', status: 'active', confidence: 0.95,
+          evidence_ledger: [{ source: 'manual', day: '2026-12-21', via: 'admit' }],
+          version: seqNo,
+        });
+      }
+    }
+    return db;
+  }
+
+  test('对抗簇 2000 条×400 字 govern 亚秒量级，跳过计数进 counts+audit', () => {
+    const db = clusterDb(20, 100, 400);
+    const t = performance.now();
+    const g = govern(db, T0 + DAY);
+    const elapsed = performance.now() - t;
+    // 宽松阈值防 flaky（旧版同构造 6–12s）；桌面实测冷 ~0.5s
+    assert.ok(elapsed < 2500, `govern 簇构造耗时 ${elapsed.toFixed(0)}ms，计数阶段未有界`);
+    assert.equal(byStatus(db, 'active').length, 2000, '数值冲突对不得误处置');
+    assert.equal(g.merged, 0);
+    assert.equal(g.near_dup_marked, 0);
+    assert.ok(g.patrol_skipped_grams > 0, '代表配对跳过的 posting 须计数明说');
+    const auditLine = db.audit.filter((a) => a.op === 'govern').at(-1);
+    assert.match(auditLine.detail, /patrol_skipped_pairs=\d+/);
+    assert.match(auditLine.detail, /patrol_skipped_grams=[1-9]\d*/);
+    // 第二跑处置幂等（跳过计数可重复，那是残差明说）
+    const g2 = govern(db, T0 + DAY);
+    assert.equal(g2.merged, 0);
+    assert.equal(g2.near_dup_marked, 0);
+    assert.equal(byStatus(db, 'active').length, 2000);
+  });
+
+  test('对抗簇 2000 条×120 字同样有界', () => {
+    const db = clusterDb(20, 100, 120);
+    const t = performance.now();
+    govern(db, T0 + DAY);
+    assert.ok(performance.now() - t < 2500, 'len120 簇构造计数未有界');
+    assert.equal(byStatus(db, 'active').length, 2000);
+  });
+
+  test('近重处置不回归：100 条长文近重簇巡检合并到 1 条（代表配对）', () => {
+    const db = clusterDb(1, 100, 400, { numbers: false });
+    const g = govern(db, T0 + DAY);
+    assert.equal(byStatus(db, 'active').length, 1, '大簇硬近重须靠代表配对合并收口');
+    assert.equal(g.merged, 99);
+  });
+
+  test('主体互换同偏好 admit 不误降 candidate（cos 0.8 双 active）', () => {
+    const db = mkDb();
+    admit(db, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const r = admit(db, { text: '李龙飞喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(r.item.status, 'active', '不同主体同偏好是两条真事实，不得降候选');
+    assert.deepEqual(r.item.conflict_with, []);
+    assert.equal(byStatus(db, 'active').length, 2);
+  });
+
+  test('主体互换长文同偏好 sim≥0.85 不被硬近重吸收合并', () => {
+    const db = mkDb();
+    admit(db, { text: '赵敏每天早上都喜欢喝冰美式，不加糖也不加奶', source: 'manual' }, T0);
+    const r = admit(db, { text: '李龙飞每天早上都喜欢喝冰美式，不加糖也不加奶', source: 'manual' }, T0 + 1000);
+    assert.equal(r.action, 'added');
+    assert.equal(byStatus(db, 'active').length, 2, '长文主体互换不得吸收掉一条');
+  });
+
+  test('主体互换 import 双 active 巡检不降候选；自称 vs 人名同样双保留', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0).item;
+    db.items.push({
+      ...structuredClone(a), id: 'mimport-subject', text: '李龙飞喜欢喝冰美式',
+      vec: V08(), conflict_with: [], created: T0 + 1000, updated: T0 + 1000,
+    });
+    const g = govern(db, T0 + DAY);
+    assert.equal(g.near_dup_marked, 0);
+    assert.equal(byStatus(db, 'active').length, 2);
+
+    const db2 = mkDb();
+    admit(db2, { text: '我喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const r2 = admit(db2, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(r2.item.status, 'active', '我与赵敏是不同主体，双保留');
+    assert.equal(byStatus(db2, 'active').length, 2);
+  });
+
+  test('主体守卫边界：同主体改写仍降候选，代词 vs 人名不放行，属格/极性互换双保留', () => {
+    // 同主体嫌疑改写照旧交面板
+    const db = mkDb();
+    admit(db, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const same = admit(db, { text: '赵敏最喜欢喝冰咖啡', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(same.item.status, 'candidate', '同主体近义改写仍须裁决');
+    // 代词指代不明，可能同指人名，不放行
+    const db2 = mkDb();
+    admit(db2, { text: '他喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const pron = admit(db2, { text: '李龙飞最喜欢喝冰咖啡', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(pron.item.status, 'candidate', '他可能就是李龙飞，不得双保留放行');
+    // 属格同槽不同主体
+    const db3 = mkDb();
+    admit(db3, { text: '赵敏的生日是3月5号', source: 'manual', vec: V1() }, T0);
+    const poss = admit(db3, { text: '李龙飞的生日是3月5号', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(poss.item.status, 'active');
+    assert.equal(byStatus(db3, 'active').length, 2);
+    // 不同主体极性相反不是冲突
+    const db4 = mkDb();
+    admit(db4, { text: '赵敏喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const opp = admit(db4, { text: '李龙飞不喜欢喝冰美式', source: 'manual', vec: V08() }, T0 + 1000);
+    assert.equal(opp.item.status, 'active', '不同主体喜好相反是并存事实');
+    assert.equal(byStatus(db4, 'active').length, 2);
+  });
+
+  test('降候选 45d 过期处置：trusted 待裁决不自动过期，untrusted/无裁决关系照旧', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户住在上海嘉定安亭', source: 'manual', vec: V1() }, T0).item;
+    const b = {
+      ...structuredClone(a), id: 'mimport-demote', text: '他家在安亭，嘉定那边',
+      vec: V08(), conflict_with: [], created: T0 + 1000, updated: T0 + 1000,
+    };
+    db.items.push(b);
+    govern(db, T0 + DAY);
+    assert.equal(b.status, 'candidate', '巡检降候选交面板');
+    // 60 天无人裁决：trusted 待裁决不静默过期退出召回
+    govern(db, T0 + 61 * DAY);
+    assert.equal(b.status, 'candidate', 'trusted 待裁决候选不得 45d 自动过期');
+    assert.equal(a.status, 'active');
+    // 面板裁决仍可收口
+    assert.equal(approve(db, b.id, T0 + 62 * DAY), true);
+    assert.equal(b.status, 'active');
+    assert.equal(a.status, 'superseded');
+
+    // untrusted 候选挂冲突关系照旧 45d 过期（防 dream 候选堆积）
+    const db2 = mkDb();
+    const host = admit(db2, { text: '用户住在上海嘉定安亭', source: 'manual' }, T0).item;
+    const dreamCand = fixture(db2, {
+      text: '他家在安亭，嘉定那边', source: 'dream', status: 'candidate',
+      conflict_with: [host.id], created: T0, updated: T0,
+    });
+    govern(db2, T0 + 46 * DAY);
+    assert.equal(dreamCand.status, 'expired');
+    // trusted 候选无裁决关系照旧过期
+    const db3 = mkDb();
+    const lone = fixture(db3, {
+      text: '某条手动候选事实', source: 'manual', status: 'candidate',
+      created: T0, updated: T0,
+    });
+    govern(db3, T0 + 46 * DAY);
+    assert.equal(lone.status, 'expired');
+  });
+});

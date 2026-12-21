@@ -25,6 +25,13 @@
 //   选择器继承的 var 静态不可判 → 不可证违规（明说下限）；
 // - min-height:0/min-width:0 是布局重置（flex 收缩/通配符 .connect > *），
 //   不按缩小判；真渲染窄于 44 由量测兜底。其它 <44 尺寸照抓。
+// - 不可点构造（R8 工程 P3）：all:unset/initial/inherit/revert
+//   清掉热区尺寸且其后未恢复 min-height/height≥44、
+//   pointer-events:none、content-visibility:hidden——rect 仍
+//   44px 但点不到/不渲染，真渲染 rect 量测看不见，此处抓。
+//   禁用/隐藏态形态（[disabled]/:disabled/aria-disabled/
+//   [hidden]/.is-disabled/.is-hidden）豁免：那本就是不可点态，
+//   须用这些形态明说，不许拿裸 pointer-events:none 藏死钮。
 // 口径诚实下限：静态 CSS 审计抓声明层缩小；运行时 JS 注入样式、
 // 继承/级联最终计算值、% 父级尺寸不在此审计内，由真渲染热区量测
 // 兜底（scripts/tap-render-check.mjs 进 e2e-gate）。
@@ -475,12 +482,46 @@ export function auditTapCss(css, file = '<css>') {
     const declaresClip = declRawValues(decl, 'clip-path')
       .some(v => v.trim() !== 'none');
     const declaresShrink = shrink.notes.length > 0 || declaresClip;
+    // 不可点构造（R8）：末值胜出（!important 优先）；all 重置看
+    // 其后同规则内是否恢复高度 ≥44（all:unset;min-height:44px
+    // 是合法重写基类形态，all:unset 单独出现清掉尺寸不可证）。
+    const lastDecl = (prop) => {
+      const vals = declRawValues(decl, prop).map(v => v.trim());
+      if (!vals.length) return null;
+      const imp = vals.filter(v => /!important$/.test(v));
+      return (imp.length ? imp[imp.length - 1] : vals[vals.length - 1])
+        .replace(/!important$/, '').trim();
+    };
+    const pointerNone = lastDecl('pointer-events') === 'none';
+    const cvHidden = lastDecl('content-visibility') === 'hidden';
+    const segments = decl.split(';').map(s => s.trim()).filter(Boolean);
+    let allResetValue = null;
+    let allResetIdx = -1;
+    segments.forEach((seg, idx) => {
+      const m = /^all\s*:\s*(unset|initial|inherit|revert|revert-layer)\b/.exec(seg);
+      if (m) { allResetValue = m[1]; allResetIdx = idx; }
+    });
+    const heightRestored = allResetIdx >= 0 && segments.slice(allResetIdx + 1)
+      .some(seg => {
+        const m = /^(?:min-height|height|min-block-size|block-size)\s*:\s*(.+)$/.exec(seg);
+        return m && (pxValue(m[1]) ?? 0) >= 44;
+      });
+    const allReset = allResetIdx >= 0 && !heightRestored;
+    const declaresKill = pointerNone || cvHidden || allReset;
+    const stateExempt = /\[disabled\]|:disabled|aria-disabled|\[hidden\]|\.is-disabled\b|\.is-hidden\b/
+      .test(sel);
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
     // 通配符+尺寸 / 属性-only 后代+尺寸（.wrap [data-x]{height:20px}）
+    // kill 构造证据扩围（R8）：连字符尾缀真可点类（home-chip/
+    // prim-chip 类，tailOf 只认 __ 尾缀认不出）单独出现
+    // pointer-events:none 等构造时也算可点证据，不许漏抓；
+    // 尺寸审计口径不变，避免连字符容器类全量误报。
+    const killEvidence = declaresKill && classes.some(cls =>
+      INTERACTIVE_TAIL.has(tailOf(cls).split('-').pop()));
     const evidence = interactive.length > 0 || cursorPointer || elementInteractive
-      || attrInteractive
+      || attrInteractive || killEvidence
       || (!!info.id && declaresSize)
-      || (info.universal && (declaresSize || declaresShrink))
+      || (info.universal && (declaresSize || declaresShrink || declaresKill))
       || (!classes.length && !info.element && info.attrs.length > 0 && declaresSize);
     if (!evidence) continue;
     // allowlist 豁免只给不可点装饰：带 cursor:pointer 转可点即取消豁免
@@ -491,7 +532,7 @@ export function auditTapCss(css, file = '<css>') {
     if (['svg', 'i', 'img'].includes(info.element)) continue;
     // 无尺寸无收缩的元素/属性基线规则（button{padding:0}）不判：
     // 热区由组件类提供，这里只抓声明层缩小。
-    if (!classes.length && !declaresSize && !declaresShrink) continue;
+    if (!classes.length && !declaresSize && !declaresShrink && !declaresKill) continue;
     checked++;
     const where = `${file} ${sel}${media ? ` ${media}` : ''}`;
     // 逻辑尺寸同审（横排书写模式：block=height、inline=width）
@@ -606,6 +647,20 @@ export function auditTapCss(css, file = '<css>') {
           checkBasis(raw.replace(/!important$/, ''), 'flex-basis');
         }
       }
+    }
+    // 不可点构造（R8）：rect 达标但点不到/不渲染，量测看不见。
+    // 禁用/隐藏态形态豁免（stateExempt），其余一律违规。
+    if (!stateExempt && pointerNone) {
+      violations.push(`${where}: pointer-events:none 使热区不可点`
+        + '（禁用态请用 [disabled]/.is-disabled 形态明说）');
+    }
+    if (!stateExempt && cvHidden) {
+      violations.push(`${where}: content-visibility:hidden 使热区不渲染不可点`
+        + '（隐藏态请用 [hidden]/.is-hidden 形态明说）');
+    }
+    if (!stateExempt && allReset) {
+      violations.push(`${where}: all:${allResetValue} 清掉热区尺寸且其后未恢复 `
+        + 'min-height/height ≥44px，热区不可证达标');
     }
     if (violations.some(v => v.startsWith(where))) continue;
     // 基类（单类/:where(单类)、无上下文、无修饰）：有效高度须可证 ≥44
@@ -774,5 +829,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置/pointer-events/content-visibility，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

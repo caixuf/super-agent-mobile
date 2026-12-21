@@ -22,11 +22,36 @@
 // （预 abort / addListener 挂起期 abort 零 start 调用、零
 // listener 泄漏）；终态（done/error）先于 headers 到达时
 // fetch 直接 settle，永不挂死、超时 abort 恒可解。
+//
+// 形态口径（R8-2/R8-3 + 桥形态残差，按 fetch 语义收口）：
+// 并发 read() 按调用序排队逐个 settle（串行链），不互相覆盖
+// waiter 挂死；text()/json() 共用同一 readAll 缓存 promise，
+// 并发/先后调用都拿到同一份全文（json 只多一步 parse），不
+// 再出现 text 后 json 裸抛、json 后 text 回空串的不对称；
+// body.getReader() 只许取一次，第二次按 fetch locked 语义抛
+// TypeError；取过 reader 后 text()/json() 同样抛 TypeError
+// （body 已被流式消费方锁定，整包读会与 reader 抢块）。
+// 请求 id 带模块会话随机前缀：页面重载后 seq 归零也不与原生
+// 插件里陈旧墓碑撞 id（原生墓碑命中另发终态 error 兜底）。
 
 // JS 侧 chunk 队列字节上限（原生单块 16KiB，约 128 块窗口）。
 export const NATIVE_HTTP_QUEUE_MAX_BYTES = 2 * 1024 * 1024;
 
 let seq = 0;
+
+// 会话随机前缀（R8-3）：原生插件实例可跨 WebView 重载存活，
+// 其墓碑集里可能留着上一页面 hs1..hsN 的陈旧墓碑；本模块
+// 每次加载生成新前缀，reload 后 id 空间与旧墓碑不相交。
+function sessionPrefix() {
+  try {
+    const buf = new Uint32Array(2);
+    globalThis.crypto.getRandomValues(buf);
+    return `${buf[0].toString(36)}${buf[1].toString(36)}`;
+  } catch {
+    return `${Date.now().toString(36)}${Math.floor(Math.random() * 0xffffffff).toString(36)}`;
+  }
+}
+const SESSION_PREFIX = sessionPrefix();
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -52,7 +77,7 @@ function abortError() {
 // Promise<{ok,status,headers:{get},body:{getReader},text(),json()}>。
 export function createNativeFetch(plugin) {
   return function nativeFetch(url, init = {}) {
-    const id = `hs${++seq}`;
+    const id = `hs${SESSION_PREFIX}-${++seq}`;
     const signal = init.signal || null;
     return new Promise((resolveFetch, rejectFetch) => {
       const queue = []; // {bytes} | {done:true} | {error}
@@ -115,20 +140,33 @@ export function createNativeFetch(plugin) {
         }
       };
 
-      const reader = {
-        async read() {
-          for (;;) {
-            const item = queue.shift();
-            if (item) {
-              if (item.bytes) queuedBytes -= item.bytes.length;
-              if (item.error) throw item.error;
-              if (item.done) return { done: true, value: undefined };
-              return { done: false, value: item.bytes };
-            }
-            if (finished) return { done: true, value: undefined };
-            // eslint-disable-next-line no-await-in-loop
-            await new Promise((r) => { readerWaiter = r; });
+      // R8-2：并发 read() 串行链排队（fetch 语义：后发 read
+      // 等前发 settle 后按序拿下一块），单 waiter 只服务链头，
+      // 不再被并发调用覆盖挂死。error 终态粘性：首个 read 抛
+      // 后，后续 read 抛同一错误（流已 errored），不假报 done。
+      let streamError = null;
+      const readOnce = async () => {
+        for (;;) {
+          const item = queue.shift();
+          if (item) {
+            if (item.bytes) queuedBytes -= item.bytes.length;
+            if (item.error) { streamError = item.error; throw item.error; }
+            if (item.done) return { done: true, value: undefined };
+            return { done: false, value: item.bytes };
           }
+          if (streamError) throw streamError;
+          if (finished) return { done: true, value: undefined };
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((r) => { readerWaiter = r; });
+        }
+      };
+      let readChain = Promise.resolve();
+      const reader = {
+        read() {
+          const result = readChain.then(readOnce);
+          // 链本身吞错续行，错误只交付给本次 read 的调用方。
+          readChain = result.then(() => {}, () => {});
+          return result;
         },
         async cancel() {
           if (finished) return;
@@ -161,16 +199,33 @@ export function createNativeFetch(plugin) {
             text += decoder.decode();
             return text;
           };
+          let readerTaken = false;
+          const text = () => {
+            if (readerTaken) {
+              return Promise.reject(new TypeError(
+                '原生桥响应 body 已被 getReader() 锁定，不能再整包读取'));
+            }
+            if (!textPromise) textPromise = readAllText();
+            return textPromise;
+          };
           resolveFetch({
             ok: status >= 200 && status < 300,
             status,
             headers: { get: (name) => headerMap[String(name).toLowerCase()] ?? null },
-            body: { getReader: () => reader },
-            text: () => {
-              if (!textPromise) textPromise = readAllText();
-              return textPromise;
+            body: {
+              getReader: () => {
+                if (readerTaken || textPromise) {
+                  throw new TypeError(
+                    '原生桥响应 body 已被消费/锁定（fetch locked 语义）');
+                }
+                readerTaken = true;
+                return reader;
+              },
             },
-            json: async () => JSON.parse(await readAllText()),
+            text,
+            // json 与 text 共用同一缓存全文（R8-2/形态对称）：
+            // 并发 text()+json() 都 settle，先后调用互不裸抛。
+            json: async () => JSON.parse(await text()),
           });
         } else if (ev.kind === 'chunk') {
           const data = String(ev.data || '');
