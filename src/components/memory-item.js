@@ -249,7 +249,7 @@ export function mountMemoryItem(root, props) {
           '为什么待确认：这是转发/导入内容，还没当你的话记住；确认后才生效，拒绝就丢弃。'));
       } else if (item.source === 'llm-extract' || item.source === 'dream') {
         root.append(el('p', 'mem-item__meta',
-          '为什么待确认：这是对话里学到/自动整理的，还没经你确认；确认后才生效，拒绝就丢弃。'));
+          '为什么待确认：这是对话里学到的，但自动记住关着（或与已记住的冲突），还没生效；确认后才记住，拒绝就丢弃。'));
       } else {
         root.append(el('p', 'mem-item__meta',
           '为什么待确认：还没经你确认，确认后才生效；拒绝就丢弃。'));

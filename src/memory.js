@@ -37,10 +37,10 @@ import {
 } from './modules/recall.js';
 import {
   admit, approve as govApprove, forget as govForget, correct as govCorrect,
-  govern, governChanged, prune, normalizeSource, lamportHealth,
+  govern, governChanged, prune, normalizeSource, lamportHealth, promoteAutoRememberCandidates,
 } from './modules/governance.js';
 import { extractByRules, extractByRulesDetailed, configureExtraction } from './modules/extraction.js';
-import { chatStream, isMemoryWritePaused } from './modules/llm.js';
+import { chatStream, isMemoryWritePaused, isMemoryAutoRemember } from './modules/llm.js';
 import { isSecretLike } from './modules/security.js';
 import {
   enqueueOp, enqueueOps, syncNow as syncNowEngine, sync as syncEngine,
@@ -213,7 +213,7 @@ export const memory = {
 
   // 默认 source='unknown'（governance UNKNOWN_TRUST candidate 档）：调用方
   // 漏传来源不得 trusted 直达 active；显式 manual/聊天等才走 trusted。
-  async add(text, { kind = 'fact', source = 'unknown', status } = {}) {
+  async add(text, { kind = 'fact', source = 'unknown', status, autoRemember } = {}) {
     const clean = String(text ?? '').trim();
     if (!clean) return null;
     if (isMemoryWritePaused()) return null; // 私密模式/闸未知：不落记忆（stats 明说）
@@ -231,6 +231,9 @@ export const memory = {
     const before = snapshotVersions(store);
     const outcome = admit(store, {
       text: clean, kind, source: mapSource(source), status, vec,
+      // 自动记住：调用方显式传或开关开着时 llm-extract 无冲突直达
+      // active（治理层判冲突/嫌疑/flag，dream 等来源不放行）。
+      autoRemember: autoRemember !== undefined ? !!autoRemember : (isMemoryAutoRemember() && status !== 'candidate'),
     }, Date.now());
     const { item, action } = outcome;
     if (!item || action === 'rejected') return null;
@@ -483,6 +486,16 @@ export const memory = {
     // verified=false 明说，不靠写闸假装未清。
     if (typeof storage._clearWriteGate === 'function') storage._clearWriteGate();
     return { invalidated: true, generation };
+  },
+  // 自动记住开启时存量候选转正（冲突/dream/import 不动）；返回条数。
+  promoteAutoCandidates() {
+    if (cleared || isMemoryWritePaused() || !isMemoryAutoRemember()) return 0;
+    const store = ensureDb();
+    if (writeBlockedReason(store)) return 0;
+    const before = snapshotVersions(store);
+    const n = promoteAutoRememberCandidates(store, Date.now());
+    if (n) { saveDb(store); enqueueChanged(store, before); }
+    return n;
   },
   flush: () => {
     try {

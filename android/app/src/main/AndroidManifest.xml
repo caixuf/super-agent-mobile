@@ -132,10 +132,15 @@
 
     <!-- M10 秘书权限：逐项申请、用途见 JS PERMISSION_CATALOG，拒绝均有降级。
          POST_NOTIFICATIONS=提醒通知；SCHEDULE_EXACT_ALARM=准时提醒（特殊权限，设置页开）；
-         RECEIVE_BOOT_COMPLETED=重启恢复提醒；拍照/语音走系统委托，
-         不申请 CAMERA / RECORD_AUDIO（权限最小化，评审 P2）；
+         RECEIVE_BOOT_COMPLETED=重启恢复提醒；CAMERA=拍照记事、
+         RECORD_AUDIO=语音速记（用户点开启才申请，拒绝有降级；
+         2026-12-21 真机反馈委托路线按钮无反馈，改运行时权限真申请）；
          ACCESS_*_LOCATION=位置提醒，BACKGROUND 单独申请。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

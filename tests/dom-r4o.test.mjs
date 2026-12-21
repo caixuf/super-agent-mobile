@@ -105,20 +105,22 @@ test('私密态已配置：首页 B 版不推配置引导，模型状态在抽�
   shell.destroy();
 });
 
-test('规则记住与抽取候选同内容去重：脚注不重复报，候选不重复记', async () => {
+test('规则记住与抽取同内容去重：自动记住直接生效，脚注不重复报', async () => {
   const phone = freshPhone();
   const root = phone.querySelector('#screen-chat');
   const adds = [];
   let candidate = 0;
+  let active = 0;
   const chat = mountChatStream(root, {
     theme: 'xiaotao', llmConfigured: true, llmSavedConfigured: true, online: true,
     deps: {
       memory: {
-        list: () => [], stats: () => ({ candidate }),
+        list: () => [], stats: () => ({ candidate, active }),
         add: async (text, opts) => {
-          adds.push({ text, status: opts.status || 'active' });
-          if (opts.status === 'candidate') candidate++;
-          return { id: `m${adds.length}`, text, status: opts.status || 'active' };
+          const status = opts.status || 'active';
+          adds.push({ text, status });
+          if (status === 'candidate') candidate++; else active++;
+          return { id: `m${adds.length}`, text, status };
         },
         recall: async () => [], writePaused: false,
       },
@@ -132,10 +134,10 @@ test('规则记住与抽取候选同内容去重：脚注不重复报，候选�
   await chat.send('记住我喜欢喝冰美式');
   assert.deepEqual(adds, [
     { text: '我喜欢喝冰美式', status: 'active' },
-    { text: '用户周末喜欢爬山', status: 'candidate' },
-  ], '同内容候选不重复记，真新候选照记');
+    { text: '用户周末喜欢爬山', status: 'active' },
+  ], '同内容不重复记，真新事实自动记住');
   assert.match(root.textContent, /已记住 1 条/);
-  assert.match(root.textContent, /另学到 1 条待确认/, '只报真新候选 1 条');
+  assert.doesNotMatch(root.textContent, /待你确认/, '自动记住不索要确认');
   chat.destroy();
 });
 

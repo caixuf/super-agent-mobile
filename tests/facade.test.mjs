@@ -317,3 +317,27 @@ test('R3 P0 清痕在途竞态: add/recall/correct/syncNow 清前发起清后完
   assert.equal(r.skipped, 'cleared-during-sync');
   assert.deepEqual(memory.list('active'), [], 'syncNow 未把旧库写回');
 });
+
+
+test('自动记住门面：默认直达 active、关开关回候选、私密不存', async () => {
+  await llm.setMemoryAutoRemember(true);
+  assert.equal(llm.memoryAutoRemember, true);
+  const a = await memory.add('用户家里养了一只橘猫', { source: '自动抽取' });
+  assert.equal(a.status, 'active', '默认自动记住直接生效');
+  await llm.setMemoryAutoRemember(false);
+  try {
+    assert.equal(llm.memoryAutoRemember, false);
+    const b = await memory.add('用户周末常去钓鱼', { source: '自动抽取', autoRemember: false, status: 'candidate' });
+    assert.equal(b.status, 'candidate', '关开关切回逐条确认');
+    memory.forget(b.id);
+  } finally {
+    await llm.setMemoryAutoRemember(true);
+  }
+  await llm.setPrivateMode(true);
+  try {
+    assert.equal(await memory.add('私密时自动记住也不存', { source: '自动抽取', autoRemember: true }), null);
+  } finally {
+    await llm.setPrivateMode(false);
+  }
+  memory.forget(a.id);
+});

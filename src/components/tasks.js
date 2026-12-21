@@ -379,7 +379,7 @@ export function mountTasks(el, props = {}) {
       row.dataset.act = 'goto-memory';
       const tx = h('span', 'tasks__need-tx');
       tx.append(h('b', '', `${cand} 条记忆待确认`),
-        h('small', '', '助理新学到的事，等你确认后才会正式记住'));
+        h('small', '', '和已记住的冲突或太像，等你裁决后才生效'));
       row.append(iconSpan('brain', 'tasks__need-ic'), tx, iconSpan('chev', 'tasks__need-chev'));
       frag.append(row);
     }

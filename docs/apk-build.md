@@ -82,7 +82,7 @@ source ~/workspace/toolchain/env.sh
 # PATH 前置 jdk17/bin、platform-tools、cmdline-tools/latest/bin
 ```
 
-`android/local.properties` 已写 `sdk.dir=/home/hatch/workspace/toolchain/android-sdk`
+`android/local.properties` 已写 `sdk.dir=~/workspace/toolchain/android-sdk`
 （`android/` 在 .gitignore 内，换机器需重写）。
 
 ## 签名固定（debug keystore，2026-12-21 起）

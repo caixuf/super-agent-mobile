@@ -1320,7 +1320,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
     audit(db, now, 'sync-updated', remote.id, `v${local.version}->v${remote.version} ${remote.source}/${remote.status}${sameText ? '' : ' text-changed-ledger-reseeded'}`);
   }
 
-  // 3) edges：端点都存在才收，悬空丢弃计数（guanguan 悬空边教训）
+  // 3) edges：端点都存在才收，悬空丢弃计数（生产记忆库悬空边教训）
   if (Array.isArray(payload.edges)) {
     const RELS = new Set(['supersedes', 'conflicts', 'same-cluster', 'related']);
     const seen = new Set(db.edges.map((e) => `${e.from}\0${e.to}\0${e.rel}`));

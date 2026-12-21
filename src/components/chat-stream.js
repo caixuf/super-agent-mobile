@@ -12,7 +12,7 @@
 
 import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRulesDetailed } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
-import { memoryWritePauseInfo } from '../modules/llm.js';
+import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
@@ -26,8 +26,8 @@ const ICON_DOWN = primIcon('arrow-down', { size: 20 });
 const ICON_KEY = primIcon('key', { size: 20 });
 
 const THEME_META = {
-  xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行。' },
-  nova: { name: 'Nova', initial: 'N', emptyTitle: '与 Nova 对话', persona: '你是用户的超级智能体 Nova，冷静精准、结论先行。' },
+  xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行、活泼接话。用户开玩笑就顺着聊、机灵回嘴，不要说教、不要自加审查、不要板着脸拒绝玩笑；尺度只受模型自身规则约束，App 不叠加限制。' },
+  nova: { name: 'Nova', initial: 'N', emptyTitle: '与 Nova 对话', persona: '你是用户的超级智能体 Nova，冷静精准、结论先行。活泼接话不说教，不自加审查；尺度只受模型自身规则约束。' },
 };
 
 const EMPTY_CHIPS = ['记住我喜欢喝冰美式', '你记得我什么', '我喜欢喝什么？'];
@@ -156,6 +156,8 @@ export function mountChatStream(el, props = {}) {
           // 杀进程时未完成的流：保留已生成部分，标 error 可重试。
           status: m.status === 'streaming' || m.status === 'typing' ? 'error' : (m.status || 'done'),
           footnote: m.footnote || '',
+          footnoteBase: m.footnoteBase || '',
+          memRefs: Array.isArray(m.memRefs) ? m.memRefs.filter((x) => typeof x === 'string') : [],
           retryText: m.retryText || '',
         }));
     } catch {
@@ -320,6 +322,44 @@ export function mountChatStream(el, props = {}) {
   function syncView(m) {
     const view = views.get(m.id);
     if (view) view.update(bubbleProps(m));
+  }
+
+  // 胶囊状态同步（真机缺陷）：候选在面板确认/拒绝后，聊天脚注不残留
+  // 「待你确认」。带 memRefs 的按条目真实状态重算；旧消息无 refs 时，
+  // 候选已清零则把待确认改已记住。
+  function reconcileFootnotes() {
+    let byId = null;
+    let candTotal = null;
+    let dirty = false;
+    for (const m of messages) {
+      if (!m.footnote || !m.footnote.includes('待你确认') && !m.memRefs?.length) continue;
+      if (m.memRefs?.length) {
+        if (!byId) {
+          byId = new Map();
+          for (const st of ['active', 'candidate', 'superseded', 'expired']) {
+            try { for (const i of deps.memory.list(st)) byId.set(i.id, i.status); } catch { /* 读失败不改脚注 */ }
+          }
+        }
+        const active = m.memRefs.filter((id) => byId.get(id) === 'active').length;
+        const cand = m.memRefs.filter((id) => byId.get(id) === 'candidate').length;
+        const seg = [
+          active ? `已记住 ${active} 条` : '',
+          cand ? `${cand} 条待你确认` : '',
+        ].filter(Boolean).join(' · ');
+        const next = [m.footnoteBase, seg].filter(Boolean).join(' · ');
+        if (next && next !== m.footnote) { m.footnote = next; syncView(m); dirty = true; }
+      } else if (m.footnote.includes('待你确认')) {
+        if (candTotal === null) {
+          try { candTotal = deps.memory.stats?.().candidate ?? null; } catch { candTotal = null; }
+        }
+        if (candTotal === 0) {
+          m.footnote = m.footnote.replace(/学到 (\d+) 条新记忆 · 待你确认/g, '已记住 $1 条')
+            .replace(/(\d+) 条待你确认/g, '已记住 $1 条');
+          syncView(m); dirty = true;
+        }
+      }
+    }
+    if (dirty) save(true);
   }
 
   function addMessage(m) {
@@ -613,9 +653,17 @@ export function mountChatStream(el, props = {}) {
       recalled = [];
     }
     if (!alive()) return;
+    const autoRemember = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
+    const justSaved = ruledSaved ? ruled : [];
     const sys = meta().persona
       + (recalled.length
         ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
+        : '')
+      + (justSaved.length && !writePaused
+        ? `\n用户刚告诉你的这些已经存进本地记忆了：${justSaved.map((t) => `「${t}」`).join('、')}。自然接话确认已记住即可，绝不要让用户再说一遍「记住…」，也不要索要确认。`
+        : '')
+      + (autoRemember && !writePaused
+        ? '\n记忆是自动记住模式：用户顺带提到的事实系统会自动存好，你不要让用户重复说「记住…」，不要说「待你确认/去确认一下」这类话。'
         : '');
     const history = messages
       .filter((m) => m.status === 'done' && m.text.trim())
@@ -657,9 +705,11 @@ export function mountChatStream(el, props = {}) {
       save(true);
       maybeScroll();
 
-      // 6) 模型抽取进候选，面板确认后才转正（未验证不直接 active）
+      // 6) 模型抽取：自动记住默认开则无冲突直接生效；关则进候选确认。冲突/近重仍候选。
       try {
+        const autoMode = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
         const candBefore = deps.memory.stats?.().candidate ?? null;
+        const activeBefore = deps.memory.stats?.().active ?? null;
         const facts = (await deps.extractByLLM(userText, finalText)) || [];
         if (!alive()) return;
         let added = 0;
@@ -674,13 +724,22 @@ export function mountChatStream(el, props = {}) {
           const f = stripMemoryPrefix(rawFact);
           if (!f || seenFacts.has(normFact(f))) continue;
           seenFacts.add(normFact(f));
-          const item = await deps.memory.add(f, { source: '自动抽取', status: 'candidate' });
-          if (item) added += 1;
+          const item = await deps.memory.add(f, {
+            source: '自动抽取',
+            ...(autoMode ? { autoRemember: true } : { status: 'candidate', autoRemember: false }),
+          });
+          if (item) { added += 1; if (item.id) (out.memRefs ||= []).push(item.id); }
         }
         // 同文去重时 add 返回旧条目不新增：以候选总数差为准，不重复报「新学到」。
+        let candAdded = 0;
+        let activeAdded = 0;
         if (candBefore !== null) {
-          added = Math.max(0, (deps.memory.stats?.().candidate ?? candBefore) - candBefore);
+          candAdded = Math.max(0, (deps.memory.stats?.().candidate ?? candBefore) - candBefore);
         }
+        if (activeBefore !== null) {
+          activeAdded = Math.max(0, (deps.memory.stats?.().active ?? activeBefore) - activeBefore);
+        }
+        added = candAdded + activeAdded;
         // 候选被暂停挡下不静默丢（R3 P0/P1）：抽到了却一条没存上，
         // 脚注明说没存上+原因，用户恢复后可重说。
         const candDropped = !added && seenFacts.size > ruled.length
@@ -690,8 +749,13 @@ export function mountChatStream(el, props = {}) {
           // 脚注可点跳记忆面板确认, 且贴底滚动保证它在视口内不被折叠线吞掉。
           const base = writePaused ? notSavedFootnote(pause)
             : ruledSaved ? savedFootnote('') : '';
+          const seg = [
+            activeAdded ? `已记住 ${activeAdded} 条` : '',
+            candAdded ? (activeAdded ? `另有 ${candAdded} 条待你确认` : `学到 ${candAdded} 条新记忆 · 待你确认`) : '',
+          ].filter(Boolean).join(' · ');
+          out.footnoteBase = base;
           out.footnote = added
-            ? (base ? `${base} · 另学到 ${added} 条待确认` : `学到 ${added} 条新记忆 · 待你确认`)
+            ? [base, seg].filter(Boolean).join(' · ')
             : (base || `学到的 ${seenFacts.size - ruled.length} 条没存上 · ${pauseInfo().reason || '记忆写入已暂停'}`);
           syncView(out);
           save(true);
@@ -764,6 +828,7 @@ export function mountChatStream(el, props = {}) {
   }
 
   renderAll();
+  reconcileFootnotes();
   // 恢复历史直接贴底（无动画），长对话打开即见最新一条。
   requestAnimationFrame(() => scrollToBottom(false));
 
@@ -780,6 +845,7 @@ export function mountChatStream(el, props = {}) {
     },
     update(next = {}) {
       if (destroyed) return;
+      reconcileFootnotes(); // 面板确认后 counts 变化触发 update，胶囊同步
       let guideDirty = false;
       let avatarDirty = false;
       if (next.theme !== undefined) {

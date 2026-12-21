@@ -256,7 +256,7 @@ export function mountMemoryPanel(root, props = {}) {
     const box = el('div', 'mem-panel__empty');
     const conf = {
       'no-memory': ['还没有记住什么', '在上面手动记一条，或去聊天里说「记住我喜欢…」。', '去记一条', () => addInput.focus()],
-      'no-candidate': ['没有待确认的候选', '对话里学到和自动整理出的新记忆会先到这里，你确认后才生效。', null, null],
+      'no-candidate': ['没有待确认的候选', '自动记住开着时新记忆直接生效；只有和已记住的冲突、太像或转发导入的才到这里等你裁决。', null, null],
       'no-doc': ['没有文档参考', '导入的文档会单独放在这里，不和个人事实混排。', null, null],
       'no-result': [`没找到和「${state.query}」相关的记忆`, '换个说法试试，或清空搜索看全部。', '清空搜索', () => clearSearch()],
     }[kind];
