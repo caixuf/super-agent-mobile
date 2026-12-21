@@ -29,6 +29,7 @@
 | 健康/版本端点 | 主机无 `/api/health`（未核实存在）。探活走已核实的 `GET /api/tasks/pending`；版本读响应头 `x-super-agent-version`（提案）或配对响应，拿不到就是 `null`（明说 unknown，不编造） |
 | 家里 Workbench 绑 `127.0.0.1:8765` | 手机直连不通是**预期卡点**：主机只听回环，局域网/Tailscale 地址连过去会被拒。解决二选一（引导文案+诊断见 §6）：① 主机改绑 `0.0.0.0:8765`（或局域网 IP）+ 防火墙放行；② `tailscale serve` 把 127.0.0.1:8765 映射为 tailnet 内 https（推荐，不改绑、不暴露公网）。真主机联调等协调者安排，本模块只用 mock server 验收 |
 | TLS 指纹校验 | WebView `fetch` 无证书 pinning API，客户端**不能**在 TLS 层验指纹。指纹的用法是带外一致性校验（§3）：二维码携带主机指纹，配对响应回显指纹，客户端本地比对后才存 token。残差明说：这防「连错主机/被引到另一台主机」，不防能实时转发真主机响应的中间人；公网形态靠 HTTPS 证书体系兜底 |
+| sync/connect 未迁原生桥（R7 架构席 P2） | M9 connect 与 M7 sync 仍走 WebView `fetch`、受主机 CORS 头约束；settings 测试连接走原生 HttpStream 桥、不受 CORS 约束。**测试通 ≠ 实际通**：主机无 CORS 放行时测试可绿、connect 探活/派单与 sync flush 仍会被拦。迁桥或主机补 CORS 头落地前，真主机联调须单独验 connect/sync 两面，不得拿测试连接通过宣称已通（口径同后端契约四闸表「sync/connect 未迁桥」） |
 | 飞书 session 鉴权 | 仅作次选：跨源 cookie 在 Capacitor WebView 大概率被第三方 cookie/CORS 策略拦，CSRF 头名 `X-CSRF-Token` 为假设（待主机侧确认）。App 主路径是 admin token / 配对长期 token |
 
 ## 0.1 后端零特供原则（2026-12-21 16:07 用户口径）

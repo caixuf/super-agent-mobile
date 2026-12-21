@@ -13,7 +13,8 @@
 // 本组件按状态机设计、纯 props 向下 / 回调向上，不直连后端、不写 localStorage：
 // status: 'unconfigured' | 'connecting' | 'connected' | 'degraded' | 'auth-failed'
 // props: {
-// theme?, assistantName?,
+// theme?, assistantName?（缺省随 theme：nova→Nova、其余→小桃，R7 体验 P2-5；
+// 装配层 connectProps 现只传 theme 不传 assistantName，组件内回落不得串名）,
 // status, tier: 'home'|'cloud'|'app'|null,
 // config: { address, addressKind, tokenSaved, hostName, fingerprint},
 // health: { latencyMs, version, lastCheckedAt, lastSeenAt,
@@ -560,7 +561,7 @@ export function mountConnect(el, props = {}) {
         <span class="connect__hero-node connect__hero-node--host">${xicon('server', 26)}</span>
       </div>
       <h3 class="connect__hero-title">连上你的 super-agent，助理长出肌肉</h3>
-      <p class="connect__hero-body">不连主机，${esc(p.assistantName || '小桃')}也是完整的个人助理：记忆、聊天、待办都在手机里。连上你自己部署的主机，多子代理并行、长任务、真浏览器、完整开发链路一起解锁。</p>
+      <p class="connect__hero-body">不连主机，${esc(p.assistantName || (p.theme === 'nova' ? 'Nova' : '小桃'))}也是完整的个人助理：记忆、聊天、待办都在手机里。连上你自己部署的主机，多子代理并行、长任务、真浏览器、完整开发链路一起解锁。</p>
       <ul class="connect__unlock">
         <li>${xicon('zap', 15)}重活派单，进度回 App</li>
         <li>${xicon('database', 15)}记忆加密同步到主机</li>

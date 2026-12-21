@@ -8,19 +8,30 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import org.json.JSONObject;
-
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import javax.net.ssl.SSLException;
 
 /**
  * 原生 HTTP 流式桥（CORS 根治，2026-12-21）：WebView 裸 fetch 受
@@ -33,13 +44,55 @@ import java.util.concurrent.Executors;
  * 事件 httpEvent: {id,kind:headers,status,headers} ->
  * {id,kind:chunk,data:base64}* -> {id,kind:done|error,message}。
  * 安全：重定向不跟随（3xx 原样回 JS 分类，key 不跨源转发）；
- * 只收 http/https；错误信息不带请求头/key。
+ * 只收 http/https；错误信息只带异常类名与固定文案，不透传
+ * exception message（可能含 host/URL），更不带请求头/key。
+ *
+ * 有界口径（R7 N1/N5）：start 同步登记 inflight 占位再派发
+ * 线程，cancel 先于 start 注册时记入有界墓碑集、start 见墓
+ * 碑直接不发请求——取消竞态下请求不得发出；线程池与排队
+ * 均有界，满载明说拒绝；readTimeout 非零有限值兜底（JS 侧
+ * idle/总超时为主口径，JS 已死时原生线程不无限期阻塞）；
+ * handleOnDestroy 断全部在途连接并关池。JS 侧 chunk 队列
+ * 上限见 native-http.js（背压界在 JS 队列）。
  */
 @CapacitorPlugin(name = "HttpStream")
 public class HttpStreamPlugin extends Plugin {
 
-    private final ExecutorService pool = Executors.newCachedThreadPool();
-    private final Map<String, HttpURLConnection> inflight = new ConcurrentHashMap<>();
+    private static final int CONNECT_TIMEOUT_MS = 15000;
+    // JS idle（默认 30s）/总超时（默认 60s）为主口径；此为
+    // JS 已死无人 cancel 时的兜底上限，须显著大于 JS 口径。
+    private static final int READ_TIMEOUT_MS = 300000;
+    private static final int MAX_CANCELLED_TOMBSTONES = 256;
+
+    /** 在途请求占位：start 注册时即建，conn 连接后回填。 */
+    private static final class Inflight {
+        volatile HttpURLConnection conn;
+        volatile boolean cancelled;
+    }
+
+    // 线程数与排队均有界：聊天流+发现+测试连接并发远低于此，
+    // 满载走 RejectedExecution 明说拒绝，不无界堆线程/任务。
+    private final ExecutorService pool = new ThreadPoolExecutor(
+            2, 8, 60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
+            runnable -> {
+                Thread t = new Thread(runnable, "http-stream");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    private final Map<String, Inflight> inflight = new ConcurrentHashMap<>();
+    // cancel 先于 start 的墓碑：LRU 有界，id 由 JS 单调生成不复用。
+    private final Map<String, Boolean> cancelledIds = Collections.synchronizedMap(
+            new LinkedHashMap<String, Boolean>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > MAX_CANCELLED_TOMBSTONES;
+                }
+            });
+    // start 注册 / cancel 查表 / destroy 清理三者同锁，关掉
+    // 「查墓碑与登记之间 cancel 插进来」的竞态窗口。
+    private final Object registryLock = new Object();
+    private volatile boolean destroyed = false;
 
     @PluginMethod
     public void start(PluginCall call) {
@@ -52,30 +105,122 @@ public class HttpStreamPlugin extends Plugin {
             call.reject("bad request");
             return;
         }
+        Inflight holder = new Inflight();
+        int outcome; // 0=派发 1=墓碑不发 2=重复 id 3=已销毁
+        synchronized (registryLock) {
+            if (destroyed) {
+                outcome = 3;
+            } else if (cancelledIds.remove(id) != null) {
+                outcome = 1; // cancel 先行：请求根本不发
+            } else if (inflight.putIfAbsent(id, holder) != null) {
+                outcome = 2;
+            } else {
+                outcome = 0; // 先登记占位，再派发执行
+            }
+        }
+        if (outcome == 3) {
+            call.reject("plugin destroyed");
+            return;
+        }
+        if (outcome == 2) {
+            call.reject("duplicate id");
+            return;
+        }
         call.resolve();
-        pool.execute(() -> run(id, url, method, headers, body));
+        if (outcome == 1) return;
+        try {
+            pool.execute(() -> run(id, url, method, headers, body, holder));
+        } catch (RejectedExecutionException e) {
+            inflight.remove(id, holder);
+            if (!holder.cancelled) emitError(id, "原生桥请求队列已满，已拒绝");
+        }
     }
 
     @PluginMethod
     public void cancel(PluginCall call) {
         String id = call.getString("id", "");
-        HttpURLConnection conn = inflight.remove(id);
-        if (conn != null) conn.disconnect();
+        Inflight holder;
+        synchronized (registryLock) {
+            holder = inflight.get(id);
+            if (holder == null) {
+                // start 尚未注册（或已结束）：记墓碑，后到的
+                // start 见墓碑不发请求；已结束的 id 墓碑由
+                // LRU 上限自然淘汰。
+                cancelledIds.put(id, Boolean.TRUE);
+            }
+        }
+        if (holder != null) {
+            holder.cancelled = true;
+            HttpURLConnection conn = holder.conn;
+            if (conn != null) conn.disconnect();
+        }
         call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        List<Inflight> holders;
+        synchronized (registryLock) {
+            destroyed = true;
+            holders = new ArrayList<>(inflight.values());
+            inflight.clear();
+            cancelledIds.clear();
+        }
+        for (Inflight holder : holders) {
+            holder.cancelled = true;
+            HttpURLConnection conn = holder.conn;
+            if (conn != null) conn.disconnect();
+        }
+        pool.shutdownNow();
+        super.handleOnDestroy();
     }
 
     private void emit(JSObject ev) {
         notifyListeners("httpEvent", ev);
     }
 
-    private void run(String id, String url, String method, JSObject headers, String body) {
+    private void emitError(String id, String message) {
+        JSObject err = new JSObject();
+        err.put("id", id);
+        err.put("kind", "error");
+        err.put("message", message);
+        emit(err);
+    }
+
+    // 只带异常类名与固定文案：message 可能含 host/URL，不透传。
+    private static String safeMessage(Exception e) {
+        if (e instanceof UnknownHostException) {
+            return "网络错误（UnknownHostException）：域名解析失败";
+        }
+        if (e instanceof SocketTimeoutException) {
+            return "网络错误（SocketTimeoutException）：连接或读取超时";
+        }
+        if (e instanceof ConnectException) {
+            return "网络错误（ConnectException）：连接被拒绝或不可达";
+        }
+        if (e instanceof SSLException) {
+            return "网络错误（SSLException）：TLS 握手或证书失败";
+        }
+        if (e instanceof SocketException) {
+            return "网络错误（SocketException）：连接中断";
+        }
+        if (e instanceof IOException) {
+            return "网络错误（IOException）";
+        }
+        return "网络错误（" + e.getClass().getSimpleName() + "）";
+    }
+
+    private void run(String id, String url, String method, JSObject headers,
+                     String body, Inflight holder) {
         HttpURLConnection conn = null;
         try {
+            if (holder.cancelled || destroyed) return;
             conn = (HttpURLConnection) new URL(url).openConnection();
-            inflight.put(id, conn);
+            holder.conn = conn;
+            if (holder.cancelled) return;
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(0); // idle/总超时由 JS 侧 AbortSignal 管
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestMethod(method);
             Iterator<String> keys = headers.keys();
             while (keys.hasNext()) {
@@ -83,6 +228,7 @@ public class HttpStreamPlugin extends Plugin {
                 conn.setRequestProperty(k, headers.optString(k, ""));
             }
             if (body != null && !body.isEmpty()) {
+                if (holder.cancelled) return;
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(bytes.length);
@@ -90,7 +236,9 @@ public class HttpStreamPlugin extends Plugin {
                     os.write(bytes);
                 }
             }
+            if (holder.cancelled) return;
             int status = conn.getResponseCode();
+            if (holder.cancelled) return;
             JSObject head = new JSObject();
             head.put("id", id);
             head.put("kind", "headers");
@@ -104,30 +252,34 @@ public class HttpStreamPlugin extends Plugin {
             emit(head);
             InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             if (in != null) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (n == 0) continue;
-                    JSObject chunk = new JSObject();
-                    chunk.put("id", id);
-                    chunk.put("kind", "chunk");
-                    chunk.put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP));
-                    emit(chunk);
+                try (InputStream stream = in) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = stream.read(buf)) != -1) {
+                        if (holder.cancelled) return;
+                        if (n == 0) continue;
+                        JSObject chunk = new JSObject();
+                        chunk.put("id", id);
+                        chunk.put("kind", "chunk");
+                        chunk.put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP));
+                        emit(chunk);
+                    }
                 }
-                in.close();
             }
-            JSObject done = new JSObject();
-            done.put("id", id);
-            done.put("kind", "done");
-            emit(done);
+            if (!holder.cancelled) {
+                JSObject done = new JSObject();
+                done.put("id", id);
+                done.put("kind", "done");
+                emit(done);
+            }
         } catch (Exception e) {
-            JSObject err = new JSObject();
-            err.put("id", id);
-            err.put("kind", "error");
-            err.put("message", e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage()));
-            emit(err);
+            // 主动取消/销毁引发的断连异常不报 error（JS 已 settle）。
+            if (!holder.cancelled && !destroyed) {
+                emitError(id, safeMessage(e));
+            }
         } finally {
-            inflight.remove(id);
+            inflight.remove(id, holder);
+            holder.conn = null;
             if (conn != null) conn.disconnect();
         }
     }

@@ -15,6 +15,14 @@
 // 假绿）；APK 不存在 / apksigner 验签失败 / 证书不符或多签，一律
 // exit 非零。SA_VERIFY_APK_NO_TOOLCHAIN=1 可关 toolchain 兜底
 // （测 SKIP 路径 / 纯 PATH 环境口径）。
+//
+// 进链口径（R7）：standalone SKIP exit 0 一旦串进 npm test/发布链
+// 就是假绿（链绿但证书没验）。进链必须用 --require（或
+// SA_VERIFY_APK_REQUIRE=1）：无 apksigner 直接 FAIL exit 非零
+// 明说未验。接线方式见 scripts/README（package.json 由协调者接：
+// "verify:apk": "node scripts/verify-apk.mjs --require"）。build
+// 可选段：SA_BUILD_VERIFY_APK=1 时 build 末尾以 --require 串验，
+// 验不过 build 红。
 import { existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
@@ -58,16 +66,25 @@ export function findApksigner(env = process.env) {
 }
 
 function main() {
-  const apk = process.argv[2] || DEFAULT_APKS.find(p => existsSync(p));
+  const args = process.argv.slice(2);
+  const requireMode = args.includes('--require')
+    || process.env.SA_VERIFY_APK_REQUIRE === '1';
+  const apkArg = args.find(a => !a.startsWith('--'));
+  const apk = apkArg || DEFAULT_APKS.find(p => existsSync(p));
   if (!apk || !existsSync(apk)) {
-    console.error(`verify-apk FAIL: APK 不存在（${process.argv[2] || DEFAULT_APKS.join(' / ')}），先打 debug 包`);
+    console.error(`verify-apk FAIL: APK 不存在（${apkArg || DEFAULT_APKS.join(' / ')}），先打 debug 包`);
     process.exit(1);
   }
   const apksigner = findApksigner();
   if (!apksigner) {
-    console.log('verify-apk SKIP: 未找到 apksigner（已查 PATH/$ANDROID_HOME'
+    const msg = '未找到 apksigner（已查 PATH/$ANDROID_HOME'
       + `${process.env.SA_VERIFY_APK_NO_TOOLCHAIN === '1' ? '，toolchain 兜底已关' : '/toolchain'}），`
-      + `证书指纹未验，不报 PASS；装 Android SDK build-tools 或设 APKSIGNER 后重跑核 ${apk}`);
+      + `证书指纹未验；装 Android SDK build-tools 或设 APKSIGNER 后重跑核 ${apk}`;
+    if (requireMode) {
+      console.error(`verify-apk FAIL（--require 进链模式）: ${msg}。进链不许 SKIP 假绿`);
+      process.exit(1);
+    }
+    console.log(`verify-apk SKIP: ${msg}，不报 PASS（standalone 口径；进链请用 --require）`);
     process.exit(0);
   }
   const env = { ...process.env };

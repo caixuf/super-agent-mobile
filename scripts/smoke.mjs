@@ -107,6 +107,7 @@ if (/--[\w-]+\s*:/.test(styleCss.replace(/\/\*[\s\S]*?\*\//g, ''))) fail('style.
 // 被改产物在这里红，不许 build+smoke 双绿放行。
 let distChecked = 0;
 let importChecked = 0;
+let moduleCount = 0;
 if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产出或被删）');
 {
   const distHtml = readFileSync('dist/index.html', 'utf8');
@@ -166,11 +167,29 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
   }
   // import 目标存在性逐条对账：specifier 必须带同指纹、解析目标
   // 必须在 dist 真实存在；registry 路径字符串同查。坏 import 红。
-  for (const [, code, rel] of entries) {
-    for (const { spec, kind } of extractSpecifiers(code, renamedPaths)) {
+  // R7：路径样字符串拼错（bad-registry）/动态 import 非字面量
+  // （bad-dynamic）在此同红，不许 build 漏了 smoke 还绿；边逐条
+  // 入图做可达性对账，整行删 registry 使模块变孤儿也红（边数
+  // 静默减少不许只靠数字变小没人报）。
+  const edgeGraph = new Map(entries.map(([rel]) => [rel, new Set()]));
+  for (const [srcRel, code, rel] of entries) {
+    for (const { spec, kind, target: regTarget }
+      of extractSpecifiers(code, renamedPaths, srcRel)) {
+      if (kind === 'bad-registry') {
+        fail(`${rel}: 路径样字符串目标不存在（registry 拼错？）: ${spec}，边静默丢失不许绿`);
+      }
+      if (kind === 'bad-dynamic') {
+        fail(`${rel}: 动态 import 非字面量不许进 dist（拼接/变量/模板）: ${spec}`);
+      }
       importChecked++;
       if (kind === 'registry') {
-        if (!existsSync(join('dist', spec))) fail(`${rel}: registry 目标不存在: ${spec}`);
+        const target = regTarget || spec;
+        if (!existsSync(join('dist', target))) fail(`${rel}: registry 目标不存在: ${spec}`);
+        const un = unrenameRel(target);
+        if (!un || un.hash !== graphHash) {
+          fail(`${rel}: registry 未带整图指纹 ${graphHash}: ${spec}`);
+        }
+        edgeGraph.get(srcRel).add(un.rel);
         continue;
       }
       const target = resolveSpecifier(rel, spec);
@@ -182,11 +201,26 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
       if (!existsSync(join('dist', target))) {
         fail(`${rel}: import 目标不存在: ${spec}（解析为 ${target}）`);
       }
+      if (edgeGraph.has(un.rel)) edgeGraph.get(srcRel).add(un.rel);
+    }
+  }
+  {
+    const seen = new Set(['app.js']);
+    const queue = ['app.js'];
+    while (queue.length) {
+      for (const dep of edgeGraph.get(queue.pop()) || []) {
+        if (!seen.has(dep)) { seen.add(dep); queue.push(dep); }
+      }
+    }
+    moduleCount = entries.length;
+    const orphans = entries.map(([rel]) => rel).filter(rel => !seen.has(rel));
+    if (orphans.length) {
+      fail(`dist 模块不可达（registry 条目被删/边静默减少？）: ${orphans.join(', ')}`);
     }
   }
   // 整图指纹现算比对：dist 产物还原改写后按 build 同算法重算，
   // 与文件名指纹不一致即子模块被改/陈旧/与入口脱节。
-  const restored = entries.map(([rel, code]) => [rel, unrewriteCode(code, graphHash, renamedPaths)]);
+  const restored = entries.map(([rel, code]) => [rel, unrewriteCode(code, graphHash, renamedPaths, rel)]);
   const recomputed = graphHashOf(restored, bundle, vendorHashes);
   if (recomputed !== graphHash) {
     fail(`整图指纹不一致：文件名 ${graphHash}，dist 现算 ${recomputed}（子模块与入口脱节）`);
@@ -196,7 +230,7 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
     distChecked++;
   }
 }
-console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines, tap-targets ${tap.checked} checked, dist ${distChecked} files, import ${importChecked} 边对账存在（全模块改名带指纹、整图现算一致）`);
+console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines, tap-targets ${tap.checked} checked, dist ${distChecked} files, import ${importChecked} 边对账存在（全模块改名带指纹、整图现算一致、${moduleCount} 模块全可达）`);
 // E2E 已进 npm test 常规门禁（R3）：scripts/e2e-gate.mjs 先 build 再跑
 // 真 Chromium，截图隔离到 /tmp；无 Chromium 门禁红（R4，SKIP 不绿）。
 console.log('note: E2E 在 npm test 链内（e2e-gate：build + Chromium 真渲染，截图 /tmp）');

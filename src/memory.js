@@ -226,15 +226,27 @@ export const memory = {
     const store = ensureDb();
     if (writeBlockedReason(store)) return null; // 只读降级明说在 stats，不假报记下
     const before = snapshotVersions(store);
-    const { item, action } = admit(store, {
+    const outcome = admit(store, {
       text: clean, kind, source: mapSource(source), status, vec,
     }, Date.now());
+    const { item, action } = outcome;
     if (!item || action === 'rejected') return null;
     saveDb(store);
     // diff 入队：新建/吸收转正/冲突对手 superseded 全覆盖；superseded-
     // absorbed 等无版本变化的 deduped 不入队（不当 upsert 复活旧值）
     enqueueChanged(store, before);
-    return publicItem(item);
+    // 成因透传（R7 fe P2）：只回 item 时聊天层只能按 status 猜——近重
+    // 待确认被误标「转发内容」、静默吸收报「已记住」。admit_outcome
+    // 只挂在返回副本上不落盘，调用方按 action/reason 分文案。
+    return {
+      ...publicItem(item),
+      admit_outcome: {
+        action, reason: outcome.reason,
+        near_dup_with: outcome.nearDupWith || [],
+        conflict_with: outcome.conflictWith || [],
+        superseded: outcome.superseded || [],
+      },
+    };
   },
 
   list(status = 'active') {
@@ -308,7 +320,9 @@ export const memory = {
     const store = ensureDb();
     if (writeBlockedReason(store)) return false;
     const before = snapshotVersions(store);
-    const ok = govCorrect(store, id, clean, Date.now());
+    // 新 vec 传入治理判语义嫌疑（R7 correct 旁路收口）：改文后仍与
+    // active 近重者降 candidate 交面板，不静默双 active。
+    const ok = govCorrect(store, id, clean, Date.now(), vec);
     if (!ok) return false;
     const item = store.items.find((i) => i.id === id);
     if (item && item.status !== 'superseded') item.vec = vec;
@@ -431,7 +445,17 @@ export const memory = {
     generation += 1; // 在途 add/correct/recall 旧 store 作废（P1 代际校验）
     cleared = false; ephemeralDb = null;
     db = null; // 缓存失效，下次读重载
-    return r;
+    // 入境当场巡检（R7 import 近重旁路收口）：整包直落不经 admit，
+    // 立刻 ensureDb 跑 govern 存量近重巡检（硬近重合并/嫌疑降候选
+    // 标记），不等下次启动；巡检结果附在返回值明说，不静默改计数。
+    // 巡检失败不推翻已成功的导入，govern_failed 进 stats 明说。
+    try {
+      ensureDb();
+      return { ...r, govern: governReport };
+    } catch (e) {
+      console.error('[memory] 导入后 govern 巡检失败（导入本身已落盘）', e);
+      return { ...r, govern: { error: String(e?.message || e) } };
+    }
   },
   // scope=all 清后内存失效（装配层调用，P0-1）：db 缓存丢弃、代际 bump、
   // storage 缓存/pending 经公开 remove 覆盖为删除（旧 envelope pending

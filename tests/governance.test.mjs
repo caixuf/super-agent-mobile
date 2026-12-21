@@ -984,3 +984,133 @@ describe('语义近重治理（R6 P2-2）', () => {
     assert.equal(byStatus(db, 'active').length, 1);
   });
 });
+
+// ---------------------------------------------------------------- R7 近重旁路收口
+// be-architecture P2-1：correct 改文绕面板、import 整包直落两条旁路
+// 使近重双 active 静默并存；fe-experience P2-2：冲突写入静默清候选。
+describe('R7 近重旁路收口（correct/import/清候选明说）', () => {
+  const qvec = (arr, model = 'bge-small-zh-v1.5-quantized') => ({
+    model, dim: arr.length, q: 'i8',
+    d: Buffer.from(Uint8Array.from(arr.map((x) => Math.round(x * 127) & 0xff))).toString('base64'),
+  });
+  const V1 = () => qvec([1, 0, 0, 0]);
+  const V08 = () => qvec([0.8, 0.6, 0, 0]); // 与 V1 cos≈0.8 嫌疑档
+
+  test('correct 旁路：嫌疑 candidate 改文仍近重不转 active 双并存，标记交面板', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户住在上海嘉定安亭', source: 'manual', vec: V1() }, T0).item;
+    const r = admit(db, { text: '他家在安亭，嘉定那边', source: 'chat-rule', vec: V08() }, T0 + 1000);
+    assert.equal(r.item.status, 'candidate');
+    // 面板「先纠正」改文（门面传新 vec）：仍嫌疑相近 → 回 candidate
+    assert.equal(correct(db, r.item.id, '他家就在安亭镇上，嘉定区', T0 + 2000, V08()), true);
+    assert.equal(r.item.status, 'candidate', 'correct 不得绕过嫌疑档转 active');
+    assert.equal(r.item.verified, false);
+    assert.deepEqual(r.item.conflict_with, [a.id]);
+    assert.equal(byStatus(db, 'active').length, 1);
+    // 面板确认 = 合并取代旧条；拒绝路径由 forget 保留旧条（R6 已覆盖）
+    assert.equal(approve(db, r.item.id, T0 + DAY), true);
+    assert.equal(a.status, 'superseded');
+    assert.equal(byStatus(db, 'active').length, 1);
+  });
+
+  test('correct 旁路：active 改成与他条文本近重（无 vec）同样降 candidate', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户住在上海嘉定安亭镇', source: 'manual' }, T0).item;
+    const b = admit(db, { text: '用户喜欢周末去爬山徒步', source: 'manual' }, T0 + 1000).item;
+    assert.equal(correct(db, b.id, '用户住在上海嘉定安亭', T0 + 2000), true);
+    assert.equal(b.status, 'candidate');
+    assert.deepEqual(b.conflict_with, [a.id]);
+    assert.equal(byStatus(db, 'active').length, 1);
+    // 纠正成能区分的说法 → 正常转 active 并存（两条都留的逃生口）
+    assert.equal(correct(db, b.id, '用户周末喜欢去爬山徒步露营', T0 + 3000), true);
+    assert.equal(b.status, 'active');
+    assert.deepEqual(b.conflict_with, []);
+    assert.equal(byStatus(db, 'active').length, 2);
+  });
+
+  test('correct 误伤反例：改成不同事实（cos 0.8）不被嫌疑档误拦', () => {
+    const db = mkDb();
+    admit(db, { text: '用户喜欢喝冰美式', source: 'manual', vec: V1() }, T0);
+    const b = admit(db, { text: '用户喜欢周末去爬山', source: 'manual' }, T0 + 1000).item;
+    assert.equal(correct(db, b.id, '用户喜欢吃冰淇淋', T0 + 2000, V08()), true);
+    assert.equal(b.status, 'active', 'pref 对象不同是不同事实，不得降候选');
+    assert.deepEqual(b.conflict_with, []);
+    assert.equal(byStatus(db, 'active').length, 2);
+  });
+
+  test('import 旁路：整包直落双 manual 近重 active，govern 巡检降后记者 candidate', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户住在上海嘉定安亭', source: 'manual', vec: V1() }, T0).item;
+    // 模拟 import 整包落地（不经 admit）：第二条 manual active 近重
+    const b = {
+      ...structuredClone(a), id: 'mimport-r7', text: '他家在安亭，嘉定那边',
+      vec: V08(), conflict_with: [], created: T0 + 1000, updated: T0 + 1000,
+    };
+    db.items.push(b);
+    const g = govern(db, T0 + DAY);
+    assert.equal(g.near_dup_marked, 1);
+    assert.equal(a.status, 'active', '先记者留 active');
+    assert.equal(b.status, 'candidate', '后记者降候选交面板，不静默双 active');
+    assert.equal(b.verified, false);
+    assert.deepEqual(b.conflict_with, [a.id]);
+    // 幂等：第二跑不再计数、不翻转
+    const g2 = govern(db, T0 + DAY);
+    assert.equal(g2.near_dup_marked, 0);
+    assert.equal(g2.merged, 0);
+    assert.equal(b.status, 'candidate');
+    // 面板裁决：确认合并取代 / 此处验确认路径
+    assert.equal(approve(db, b.id, T0 + 2 * DAY), true);
+    assert.equal(a.status, 'superseded');
+    assert.equal(byStatus(db, 'active').length, 1);
+  });
+
+  test('import 巡检误伤反例：不同事实双 active（cos 0.8）不降候选，伪造 cluster 骗不过守卫', () => {
+    const cases = [
+      ['用户喜欢喝冰美式', '用户喜欢吃冰淇淋'],
+      ['用户喜欢周杰伦的歌', '用户喜欢林俊杰的歌'],
+      ['我的猫叫年糕', '我的狗叫年糕'],
+      ['我对花生过敏', '我对海鲜过敏'],
+    ];
+    for (const [first, second] of cases) {
+      const db = mkDb();
+      const a = admit(db, { text: first, source: 'manual', vec: V1() }, T0).item;
+      // cluster 故意复制成与首条相同（过期/伪造存量字段），守卫须按文本判
+      db.items.push({
+        ...structuredClone(a), id: 'mimport-x', text: second,
+        vec: V08(), conflict_with: [], created: T0 + 1000, updated: T0 + 1000,
+      });
+      const g = govern(db, T0 + DAY);
+      assert.equal(g.near_dup_marked, 0, `不同事实被巡检误拦: ${first} | ${second}`);
+      assert.equal(byStatus(db, 'active').length, 2, `${first} | ${second}`);
+    }
+  });
+
+  test('import 巡检：异簇硬近重（文本 sim≥0.85）合并败者不双 active', () => {
+    const db = mkDb();
+    const a = admit(db, { text: '用户住在上海嘉定安亭镇', source: 'manual' }, T0).item;
+    db.items.push({
+      ...structuredClone(a), id: 'mimport-hard', text: '用户住在上海嘉定安亭',
+      vec: null, conflict_with: [], created: T0 + 1000, updated: T0 + 1000,
+    });
+    const g = govern(db, T0 + DAY);
+    assert.equal(g.merged, 1);
+    assert.equal(byStatus(db, 'active').length, 1);
+    assert.equal(byStatus(db, 'superseded').length, 1);
+  });
+
+  test('冲突写入清候选明说：admit superseded 回报被清的待确认候选', () => {
+    const db = mkDb();
+    admit(db, { text: '我喜欢喝冰美式', source: 'chat-rule', vec: V1() }, T0);
+    const absorbed = admit(db, { text: '我爱喝冰咖啡', source: 'chat-rule', vec: V08() }, T0 + 1);
+    assert.equal(absorbed.action, 'deduped', '静默吸收须以 deduped 回报，脚注不得报已记住');
+    const cand = admit(db, { text: '我最喜欢喝冰咖啡', source: 'chat-rule', vec: V08() }, T0 + 2);
+    assert.equal(cand.reason, 'semantic-near-dup-candidate');
+    const r = admit(db, { text: '我现在不喜欢喝冰美式了', source: 'chat-rule', vec: V1() }, T0 + 3);
+    assert.equal(r.action, 'superseded-old');
+    assert.ok(r.superseded.some((s) => s.id === cand.item.id && s.status === 'candidate'),
+      '先前待确认候选被清必须回报，调用方脚注明说');
+    assert.ok(r.superseded.some((s) => s.status === 'active'));
+    assert.equal(cand.item.status, 'superseded');
+    assert.equal(byStatus(db, 'candidate').length, 0);
+  });
+});

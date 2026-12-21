@@ -453,7 +453,10 @@ export function mountSettings(root, props) {
       return;
     }
     privateMode = next;
-    if (privateMode) { llmKey.remask(); syncToken.remask(); providerSection.cancelDiscovery(); }
+    if (privateMode) {
+      llmKey.remask(); syncToken.remask(); providerSection.cancelDiscovery();
+      llmStateRef?.inflight?.abort(); syncStateRef?.inflight?.abort();
+    }
     renderPrivacy();
     llmStateRef?.refresh(); // pill 同步「已配置 · 私密暂停远程」，不报未配置
     setStatus(privacyCard.status, privateMode
@@ -675,7 +678,23 @@ export function mountSettings(root, props) {
       if (next.theme && next.theme !== theme) applyTheme(next.theme, false);
       if (typeof next.privateMode === 'boolean' && next.privateMode !== privateMode) {
         privateMode = next.privateMode;
+        // 外部切私密与开关点击同处理（R7 P3）：取消在途发现（晚到
+        // 结果不上屏）、掩码 secret、pill/状态卡同步，不留旧口径。
+        if (privateMode) {
+          llmKey.remask(); syncToken.remask();
+          providerSection.cancelDiscovery();
+          llmState.inflight?.abort(); syncState.inflight?.abort();
+        }
         renderPrivacy();
+        llmState.refresh();
+        syncState.refresh();
+        setStatus(privacyCard.status, privateMode
+          ? { kind: 'warn', title: '私密模式已开启',
+              detail: hasLocalEndpoint()
+                ? '记忆写入已暂停，模型已切本地端点；关掉即恢复。'
+                : '记忆写入与同步/派单已暂停；本地模型端点未设置，聊天将被拒绝发送（不走远程）。' }
+          : { kind: 'info', title: '私密模式已关闭',
+              detail: '恢复正常聊天与记忆写入。' });
       }
       // 外部换了 store 且用户没在编辑时才回填, 不冲掉正在填的内容。
       if (next.llm && next.llm !== llmState.store && !llmState.dirty) {

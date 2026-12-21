@@ -354,18 +354,29 @@ export function createAssembly(ctx) {
     }
     const ruled = extractByRulesDetailed ? extractByRulesDetailed(value) : [];
     if (ruled.length) {
-      let active = 0; let candidate = 0;
+      let active = 0; let candidate = 0; let nearCand = 0; let otherCand = 0; let absorbed = 0;
       for (const r of ruled) {
         // 按档 admit：用户原话 chat-rule 直达；转发/引用 import 档只进
         // candidate 待确认，不冒充用户原话（治理层 untrusted 口径）。
         const item = await memory.add(r.text, { source: r.source === 'import' ? 'import' : '聊天' });
-        if (item?.status === 'candidate') candidate++;
-        else if (item) active++;
+        const o = item?.admit_outcome;
+        if (o?.action === 'deduped') absorbed++;
+        else if (item?.status === 'candidate') {
+          if (o?.reason === 'semantic-near-dup-candidate') nearCand++;
+          else if (r.source === 'import') candidate++;
+          else otherCand++;
+        } else if (item) active++;
       }
       refreshAll();
-      if (active && candidate) toast(`记下来啦 ${active} 条，另有 ${candidate} 条转发内容待你确认`);
-      else if (candidate) toast(`这是转发内容，已存 ${candidate} 条待你确认，没直接当你的话记住`);
+      const candSegs = [
+        nearCand ? `和已记住的太像，${nearCand} 条待你确认` : '',
+        candidate ? `转发内容 ${candidate} 条待你确认` : '',
+        otherCand ? `${otherCand} 条待你确认` : '',
+      ].filter(Boolean).join('，');
+      if (active && candSegs) toast(`记下来啦 ${active} 条，另有${candSegs}`);
+      else if (candSegs) toast(`已存成待确认：${candSegs}，没直接当你的话记住`);
       else if (active) toast('记下来啦，已存进本地记忆');
+      else if (absorbed) toast('和已记住的太像，没重复记');
       else toast('这条没存上，记忆写入可能暂停了，去「我的」检查一下', { type: 'error' });
     } else {
       toast('对话组件还没装配完成，这条没有发出去', { type: 'error' });

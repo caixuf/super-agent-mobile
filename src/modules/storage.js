@@ -21,7 +21,16 @@ import {
 } from './security.js'; // M8 脱敏/secret/有害文本判据单一真相源（R3 判据收敛）
 
 export const STORAGE_LIMITS = Object.freeze({
-  maxItems: 2000, // active + candidate
+  maxItems: 2000, // active + candidate（活条目名额）
+  // 生命周期上限（R7 arch P1-2）：与备份入境上限同口径对齐——
+  // items 总数（含 superseded/expired）、tombstones、edges 在
+  // saveDb 时 prune 到上限，DB 不再长过自家备份入境线。
+  // 墓碑防复活窗口明说：只保留最新 2000 座墓碑（按 version/at），
+  // 更旧的被忘内容若经远古备份/sync 再入境，不再有墓碑挡它——
+  // 这是有界存储的既定取舍，prune 计数记 audit 明说不静默。
+  maxTotalItems: 2000,
+  maxTombstones: 2000,
+  maxEdges: 2000,
   maxBytes: 4 * 1024 * 1024, // 信封软上限（localStorage 实际配额约 5MB）
   maxTextChars: 2000,
   auditCap: 200,
@@ -32,11 +41,14 @@ export const STORAGE_LIMITS = Object.freeze({
 // ≤2000 条 / 4MB 信封，超限必是伪造/损坏文件，引擎层明说拒绝
 // （SaError storage/import-invalid）、本地库不动，不靠 UI 文件限兜底
 // （粘贴路无上限、最小条目构造可在文件限内塞 15 万条）。
+// R7 P1-2：入境上限与 DB 生命周期上限（STORAGE_LIMITS）同源对齐，
+// 自家库 merge 累积不再长过入境线；存量超限库导出时裁剪并在
+// meta.export_trimmed 记数（见 exportBackup 自检）。
 export const BACKUP_LIMITS = Object.freeze({
   maxPayloadBytes: STORAGE_LIMITS.maxBytes, // payload UTF-8 字节上限
-  maxItems: 2000,
-  maxTombstones: 2000,
-  maxEdges: 2000,
+  maxItems: STORAGE_LIMITS.maxTotalItems,
+  maxTombstones: STORAGE_LIMITS.maxTombstones,
+  maxEdges: STORAGE_LIMITS.maxEdges,
 });
 // 外层文本预解析上限：合法外层 = payload 转义后 ≤ 约 2×payload，
 // 16MiB 给足余量，只挡粘贴路的无界大文本在 JSON.parse 前吃内存。
@@ -45,6 +57,13 @@ const BACKUP_MAX_OUTER_BYTES = 16 * 1024 * 1024;
 // created/updated 等超出 now+3h 一律钳到该界，+10 年不落库。
 export const IMPORT_FUTURE_SKEW_MS = 3 * 3600e3;
 const clampFuture = (ts, now) => Math.min(ts, now + IMPORT_FUTURE_SKEW_MS);
+// valid_until 合法时效窗口（R7 arch P2）：非 state 条目时效最远
+// now+5 年（证件/合同类长时效够用），+10 年远期不落库、钳到窗口
+// 界；state-fragment 仍钳 created+7d（clampValidUntil）。导出侧
+// 同口径预钳，备份文件本身也不带远期时效。
+export const VALID_UNTIL_MAX_HORIZON_MS = Math.round(5 * 365.25 * 86400e3);
+// hits 入境上限（R7 arch P2 同行）：自报 1e15 不落库。
+export const MAX_HITS = 1_000_000;
 
 const KEY_MAIN = 'sa_mem_v2';
 const KEY_BAK = 'sa_mem_v2_bak';
@@ -1016,6 +1035,80 @@ function scrubBakEnvelope(oldDb, newDb) {
   return serializeEnvelope(bak);
 }
 
+/**
+ * 生命周期 prune（R7 arch P1-2）：tombstones/edges/items 总数与
+ * 备份入境上限同口径，saveDb 落盘前就地裁剪——merge/sync/forget
+ * 累积不再把库长过自家备份入境线（导出可导入不变量的第一道）。
+ * 取舍明说：墓碑保最新（version→at）2000 座，防复活窗口即此；
+ * edges 保最新 created 2000 条；items 超总数先丢最旧
+ * superseded/expired（活条目超额仍走 quota/prune hook 明说，
+ * 不在此静默删活记忆）。重复 id 墓碑/重复三元组边去重保新。
+ * 裁剪计数记 audit（storage-lifecycle-prune），不静默。
+ */
+function keepNewest(list, cap, keyOf) {
+  if (list.length <= cap) return { list, dropped: 0 };
+  const ranked = list.map((x, idx) => ({ x, idx, k: keyOf(x) }))
+    .sort((a, b) => (b.k[0] - a.k[0]) || (b.k[1] - a.k[1]) || (b.idx - a.idx));
+  const keepIdx = new Set(ranked.slice(0, cap).map((r) => r.idx));
+  return { list: list.filter((_, idx) => keepIdx.has(idx)), dropped: list.length - cap };
+}
+const numOr0 = (v) => (Number.isFinite(v) ? v : 0);
+function pruneLifecycle(db, limits, now) {
+  const counts = { items: 0, tombstones: 0, edges: 0 };
+  // 墓碑重复 id 去重保高 version（同 import 去重口径）
+  const tombById = new Map();
+  const tombs = [];
+  for (const t of db.tombstones) {
+    if (!t || typeof t.id !== 'string' || !t.id) { tombs.push(t); continue; }
+    const prev = tombById.get(t.id);
+    if (!prev) { tombById.set(t.id, t); tombs.push(t); continue; }
+    counts.tombstones++;
+    if (numOr0(t.version) > numOr0(prev.version)
+        || (numOr0(t.version) === numOr0(prev.version) && numOr0(t.at) > numOr0(prev.at))) {
+      tombs[tombs.indexOf(prev)] = t;
+      tombById.set(t.id, t);
+    }
+  }
+  const tombCap = keepNewest(tombs, limits.maxTombstones,
+    (t) => [numOr0(t?.version), numOr0(t?.at)]);
+  db.tombstones = tombCap.list;
+  counts.tombstones += tombCap.dropped;
+  // edges 重复三元组去重保首条（同 sanitizeEdges 口径），再 cap 保最新
+  const edgeSeen = new Set();
+  const edges = [];
+  for (const e of db.edges) {
+    if (e && typeof e.from === 'string' && typeof e.to === 'string'
+        && typeof e.rel === 'string') {
+      const key = `${e.from}\0${e.to}\0${e.rel}`;
+      if (edgeSeen.has(key)) { counts.edges++; continue; }
+      edgeSeen.add(key);
+    }
+    edges.push(e);
+  }
+  const edgeCap = keepNewest(edges, limits.maxEdges, (e) => [numOr0(e?.created), 0]);
+  db.edges = edgeCap.list;
+  counts.edges += edgeCap.dropped;
+  // items 总数超限：只丢最旧非活条目（superseded/expired/未知态）
+  if (db.items.length > limits.maxTotalItems) {
+    const excess = db.items.length - limits.maxTotalItems;
+    const droppable = db.items.map((it, idx) => ({ it, idx }))
+      .filter(({ it }) => it?.status !== 'active' && it?.status !== 'candidate')
+      .sort((a, b) => (numOr0(a.it?.updated) - numOr0(b.it?.updated))
+        || (numOr0(a.it?.version) - numOr0(b.it?.version)) || (a.idx - b.idx));
+    const dropIdx = new Set(droppable.slice(0, excess).map((d) => d.idx));
+    if (dropIdx.size > 0) {
+      db.items = db.items.filter((_, idx) => !dropIdx.has(idx));
+      counts.items += dropIdx.size;
+    }
+  }
+  if (counts.items + counts.tombstones + counts.edges > 0) {
+    pushAudit(db, 'storage-lifecycle-prune', null,
+      `items=${counts.items} tombstones=${counts.tombstones} edges=${counts.edges}`
+      + ` caps=${limits.maxTotalItems}/${limits.maxTombstones}/${limits.maxEdges}`, now);
+  }
+  return counts;
+}
+
 export function saveDb(db, opts = {}) {
   const store = opts.store || storage;
   const now = opts.now ?? Date.now();
@@ -1051,6 +1144,9 @@ export function saveDb(db, opts = {}) {
   };
 
   for (;;) {
+    // R7 P1-2 生命周期上限与入境对齐；prune hook 删条留墓碑后
+    // 重试轮同样复裁，落盘信封恒在入境线内。
+    pruneLifecycle(db, limits, now);
     const raw = serializeEnvelope(db);
     const liveCount = db.items.reduce(
       (n, i) => n + (i.status === 'active' || i.status === 'candidate' ? 1 : 0), 0);
@@ -1085,13 +1181,18 @@ export function saveDb(db, opts = {}) {
 
 // ---------------- 导出 / 导入 ----------------
 
-// 导出纵深（R6 安全席 E3）：白名单导出为第一层——信封外字段（植入的
-// auth/cookie/session 等）根本不进备份，保证不靠剔除正则的覆盖面；
-// stripSecrets 扩正则 + 全字符串 redact 为第二层；device_id 与条目
-// origin（=设备标识）不随备份外发，正文/audit 里出现的本机 device_id
+// 导出纵深（R6 安全席 E3 + R7 安全席 N3）：白名单导出为第一层——
+// 信封外字段（植入的 auth/cookie/session 等）根本不进备份；
+// 白名单字段再验值类型（N3）：evidence:{otp…}/text:{…}/cluster:{pin}
+// 等非标量不原样导出，清洗/丢弃并计数（meta.export_trimmed.
+// sanitized_fields），保证不靠剔除正则的覆盖面；stripSecrets
+// 扩正则 + 全字符串 redact 为第二层；device_id 与条目 origin
+// （=设备标识）不随备份外发，正文/audit 里出现的本机 device_id
 // 子串一并抹除。导入侧容忍 device_id 缺失、保留本机 id（旧备份带
 // device_id 时同样忽略，不克隆身份）。
-const SECRET_KEY_RE = /key|token|secret|password|passwd|pwd|credential|auth|authorization|cookie|session|bearer/i;
+// otp/pin/seed/private 用词界锚定：superseded_by 含 "seed" 子串
+// 不得误伤（(^|_)seed(_|$) 不命中 superseded）。
+const SECRET_KEY_RE = /key|token|secret|password|passwd|pwd|credential|auth|authorization|cookie|session|bearer|(^|_)(otp|pin|seed|private)(_|$)/i;
 const DEVICE_ID_PLACEHOLDER = 'exported-device';
 
 function stripSecrets(value, deviceId) {
@@ -1113,57 +1214,391 @@ function stripSecrets(value, deviceId) {
 }
 
 const isPlainObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-function pickKeys(obj, keys) {
-  const out = {};
-  for (const k of keys) if (k in obj) out[k] = obj[k];
+
+// ---- 导出值类型收口（N3）：present-but-invalid 计入 bad.n 明说 ----
+function expStr(v, max, bad) {
+  if (typeof v !== 'string') {
+    if (v !== undefined && v !== null) bad.n++;
+    return undefined;
+  }
+  if (v.length > max) { bad.n++; return v.slice(0, max); }
+  return v;
+}
+function expStrOrNull(v, max, bad) {
+  if (v === null || v === undefined) return null;
+  return expStr(v, max, bad) ?? null;
+}
+function expNum(v, bad) {
+  if (Number.isFinite(v)) return v;
+  if (v !== undefined && v !== null) bad.n++;
+  return undefined;
+}
+function expInt(v, min, max, bad) {
+  const n = expNum(v, bad);
+  if (n === undefined) return undefined;
+  const clamped = Math.min(max, Math.max(min, Math.floor(n)));
+  if (clamped !== n) bad.n++;
+  return clamped;
+}
+function expTime(v, now, bad) {
+  const n = expNum(v, bad);
+  if (n === undefined) return undefined;
+  const clamped = clampFuture(n, now);
+  if (clamped !== n) bad.n++;
+  return clamped;
+}
+function expStrArr(v, maxItems, maxChars, bad) {
+  if (!Array.isArray(v)) {
+    if (v !== undefined && v !== null) bad.n++;
+    return [];
+  }
+  const out = [];
+  for (const x of v) {
+    if (typeof x !== 'string') { bad.n++; continue; }
+    if (out.length >= maxItems) { bad.n++; continue; }
+    out.push(x.length > maxChars ? (bad.n++, x.slice(0, maxChars)) : x);
+  }
   return out;
 }
-const EXPORT_ITEM_KEYS = [
-  'id', 'text', 'kind', 'source', 'status', 'confidence', 'verified', 'cluster',
-  'created', 'updated', 'valid_from', 'valid_until', 'supersedes', 'superseded_by',
-  'conflict_with', 'evidence', 'evidence_sources', 'evidence_days',
-  'hits', 'last_recalled', 'flags', 'version', 'hash',
-  // origin 不导出（设备标识）；vec/history/evidence_ledger 下方嵌套白名单
-];
-function exportShape(db) {
+function expValidUntil(v, now, bad) {
+  if (v === null || v === undefined) return null;
+  if (v === 0) return 0; // 已过期标记保真
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+    bad.n++;
+    return 0; // 非标量/非法时效 fail-closed 按已过期，绝不洗成 null 永生
+  }
+  const cap = now + VALID_UNTIL_MAX_HORIZON_MS;
+  if (v > cap) { bad.n++; return cap; }
+  return v;
+}
+
+function exportItemShape(it, now, bad) {
+  if (!isPlainObj(it)) { bad.n++; return null; }
+  const id = typeof it.id === 'string' && it.id && it.id.length <= MAX_ID_CHARS
+    ? it.id : null;
+  if (!id || typeof it.text !== 'string' || !it.text.trim()) { bad.n++; return null; }
+  let text = it.text;
+  if (text.length > STORAGE_LIMITS.maxTextChars) {
+    bad.n++;
+    text = text.slice(0, STORAGE_LIMITS.maxTextChars);
+  }
+  const out = { id, text };
+  const put = (k, v) => { if (v !== undefined) out[k] = v; };
+  put('kind', expStr(it.kind, 64, bad));
+  put('source', expStr(it.source, 64, bad));
+  put('status', expStr(it.status, 64, bad));
+  const conf = expNum(it.confidence, bad);
+  if (conf !== undefined) out.confidence = Math.min(1, Math.max(0, conf));
+  if (typeof it.verified === 'boolean') out.verified = it.verified;
+  else if (it.verified !== undefined && it.verified !== null) bad.n++;
+  out.cluster = expStrOrNull(it.cluster, 128, bad);
+  put('created', expTime(it.created, now, bad));
+  put('updated', expTime(it.updated, now, bad));
+  put('valid_from', expTime(it.valid_from, now, bad));
+  out.valid_until = expValidUntil(it.valid_until, now, bad);
+  out.supersedes = expStrOrNull(it.supersedes, MAX_ID_CHARS, bad);
+  out.superseded_by = expStrOrNull(it.superseded_by, MAX_ID_CHARS, bad);
+  out.conflict_with = expStrArr(it.conflict_with, 16, MAX_ID_CHARS, bad);
+  put('evidence', expInt(it.evidence, 0, MAX_HITS, bad));
+  out.evidence_sources = expStrArr(it.evidence_sources, 16, 64, bad);
+  out.evidence_days = expStrArr(it.evidence_days, 64, 32, bad);
+  put('hits', expInt(it.hits, 0, MAX_HITS, bad));
+  out.last_recalled = it.last_recalled === null || it.last_recalled === undefined
+    ? null : (expTime(it.last_recalled, now, bad) ?? null);
+  out.flags = expStrArr(it.flags, 16, 64, bad);
+  out.version = expInt(it.version, 0, Number.MAX_SAFE_INTEGER, bad) ?? 0;
+  put('hash', expStr(it.hash, 64, bad));
+  // origin 不导出（设备标识）；vec 严格形状校验，非法丢弃待懒重嵌
+  out.vec = sanitizeVecShape(it.vec);
+  if (it.vec !== null && it.vec !== undefined && !out.vec) bad.n++;
+  if (Array.isArray(it.history)) {
+    const entries = [];
+    for (const h of it.history) {
+      if (!isPlainObj(h) || typeof h.text !== 'string') { bad.n++; continue; }
+      const entry = {
+        text: h.text.length > STORAGE_LIMITS.maxTextChars
+          ? (bad.n++, h.text.slice(0, STORAGE_LIMITS.maxTextChars)) : h.text,
+      };
+      const at = expTime(h.at, now, bad);
+      if (at !== undefined) entry.at = at;
+      const by = expStr(h.by, 64, bad);
+      if (by !== undefined) entry.by = by;
+      entries.push(entry);
+    }
+    if (entries.length > STORAGE_LIMITS.historyCap) {
+      bad.n += entries.length - STORAGE_LIMITS.historyCap;
+    }
+    out.history = entries.slice(-STORAGE_LIMITS.historyCap);
+  } else {
+    if (it.history !== undefined && it.history !== null) bad.n++;
+    out.history = [];
+  }
+  if (Array.isArray(it.evidence_ledger)) {
+    const entries = [];
+    for (const e of it.evidence_ledger) {
+      if (!isPlainObj(e)) { bad.n++; continue; }
+      const entry = {};
+      for (const k of ['source', 'day', 'via', 'thash']) {
+        const v = expStr(e[k], 64, bad);
+        if (v !== undefined) entry[k] = v;
+      }
+      entries.push(entry);
+    }
+    if (entries.length > 32) bad.n += entries.length - 32;
+    out.evidence_ledger = entries.slice(-32);
+  } else {
+    if (it.evidence_ledger !== undefined && it.evidence_ledger !== null) bad.n++;
+    out.evidence_ledger = [];
+  }
+  return out;
+}
+
+function exportShape(db, now, trimmed, bad) {
+  const items = [];
+  for (const it of db.items) {
+    const shaped = exportItemShape(it, now, bad);
+    if (shaped) items.push(shaped); else trimmed.items++;
+  }
+  const tombstones = [];
+  for (const t of db.tombstones) {
+    if (!isPlainObj(t) || typeof t.id !== 'string' || !t.id
+        || t.id.length > MAX_ID_CHARS) { bad.n++; trimmed.tombstones++; continue; }
+    const out = { id: t.id };
+    const hash = expStr(t.hash, 64, bad);
+    if (hash !== undefined) out.hash = hash;
+    const thash = expStr(t.thash, 64, bad);
+    if (thash !== undefined) out.thash = thash;
+    out.at = expTime(t.at, now, bad) ?? now;
+    out.version = expInt(t.version, 0, Number.MAX_SAFE_INTEGER, bad) ?? 0;
+    tombstones.push(out); // 无明文 text、无 origin
+  }
+  const edges = [];
+  for (const e of db.edges) {
+    if (!isPlainObj(e) || typeof e.from !== 'string' || typeof e.to !== 'string'
+        || typeof e.rel !== 'string') { bad.n++; trimmed.edges++; continue; }
+    const out = { from: e.from, to: e.to, rel: e.rel };
+    const created = expNum(e.created, bad);
+    if (created !== undefined) out.created = created;
+    edges.push(out);
+  }
+  const audit = [];
+  for (const a of db.audit) {
+    if (!isPlainObj(a)) { bad.n++; trimmed.audit++; continue; }
+    const out = {};
+    const at = expNum(a.at, bad);
+    if (at !== undefined) out.at = at;
+    const op = expStr(a.op, 64, bad);
+    if (op !== undefined) out.op = op;
+    out.id = expStrOrNull(a.id, MAX_ID_CHARS, bad);
+    out.detail = expStrOrNull(a.detail, 1000, bad);
+    audit.push(out);
+  }
+  const metaIn = isPlainObj(db.meta) ? db.meta : {};
+  if (db.meta !== undefined && db.meta !== null && !isPlainObj(db.meta)) bad.n++;
+  const meta = {
+    created_at: Number.isFinite(metaIn.created_at) ? metaIn.created_at
+      : (metaIn.created_at == null ? null : (bad.n++, null)),
+    migrated_from: expStrOrNull(metaIn.migrated_from, 64, bad),
+    last_govern_at: Number.isFinite(metaIn.last_govern_at) ? metaIn.last_govern_at
+      : (metaIn.last_govern_at == null ? null : (bad.n++, null)),
+  };
   return {
     schema: 2,
     // device_id / checksum 不进备份
-    lamport: Number.isFinite(db.lamport) ? db.lamport : 0,
-    items: db.items.filter(isPlainObj).map((it) => ({
-      ...pickKeys(it, EXPORT_ITEM_KEYS),
-      vec: isPlainObj(it.vec) ? pickKeys(it.vec, ['model', 'dim', 'q', 'd']) : null,
-      history: Array.isArray(it.history)
-        ? it.history.filter(isPlainObj).map((h) => pickKeys(h, ['text', 'at', 'by'])) : [],
-      evidence_ledger: Array.isArray(it.evidence_ledger)
-        ? it.evidence_ledger.filter(isPlainObj)
-          .map((e) => pickKeys(e, ['source', 'day', 'via', 'thash'])) : [],
-    })),
-    tombstones: db.tombstones.filter(isPlainObj)
-      .map((t) => pickKeys(t, ['id', 'hash', 'thash', 'at', 'version'])), // 无明文 text、无 origin
-    edges: db.edges.filter(isPlainObj)
-      .map((e) => pickKeys(e, ['from', 'to', 'rel', 'created'])),
-    audit: db.audit.filter(isPlainObj)
-      .map((a) => pickKeys(a, ['at', 'op', 'id', 'detail'])),
-    meta: pickKeys(isPlainObj(db.meta) ? db.meta : {},
-      ['created_at', 'migrated_from', 'last_govern_at']),
+    lamport: expInt(db.lamport, 0, LAMPORT_ABSOLUTE_MAX, bad) ?? 0,
+    items,
+    tombstones,
+    edges,
+    audit,
+    meta,
   };
 }
 
+// 导出 payload 目标留回导入信封膨胀余量（origin/device_id/audit
+// 等入境补齐字段）：自家备份 replace 回空库时 saveDb 信封不超
+// 4MiB，往返不变量在字节面同样成立。
+const EXPORT_REIMPORT_HEADROOM_BYTES = 256 * 1024;
+const ITEM_KEEP_RANK = { active: 0, candidate: 1, superseded: 2, expired: 3 };
+const itemKeepRank = (it) => ITEM_KEEP_RANK[it.status] ?? 4;
+
 /**
  * 导出备份：JSON + schema + checksum，不含凭据字段、secret 原文与
- * device_id（白名单形状 + 字段深剔除 + 全字符串 redact，墓碑无明文）。
- * 被 redact 的条目回导入时 hash 按脱敏文本重算，secret 本体不恢复
- * ——这是刻意的不可逆。记忆明文本身随备份导出（功能本身），保管
- * 警告归 UI 文案。
+ * device_id（白名单+值类型收口 + 字段深剔除 + 全字符串 redact，
+ * 墓碑无明文）。被 redact 的条目回导入时 hash 按脱敏文本重算，
+ * secret 本体不恢复——这是刻意的不可逆。记忆明文本身随备份导出
+ * （功能本身），保管警告归 UI 文案。
+ *
+ * 往返不变量（R7 arch P1-2）：任意可达 DB 状态 export→import
+ * （replace 回空库 / merge 回本机）必通。saveDb 生命周期 prune
+ * 已把库压在入境线内；存量超限库（旧版累积/直构造对象）导出
+ * 当场自检裁剪到入境线内，裁剪数记 meta.export_trimmed 并经
+ * previewBackup counts.trimmed / import audit 明说，绝不产出
+ * 「可导出不可导入」的备份。裁剪序（保核心、舍可再生）：
+ * audit → history/ledger（入境重种子）→ vec（懒重嵌）→
+ * 最旧 edges → 最旧墓碑（防复活窗口保最新 2000）→
+ * expired/superseded/candidate/active 最旧条目。
+ * version 超空库入境窗（>1e6）时保序重编号，计数明说。
+ * 自检仍超限（理论不可达）抛 STORAGE_QUOTA 当场明说不可恢复，
+ * 不产出坏备份。
  * 格式：{kind:'sa-memory-backup', schema:2, exported_at, checksum, payload:<信封JSON串>}
  */
 export function exportBackup(db, opts = {}) {
   assertEnvelopeShape(db);
   const now = opts.now ?? Date.now();
-  const clean = stripSecrets(exportShape(db),
+  const trimmed = {
+    items: 0, live_items: 0, tombstones: 0, edges: 0, audit: 0,
+    history_entries: 0, evidence_ledger_entries: 0, vec: 0,
+    version_renumbered: 0,
+  };
+  const bad = { n: 0 };
+  const clean = stripSecrets(exportShape(db, now, trimmed, bad),
     typeof db.device_id === 'string' && db.device_id ? db.device_id : null);
-  const payload = JSON.stringify(clean);
+
+  // 重复 id 去重保高 version（与入境同判法，raw 条数先压线内）
+  const dedupItems = dedupeById(clean.items, 'updated');
+  trimmed.items += dedupItems.dropped;
+  clean.items = dedupItems.list;
+  const dedupTombs = dedupeById(clean.tombstones, 'at');
+  trimmed.tombstones += dedupTombs.dropped;
+  clean.tombstones = dedupTombs.list;
+
+  // 条数上限裁剪：items 保活条目+最新，墓碑保最新（防复活窗口）
+  if (clean.items.length > BACKUP_LIMITS.maxItems) {
+    const ranked = clean.items.map((it, idx) => ({ it, idx }))
+      .sort((a, b) => (itemKeepRank(a.it) - itemKeepRank(b.it))
+        || (numOr0(b.it.updated) - numOr0(a.it.updated))
+        || (numOr0(b.it.version) - numOr0(a.it.version)) || (b.idx - a.idx));
+    const keepIdx = new Set(ranked.slice(0, BACKUP_LIMITS.maxItems).map((r) => r.idx));
+    for (const [idx, it] of clean.items.entries()) {
+      if (!keepIdx.has(idx)) {
+        trimmed.items++;
+        if (it.status === 'active' || it.status === 'candidate') trimmed.live_items++;
+      }
+    }
+    clean.items = clean.items.filter((_, idx) => keepIdx.has(idx));
+  }
+  const tombCap = keepNewest(clean.tombstones, BACKUP_LIMITS.maxTombstones,
+    (t) => [numOr0(t.version), numOr0(t.at)]);
+  trimmed.tombstones += tombCap.dropped;
+  clean.tombstones = tombCap.list;
+  // edges 与入境同判法（rel 白名单/禁自环/悬空/去重）后 cap 保最新
+  const liveIds = new Set(clean.items.map((i) => i.id));
+  const saneEdges = sanitizeEdges(clean.edges, liveIds, now);
+  trimmed.edges += clean.edges.length - saneEdges.length;
+  const edgeCap = keepNewest(saneEdges, BACKUP_LIMITS.maxEdges,
+    (e) => [numOr0(e.created), 0]);
+  trimmed.edges += edgeCap.dropped;
+  clean.edges = edgeCap.list;
+  if (clean.audit.length > STORAGE_LIMITS.auditCap) {
+    trimmed.audit += clean.audit.length - STORAGE_LIMITS.auditCap;
+    clean.audit = clean.audit.slice(-STORAGE_LIMITS.auditCap);
+  }
+
+  // version 保序重编号：超空库入境窗（本地时钟 0 + 1e6）时压缩
+  // 到 1..n，相对序不变，空库 restore 不被 version 上限拒条。
+  let maxVersion = 0;
+  for (const x of [...clean.items, ...clean.tombstones]) {
+    if (numOr0(x.version) > maxVersion) maxVersion = numOr0(x.version);
+  }
+  if (maxVersion > LAMPORT_MAX_SKEW) {
+    const versions = [...new Set(
+      [...clean.items, ...clean.tombstones].map((x) => numOr0(x.version)))]
+      .sort((a, b) => a - b);
+    const remap = new Map(versions.map((v, i) => [v, v === 0 ? 0 : i + (versions[0] === 0 ? 0 : 1)]));
+    for (const x of [...clean.items, ...clean.tombstones]) {
+      const mapped = remap.get(numOr0(x.version));
+      if (mapped !== numOr0(x.version)) trimmed.version_renumbered++;
+      if (x.version !== undefined) x.version = mapped;
+    }
+    maxVersion = Math.max(0, ...remap.values());
+    clean.lamport = maxVersion;
+  } else if (clean.lamport > LAMPORT_MAX_SKEW) {
+    clean.lamport = maxVersion;
+  }
+
+  // 字节自检：payload 压到入境上限内（含回导入余量），逐级舍弃
+  const syncTrimmedMeta = () => {
+    const total = Object.values(trimmed).reduce((n, v) => n + v, 0) + bad.n;
+    if (total > 0) {
+      clean.meta.export_trimmed = { ...trimmed, sanitized_fields: bad.n };
+    } else {
+      delete clean.meta.export_trimmed;
+    }
+  };
+  const targetBytes = BACKUP_LIMITS.maxPayloadBytes - EXPORT_REIMPORT_HEADROOM_BYTES;
+  const measure = () => { syncTrimmedMeta(); return JSON.stringify(clean); };
+  let payload = measure();
+  const overTarget = () => utf8Len(payload) > targetBytes;
+  if (overTarget() && clean.audit.length > 0) {
+    trimmed.audit += clean.audit.length;
+    clean.audit = [];
+    payload = measure();
+  }
+  if (overTarget()) {
+    for (const it of clean.items) {
+      trimmed.history_entries += it.history.length;
+      trimmed.evidence_ledger_entries += it.evidence_ledger.length;
+      it.history = [];
+      it.evidence_ledger = [];
+    }
+    payload = measure();
+  }
+  if (overTarget()) {
+    for (const it of clean.items) {
+      if (it.vec) { trimmed.vec++; it.vec = null; }
+    }
+    payload = measure();
+  }
+  // 批量舍弃：按单元素字节估算一次丢够 excess，避免逐条重序列化
+  const shedBatch = (list, dropOrderIdx) => {
+    const excess = utf8Len(payload) - targetBytes;
+    const dropIdx = new Set();
+    let freed = 0;
+    for (const idx of dropOrderIdx) {
+      if (freed >= excess) break;
+      dropIdx.add(idx);
+      freed += utf8Len(JSON.stringify(list[idx])) + 1;
+    }
+    return { list: list.filter((_, idx) => !dropIdx.has(idx)), dropped: dropIdx.size };
+  };
+  const shedUntilFit = (getList, setList, orderOf, countKey, onDrop) => {
+    for (let round = 0; round < 4 && overTarget() && getList().length > 0; round++) {
+      const list = getList();
+      const order = list.map((x, idx) => ({ x, idx })).sort(orderOf).map((r) => r.idx);
+      const { list: next, dropped } = shedBatch(list, order);
+      if (onDrop) onDrop(list, next);
+      trimmed[countKey] += dropped;
+      setList(next);
+      payload = measure();
+    }
+  };
+  shedUntilFit(() => clean.edges, (v) => { clean.edges = v; },
+    (a, b) => (numOr0(a.x.created) - numOr0(b.x.created)) || (a.idx - b.idx), 'edges');
+  shedUntilFit(() => clean.tombstones, (v) => { clean.tombstones = v; },
+    (a, b) => (numOr0(a.x.version) - numOr0(b.x.version))
+      || (numOr0(a.x.at) - numOr0(b.x.at)) || (a.idx - b.idx), 'tombstones');
+  shedUntilFit(() => clean.items, (v) => { clean.items = v; },
+    (a, b) => (itemKeepRank(b.x) - itemKeepRank(a.x))
+      || (numOr0(a.x.updated) - numOr0(b.x.updated))
+      || (numOr0(a.x.version) - numOr0(b.x.version)) || (a.idx - b.idx), 'items',
+    (before, after) => {
+      const kept = new Set(after);
+      for (const it of before) {
+        if (!kept.has(it) && (it.status === 'active' || it.status === 'candidate')) {
+          trimmed.live_items++;
+        }
+      }
+    });
+
+  // 终检：仍超入境线即当场明说不可恢复，绝不产出坏备份
+  if (clean.items.length > BACKUP_LIMITS.maxItems
+      || clean.tombstones.length > BACKUP_LIMITS.maxTombstones
+      || clean.edges.length > BACKUP_LIMITS.maxEdges
+      || utf8Len(payload) > BACKUP_LIMITS.maxPayloadBytes) {
+    throw new SaError(ERR.STORAGE_QUOTA,
+      '导出自检失败：备份仍超过入境上限（条数/字节），已拒绝产出不可恢复的备份；'
+      + '请先在记忆库中清理条目后重试');
+  }
   return JSON.stringify({
     kind: 'sa-memory-backup',
     schema: 2,
@@ -1195,8 +1630,10 @@ function scanImportedFlags(text, source, trusted) {
   return flags;
 }
 
-// valid_until 入境钳制（R3 P1-3，三入口同口径，与 sync 侧对齐）：
+// valid_until 入境钳制（R3 P1-3 + R7 arch P2，三入口同口径）：
 //   state-fragment 钳 created+7d（且不超 now+7d，防 created 伪造未来）；
+//   非 state 合法时效窗口最远 now+5 年（VALID_UNTIL_MAX_HORIZON_MS，
+//   证件/合同类长时效够用），+10 年远期钳到窗口界不落库；
 //   已过期入境即 expired（不靠启动 govern 才修，list 窗口期不撒谎）；
 //   非法值（0/负数/字符串/NaN 等在场但不可用）按已过期处理，
 //   绝不洗成 null 永生；缺失（null/undefined）才为 null（state 除外）。
@@ -1209,7 +1646,8 @@ function clampValidUntil(rawVu, { created, now, isState }) {
   if (typeof rawVu !== 'number' || !Number.isFinite(rawVu) || rawVu <= 0) {
     return now; // 非法在场值 = 已过期（调用方据 vu<=now 置 expired）
   }
-  return isState ? Math.min(rawVu, stateCap) : rawVu;
+  return isState ? Math.min(rawVu, stateCap)
+    : Math.min(rawVu, now + VALID_UNTIL_MAX_HORIZON_MS);
 }
 
 /**
@@ -1279,7 +1717,7 @@ function sanitizeImportedItem(raw, now, versionCap = LAMPORT_ABSOLUTE_MAX) {
     evidence_sources: [source],
     evidence_days: [dayStr(now)],
     evidence_ledger: [{ source, day: dayStr(now), via: 'import' }],
-    hits: Math.max(0, Math.floor(num(raw.hits, 0))),
+    hits: Math.min(MAX_HITS, Math.max(0, Math.floor(num(raw.hits, 0)))),
     last_recalled: Number.isFinite(raw.last_recalled)
       ? clampFuture(raw.last_recalled, now) : null,
     vec,
@@ -1428,13 +1866,36 @@ function parseBackupFull(str) {
     schema: outer.schema,
     exported_at: Number.isFinite(outer.exported_at) ? outer.exported_at : null,
     checksumOk: true, // 不匹配已在上方抛错，返回即校验通过
+    // 导出裁剪计数（R7 P1-2）：备份 meta 自报，入境只验形状计数
+    // 明说（preview/import audit），不作任何裁决依据。
+    exportTrimmed: sanitizeExportTrimmed(db.meta),
     db,
   };
 }
 
-function parseBackup(str) {
-  return parseBackupFull(str).db;
+const EXPORT_TRIMMED_KEYS = [
+  'items', 'live_items', 'tombstones', 'edges', 'audit',
+  'history_entries', 'evidence_ledger_entries', 'vec',
+  'version_renumbered', 'sanitized_fields',
+];
+function sanitizeExportTrimmed(meta) {
+  const raw = isPlainObj(meta) && isPlainObj(meta.export_trimmed)
+    ? meta.export_trimmed : null;
+  if (!raw) return null;
+  const out = {};
+  let total = 0;
+  for (const k of EXPORT_TRIMMED_KEYS) {
+    const v = Number.isFinite(raw[k])
+      ? Math.min(1_000_000_000, Math.max(0, Math.floor(raw[k]))) : 0;
+    out[k] = v;
+    total += v;
+  }
+  return total > 0 ? out : null;
 }
+const exportTrimmedDetail = (t) => (t
+  ? ` export_trimmed=items:${t.items},live:${t.live_items},tombstones:${t.tombstones},`
+    + `edges:${t.edges},sanitized:${t.sanitized_fields}`
+  : '');
 
 /**
  * 入境清洗管线单源（preview dry-run 与 import 共用）：白名单清洗 →
@@ -1507,12 +1968,17 @@ function peekLocalLamport(store, now) {
  * @returns {{kind: string, schema: number, exported_at: number|null,
  *   counts: {items: number, tombstones: number, edges: number,
  *     active: number, candidate: number, expiredOrSuperseded: number,
- *     invalid: number},
- *   checksumOk: true}}
- *   counts.items/edges = 清洗去重+墓碑过滤后 replace 落地数，
+ *     invalid: number, trimmed: number},
+ *   exportTrimmed: object|null, checksumOk: true}}
+ *   counts.items/edges = 清洗去重+墓碑过滤后 replace 落地数
+ *   （merge 实际落地可多于此口径：异文高 version 撞墓碑可带回
+ *   并删墓碑、边可指向本地独有条目——preview 是 replace 口径，
+ *   UI 文案须按此明说，引擎计数单源不冒充 merge 预演）；
  *   active+candidate+expiredOrSuperseded = items；
  *   invalid = raw 条目+墓碑中不会落地数（清洗非法/version 超限/
- *   重复 id/墓碑挡下），与 replace 的 skipped+rejected 相等。
+ *   重复 id/墓碑挡下），与 replace 的 skipped+rejected 相等；
+ *   trimmed = 导出当场裁剪的条目+墓碑+边总数（meta.export_trimmed，
+ *   R7 P1-2 往返自检计数），exportTrimmed 为分项明细。
  * 校验失败（格式/checksum/超入境上限）抛与 importBackup 同口径
  * SaError(storage/import-invalid)。
  */
@@ -1521,7 +1987,7 @@ export function previewBackup(text, opts = {}) {
   const localLamport = Number.isFinite(opts.localLamport)
     ? opts.localLamport
     : (opts.store ? peekLocalLamport(opts.store, now) : 0);
-  const { kind, schema, exported_at, checksumOk, db } = parseBackupFull(text);
+  const { kind, schema, exported_at, checksumOk, exportTrimmed, db } = parseBackupFull(text);
   const clean = cleanIncomingBackup(db, now, lamportEntryCap(localLamport));
   let active = 0, candidate = 0, expiredOrSuperseded = 0;
   for (const i of clean.landingItems) {
@@ -1541,7 +2007,10 @@ export function previewBackup(text, opts = {}) {
       candidate,
       expiredOrSuperseded,
       invalid: clean.invalid,
+      trimmed: exportTrimmed
+        ? exportTrimmed.items + exportTrimmed.tombstones + exportTrimmed.edges : 0,
     },
+    exportTrimmed,
     checksumOk,
   };
 }
@@ -1554,6 +2023,9 @@ export function previewBackup(text, opts = {}) {
  *   墓碑同文 thash 收紧（R4 P1，与 sync 对齐）：入境条目文本 thash 撞任一
  *   墓碑（同/异 id、不分 source）一律挡且不删墓碑；异文高 version 才算
  *   墓碑后新建并清墓碑。replace 同口径过滤备份内同文条目。
+ *   入境墓碑清存量（R7 arch P2）：merge 时入境墓碑 thash 撞本地异 id
+ *   同文既存条目一律清掉并计 tombstoned——被忘文本不与墓碑共存
+ *   继续被召回（同 id 仍按 version 裁决，防旧备份删墓碑后新建）。
  * 入境上限/重复 id/edges 判法见 parseBackupFull/cleanIncomingBackup；
  * 超限整包拒绝（SaError storage/import-invalid）、本地不动。
  * @returns {{added: number, skipped: number, tombstoned: number, rejected: number}}
@@ -1568,7 +2040,7 @@ export function importBackup(str, opts = {}) {
   if (mode !== 'merge' && mode !== 'replace') {
     throw new SaError(ERR.IMPORT_INVALID, `未知导入模式：${mode}`);
   }
-  const incoming = parseBackup(str); // 入境上限在此整包拒绝，本地未动
+  const { db: incoming, exportTrimmed } = parseBackupFull(str); // 入境上限在此整包拒绝，本地未动
   // 入境 version 上限与 sync 同口径：以本地时钟为基准的相对窗 + 绝对上限
   // （评审 P0-2 变体：导入 version=999,999,999 不得把 db.lamport 拖入毒化区）。
   // 先 load 本地再清洗；load 损坏未隔离时 saveDb 写闸会显式拒绝，不覆盖本体。
@@ -1589,7 +2061,8 @@ export function importBackup(str, opts = {}) {
     const skipped = clean.invalid - rejected;
     pushAudit(db, 'import-replace', null,
       `items=${items.length} tombstones=${clean.tombstones.length} invalid=${skipped} `
-      + `rejected_over_cap=${rejected} dup_dropped=${clean.dupDropped} tomb_blocked=${clean.tombBlocked}`,
+      + `rejected_over_cap=${rejected} dup_dropped=${clean.dupDropped} tomb_blocked=${clean.tombBlocked}`
+      + exportTrimmedDetail(exportTrimmed),
       now);
     saveDb(db, { store, now });
     return { added: items.length, skipped, tombstoned: clean.tombstones.length, rejected };
@@ -1610,6 +2083,20 @@ export function importBackup(str, opts = {}) {
     if (victim && t.version >= victim.version) {
       itemById.delete(t.id);
       tombstoned++;
+    }
+    // 入境墓碑清本地异 id 同文既存（R7 arch P2，S5b）：thash 撞
+    // 本地存量条目（任意状态）一律清——forget 传播到异 id 副本，
+    // 被忘文本不再与墓碑共存被召回。同 id 走上方 version 裁决
+    // （墓碑后异文新建不被旧墓碑误删）；异 id 同文无「新建」语义，
+    // 文本本身就是被忘内容，不比 version。
+    if (t.thash) {
+      for (const local of [...itemById.values()]) {
+        if (local.id !== t.id
+            && memoryTextHashLocal(local.text) === t.thash) {
+          itemById.delete(local.id);
+          tombstoned++;
+        }
+      }
     }
   }
   // 墓碑同文 thash 集合（本机+入境墓碑）：入境条目撞任一 thash
@@ -1639,6 +2126,13 @@ export function importBackup(str, opts = {}) {
     }
   }
   db.items = [...itemById.values()];
+  // 墓碑清掉条目后悬空 conflict 引用一并收口
+  const survivingIds = new Set(db.items.map((i) => i.id));
+  for (const it of db.items) {
+    if (Array.isArray(it.conflict_with)) {
+      it.conflict_with = it.conflict_with.filter((x) => survivingIds.has(x));
+    }
+  }
   db.tombstones = [...tombById.values()];
   const liveIds = new Set(db.items.map((i) => i.id));
   const edgeKey = (e) => `${e.from}\0${e.to}\0${e.rel}`;
@@ -1652,7 +2146,8 @@ export function importBackup(str, opts = {}) {
   db.lamport = lamportMax(db.lamport, db.items, db.tombstones);
   pushAudit(db, 'import-merge', null,
     `added=${added} skipped=${skipped} tombstoned=${tombstoned} `
-    + `rejected_over_cap=${rejected} dup_dropped=${clean.dupDropped}`, now);
+    + `rejected_over_cap=${rejected} dup_dropped=${clean.dupDropped}`
+    + exportTrimmedDetail(exportTrimmed), now);
   saveDb(db, { store, now });
   return { added, skipped, tombstoned, rejected };
 }

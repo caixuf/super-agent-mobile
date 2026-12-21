@@ -453,42 +453,74 @@
   .home-skel__hero { min-height: 7.6rem; }
 }
 
-/* 横屏密度（R4 体验 P2）：932×430 四宫格四列一行进首屏（壳层横屏
-   放宽 phone 列，见 app-shell.css）。chips 热区仍 44px 不缩。
-   hero 不再压成 3.4rem 横幅（R6 体验 P2-3：54px 高 + 图宽 48%/60%
-   cover 只剩头发/星球一条带、脸部裁没）：hero 抬到 7rem、图收窄
-   减放大倍率、object-position 对准脸/星球，高度上限防标题换行时
-   图跟着无限拉高。量测（760 列宽）：hero 728×112、grid 底 294，
-   壳层横屏内容区（430-顶栏/底栏约 330）内四宫格仍进首屏。 */
+/* 横屏密度（R4 体验 P2 / R7 体验 P2-6）：932×430 四宫格四列一行进
+   首屏（壳层横屏放宽 phone 列 + modeBar 单行保留，见 app-shell.css）。
+   chips/modeBar 热区仍 44px 不缩，高度靠横向空间回收：气泡与 chips
+   并排一行（气泡带 needYou 计数不许藏、chips 横滑），卡片再压缩。
+   hero 脸部完整（R7 复评：612×70 时小桃可见窗原图 Y 13–41%、下巴
+   ~51% 被切，Nova 25–65%、嘴 ~63% 贴底）：hero 抬到 5.25rem、图收窄
+   减 cover 放大倍率（可见窗纵向占比随图宽收窄而变大）、
+   object-position 对准脸。脸部锚点（原图 %）：小桃眼 ~37/嘴 ~45/
+   下巴 ~51，Nova 眼 ~57/嘴 ~63；改图宽/position 后按量测脚本
+   visibleY 窗口复核，窗口须完整罩住锚点并留边距。 */
 @media (orientation: landscape) and (max-height: 500px) {
-  .home { max-width: 100%; padding-top: var(--space-1, .25rem); }
-  .home-hero { min-height: 4.4rem; display: flex; align-items: center; }
+  .home {
+    max-width: 100%; padding-top: 0;
+    display: flex; flex-wrap: wrap; align-items: stretch;
+    column-gap: var(--space-2, .5rem);
+  }
+  .home-hero, .home-grid, .home-error, .home-guess-h,
+  .home-chips--guess, .home-foot, .home-skel { flex: 1 1 100%; min-width: 0; }
+  .home-hero { min-height: 5.25rem; display: flex; align-items: center; }
   .home-hero__img {
-    width: 30%; max-height: 7.5rem;
-    object-position: 50% 18%;
+    width: 24%; max-height: 7.5rem;
+    object-position: 50% 30%;
+    /* 图收窄后脸左缘在图宽 ~28% 处，左渐隐收至 18% 不糊脸 */
+    -webkit-mask-image:
+      linear-gradient(to right, transparent 0, black 18%),
+      linear-gradient(to top, transparent 0, black 12%);
+    mask-image:
+      linear-gradient(to right, transparent 0, black 18%),
+      linear-gradient(to top, transparent 0, black 12%);
   }
   .home--nova .home-hero__img {
-    width: 40%; right: -.5rem; top: -.75rem;
-    height: calc(100% + 1.5rem); max-height: 8rem;
-    object-position: 50% 42%;
+    width: 32%; right: -.5rem; top: -.5rem;
+    height: calc(100% + 1rem); max-height: 8rem;
+    object-position: 50% 52%;
+    /* 径向羽化中心随脸下移，嘴/下半星球不被羽化吃掉 */
+    -webkit-mask-image:
+      radial-gradient(ellipse 68% 64% at 52% 54%, black 26%, transparent 66%),
+      linear-gradient(to right, transparent 0, black 26%),
+      linear-gradient(to top, transparent 0, black 24%),
+      linear-gradient(to bottom, transparent 0, black 16%);
+    mask-image:
+      radial-gradient(ellipse 68% 64% at 52% 54%, black 26%, transparent 66%),
+      linear-gradient(to right, transparent 0, black 26%),
+      linear-gradient(to top, transparent 0, black 24%),
+      linear-gradient(to bottom, transparent 0, black 16%);
   }
-  .home-hero__text { max-width: 66%; padding: .6rem 0 .6rem 1rem; }
+  .home-hero__text { max-width: 70%; padding: .6rem 0 .6rem 1rem; }
   .home-hero__title { font-size: 1.12rem; line-height: 1.2; }
   .home-hero__title br { display: none; }
   .home-hero__sub { display: none; }
   .home-hero__date { display: none; }
-  .home-bubble-row { margin-top: .2rem; }
-  .home-bubble__avatar { width: 1.7rem; height: 1.7rem; }
-  .home-bubble { padding: .3rem .65rem; font-size: .82rem; line-height: 1.35; }
-  .home-chips { margin-top: .2rem; }
-  .home-grid { grid-template-columns: repeat(4, 1fr); margin-top: .2rem; }
-  .home-card { min-height: 3.4rem; padding: .34rem .65rem; gap: .05rem; }
-  .home-card__ic { width: 1.45rem; height: 1.45rem; border-radius: .5rem; }
-  .home-card__svg { width: .95rem; height: .95rem; }
+  /* 气泡与 chips 并排：气泡占左、chips 右侧横滑，省出一整行给
+     modeBar + hero。气泡头像与顶栏/hero 重复，横屏藏头像保文本宽。 */
+  .home-bubble-row { flex: 1 1 56%; min-width: 0; margin-top: .25rem; align-items: center; }
+  .home-bubble__avatar { display: none; }
+  .home-bubble { max-width: 100%; padding: .3rem .65rem; font-size: .82rem; line-height: 1.35; }
+  .home-chips:not(.home-chips--guess) {
+    flex: 1 1 40%; min-width: 0; margin-top: .25rem; align-items: center; padding-bottom: 0;
+  }
+  .home-grid { grid-template-columns: repeat(4, 1fr); margin-top: .25rem; }
+  .home-card { min-height: 3.4rem; padding: .25rem .65rem; gap: 0; }
+  .home-card__ic { width: 1.125rem; height: 1.125rem; border-radius: .4rem; }
+  .home-card__svg { width: .8rem; height: .8rem; }
   .home-card__title { white-space: nowrap; font-size: .8rem; }
-  .home-card__value strong { font-size: 1.12rem; }
-  .home-card__sub { font-size: .68rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .home-skel__hero { min-height: 4.4rem; }
+  .home-card__value { margin-top: 0; }
+  .home-card__value strong { font-size: .98rem; line-height: 1.1; }
+  .home-card__sub { font-size: .66rem; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .home-skel__hero { min-height: 5.25rem; }
   .home-skel__grid { grid-template-columns: repeat(4, 1fr); }
 }
 

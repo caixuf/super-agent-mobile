@@ -186,3 +186,16 @@ if (existsSync(model)) {
   console.log('WARN embedding model missing, hash fallback only');
 }
 console.log('build ok -> dist/');
+// verify-apk 进链可选段（R7）：SA_BUILD_VERIFY_APK=1 时 build 后
+// 以 --require 串验 APK 证书，无工具链/APK/指纹漂移一律 build 红，
+// 不许 SKIP 串链假绿。默认关（web build 不产 APK，APK 由
+// capacitor/gradle 打；发布链开此段或单独 npm run verify:apk）。
+if (process.env.SA_BUILD_VERIFY_APK === '1') {
+  const { spawnSync } = await import('node:child_process');
+  const v = spawnSync(process.execPath,
+    ['scripts/verify-apk.mjs', '--require'], { stdio: 'inherit' });
+  if (v.status !== 0) {
+    console.error('build FAIL: verify-apk --require 未过（SA_BUILD_VERIFY_APK=1 进链段）');
+    process.exit(1);
+  }
+}

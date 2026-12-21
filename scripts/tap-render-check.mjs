@@ -4,7 +4,9 @@
 // 可点元素（button/a/role/tabindex/input/select/textarea/summary）
 // 的 getBoundingClientRect，任一维 <44px 即红并列清单。
 // 口径下限：冷启动空数据态的主屏面；弹窗/展开态/有数据列表不在
-// 此量测内（静态审计 + E2E 交互步覆盖）。sr-only 1x1 视觉隐藏件、
+// 此量测内（静态审计 + E2E 交互步覆盖）。clip-path inset 裁剪
+// rect 看不见，量测内按 computed inset 扣减（R7）；非 inset
+// clip 形态由静态审计不可证口径抓，量测不重复判。sr-only 1x1 视觉隐藏件、
 // hidden 屏、tabindex=-1 非原生件不算热区；checkbox/radio 本体小
 // 但 label 热区 ≥44 时按 label 判。无 Chromium 直接红，不假绿
 // （e2e-gate 已先行门禁，此处 standalone 同口径）。
@@ -99,6 +101,24 @@ const MEASURE = `(() => {
         const lr = label.getBoundingClientRect();
         w = Math.max(w, lr.width); h = Math.max(h, lr.height);
       }
+    }
+    // clip-path inset 扣减：rect 是裁前盒，热区是裁后盒
+    const clip = cs.clipPath || '';
+    const insetM = /^inset\(([^)]+)\)$/.exec(clip.trim());
+    if (insetM) {
+      const args = insetM[1].split(/\bround\b/)[0].trim().split(/\s+/)
+        .map(a => a.endsWith('%') ? parseFloat(a) : parseFloat(a));
+      const pct = insetM[1].split(/\bround\b/)[0].trim().split(/\s+/)
+        .map(a => a.endsWith('%'));
+      const sides = args.length === 1 ? [args[0], args[0], args[0], args[0]]
+        : args.length === 2 ? [args[0], args[1], args[0], args[1]]
+        : args.length === 3 ? [args[0], args[1], args[2], args[1]] : args;
+      const sidePct = pct.length === 1 ? [pct[0], pct[0], pct[0], pct[0]]
+        : pct.length === 2 ? [pct[0], pct[1], pct[0], pct[1]]
+        : pct.length === 3 ? [pct[0], pct[1], pct[2], pct[1]] : pct;
+      const px = sides.map((a, idx) => sidePct[idx]
+        ? a / 100 * (idx % 2 === 0 ? h : w) : a);
+      if (px.every(a => Number.isFinite(a))) { h -= px[0] + px[2]; w -= px[1] + px[3]; }
     }
     if (w < 43.5 || h < 43.5) {
       bad.push(el.tagName.toLowerCase() + '.' + String(el.className || '').split(' ').join('.')

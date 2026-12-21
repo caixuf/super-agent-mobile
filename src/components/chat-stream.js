@@ -446,13 +446,78 @@ export function mountChatStream(el, props = {}) {
     // 2) 规则抽取先落盘（不依赖模型）。疑问句不抽，避免「我喜欢喝什么？」被存成记忆。
     let ruled = [];
     let ruledSaved = 0;
-    let ruledActive = 0;
-    let ruledCandidate = 0;
-    // 脚注按档明说：转发档只报待确认，不报「已记住」冒充用户原话。
-    const savedFootnote = (suffix = ' · 存在手机本地') => [
-      ruledActive ? `已记住 ${ruledActive} 条` : '',
-      ruledCandidate ? `转发内容 ${ruledCandidate} 条待你确认` : '',
-    ].filter(Boolean).join(' · ') + (ruledSaved ? suffix : '');
+    // 脚注按成因明说（R7 fe P2）：admit_outcome 区分真记住/静默吸收/
+    // 近重待确认/冲突待确认/转发待确认/先前候选被取代。旧口径只看
+    // status 猜：近重候选误标「转发内容」、吸收报「已记住」条数没涨。
+    // 注入实现无 admit_outcome 时按来源档+conflict_with 兜底推断，
+    // 用户原话的候选永不标转发。
+    const oc = {
+      remembered: 0, absorbed: 0, exactDup: 0, nearCand: 0, conflictCand: 0,
+      forwardedCand: 0, otherCand: 0, clearedCand: 0, supersededActive: 0,
+    };
+    const noteOutcome = (item, detailedSource) => {
+      const o = item.admit_outcome;
+      if (o) {
+        for (const s of o.superseded || []) {
+          if (s.status === 'candidate') oc.clearedCand++;
+          else if (s.status === 'active') oc.supersededActive++;
+        }
+        if (o.action === 'deduped' && o.reason !== 'trusted-corroboration-promoted') {
+          oc.absorbed++;
+          if (o.reason === 'exact-duplicate') oc.exactDup++;
+          return;
+        }
+        if (item.status === 'candidate') {
+          if (o.reason === 'semantic-near-dup-candidate') oc.nearCand++;
+          else if (o.reason === 'conflict-marked') oc.conflictCand++;
+          else if (detailedSource === 'import') oc.forwardedCand++;
+          else oc.otherCand++;
+          return;
+        }
+        oc.remembered++;
+        return;
+      }
+      if (item.status === 'candidate') {
+        if (detailedSource === 'import') oc.forwardedCand++;
+        else if (Array.isArray(item.conflict_with) && item.conflict_with.length) oc.nearCand++;
+        else oc.otherCand++;
+      } else oc.remembered++;
+    };
+    const candTotal = () => oc.nearCand + oc.conflictCand + oc.forwardedCand + oc.otherCand;
+    const savedFootnote = (suffix = ' · 存在手机本地') => {
+      const segs = [
+        oc.remembered ? `已记住 ${oc.remembered} 条` : '',
+        oc.supersededActive ? '取代了旧说法' : '',
+        oc.absorbed > oc.exactDup ? '和已记住的太像，没重复记' : '',
+        oc.exactDup ? '已经记着了，没重复记' : '',
+        oc.nearCand ? `和已记住的太像，${oc.nearCand} 条待你确认` : '',
+        oc.conflictCand ? `和已记住的说法冲突，${oc.conflictCand} 条待你确认` : '',
+        oc.forwardedCand ? `转发内容 ${oc.forwardedCand} 条待你确认` : '',
+        oc.otherCand ? `${oc.otherCand} 条待你确认` : '',
+        oc.clearedCand ? `先前待确认的 ${oc.clearedCand} 条已被新说法取代，不用再确认了` : '',
+      ].filter(Boolean);
+      return segs.join(' · ')
+        + ((oc.remembered || candTotal()) && segs.length ? suffix : '');
+    };
+    // 无模型/离线回执正文同样按成因，不拿「记下来啦/转发内容」套所有档。
+    const savedLead = () => {
+      if (oc.remembered) return '记下来啦，已存进手机本地记忆。';
+      if (oc.nearCand) {
+        return '这条和已记住的太像，我先放成待确认了，没让两条并存；去记忆面板确认（合并成一条）或拒绝（保留旧的）。';
+      }
+      if (oc.conflictCand) {
+        return '这条和已记住的说法冲突，我先放成待确认了；去记忆面板裁决，确认后才取代旧说法。';
+      }
+      if (oc.forwardedCand) {
+        return '这是转发内容，我先存成待确认，没直接当你的话记住；去记忆面板确认后才算数。';
+      }
+      if (oc.absorbed) {
+        return oc.exactDup === oc.absorbed
+          ? '这条已经记着了，我没重复记。'
+          : '这条和已记住的太像，我没重复记，记忆里还是原来那条。';
+      }
+      return '这条先存成待确认了，去记忆面板确认后才算数。';
+    };
     if (!skipRules && !QUESTION_RE.test(userText)) {
       try {
         // 祈使前缀(记住/别忘了…)不进记忆本体(R1 P1): 落盘前剥掉,
@@ -466,15 +531,15 @@ export function mountChatStream(el, props = {}) {
             { source: r.source === 'import' ? 'import' : '聊天' });
           if (item) {
             ruledSaved++;
-            if (item.status === 'candidate') ruledCandidate++;
-            else ruledActive++;
+            noteOutcome(item, r.source);
           }
         }
         if (ruledSaved && onCountsChange) onCountsChange();
       } catch (e) {
         console.warn('[chat-stream] 规则抽取落盘失败', e);
         ruled = [];
-        ruledSaved = 0; ruledActive = 0; ruledCandidate = 0;
+        ruledSaved = 0;
+        for (const k of Object.keys(oc)) oc[k] = 0;
       }
     }
     const pause = pauseInfo();
@@ -494,9 +559,7 @@ export function mountChatStream(el, props = {}) {
         return;
       }
       if (ruledSaved) {
-        assistantReply((ruledActive
-          ? '记下来啦，已存进手机本地记忆。'
-          : '这是转发内容，我先存成待确认，没直接当你的话记住；去记忆面板确认后才算数。')
+        assistantReply(savedLead()
           + (state.llmSavedConfigured
             ? '\n模型已配置，当前暂停远程；关掉私密模式就能真聊。'
             : '\n填好「我的 → 模型 API」我就能真聊了；现在记 / 查记忆都正常。'), {
@@ -528,9 +591,7 @@ export function mountChatStream(el, props = {}) {
         writePaused
           ? `这条没存上：${pause.reason || '记忆写入已暂停'}。${pause.recovery || ''}。现在还离线，联网后点重试我接着聊。`
           : ruledSaved
-            ? (ruledActive ? '记下来啦，已存进本地记忆。'
-              : '转发内容已存成待确认，没直接当你的话记住。')
-              + '现在离线，聊天需要联网，联网后点重试我接着聊。'
+            ? savedLead() + '现在离线，聊天需要联网，联网后点重试我接着聊。'
             : '现在离线，聊天需要联网；记忆我都本地存着，查记忆随时可以。联网后点重试。',
         {
           status: 'error', retryText: userText,

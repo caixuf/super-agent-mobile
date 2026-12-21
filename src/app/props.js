@@ -150,6 +150,7 @@ export function createProps(ctx) {
     };
     return {
       ...base, ...connectCb,
+      assistantName: base.theme === 'nova' ? 'Nova' : '小桃',
       status: statusMap[h.state] || 'unconfigured',
       tier: h.tier === 2 ? 'cloud' : h.tier === 1 ? 'home' : null,
       config: {

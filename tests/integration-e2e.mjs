@@ -1,5 +1,7 @@
 // 集成真渲染 E2E：headless Chromium 加载 dist 真页面，走完整链路
-// 记住→记忆面板→reload 持久→本地召回→mock LLM 流式→双主题→秘书/连接二级屏。
+// 记住→记忆面板→reload 持久→本地召回→mock LLM 流式→私密冷启动
+// （落盘→reload→进 settings 明说暂停+发现/测试零外发）→双主题→
+// 秘书/连接二级屏。
 // 运行：npm run build && node tests/integration-e2e.mjs
 // 产物：默认 report/integration-20261221/*.png；SA_E2E_OUT 可改（门禁跑
 // 隔离到 /tmp，不覆写仓内截图）；控制台 error 非零即失败。
@@ -22,8 +24,11 @@ const CHROME = process.env.CHROME
 
 // ---- 静态服务 + mock LLM（OpenAI 兼容 SSE，抽取请求返回 []） ----
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.png': 'image/png', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.txt': 'text/plain', '.json': 'application/json' };
+// mock 请求账本（R7 私密冷启动步）：只记 method+path，不记 body/key
+const mockRequests = [];
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/mock/')) mockRequests.push(`${req.method} ${url.pathname}`);
   if (url.pathname === '/mock/v1/chat/completions' && req.method === 'POST') {
     let body = '';
     req.on('data', c => { body += c; });
@@ -194,6 +199,48 @@ try {
   await click('#screen-me [aria-label="私密模式"]');
   await waitFor('关私密恢复', `document.querySelector('.app-shell__modebar').innerText.includes('已接模型')`);
   step('关私密恢复已接模型');
+
+  // 私密冷启动（R7 条件 6）：私密开→落盘→reload 冷启动（同
+  // profile 真重载，非会话内开关）→进 settings 明说暂停，且发现
+  // （刷新列表）+双测试连接零外发（mock 账本计数）。会话内点
+  // 开关的旧步覆盖不了落盘恢复与冷启动装配口径。
+  await click('#screen-me [aria-label="私密模式"]');
+  await waitFor('私密再开', `document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')`);
+  mockRequests.length = 0;
+  await cdp('Page.reload');
+  await waitFor('私密冷启动 boot', `window.__saBooted === true`);
+  await waitFor('冷启动私密态恢复', `document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')`);
+  await click('#tab-me');
+  await waitFor('冷启动进 settings 明说暂停',
+    `!document.querySelector('#screen-me').hidden
+     && document.querySelector('#screen-me').innerText.includes('私密模式开着')
+     && document.querySelector('#screen-me').innerText.includes('已暂停')`);
+  // sync 测试要真有目标才测得出外发：填 mock 主机地址+密码（不保存）
+  await evaluate(`(() => {
+    const set = (sel, v) => { const el = document.querySelector(sel);
+      if (el) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } };
+    set('#screen-me [id$="-sync-base"]', ${JSON.stringify(origin + '/mock')});
+    set('#screen-me [id$="-sync-token"]', 'e2e-sync-token');
+  })()`);
+  // 发现：点刷新列表应被私密拦截明说；测试：llm+sync 两颗测试连接
+  await click('#screen-me .settings__model-refresh');
+  await waitFor('私密发现明说暂停',
+    `document.querySelector('#screen-me').innerText.includes('私密模式暂停拉取模型列表')`);
+  const testClicked = await evaluate(`(() => {
+    const btns = [...document.querySelectorAll('#screen-me button')]
+      .filter(b => b.innerText.trim() === '测试连接');
+    btns.forEach(b => b.click());
+    return btns.length;
+  })()`);
+  if (testClicked !== 2) throw new Error('settings 应有 llm+sync 两颗测试连接，实际 ' + testClicked);
+  await sleep(2000); // 给防抖/异步外发留足窗口，账本为零才算零外发
+  if (mockRequests.length) {
+    throw new Error('私密冷启动后发现/测试外发了请求: ' + mockRequests.join(', '));
+  }
+  await shot('xiaotao-settings-private-coldstart.png');
+  step('私密冷启动：落盘→reload→settings 明说暂停+发现/测试零外发');
+  await click('#screen-me [aria-label="私密模式"]');
+  await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').innerText.includes('已接模型')`);
 
   // 双主题
   await evaluate(`document.querySelector('[aria-label="切换到深空 Nova 主题"]')?.click()`);

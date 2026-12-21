@@ -183,8 +183,36 @@ export function mountBackupSection(deps) {
       expiredOrSuperseded: num(counts.expiredOrSuperseded),
       invalid: num(counts.invalid),
       sources,
+      sourcesSum: sources.reduce((s, [, n]) => s + n, 0),
       exportedAt: Number.isFinite(preview.exported_at) ? preview.exported_at : null,
     };
+  }
+  // 条数构成单源句（R7 体验 P2-4）：导出句与导入预览同账——
+  // total = 已记住+待确认+已过期/已被替代，已忘掉记录与无效
+  // 条目单列不混进总数。invalid 口径按模式如实（R7 arch P2）：
+  // preview counts 是 replace 落地口径，merge 实际可多落地
+  // （同 id 异文高 version 当忘掉后新记带回并清墓碑），文案
+  // 不宣称 merge 下 invalid 必跳过。
+  function countsSentence(preview, mode) {
+    const invalidTx = preview.invalid
+      ? (mode === 'merge'
+        ? `另有 ${preview.invalid} 条按替换口径算无效（重复、被已忘掉记录挡下或格式异常）：`
+          + '合并导入时多数会被跳过，但个别与已忘掉记录同 id、内容已改且版本更新的条目'
+          + '可能被当作忘掉后新记的带回来，并清掉那条已忘掉记录。'
+        : mode === 'replace'
+          ? `另有 ${preview.invalid} 条无效条目替换导入时会被跳过/拒绝，不会进记忆库。`
+          : `另有 ${preview.invalid} 条条目按预览口径算无效，导入时怎么处理见导入预览。`)
+      : (mode === 'merge'
+        ? '没有按替换口径算无效的条目。'
+        : mode === 'replace'
+          ? '没有无效条目会被跳过/拒绝。'
+          : '');
+    return `共 ${preview.total} 条记忆`
+      + `（已记住 ${preview.active} · 待确认 ${preview.candidate}`
+      + (preview.expiredOrSuperseded
+        ? ` · 已过期/已被替代 ${preview.expiredOrSuperseded}（导入后也不会被想起）` : '')
+      + `），已忘掉记录 ${preview.tombstones} 条。`
+      + invalidTx;
   }
   function backupFilename(now = new Date()) {
     const pad = (n) => String(n).padStart(2, '0');
@@ -209,8 +237,7 @@ export function mountBackupSection(deps) {
       exportFold.hidden = true;
       exportFoldBtn.setAttribute('aria-expanded', 'false');
       exportFoldBtn.textContent = '查看备份文本（明文）';
-      exportOutHint.textContent = `备份文件 ${filename}，共 ${preview.total} 条记忆`
-        + `（已记住 ${preview.active} · 待确认 ${preview.candidate} · 已忘掉记录 ${preview.tombstones}）。`
+      exportOutHint.textContent = `备份文件 ${filename}，${countsSentence(preview, 'export')}`
         + '这是明文备份，拿到文件就能读全部记忆，妥善保管；文件没存好时点「查看备份文本」展开复制保存。';
       exportOut.hidden = false;
       const env = backupEnv();
@@ -355,20 +382,19 @@ export function mountBackupSection(deps) {
     if (!pendingImport) { previewBox.hidden = true; return; }
     const { preview } = pendingImport;
     const mode = modeRadios.replace.checked ? 'replace' : 'merge';
+    // 来源分布是备份原文展示统计（含无效条目），与 counts 总数
+    // 对不上时明说口径，不让两个数字自相矛盾（R7 工程 P3）。
     const sourceTx = preview.sources.length
-      ? preview.sources.map(([k, n]) => `${k} ${n} 条`).join('、') : '无条目';
-    previewSummary.textContent = `这份备份共 ${preview.total} 条记忆`
-      + `（已记住 ${preview.active} · 待确认 ${preview.candidate}`
-      + (preview.expiredOrSuperseded
-        ? ` · 已过期/已被替代 ${preview.expiredOrSuperseded}（导入后也不会被想起）` : '')
-      + `），已忘掉记录 ${preview.tombstones} 条。`
-      + (preview.invalid
-        ? `另有 ${preview.invalid} 条无效条目导入时会被跳过/拒绝，不会进记忆库。`
-        : '没有无效条目会被跳过/拒绝。')
+      ? preview.sources.map(([k, n]) => `${k} ${n} 条`).join('、')
+        + (preview.sourcesSum !== preview.total
+          ? '（按备份原文统计，含不会导入的无效条目，所以和上面条数对不上）' : '')
+      : (preview.total ? '未统计' : '无条目');
+    previewSummary.textContent = `这份备份${countsSentence(preview, mode)}`
       + `来源：${sourceTx}。`
       + (preview.exportedAt ? `导出于 ${fmtCacheTime(preview.exportedAt)}。` : '');
     previewSemantics.textContent = (mode === 'merge'
-      ? '合并导入：备份里的记忆并进现有记忆库，同条以较新的为准；你已经忘掉的不会被带回来，现有记忆不删。'
+      ? '合并导入：备份里的记忆并进现有记忆库，同条以较新的为准；和你已经忘掉内容相同的不会被带回来，'
+        + '但同 id 内容已改、版本更新的条目可能被当作忘掉后新记的带回来（见上方无效条目说明），现有记忆不删。'
       : '替换导入：现有记忆库会被这份备份整库替换，备份里没有的现有记忆会被删掉且不可恢复；'
         + '本机现有的已忘掉记录（墓碑）也会被抹掉，你在这台手机上忘掉、但备份里还留着的内容可能重新回来。'
         + '建议先导出一份当前备份再替换。')
@@ -387,7 +413,14 @@ export function mountBackupSection(deps) {
     }, { signal });
   }
   const BACKUP_MAX_CHARS = 20 * 1024 * 1024; // 与文件导入 20MB 同帽
-  async function stageImport(text, fromLabel) {
+  // 预览竞态代际守卫（R7 P2）：每次发起解析（粘贴/选文件）领一个
+  // 序号，只有最新序号的结果能上屏成为 pendingImport；先发起后
+  // resolve 的旧结果直接丢弃，不覆盖新预览、不抢状态/焦点。
+  // 发起新解析即作废旧预览（确认按钮只绑当前预览，不许在新解析
+  // 在途时确认旧备份）；取消同样 bump 序号防晚到复活。
+  let stageSeq = 0;
+  async function stageImport(text, fromLabel, seq = ++stageSeq) {
+    if (seq !== stageSeq) return; // 已被更新的一次发起取代
     const clean = String(text || '').trim();
     if (clean.length > BACKUP_MAX_CHARS) {
       pendingImport = null;
@@ -399,13 +432,18 @@ export function mountBackupSection(deps) {
       return;
     }
     if (!clean) {
+      pendingImport = null;
+      renderImportPreview();
       setStatus(backupStatus, {
         kind: 'error', title: '没有可导入的内容',
         detail: `${fromLabel}是空的，没有导入，现有记忆没动。`,
       });
       return;
     }
+    pendingImport = null;
+    renderImportPreview();
     const preview = await parseBackupPreview(clean);
+    if (seq !== stageSeq) return; // 旧结果丢弃，新预览/新状态不被覆盖
     if (preview.error) {
       pendingImport = null;
       renderImportPreview();
@@ -415,7 +453,7 @@ export function mountBackupSection(deps) {
       });
       return;
     }
-    pendingImport = { text: clean, preview, replaceArmed: false };
+    pendingImport = { text: clean, preview, replaceArmed: false, seq };
     modeRadios.merge.checked = true;
     modeRadios.replace.checked = false;
     renderImportPreview();
@@ -430,8 +468,14 @@ export function mountBackupSection(deps) {
     const file = importFile.files?.[0];
     importFile.value = '';
     if (!file) return;
+    // 序号在选文件当刻领取：读文件慢于后一次粘贴解析时，旧文件
+    // 结果按代际丢弃，不覆盖新预览（R7 P2）。
+    const seq = ++stageSeq;
+    pendingImport = null;
+    renderImportPreview();
     try {
       if (file.size > BACKUP_MAX_CHARS) {
+        if (seq !== stageSeq) return;
         setStatus(backupStatus, {
           kind: 'error', title: '文件太大了，不像记忆备份',
           detail: '没有导入，现有记忆没动。请确认选的是导出时存的备份文件。',
@@ -446,8 +490,9 @@ export function mountBackupSection(deps) {
           reader.onerror = () => reject(reader.error);
           reader.readAsText(file);
         });
-      await stageImport(text, '选的文件');
+      await stageImport(text, '选的文件', seq);
     } catch {
+      if (seq !== stageSeq) return;
       setStatus(backupStatus, {
         kind: 'error', title: '文件没读出来',
         detail: '没有导入，现有记忆没动。可以改用「粘贴文本导入」把备份文本粘进来。',
@@ -464,6 +509,7 @@ export function mountBackupSection(deps) {
     void stageImport(pasteText.value, '粘贴的文本');
   }, { signal });
   importCancelBtn.addEventListener('click', () => {
+    stageSeq += 1; // 在途解析晚到不许复活已取消的预览
     pendingImport = null;
     renderImportPreview();
     setStatus(backupStatus, {
@@ -474,9 +520,12 @@ export function mountBackupSection(deps) {
   let importBusy = false;
   importConfirmBtn.addEventListener('click', async () => {
     if (!pendingImport || importBusy) return;
+    // 确认绑当前预览对象（R7 P2）：捕获目标，导入期间新解析出
+    // 的预览不被本次导入清掉，本次也只导捕获的这份。
+    const target = pendingImport;
     const mode = modeRadios.replace.checked ? 'replace' : 'merge';
-    if (mode === 'replace' && !pendingImport.replaceArmed) {
-      pendingImport.replaceArmed = true;
+    if (mode === 'replace' && !target.replaceArmed) {
+      target.replaceArmed = true;
       renderImportPreview();
       setStatus(backupStatus, {
         kind: 'warn', title: '替换会删掉现有记忆',
@@ -488,19 +537,22 @@ export function mountBackupSection(deps) {
     importConfirmBtn.disabled = true;
     try {
       const memory = await backupMemory();
-      const r = memory.importBackup(pendingImport.text, { mode });
+      const r = memory.importBackup(target.text, { mode });
       const added = r?.added ?? 0;
       const skipped = r?.skipped ?? 0;
       const tombstoned = r?.tombstoned ?? 0;
       const rejected = r?.rejected ?? 0;
-      pendingImport = null;
-      renderImportPreview();
-      pasteText.value = '';
+      const nearMarked = r?.govern?.near_dup_marked ?? 0;
+      if (pendingImport === target) {
+        pendingImport = null;
+        renderImportPreview();
+        pasteText.value = '';
+      }
       setStatus(backupStatus, {
         kind: 'ok',
         title: mode === 'merge' ? '合并导入完成' : '替换导入完成',
         detail: mode === 'merge'
-          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。去记忆页能看到导入的记忆。`
+          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。${nearMarked ? `另有 ${nearMarked} 条和已记住的太像，已放成待你确认。` : ''}去记忆页能看到导入的记忆。`
           : `记忆库已替换为备份内容：共 ${added} 条，已忘掉记录 ${tombstoned} 条，跳过 ${skipped} 条无效，拒绝 ${rejected} 条异常条目。原有记忆已被替换。`,
       });
       if (typeof getProps().onBackupImported === 'function') getProps().onBackupImported();

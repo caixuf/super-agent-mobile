@@ -275,12 +275,17 @@ test('R6C 预览 counts 明说跳过/拒绝数 + replace 抹墓碑警告', async
   const preview = root.querySelector('.settings__backup-preview');
   assert.equal(preview.hidden, false);
   assert.match(preview.textContent, /共 5 条记忆/);
-  assert.match(preview.textContent, /2 条无效条目导入时会被跳过\/拒绝/);
+  // R7 arch P2：merge 默认口径如实——invalid 是 replace 口径计数，
+  // 不宣称必跳过/忘掉的不带回。
+  assert.match(preview.textContent, /2 条按替换口径算无效/);
+  assert.match(preview.textContent, /可能被当作忘掉后新记的带回来/);
+  assert.doesNotMatch(preview.textContent, /你已经忘掉的不会被带回来/);
   assert.match(preview.textContent, /已过期\/已被替代 1/);
   const replaceRadio = root.querySelectorAll('input')
     .find((i) => i.type === 'radio' && i.value === 'replace');
   replaceRadio.checked = true;
   dom.fire(replaceRadio, 'change');
+  assert.match(preview.textContent, /2 条无效条目替换导入时会被跳过\/拒绝/);
   assert.match(preview.textContent, /已忘掉记录（墓碑）也会被抹掉/);
   assert.match(preview.textContent, /可能重新回来/);
   assert.match(preview.textContent, /记进记忆原文的 key 除外/);

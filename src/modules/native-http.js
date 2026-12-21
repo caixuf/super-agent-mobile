@@ -13,6 +13,18 @@
 // 安全口径：key 只进请求头经桥传原生层，不进 URL/日志/事件
 // 回传；重定向不跟随（原生 setInstanceFollowRedirects(false)，
 // 3xx 原样回 JS 按 HTTP 错误分类），与 redirect:'error' 同义。
+//
+// 有界口径（R7 P1-1/N1/N2）：原生按网速推 chunk、JS 队列是
+// 唯一缓冲，队列字节设上限——超限 cancel 原生 + 明说错误，
+// 消费者再慢内存也有界（llm/discover 的大小上限因此重新是
+// 内存界而不只是解析界）。上限是在途窗口不是总量：边读边
+// 流的长响应不受影响。abort 先于 start 派发时请求根本不发
+// （预 abort / addListener 挂起期 abort 零 start 调用、零
+// listener 泄漏）；终态（done/error）先于 headers 到达时
+// fetch 直接 settle，永不挂死、超时 abort 恒可解。
+
+// JS 侧 chunk 队列字节上限（原生单块 16KiB，约 128 块窗口）。
+export const NATIVE_HTTP_QUEUE_MAX_BYTES = 2 * 1024 * 1024;
 
 let seq = 0;
 
@@ -21,6 +33,12 @@ function b64ToBytes(b64) {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+// base64 解码后字节数（解码前先算，超限不分配大内存）。
+function b64DecodedLength(b64) {
+  const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+  return Math.max(0, Math.floor(b64.length * 3 / 4) - pad);
 }
 
 function abortError() {
@@ -38,17 +56,40 @@ export function createNativeFetch(plugin) {
     const signal = init.signal || null;
     return new Promise((resolveFetch, rejectFetch) => {
       const queue = []; // {bytes} | {done:true} | {error}
+      let queuedBytes = 0;
       let readerWaiter = null;
       let settledFetch = false;
-      let finished = false;
+      let finished = false; // 终态已定：不再收 chunk、不再 start
       let listenerHandle = null;
+      let startDispatched = false;
 
       const wake = () => {
         if (readerWaiter) { const w = readerWaiter; readerWaiter = null; w(); }
       };
       const cleanup = () => {
-        try { listenerHandle?.remove?.(); } catch { /* 已移除 */ }
+        const handle = listenerHandle;
+        listenerHandle = null;
+        try { handle?.remove?.(); } catch { /* 已移除 */ }
         signal?.removeEventListener?.('abort', onAbort);
+      };
+      // 只 cancel 已派发的 start；未派发时 start 保证不会再发
+      // （派发前同步复查 aborted/finished），无需墓碑兜底。
+      const cancelNative = () => {
+        if (!startDispatched) return;
+        try {
+          const r = plugin.cancel({ id });
+          r?.catch?.(() => { /* 原生已结束 */ });
+        } catch { /* 原生已结束 */ }
+      };
+      const discardQueue = () => { queue.length = 0; queuedBytes = 0; };
+      // headers 前失败：fetch 直接 reject（终态先行也走这里）。
+      const failBeforeHeaders = (err) => {
+        if (settledFetch) return;
+        settledFetch = true;
+        finished = true;
+        discardQueue();
+        cleanup();
+        rejectFetch(err);
       };
       const pushTerminal = (item) => {
         if (finished) return;
@@ -57,13 +98,19 @@ export function createNativeFetch(plugin) {
         wake();
         cleanup();
       };
+      // 协议/队列类错误：headers 前 reject fetch，之后 reader 抛。
+      const terminateWithError = (err, { cancel = true } = {}) => {
+        if (finished) return;
+        if (cancel) cancelNative();
+        if (!settledFetch) failBeforeHeaders(err);
+        else pushTerminal({ error: err });
+      };
       const onAbort = () => {
-        try { plugin.cancel({ id }); } catch { /* 原生已结束 */ }
+        cancelNative();
         if (!settledFetch) {
-          settledFetch = true;
-          cleanup();
-          rejectFetch(abortError());
-        } else {
+          failBeforeHeaders(abortError());
+        } else if (!finished) {
+          discardQueue(); // abort 即弃缓冲，reader 立刻抛错
           pushTerminal({ error: abortError() });
         }
       };
@@ -73,6 +120,7 @@ export function createNativeFetch(plugin) {
           for (;;) {
             const item = queue.shift();
             if (item) {
+              if (item.bytes) queuedBytes -= item.bytes.length;
               if (item.error) throw item.error;
               if (item.done) return { done: true, value: undefined };
               return { done: false, value: item.bytes };
@@ -83,13 +131,15 @@ export function createNativeFetch(plugin) {
           }
         },
         async cancel() {
-          try { plugin.cancel({ id }); } catch { /* 原生已结束 */ }
+          if (finished) return;
+          cancelNative();
+          discardQueue();
           pushTerminal({ done: true });
         },
       };
 
       const onEvent = (ev) => {
-        if (!ev || ev.id !== id) return;
+        if (!ev || ev.id !== id || finished) return;
         if (ev.kind === 'headers') {
           if (settledFetch) return;
           settledFetch = true;
@@ -123,29 +173,52 @@ export function createNativeFetch(plugin) {
             json: async () => JSON.parse(await readAllText()),
           });
         } else if (ev.kind === 'chunk') {
-          if (finished) return;
-          try { queue.push({ bytes: b64ToBytes(String(ev.data || '')) }); } catch { /* 坏块丢弃不冒充数据 */ }
+          const data = String(ev.data || '');
+          if (!data) return;
+          if (queuedBytes + b64DecodedLength(data) > NATIVE_HTTP_QUEUE_MAX_BYTES) {
+            terminateWithError(new Error(
+              `原生桥响应队列超过上限（${NATIVE_HTTP_QUEUE_MAX_BYTES} 字节），`
+              + '消费者太慢或响应过大，已中断请求'));
+            return;
+          }
+          let bytes;
+          try {
+            bytes = b64ToBytes(data);
+          } catch {
+            terminateWithError(new Error('原生桥收到损坏的数据块（base64 解码失败），已中断请求'));
+            return;
+          }
+          if (bytes.length === 0) return;
+          queue.push({ bytes });
+          queuedBytes += bytes.length;
           wake();
         } else if (ev.kind === 'done') {
-          pushTerminal({ done: true });
-        } else if (ev.kind === 'error') {
-          const err = new Error(String(ev.message || 'native http error'));
           if (!settledFetch) {
-            settledFetch = true;
-            cleanup();
-            rejectFetch(err);
+            // 终态先于 headers：无 status 可回，直接 reject，
+            // 并 cancel 掉可能还在跑的原生流，永不挂死。
+            cancelNative();
+            failBeforeHeaders(new Error('原生桥在响应头到达前就结束了请求（协议异常），已中断'));
           } else {
-            pushTerminal({ error: err });
+            pushTerminal({ done: true });
           }
+        } else if (ev.kind === 'error') {
+          // 原生已终止，无需再 cancel。
+          terminateWithError(
+            new Error(String(ev.message || 'native http error')), { cancel: false });
         }
       };
 
       (async () => {
         try {
-          if (signal?.aborted) { onAbort(); return; }
+          if (signal?.aborted) { failBeforeHeaders(abortError()); return; }
           signal?.addEventListener?.('abort', onAbort, { once: true });
+          if (signal?.aborted) { onAbort(); return; }
           listenerHandle = await plugin.addListener('httpEvent', onEvent);
-          if (finished || (signal && signal.aborted)) return;
+          // addListener 挂起期 abort/终态已 settle：摘掉刚拿到
+          // 的 listener 且不发 start，零泄漏、请求不发出。
+          if (finished) { cleanup(); return; }
+          if (signal?.aborted) { onAbort(); cleanup(); return; }
+          startDispatched = true;
           await plugin.start({
             id,
             url: String(url),
@@ -154,13 +227,10 @@ export function createNativeFetch(plugin) {
             body: typeof init.body === 'string' ? init.body : '',
           });
         } catch (e) {
-          if (!settledFetch) {
-            settledFetch = true;
-            cleanup();
-            rejectFetch(e instanceof Error ? e : new Error(String(e)));
-          } else {
-            pushTerminal({ error: e instanceof Error ? e : new Error(String(e)) });
-          }
+          if (finished) return; // 已 settle，迟到的拒绝吞掉
+          const err = e instanceof Error ? e : new Error(String(e));
+          if (!settledFetch) failBeforeHeaders(err);
+          else pushTerminal({ error: err });
         }
       })();
     });
@@ -169,11 +239,13 @@ export function createNativeFetch(plugin) {
 
 // 运行时探测：真机/模拟器 Capacitor 桥在场且插件已注册才用原生
 // 通道；浏览器/单测环境返回 null，调用方回落全局 fetch。
+// cancel 必须在场：没有它 abort/超限都断不了原生连接。
 export function nativeFetchOrNull(env = globalThis) {
   try {
     const cap = env.Capacitor;
     const plugin = cap?.Plugins?.HttpStream;
     if (!plugin || typeof plugin.start !== 'function'
+      || typeof plugin.cancel !== 'function'
       || typeof plugin.addListener !== 'function') return null;
     const native = typeof cap.isNativePlatform === 'function'
       ? !!cap.isNativePlatform() : true;

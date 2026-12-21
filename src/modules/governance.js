@@ -17,6 +17,10 @@
 // 冰咖啡 cos 0.702、异簇）时，cos≥0.75+文本锚+不同事实守卫命中者
 // 不静默并存——降 candidate 并以 conflict_with 标记近重关系交面板
 // 裁决（确认=合并取代旧条，拒绝=保留旧条），阻自动转正、零召回。
+// 近重旁路收口（R7）：correct 改文后按同一嫌疑档重算关系——仍与
+// active 近重/嫌疑相近者降 candidate 标记交面板，不静默双 active；
+// import/sync 整包直落不经 admit，govern 巡检存量近重对（硬近重
+// 合并、嫌疑档降 candidate 标记，不自动合并嫌疑档）。
 // 3. 佐证独立性（R2 第二刀）：渠道 ≠ 独立来源。佐证按「认识论类别」计：
 // manual/chat-rule/undo-restore 各一类（且须本机记账背书，见下），
 // dream+llm-extract 合计只算一类 untrusted（同一模型幻觉经蒸馏与抽取
@@ -881,12 +885,15 @@ function isSemanticVec(a, b) {
   return dim >= 512;
 }
 
-// 与已有条目的关系分类（admit / govern 合并共用）
+// 与已有条目的关系分类（admit / correct / govern 合并与巡检共用）。
+// 对方 cluster 按文本重算不信存量字段（R7）：import 整包直落的
+// cluster 可过期/伪造，误伤守卫的 pref/槽位判据必须以文本为准。
 function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
   const pa = draftProf || profileOf(draftText);
   const pb = itemProfile(item);
+  const itemCluster = clusterKey(item.text) ?? item.cluster;
   const exact = pa.norm === pb.norm;
-  const sameCluster = !!draftCluster && draftCluster === item.cluster;
+  const sameCluster = !!draftCluster && draftCluster === itemCluster;
   const cos = vecCosine(draftVec, item.vec);
   // 长度比预过滤：bigram Jaccard 上限约 minLen/maxLen，
   // 异簇且长度悬殊且无 vec 证据时不可能达吸收/冲突阈值，跳过相似度计算
@@ -898,7 +905,7 @@ function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
     const ratio = la && lb ? Math.min(la, lb) / Math.max(la, lb) : 0;
     if (sameCluster || cos !== null || ratio >= 0.4) sim = similarityOf(pa, pb);
   }
-  const conflict = !exact && conflictOf(draftText, draftCluster, pa, item.text, item.cluster, pb, sim);
+  const conflict = !exact && conflictOf(draftText, draftCluster, pa, item.text, itemCluster, pb, sim);
   const nearDup = exact || sim >= GOV_LIMITS.nearDupJaccard
     || (cos !== null && cos >= GOV_LIMITS.nearDupCosine);
   const clusterSimilar = sameCluster
@@ -911,7 +918,7 @@ function classify(draftText, draftCluster, draftVec, item, draftProf = null) {
     && cos !== null && cos >= GOV_LIMITS.semanticNearDupCosine
     && sim >= GOV_LIMITS.semanticNearDupMinSim
     && isSemanticVec(draftVec, item.vec)
-    && !distinctFactGuard(draftText, draftCluster, pa, item.text, item.cluster, pb);
+    && !distinctFactGuard(draftText, draftCluster, pa, item.text, itemCluster, pb);
   return { item, exact, sim, cos, sameCluster, conflict, nearDup, clusterSimilar, semanticNearDup };
 }
 
@@ -969,7 +976,10 @@ function supersedeItem(db, oldItem, newItem, now) {
 * draft 的 status/verified/confidence/evidence 只能降级不能越级；
 * import 亦然：evidence 钳 1、佐证日只记导入日（转正资格不随备份旅行），
 * 仅 created 保留供时效判断。
-* 返回 { item, action, reason}，action ∈ added|candidate|deduped|superseded-old|rejected。
+* 返回 { item, action, reason, superseded:[{id,status}] }，
+* action ∈ added|candidate|deduped|superseded-old|rejected。
+* superseded 明说本次写入取代了谁（尤其先前待确认候选被冲突写入
+* 清掉时，调用方脚注须明说，不许静默消失，R7 fe P2-2）。
 */
 export function admit(db, draft, now = Date.now()) {
   ensureDb(db);
@@ -1054,12 +1064,19 @@ export function admit(db, draft, now = Date.now()) {
       item.flags = item.flags.filter((f) => f !== 'absolute-rule');
       item.updated = now;
       item.version = nextVersion(db);
+      const promotedSuperseded = [];
       for (const c of live) {
-        if (c.item !== item && item.conflict_with.includes(c.item.id)) supersedeItem(db, c.item, item, now);
+        if (c.item !== item && item.conflict_with.includes(c.item.id)) {
+          promotedSuperseded.push({ id: c.item.id, status: c.item.status });
+          supersedeItem(db, c.item, item, now);
+        }
       }
       item.conflict_with = [];
       audit(db, now, 'admit-promoted-candidate', item.id, `source=${source}`);
-      return { item, action: 'deduped', reason: 'trusted-corroboration-promoted' };
+      return {
+        item, action: 'deduped', reason: 'trusted-corroboration-promoted',
+        superseded: promotedSuperseded,
+      };
     }
     if (trust.trusted && item.status === 'active') {
       // 用户重述已有 active：升级确认度至来源水平（不超 cap）
@@ -1070,13 +1087,13 @@ export function admit(db, draft, now = Date.now()) {
       item.version = nextVersion(db);
       recordEvidence(db, item, now, { bumpConf: false, source });
       audit(db, now, 'admit-deduped', item.id, `source=${source}`);
-      return { item, action: 'deduped', reason: 'trusted-duplicate' };
+      return { item, action: 'deduped', reason: 'trusted-duplicate', superseded: [] };
     }
     // untrusted 吸收：只记佐证（每天至多一次），不刷新 updated、不抬 active conf
     const counted = recordEvidence(db, item, now, { source });
     audit(db, now, 'admit-deduped', item.id, `source=${source} evidence=${counted ? '+1-independent' : 'same-source'}`);
     return {
-      item, action: 'deduped',
+      item, action: 'deduped', superseded: [],
       reason: absorbTarget.exact ? 'exact-duplicate'
         : (absorbTarget.semanticNearDup && !absorbTarget.nearDup && !absorbTarget.clusterSimilar)
           ? 'semantic-near-dup-absorbed' : 'same-cluster-absorbed',
@@ -1088,7 +1105,7 @@ export function admit(db, draft, now = Date.now()) {
     const deadHit = dead.find((c) => !c.conflict && (c.nearDup || c.clusterSimilar));
     if (deadHit) {
       audit(db, now, 'admit-deduped', deadHit.item.id, `source=${source} superseded-absorbed`);
-      return { item: deadHit.item, action: 'deduped', reason: 'superseded-absorbed' };
+      return { item: deadHit.item, action: 'deduped', reason: 'superseded-absorbed', superseded: [] };
     }
   }
 
@@ -1142,10 +1159,16 @@ export function admit(db, draft, now = Date.now()) {
   // ---- 冲突处置
   let action = status === 'active' ? 'added' : 'candidate';
   let reason = status === 'active' ? 'trusted-admitted' : (trust.trusted ? 'forced-candidate' : 'untrusted-candidate');
+  const superseded = [];
+  const supersedeTracked = (oldItem) => {
+    superseded.push({ id: oldItem.id, status: oldItem.status });
+    supersedeItem(db, oldItem, item, now);
+  };
   if (conflicts.length) {
     if (trust.trusted && status === 'active') {
-      // trusted 新条裁决冲突：旧 active/candidate 一律 superseded
-      for (const c of conflicts) supersedeItem(db, c.item, item, now);
+      // trusted 新条裁决冲突：旧 active/candidate 一律 superseded；
+      // 被清掉的待确认候选经 superseded 回报调用方明说（R7）。
+      for (const c of conflicts) supersedeTracked(c.item);
       action = 'superseded-old';
       reason = 'trusted-superseded-conflict';
     } else {
@@ -1156,7 +1179,7 @@ export function admit(db, draft, now = Date.now()) {
   } else if (trust.trusted && status === 'active') {
     // trusted 新条取代同簇旧 candidate（同槽新值/近义候选不再悬挂面板）
     const stale = live.filter((c) => c.item.status === 'candidate' && c.sameCluster && c.sim >= 0.5);
-    for (const c of stale) supersedeItem(db, c.item, item, now);
+    for (const c of stale) supersedeTracked(c.item);
     if (stale.length) { action = 'superseded-old'; reason = 'trusted-superseded-candidate'; }
   }
   // 语义近重标记（R6 P2-2）：复用 conflict_with 面板裁决通道——
@@ -1176,8 +1199,10 @@ export function admit(db, draft, now = Date.now()) {
     `source=${source} status=${status} conf=${confidence}`
     + (semanticDemote ? ` near_dup=${semanticTargets[0].item.id} cos=${semanticTargets[0].cos?.toFixed(3)}` : ''));
   return {
-    item, action, reason,
+    item, action, reason, superseded,
     ...(semanticDemote ? { nearDupWith: semanticTargets.map((c) => c.item.id) } : {}),
+    ...(conflicts.length && status === 'candidate'
+      ? { conflictWith: conflicts.map((c) => c.item.id) } : {}),
   };
 }
 
@@ -1252,13 +1277,36 @@ export function forget(db, id, now = Date.now()) {
   return true;
 }
 
+// 近重降候选（R7 correct/govern 巡检共用）：active→candidate 交面板
+// 裁决，verified 摘除（candidate 无此态）、conf 钳回来源 cap、ledger
+// 清洗成 candidate 合法形状（approve/correct 记账在候选态按自洽规则
+// 本就会被丢弃，这里当场收口免下轮 govern 误报修复）。created 重开
+// 45d 确认窗（否则存量老条降候选后下一轮 govern 立刻按 stale 过期，
+// 等于静默删）；valid_from 保留事实起始不动。
+function demoteNearDupCandidate(db, item, now, op) {
+  item.status = 'candidate';
+  item.verified = false;
+  item.confidence = round4(Math.min(item.confidence,
+    confCapFor(item.source, item.flags || [], false)));
+  item.created = now;
+  item.evidence_ledger = sanitizeLedger(item.evidence_ledger, item.source, item.created,
+    { text: item.text, status: 'candidate', now });
+  syncEvidenceFields(item);
+  item.updated = now;
+  item.version = nextVersion(db);
+  audit(db, now, op, item.id, null);
+}
+
 /**
 * 纠正：同 id 改文，history 留痕（上限 5），conf→0.95、verified、version 递增，
-* vec 置空待门面重嵌（旧向量与新文本不符，留着是假召回）。
+* vec 置空待门面重嵌（旧向量与新文本不符，留着是假召回；门面把新 vec
+* 经第 5 参传入供语义嫌疑判据用，落盘仍由门面回填）。
 * candidate 纠正 = 用户确认转 active；superseded/expired 不复活（返回 false）。
-* 纠正后与他条精确重复则合并、冲突则 supersede 对手。
+* 纠正后与他条精确重复则合并、冲突则 supersede 对手；与 active 近重/
+// 语义嫌疑相近则与 add 同嫌疑档口径降 candidate 标记交面板（R7 旁路
+// 收口，不静默双 active），与 candidate 近重则标记关系阻其自动转正。
 */
-export function correct(db, id, text, now = Date.now()) {
+export function correct(db, id, text, now = Date.now(), vec = null) {
   ensureDb(db);
   now = nowMs(now);
   const item = db.items.find((i) => i?.id === id);
@@ -1302,10 +1350,14 @@ export function correct(db, id, text, now = Date.now()) {
   }
   item.conflict_with = [];
   const selfProf = profileOf(item.text);
+  const relations = [];
   for (const other of db.items) {
     if (!other?.id || other.id === id || (other.status !== 'active' && other.status !== 'candidate')) continue;
     if (!normalizeItem(other, now)) continue;
-    const c = classify(item.text, item.cluster, null, other, selfProf);
+    relations.push(classify(item.text, item.cluster, vec, other, selfProf));
+  }
+  for (const c of relations) {
+    const other = c.item;
     if (c.exact) {
       // 纠正成与他条相同：本条并入他条，他条升级确认。中间态收口
       // （R3 P0）：candidate 被 correct 确认即转 active，不留
@@ -1323,11 +1375,40 @@ export function correct(db, id, text, now = Date.now()) {
     }
     if (c.conflict) supersedeItem(db, other, item, now);
   }
+  // 近重/语义嫌疑（R7 旁路收口）：改文后仍与他条太像不许静默双
+  // active。撞 active → 本条降 candidate 并标记，面板确认=合并取代
+  // 旧条、拒绝=保留旧条（与 add 嫌疑档同口径）；撞 candidate → 只
+  // 标记关系（阻对方自动转正后双 active，裁决时对照明说）。
+  const nearRivals = relations.filter((c) => !c.exact && !c.conflict
+    && c.item.status !== 'superseded' && (c.nearDup || c.semanticNearDup));
+  if (nearRivals.length) {
+    for (const c of nearRivals) linkConflict(db, item, c.item, now);
+    if (nearRivals.some((c) => c.item.status === 'active')) {
+      demoteNearDupCandidate(db, item, now, 'correct-near-dup-candidate');
+      return true;
+    }
+  }
   audit(db, now, 'correct', id, null);
   return true;
 }
 
 // ---------------------------------------------------------------- govern
+// 重复副本合并（govern 同簇合并与存量近重巡检共用）：佐证取记账并集
+// （背书绑文本，只并 thash 与胜者文本一致者），败者 superseded。
+function mergeLoserInto(db, winner, loser, now) {
+  const winnerThash = textHash(winner.text);
+  const seenLedger = new Set(winner.evidence_ledger.map((e) => `${e.source}|${e.via}`));
+  for (const e of loser.evidence_ledger) {
+    if (e.thash !== winnerThash) continue;
+    const key = `${e.source}|${e.via}`;
+    if (!seenLedger.has(key)) { seenLedger.add(key); winner.evidence_ledger.push({ ...e }); }
+  }
+  syncEvidenceFields(winner);
+  winner.hits += loser.hits;
+  if (!winner.vec && loser.vec) winner.vec = loser.vec;
+  supersedeItem(db, loser, winner, now);
+}
+
 function autoPromoteEligible(item, now) {
   return item.status === 'candidate'
     && promotionLedgerOk(item) // ≥2 认识论类别且含 trusted 本机记账
@@ -1347,7 +1428,10 @@ function autoPromoteEligible(item, now) {
 export function govern(db, now = Date.now()) {
   ensureDb(db);
   now = nowMs(now);
-  const counts = { expired: 0, promoted: 0, pruned: 0, dangling_edges_removed: 0, flagged: 0, merged: 0 };
+  const counts = {
+    expired: 0, promoted: 0, pruned: 0, dangling_edges_removed: 0,
+    flagged: 0, merged: 0, near_dup_marked: 0,
+  };
 
   // 1) 复扫：字段补齐、flag 重算、conf 钳制、非法 active 降级、hash 归一
   const items = [];
@@ -1468,26 +1552,13 @@ export function govern(db, now = Date.now()) {
     || orderIdx.get(p1[1].id) - orderIdx.get(p2[1].id));
   for (const [winner, loser] of pairs) {
     if (absorbed.has(winner.id) || absorbed.has(loser.id)) continue;
-    const c = classify(winner.text, winner.cluster, winner.vec, loser, itemProfile(winner));
+    const c = classify(winner.text, clusterKey(winner.text), winner.vec, loser, itemProfile(winner));
     if (c.conflict) continue;
     const loserUntrusted = !trustOf(winner.source).trusted || !trustOf(loser.source).trusted;
     const dup = c.nearDup || (c.sameCluster && c.sim >= 0.5 && loserUntrusted
       && !(winner.verified && loser.verified));
     if (!dup) continue;
-    // 佐证合并取记账并集（同源/同类副本不增类别），evidence 由 ledger 派生；
-    // 背书绑文本（R3 P0）：只并入 thash 与胜者文本一致的记账，近重复
-    // 异文副本的背书不转移（同文才保留）。
-    const winnerThash = textHash(winner.text);
-    const seenLedger = new Set(winner.evidence_ledger.map((e) => `${e.source}|${e.via}`));
-    for (const e of loser.evidence_ledger) {
-      if (e.thash !== winnerThash) continue;
-      const key = `${e.source}|${e.via}`;
-      if (!seenLedger.has(key)) { seenLedger.add(key); winner.evidence_ledger.push({ ...e }); }
-    }
-    syncEvidenceFields(winner);
-    winner.hits += loser.hits;
-    if (!winner.vec && loser.vec) winner.vec = loser.vec;
-    supersedeItem(db, loser, winner, now);
+    mergeLoserInto(db, winner, loser, now);
     absorbed.add(loser.id);
     counts.merged++;
   }
@@ -1513,6 +1584,100 @@ export function govern(db, now = Date.now()) {
       const other = byId.get(oid);
       return other && oid !== it.id && (other.status === 'active' || other.status === 'candidate');
     });
+  }
+
+  // 4.5) 存量近重巡检（R7 import/sync 旁路收口）：整包直落不经 admit，
+  // 两条 manual 语义近重 active 可静默并存。硬近重（sim≥0.85/cos≥0.92，
+  // 异簇亦然）合并败者；语义嫌疑档不自动合并——双 active 降败者为
+  // candidate 标记交面板（确认=合并取代、拒绝=保留胜者），candidate
+  // 撞 active/双 candidate 只标记阻自动转正。误伤守卫与 add 同判据
+  // （classify.semanticNearDup 含 distinctFactGuard），不同事实不拦。
+  // 配对剪枝（有界，手机启动 govern 不许平方爆炸）：bigram 倒排只比
+  // sim≥0.15 对（嫌疑档文本锚下限），高频 gram（df>n/20）无区分度
+  // 不入索引；语义 vec 活条目 ≤250 时另全配对兜 cos≥0.92 但字面全异
+  // 的硬近重，超过只走文本锚；classify 预算 3 万对按 sim 降序优先
+  // （最像的先裁决，超预算的弱相似对本轮不巡检，残差明说）。
+  {
+    const liveItems = db.items.filter((i) => i.status === 'active' || i.status === 'candidate');
+    const pairSet = new Set();
+    const pairList = [];
+    const addPair = (x, y, sim = -1) => {
+      if (x === y) return;
+      const [i, j] = x < y ? [x, y] : [y, x];
+      const key = i + '|' + j;
+      if (!pairSet.has(key)) { pairSet.add(key); pairList.push([liveItems[i], liveItems[j], sim]); }
+    };
+    const gramIndex = new Map();
+    liveItems.forEach((item, idx) => {
+      for (const g of itemProfile(item).grams) {
+        const list = gramIndex.get(g);
+        if (list) list.push(idx); else gramIndex.set(g, [idx]);
+      }
+    });
+    const dfCap = Math.max(32, Math.floor(liveItems.length / 20));
+    const shared = new Map();
+    for (const list of gramIndex.values()) {
+      if (list.length < 2 || list.length > dfCap) continue; // 高频 gram 无区分度
+      for (let x = 0; x < list.length; x++) {
+        for (let y = x + 1; y < list.length; y++) {
+          const key = list[x] + '|' + list[y];
+          shared.set(key, (shared.get(key) || 0) + 1);
+        }
+      }
+    }
+    for (const [key, inter] of shared) {
+      const [i, j] = key.split('|').map(Number);
+      const union = itemProfile(liveItems[i]).grams.size
+        + itemProfile(liveItems[j]).grams.size - inter;
+      const sim = union ? inter / union : 0;
+      if (sim >= GOV_LIMITS.semanticNearDupMinSim) addPair(i, j, sim);
+    }
+    const semIdx = liveItems
+      .map((item, idx) => (item.vec && isSemanticVec(item.vec, item.vec) ? idx : -1))
+      .filter((idx) => idx >= 0);
+    if (semIdx.length <= 250) {
+      for (let x = 0; x < semIdx.length; x++) {
+        for (let y = x + 1; y < semIdx.length; y++) addPair(semIdx[x], semIdx[y]);
+      }
+    }
+    if (pairList.length > 30000) {
+      pairList.sort((p1, p2) => p2[2] - p1[2]);
+      pairList.length = 30000;
+    }
+    // 胜者序与合并步同 rank，末位以 updated/id 定序保证确定性：
+    // 双 manual verified 时先记者留 active、后记者降候选交裁决。
+    const patrolRank = (i) => [...rank(i), -i.updated];
+    pairList.sort((p1, p2) => {
+      const r1 = patrolRank(p1[0]); const r2 = patrolRank(p2[0]);
+      for (let k = 0; k < r1.length; k++) if (r1[k] !== r2[k]) return r2[k] - r1[k];
+      return p1[0].id < p2[0].id ? -1 : 1;
+    });
+    for (const [a, b] of pairList) {
+      if ((a.status !== 'active' && a.status !== 'candidate')
+        || (b.status !== 'active' && b.status !== 'candidate')) continue;
+      const ra = patrolRank(a); const rb = patrolRank(b);
+      let aWins = true;
+      for (let k = 0; k < ra.length; k++) {
+        if (ra[k] !== rb[k]) { aWins = ra[k] > rb[k]; break; }
+        if (k === ra.length - 1) aWins = a.id < b.id;
+      }
+      const [winner, loser] = aWins ? [a, b] : [b, a];
+      const c = classify(winner.text, clusterKey(winner.text), winner.vec, loser, itemProfile(winner));
+      if (c.exact || c.conflict) continue; // 精确合并步已处理；冲突双 active 不在本巡检处置
+      if (c.nearDup && winner.status === 'active') {
+        mergeLoserInto(db, winner, loser, now);
+        counts.merged++;
+      } else if ((c.semanticNearDup || c.nearDup)
+        && !winner.conflict_with.includes(loser.id)) {
+        linkConflict(db, winner, loser, now);
+        counts.near_dup_marked++;
+        if (winner.status === 'active' && loser.status === 'active') {
+          demoteNearDupCandidate(db, loser, now, 'govern-near-dup-candidate');
+        } else {
+          audit(db, now, 'govern-near-dup-marked', loser.id, `with=${winner.id}`);
+        }
+      }
+    }
   }
 
   // 5) 自动转正（佐证/天数/conf/无冲突/无有害 五门槛全过）
@@ -1556,7 +1721,7 @@ export function govern(db, now = Date.now()) {
 
   db.meta.last_govern_at = now;
   audit(db, now, 'govern', null,
-    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} dangling=${counts.dangling_edges_removed}`);
+    `expired=${counts.expired} promoted=${counts.promoted} pruned=${counts.pruned} merged=${counts.merged} flagged=${counts.flagged} near_dup_marked=${counts.near_dup_marked} dangling=${counts.dangling_edges_removed}`);
   return counts;
 }
 

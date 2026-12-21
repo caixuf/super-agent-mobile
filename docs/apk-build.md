@@ -4,9 +4,9 @@
 （仓根副本 `super-agent-mobile-debug.apk`，同字节），R5 T 集成线产物
 （当前基线 `3d1683a`，含 @capacitor/filesystem+share
 6.0.4 补装；下述字节/sha256 为 R6 修复集成重打产物数字）
-25,918,575 字节（约 24.7 MiB，含
+25,918,564 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `b78996ecf64faed7d82700c5b245a88371126e541f82a90a584994df533082e5`，
+sha256 `3ba2d0818d76d588b929f9cd788fecac80a8655677d8b05dee0e95a3ac224e11`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名证书固定为 `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
 （见下「签名固定」；R5 T 线 build→cap sync→assembleDebug 实打，apksigner 验签证书恒 `1089c560…`，仓根副本与构建产物同 sha256）。

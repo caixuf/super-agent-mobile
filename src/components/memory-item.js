@@ -1,6 +1,9 @@
 // C08 记忆条目：单条展示 / 候选审批 / 内联纠正 / 忘掉（内联确认，撤销 toast 由 C07 负责）
-// props: { item, mode:'active'|'candidate', highlight?, onApprove(id), onReject(id),
-//          onCorrect(id,text), onForget(id) }  回调可返回 Promise；抛错或返回 false 时条目内显式报错。
+// props: { item, mode:'active'|'candidate', highlight?, rivals?,
+//          onApprove(id), onReject(id), onCorrect(id,text), onForget(id) }
+// rivals = 与本候选太像/冲突的已有条目（C07 按 conflict_with 解析传入），
+// 待确认卡展示对照与确认后果（R7 fe P2-2：不说成因用户不敢确认）。
+// 回调可返回 Promise；抛错或返回 false 时条目内显式报错。
 // item 字段以 memory.js 现结构为准：{id,text,kind,source,status,created,updated,hits,score?}
 // 用户文本一律 textContent / 文本节点渲染，禁止拼 innerHTML（契约 §2.3）。
 import { el, UNDO_WINDOW_MS } from './primitives.js';
@@ -221,6 +224,31 @@ export function mountMemoryItem(root, props) {
       });
     }
 
+    // ---- 待确认成因与后果（R7）：对照已有条目 + 确认/拒绝语义 ----
+    if (mode === 'candidate' && !editing) {
+      const rivals = Array.isArray(cb.rivals) ? cb.rivals : [];
+      if (rivals.length) {
+        for (const rival of rivals) {
+          const rivalText = stripMemoryPrefix(rival.text || '');
+          root.append(el('p', 'mem-item__meta',
+            rival.status === 'candidate'
+              ? `为什么待确认：和另一条待确认的太像或说法冲突——「${rivalText}」`
+              : `为什么待确认：和已记住的这条太像或说法冲突——「${rivalText}」`));
+        }
+        root.append(el('p', 'mem-item__meta',
+          '确认记住 = 用这条取代上面那条，合并成一条；拒绝 = 保留上面那条，这条丢弃。两条都想留，先纠正成能区分的说法再确认。'));
+      } else if (item.source === 'import') {
+        root.append(el('p', 'mem-item__meta',
+          '为什么待确认：这是转发/导入内容，还没当你的话记住；确认后才生效，拒绝就丢弃。'));
+      } else if (item.source === 'llm-extract' || item.source === 'dream') {
+        root.append(el('p', 'mem-item__meta',
+          '为什么待确认：这是对话里学到/自动整理的，还没经你确认；确认后才生效，拒绝就丢弃。'));
+      } else {
+        root.append(el('p', 'mem-item__meta',
+          '为什么待确认：还没经你确认，确认后才生效；拒绝就丢弃。'));
+      }
+    }
+
     // ---- 元信息：时间 / 命中 ----
     const meta = el('p', 'mem-item__meta');
     const t = fmtRelAbsTime(item.updated || item.created);
@@ -315,7 +343,8 @@ export function mountMemoryItem(root, props) {
         && prevItem.id === item.id && prevItem.text === item.text
         && prevItem.kind === item.kind && prevItem.source === item.source
         && prevItem.status === item.status && prevItem.updated === item.updated
-        && prevItem.hits === item.hits && prevItem.score === item.score);
+        && prevItem.hits === item.hits && prevItem.score === item.score
+        && JSON.stringify(prevItem.conflict_with || []) === JSON.stringify(item.conflict_with || []));
       if (sameItem && prevMode === mode && prevHl === highlight) return;
       if (!editing) render();
     },

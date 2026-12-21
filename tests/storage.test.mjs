@@ -5,7 +5,7 @@ import {
   createStorage, loadDb, saveDb, exportBackup, importBackup, previewBackup,
   emptyDb, migrateV1, serializeEnvelope, parseEnvelope,
   setPruneHook, itemHash, cyrb53, STORAGE_LIMITS, BACKUP_LIMITS,
-  IMPORT_FUTURE_SKEW_MS, memoryTextHashLocal,
+  IMPORT_FUTURE_SKEW_MS, VALID_UNTIL_MAX_HORIZON_MS, memoryTextHashLocal,
 } from '../src/modules/storage.js';
 import { SaError, ERR } from '../src/modules/errors.js';
 
@@ -1219,7 +1219,7 @@ test('对抗 R6 P2-3: previewBackup 与 import 计数一致（dry-run 清洗口�
   // expiredOrSuperseded=mexp+msup，invalid=重复1+墓碑挡1+毒化1+非法1
   assert.deepEqual(preview.counts, {
     items: 5, tombstones: 1, edges: 1,
-    active: 2, candidate: 1, expiredOrSuperseded: 2, invalid: 4,
+    active: 2, candidate: 1, expiredOrSuperseded: 2, invalid: 4, trimmed: 0,
   });
 
   // replace 落地与 preview 逐项对账（空库时钟与 preview 同口径）
@@ -1285,4 +1285,286 @@ test('对抗 R6 P2-5: created/updated 未来时间钳制 now+3h（条目/墓碑/
     importBackup(forgedBackup(ok), { mode, store: s2, now: NOW });
     assert.equal(loadDb({ store: s2, now: NOW }).items[0].created, NOW + 3600e3, mode);
   }
+});
+
+// ---------- R7 线2 对抗：备份往返不变量 / 导出值类型 / vu 钳 / 墓碑清同文 ----------
+
+test('对抗 R7 P1-2: merge 累积 4000 墓碑/3000 边后 export→import 往返通且计数明说', () => {
+  const store = memStore();
+  const local = loadDb({ store, now: NOW });
+  // 80 个端点条目供 3000 条 distinct 边（80*79=6320 对足够）
+  for (let i = 0; i < 80; i++) seedItem(local, '端点记忆' + i, { id: 'me' + i, version: 1 });
+  saveDb(local, { store, now: NOW });
+  const pairs = [];
+  for (let a = 0; a < 80 && pairs.length < 3000; a++) {
+    for (let b = 0; b < 80 && pairs.length < 3000; b++) {
+      if (a !== b) pairs.push([a, b]);
+    }
+  }
+  // 分批 merge 累积（每批入境线内）：墓碑 2000+2000、边 1500+1500
+  for (let batch = 0; batch < 2; batch++) {
+    const other = emptyDb('dev-other', NOW);
+    for (let i = 0; i < 80; i++) seedItem(other, '端点记忆' + i, { id: 'me' + i, version: 1 });
+    other.tombstones = Array.from({ length: 2000 }, (_, i) => ({
+      id: `mt${batch * 2000 + i}`, hash: 'h', at: NOW + batch * 2000 + i,
+      version: batch * 2000 + i + 2, origin: 'dev-other',
+    }));
+    other.edges = pairs.slice(batch * 1500, batch * 1500 + 1500)
+      .map(([a, b], i) => ({
+        from: 'me' + a, to: 'me' + b, rel: 'related', created: NOW + batch * 1500 + i,
+      }));
+    importBackup(exportBackup(other, { now: NOW }), { mode: 'merge', store, now: NOW });
+  }
+  const db = loadDb({ store, now: NOW });
+  // 生命周期上限已把库压在入境线内（保最新），prune 计数记 audit
+  assert.equal(db.tombstones.length, BACKUP_LIMITS.maxTombstones);
+  assert.equal(db.edges.length, BACKUP_LIMITS.maxEdges);
+  assert.ok(db.tombstones.some((t) => t.id === 'mt3999'), '最新墓碑保留');
+  assert.ok(!db.tombstones.some((t) => t.id === 'mt0'), '最旧墓碑 prune（防复活窗口外）');
+  assert.ok(db.audit.some((a) => a.op === 'storage-lifecycle-prune'
+    && /tombstones=/.test(a.detail)), 'prune 计数 audit 明说');
+  // 自家备份往返：preview 不拒、replace 回空库 + merge 回本机都通
+  const backup = exportBackup(db, { now: NOW });
+  const preview = previewBackup(backup, { now: NOW });
+  assert.equal(preview.counts.tombstones, BACKUP_LIMITS.maxTombstones);
+  assert.equal(preview.counts.edges, BACKUP_LIMITS.maxEdges);
+  assert.equal(preview.counts.items, 80);
+  const fresh = memStore();
+  const r = importBackup(backup, { mode: 'replace', store: fresh, now: NOW });
+  assert.equal(r.added, 80);
+  assert.equal(r.tombstoned, BACKUP_LIMITS.maxTombstones);
+  assert.equal(loadDb({ store: fresh, now: NOW }).edges.length, BACKUP_LIMITS.maxEdges);
+  const r2 = importBackup(backup, { mode: 'merge', store, now: NOW });
+  assert.equal(r2.rejected, 0);
+});
+
+test('对抗 R7 P1-2: 存量超限库直导出自检裁剪记 meta，往返通（4000 墓碑/3000 边/2500 条）', () => {
+  const db = emptyDb('dev-legacy', NOW);
+  for (let i = 0; i < 80; i++) seedItem(db, '端点记忆' + i, { id: 'me' + i, version: 1 });
+  for (let i = 0; i < 2420; i++) {
+    seedItem(db, '已被取代的旧记忆' + i, {
+      id: 'ms' + i, status: 'superseded', version: 1, updated: NOW + i,
+    });
+  }
+  db.tombstones = Array.from({ length: 4000 }, (_, i) => ({
+    id: 'mt' + i, hash: 'h', at: NOW + i, version: i + 2, origin: 'dev-legacy',
+  }));
+  const pairs = [];
+  for (let a = 0; a < 80 && pairs.length < 3000; a++) {
+    for (let b = 0; b < 80 && pairs.length < 3000; b++) {
+      if (a !== b) pairs.push([a, b]);
+    }
+  }
+  db.edges = pairs.map(([a, b], i) => ({
+    from: 'me' + a, to: 'me' + b, rel: 'related', created: NOW + i,
+  }));
+  const backup = exportBackup(db, { now: NOW });
+  const payload = JSON.parse(JSON.parse(backup).payload);
+  assert.equal(payload.items.length, BACKUP_LIMITS.maxItems);
+  assert.equal(payload.tombstones.length, BACKUP_LIMITS.maxTombstones);
+  assert.equal(payload.edges.length, BACKUP_LIMITS.maxEdges);
+  // 裁剪计数明说：条目 500（全 superseded，活条目零丢）、墓碑 2000、边 1000
+  assert.equal(payload.meta.export_trimmed.items, 500);
+  assert.equal(payload.meta.export_trimmed.live_items, 0);
+  assert.equal(payload.meta.export_trimmed.tombstones, 2000);
+  assert.equal(payload.meta.export_trimmed.edges, 1000);
+  assert.ok(payload.items.some((i) => i.id === 'me0'), '活条目全保');
+  assert.ok(payload.tombstones.some((t) => t.id === 'mt3999'), '最新墓碑保');
+  assert.ok(!payload.tombstones.some((t) => t.id === 'mt0'), '最旧墓碑裁');
+  const preview = previewBackup(backup, { now: NOW });
+  assert.equal(preview.counts.trimmed, 3500);
+  assert.equal(preview.exportTrimmed.tombstones, 2000);
+  for (const mode of ['replace', 'merge']) {
+    const store = memStore();
+    const r = importBackup(backup, { mode, store, now: NOW });
+    assert.equal(r.rejected, 0, mode);
+    const back = loadDb({ store, now: NOW });
+    assert.equal(back.tombstones.length, BACKUP_LIMITS.maxTombstones, mode);
+    assert.ok(back.audit.some((a) => /export_trimmed=items:500/.test(a.detail)),
+      `${mode} import audit 明说裁剪数`);
+  }
+});
+
+test('对抗 R7 P1-2: 字节超限导出逐级舍弃自检（2000 长文条目往返通）', () => {
+  const db = emptyDb('dev-fat', NOW);
+  for (let i = 0; i < 2000; i++) {
+    seedItem(db, 'x'.repeat(1900) + i, {
+      id: 'mf' + i, version: 1, updated: NOW + i,
+      vec: { model: 'bge', dim: 512, q: 'i8', d: Buffer.alloc(512).toString('base64') },
+      history: [{ text: 'y'.repeat(1000), at: NOW, by: 'manual' }],
+    });
+  }
+  const backup = exportBackup(db, { now: NOW });
+  const payloadStr = JSON.parse(backup).payload;
+  assert.ok(Buffer.byteLength(payloadStr, 'utf8') <= BACKUP_LIMITS.maxPayloadBytes,
+    'payload 压回入境字节线内');
+  const payload = JSON.parse(payloadStr);
+  assert.ok(payload.meta.export_trimmed, '裁剪计数明说');
+  assert.ok(payload.meta.export_trimmed.history_entries > 0
+    || payload.meta.export_trimmed.vec > 0
+    || payload.meta.export_trimmed.items > 0, '舍弃序计数在场');
+  const store = memStore();
+  const r = importBackup(backup, { mode: 'replace', store, now: NOW });
+  assert.ok(r.added > 0 && r.added <= 2000);
+  assert.equal(loadDb({ store, now: NOW }).items.length, r.added);
+});
+
+test('对抗 R7 P1-2: saveDb 生命周期 prune（墓碑/边/非活条目超限保最新+ audit）', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  seedItem(db, '甲记忆', { id: 'ma' });
+  seedItem(db, '乙记忆', { id: 'mb' });
+  for (let i = 0; i < 2100; i++) {
+    seedItem(db, '旧取代记忆' + i, { id: 'ms' + i, status: 'superseded', updated: NOW + i });
+  }
+  db.tombstones = Array.from({ length: 2500 }, (_, i) => ({
+    id: 'mt' + i, hash: 'h', at: NOW + i, version: i + 1, origin: db.device_id,
+  }));
+  db.edges = Array.from({ length: 2500 }, (_, i) => ({
+    from: 'ma', to: 'mb', rel: 'related', created: NOW + i,
+  })); // 重复三元组去重后 1 条
+  saveDb(db, { store, now: NOW });
+  assert.equal(db.items.length, STORAGE_LIMITS.maxTotalItems);
+  assert.ok(db.items.some((i) => i.id === 'ma' && i.status === 'active'), '活条目不被 prune');
+  assert.equal(db.tombstones.length, STORAGE_LIMITS.maxTombstones);
+  assert.ok(db.tombstones.some((t) => t.id === 'mt2499'));
+  assert.equal(db.edges.length, 1);
+  assert.ok(db.audit.some((a) => a.op === 'storage-lifecycle-prune'));
+  // 落盘后导出往返通
+  const backup = exportBackup(loadDb({ store, now: NOW }), { now: NOW });
+  assert.equal(previewBackup(backup, { now: NOW }).counts.trimmed, 0);
+});
+
+test('对抗 R7 P1-2: version 超空库入境窗导出保序重编号，空库 restore 不拒条', () => {
+  const db = emptyDb('dev-old', NOW);
+  seedItem(db, '高版本记忆', { id: 'mhi', version: 2_000_000 });
+  seedItem(db, '更高版本记忆', { id: 'mhi2', version: 2_000_005 });
+  db.tombstones.push({ id: 'mt', hash: 'h', at: NOW, version: 2_000_003, origin: 'dev-old' });
+  db.lamport = 2_000_005;
+  const backup = exportBackup(db, { now: NOW });
+  const payload = JSON.parse(JSON.parse(backup).payload);
+  assert.equal(payload.meta.export_trimmed.version_renumbered, 3);
+  const byId = Object.fromEntries(payload.items.map((i) => [i.id, i]));
+  assert.ok(byId.mhi.version < payload.tombstones[0].version
+    && payload.tombstones[0].version < byId.mhi2.version, '相对序保真');
+  const store = memStore();
+  const r = importBackup(backup, { mode: 'replace', store, now: NOW });
+  assert.equal(r.added, 2);
+  assert.equal(r.rejected, 0);
+});
+
+test('对抗 R7 N3: 导出白名单验值类型，嵌套对象不原样导出且计数', () => {
+  const db = emptyDb('dev-x', NOW);
+  seedItem(db, '正常记忆喜欢冰美式', {
+    id: 'mok',
+    evidence: { otp: 'planted-otp-value', pin: 'planted-pin-value' },
+    cluster: { pin: 'planted-cluster-pin' },
+    flags: [{ seed: 'planted-flag-seed' }, 'normal-flag'],
+    conflict_with: [{ private: 'planted-conflict-private' }],
+    hits: { otp: 'planted-hits-otp' },
+    valid_until: { otp: 'planted-vu-otp' },
+    history: [{ text: { otp: 'planted-history-otp' }, at: NOW, by: 'manual' }],
+    evidence_ledger: [{ source: { otp: 'planted-ledger-otp' }, day: '2026-12-21', via: 'admit' }],
+  });
+  seedItem(db, '占位', { id: 'mtext' });
+  db.items[1].text = { otp: 'planted-text-otp' }; // text 非标量整条丢弃
+  db.audit.push({ at: NOW, op: 'x', id: null, detail: { otp: 'planted-audit-otp' } });
+  db.meta.migrated_from = { pin: 'planted-meta-pin' };
+  db.tombstones.push({
+    id: 'mt', hash: { otp: 'planted-tomb-otp' }, at: NOW, version: 2, origin: 'dev-x',
+  });
+  const backup = exportBackup(db, { now: NOW });
+  for (const planted of ['planted-otp-value', 'planted-pin-value', 'planted-cluster-pin',
+    'planted-flag-seed', 'planted-conflict-private', 'planted-hits-otp',
+    'planted-vu-otp', 'planted-history-otp', 'planted-ledger-otp',
+    'planted-text-otp', 'planted-audit-otp', 'planted-meta-pin', 'planted-tomb-otp']) {
+    assert.ok(!backup.includes(planted), `${planted} 外泄`);
+  }
+  const payload = JSON.parse(JSON.parse(backup).payload);
+  assert.equal(payload.items.length, 1, 'text 非标量条目丢弃');
+  const it = payload.items[0];
+  assert.equal(typeof it.text, 'string');
+  assert.equal('evidence' in it, false, 'evidence 对象丢弃不原样导出');
+  assert.equal(it.cluster, null);
+  assert.deepEqual(it.flags, ['normal-flag']);
+  assert.deepEqual(it.conflict_with, []);
+  assert.equal(it.valid_until, 0, '非法 vu fail-closed 已过期，不洗永生');
+  assert.deepEqual(it.history, []);
+  assert.equal(payload.audit.at(-1).detail, null);
+  assert.equal(payload.meta.migrated_from, null);
+  assert.ok(payload.meta.export_trimmed.sanitized_fields >= 8, '清洗计数明说');
+  assert.equal(payload.meta.export_trimmed.items, 1);
+  // 清洗后备份仍可导入
+  const store = memStore();
+  const r = importBackup(backup, { mode: 'merge', store, now: NOW });
+  assert.equal(r.added, 1);
+  // superseded_by 不被 seed 正则误伤
+  const db2 = emptyDb('dev-x', NOW);
+  seedItem(db2, '被取代记忆', { id: 'msup', status: 'superseded', superseded_by: 'mnew' });
+  const payload2 = JSON.parse(JSON.parse(exportBackup(db2, { now: NOW })).payload);
+  assert.equal(payload2.items[0].superseded_by, 'mnew');
+});
+
+test('对抗 R7 P2: valid_until 远期钳制 now+5y（入境/导出/迁移同口径），窗口内保真', () => {
+  const DAY = 86400e3;
+  const evil = emptyDb('dev-evil', NOW);
+  seedItem(evil, '十年后才过期的事实', {
+    id: 'mfar', source: 'manual', created: NOW, valid_until: NOW + 10 * 365 * DAY, hits: 1e15,
+  });
+  seedItem(evil, '一年后过期的证件', {
+    id: 'mnear', source: 'manual', created: NOW, valid_until: NOW + 365 * DAY,
+  });
+  for (const mode of ['replace', 'merge']) {
+    const store = memStore();
+    importBackup(forgedBackup(evil), { mode, store, now: NOW });
+    const byId = Object.fromEntries(loadDb({ store, now: NOW }).items.map((i) => [i.id, i]));
+    assert.equal(byId.mfar.valid_until, NOW + VALID_UNTIL_MAX_HORIZON_MS, mode);
+    assert.equal(byId.mfar.status, 'active', mode);
+    assert.equal(byId.mfar.hits, 1_000_000, `${mode} hits 钳上限`);
+    assert.equal(byId.mnear.valid_until, NOW + 365 * DAY, `${mode} 窗口内保真`);
+  }
+  // 导出侧预钳：备份文件本身不带 +10y
+  const payload = JSON.parse(JSON.parse(exportBackup(evil, { now: NOW })).payload);
+  assert.equal(payload.items.find((i) => i.id === 'mfar').valid_until,
+    NOW + VALID_UNTIL_MAX_HORIZON_MS);
+  // 迁移同口径
+  const raw = JSON.stringify({
+    items: [{
+      id: 'mmig', text: '迁移远期事实', source: '手动', status: 'active',
+      created: NOW, updated: NOW, valid_until: NOW + 10 * 365 * DAY,
+    }],
+    tombstones: [],
+  });
+  const migrated = migrateV1(raw, { deviceId: 'dev-t', now: NOW });
+  assert.equal(migrated.items[0].valid_until, NOW + VALID_UNTIL_MAX_HORIZON_MS);
+});
+
+test('对抗 R7 P2: 入境墓碑清本地异 id 同文既存条目（不与墓碑共存召回）', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  const goneText = '被忘掉的同文内容';
+  seedItem(db, goneText, { id: 'mlocal-copy', version: 99 }); // 异 id 同文存量
+  seedItem(db, '被忘掉的同文内容。', { id: 'mlocal-punct', version: 98 }); // 标点变体同 thash
+  seedItem(db, '无关的保留记忆', { id: 'mkeep', version: 1, conflict_with: ['mlocal-copy'] });
+  saveDb(db, { store, now: NOW });
+
+  const other = emptyDb('dev-other', NOW);
+  other.tombstones.push({
+    id: 'mgone', hash: itemHash(goneText, 'mgone'),
+    thash: memoryTextHashLocal(goneText), at: NOW, version: 5, origin: 'dev-other',
+  });
+  const r = importBackup(exportBackup(other, { now: NOW }), { mode: 'merge', store, now: NOW });
+  assert.equal(r.tombstoned, 2, '异 id 同文两副本全清计数');
+  const back = loadDb({ store, now: NOW });
+  assert.deepEqual(back.items.map((i) => i.id), ['mkeep']);
+  assert.ok(back.tombstones.some((t) => t.id === 'mgone'), '墓碑落账');
+  assert.deepEqual(back.items[0].conflict_with, [], '悬空 conflict 引用收口');
+  // 同 id 异文高 version 本地新建不被旧墓碑误删（version 裁决不变）
+  const store2 = memStore();
+  const db2 = loadDb({ store: store2, now: NOW });
+  seedItem(db2, '墓碑后新建的异文', { id: 'mgone', version: 99 });
+  saveDb(db2, { store: store2, now: NOW });
+  importBackup(exportBackup(other, { now: NOW }), { mode: 'merge', store: store2, now: NOW });
+  assert.ok(loadDb({ store: store2, now: NOW }).items
+    .some((i) => i.id === 'mgone' && i.text === '墓碑后新建的异文'));
 });

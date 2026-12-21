@@ -12,7 +12,17 @@
 //   违规）；含 % 的尺寸依赖父级，静态不可判，不算违规也不算达标证；
 // - 收缩因子（R6）：transform scale/scaleX/scaleY/matrix、独立
 //   scale 属性、zoom 静态缩小把热区压到 <44 即违规（:active/:hover/
-//   :focus 瞬态反馈不算）；
+//   :focus 瞬态反馈不算）；R7 扩：scale(var(--s))/scale(calc(.5))/
+//   zoom:var(--z) 同求值，未知 var 不可证即违规；clip-path
+//   inset(...) 裁剪后热区 <44 违规（% 按基数折算），polygon/
+//   circle 等非 inset 形态不可证即违规；CSS 嵌套规则展开审
+//   （.wrap{.x-btn{...}}、& 组合、规则内 @media）；逻辑尺寸
+//   block/inline-size（含 min/max）按 height/width 同审（横排
+//   书写模式口径）；flex:0 0 <44px / flex-basis<44（grow=0）
+//   封顶主轴尺寸违规；自定义属性作用域：只认 :root/html/body/
+//   */:host 全局 + 本规则内定义，无关选择器上的同名定义不参与
+//   求值（.other{--h:100px} 救不了 .x-btn{--h:20px}），祖先
+//   选择器继承的 var 静态不可判 → 不可证违规（明说下限）；
 // - min-height:0/min-width:0 是布局重置（flex 收缩/通配符 .connect > *），
 //   不按缩小判；真渲染窄于 44 由量测兜底。其它 <44 尺寸照抓。
 // 口径诚实下限：静态 CSS 审计抓声明层缩小；运行时 JS 注入样式、
@@ -200,12 +210,54 @@ function splitSelectorList(prelude) {
   return parts.map(x => x.trim()).filter(Boolean);
 }
 
+/** 规则体拆声明段与嵌套规则（R7 CSS 嵌套）：嵌套 prelude 是
+ * 最后一个 ';' 之后到 '{' 的文本。content:"{" 类字符串内花括号
+ * 不处理（仓内无此形态，静态审计下限）。 */
+function splitNested(body) {
+  let decl = ''; const nested = []; let buf = ''; let i = 0;
+  while (i < body.length) {
+    if (body[i] === '{') {
+      const semi = buf.lastIndexOf(';');
+      decl += semi >= 0 ? buf.slice(0, semi + 1) : '';
+      const prelude = (semi >= 0 ? buf.slice(semi + 1) : buf).trim();
+      let depth = 1; let j = i + 1;
+      while (j < body.length && depth > 0) {
+        if (body[j] === '{') depth++;
+        else if (body[j] === '}') depth--;
+        j++;
+      }
+      nested.push({ prelude, body: body.slice(i + 1, j - 1) });
+      buf = ''; i = j;
+    } else { buf += body[i]; i++; }
+  }
+  decl += buf;
+  return { decl, nested };
+}
+
 /** 解析 CSS 成规则表（含 @media/@supports/@layer/@container/@scope
- * 上下文），跳过 @keyframes 等；@layer/@import 语句先剥。 */
+ * 上下文与 CSS 嵌套规则展开），跳过 @keyframes 等；
+ * @layer/@import 语句先剥。 */
 export function parseCssRules(css) {
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/@(?:layer|import|charset|namespace)\b[^;{]*;/g, '');
   const rules = [];
+  const processRule = (sel, body, media) => {
+    const { decl, nested } = splitNested(body);
+    if (decl.trim() || !nested.length) rules.push({ selector: sel, decl, media });
+    for (const n of nested) {
+      const at = /^@(media|supports|layer|container|scope)\b/.exec(n.prelude);
+      if (at) {
+        processRule(sel, n.body, n.prelude.replace(/^@\w+\s*/, `@${at[1]} `));
+      } else if (/^@/.test(n.prelude)) { /* 嵌套 keyframes 等跳过 */ }
+      else {
+        for (const nsel of splitSelectorList(n.prelude)) {
+          const combined = nsel.includes('&')
+            ? nsel.replaceAll('&', sel) : `${sel} ${nsel}`;
+          processRule(combined, n.body, media);
+        }
+      }
+    }
+  };
   const walk = (text, media) => {
     let i = 0;
     while (i < text.length) {
@@ -223,9 +275,7 @@ export function parseCssRules(css) {
       if (at) walk(body, prelude.replace(/^@\w+\s*/, `@${at[1]} `));
       else if (/^@/.test(prelude)) { /* keyframes/font-face 等跳过 */ }
       else if (prelude) {
-        for (const sel of splitSelectorList(prelude)) {
-          rules.push({ selector: sel, decl: body, media });
-        }
+        for (const sel of splitSelectorList(prelude)) processRule(sel, body, media);
       }
       i = j;
     }
@@ -285,48 +335,91 @@ function declRawValues(decl, prop) {
     .map(m => m[1].trim());
 }
 
-/** 静态收缩因子：transform scale/scaleX/scaleY/matrix、scale 属性、zoom。 */
-function shrinkFactors(decl) {
-  let sx = 1; let sy = 1; const notes = [];
+/** 静态收缩因子：transform scale/scaleX/scaleY/matrix、scale 属性、zoom。
+ * R7：scale(var(--s))/scale(calc(.5))/zoom:var(--z) 经 pxValue
+ * 无量纲求值；求不出（未知 var）记 unknown，调用方按不可证违规。 */
+function shrinkFactors(decl, pxValue = () => null) {
+  let sx = 1; let sy = 1; const notes = []; const unknown = [];
   const num = (t) => {
-    const m = /^(-?[\d.]+)(%)?$/.exec(String(t).trim());
-    return m ? Number(m[1]) / (m[2] ? 100 : 1) : null;
+    const s = String(t).trim();
+    const m = /^(-?[\d.]+)(%)?$/.exec(s);
+    if (m) return Number(m[1]) / (m[2] ? 100 : 1);
+    const v = pxValue(s); // calc()/var() 无量纲
+    if (v == null) unknown.push(s);
+    return v;
+  };
+  // 函数实参平衡括号提取：scale(var(--s)) 内层括号不截断
+  const fnArgs = (v, name) => {
+    const out = []; const re = new RegExp(`\\b${name}\\(`, 'g');
+    for (const m of v.matchAll(re)) {
+      let d = 1; let j = m.index + m[0].length; const start = j;
+      while (j < v.length && d > 0) {
+        if (v[j] === '(') d++;
+        else if (v[j] === ')') d--;
+        j++;
+      }
+      out.push(v.slice(start, j - 1));
+    }
+    return out;
+  };
+  const splitTop = (v, sep) => {
+    const parts = []; let cur = ''; let d = 0;
+    for (const c of v) {
+      if (c === '(') d++;
+      if (c === ')') d--;
+      if (d === 0 && (sep === ',' ? c === ',' : /\s/.test(c))) {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = ''; continue;
+      }
+      cur += c;
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
   };
   for (const v of declRawValues(decl, 'transform')) {
-    for (const m of v.matchAll(/scale\(\s*([^)]+)\)/g)) {
-      const [a, b] = m[1].split(',').map(num);
-      if (a != null) { sx *= Math.abs(a); sy *= Math.abs(b ?? a); notes.push(`scale(${m[1].trim()})`); }
+    for (const arg of fnArgs(v, 'scale')) {
+      const [a, b] = splitTop(arg, ',').map(num);
+      if (a != null) { sx *= Math.abs(a); sy *= Math.abs(b ?? a); notes.push(`scale(${arg.trim()})`); }
+      else notes.push(`scale(${arg.trim()})`);
     }
-    for (const m of v.matchAll(/scaleX\(\s*([^)]+)\)/g)) {
-      const a = num(m[1]); if (a != null) { sx *= Math.abs(a); notes.push(`scaleX(${m[1].trim()})`); }
+    for (const arg of fnArgs(v, 'scaleX')) {
+      const a = num(arg);
+      if (a != null) sx *= Math.abs(a);
+      notes.push(`scaleX(${arg.trim()})`);
     }
-    for (const m of v.matchAll(/scaleY\(\s*([^)]+)\)/g)) {
-      const a = num(m[1]); if (a != null) { sy *= Math.abs(a); notes.push(`scaleY(${m[1].trim()})`); }
+    for (const arg of fnArgs(v, 'scaleY')) {
+      const a = num(arg);
+      if (a != null) sy *= Math.abs(a);
+      notes.push(`scaleY(${arg.trim()})`);
     }
-    const mat = /matrix\(\s*([^)]+)\)/.exec(v);
-    if (mat) {
-      const p = mat[1].split(',').map(num);
+    for (const arg of fnArgs(v, 'matrix')) {
+      const p = splitTop(arg, ',').map(num);
       if (p.length === 6 && p[0] != null && p[3] != null) {
-        sx *= Math.abs(p[0]); sy *= Math.abs(p[3]); notes.push(`matrix(${mat[1].trim()})`);
+        sx *= Math.abs(p[0]); sy *= Math.abs(p[3]);
       }
+      notes.push(`matrix(${arg.trim()})`);
     }
-    const mat3 = /matrix3d\(\s*([^)]+)\)/.exec(v);
-    if (mat3) {
-      const p = mat3[1].split(',').map(num);
+    for (const arg of fnArgs(v, 'matrix3d')) {
+      const p = splitTop(arg, ',').map(num);
       if (p.length === 16 && p[0] != null && p[5] != null) {
-        sx *= Math.abs(p[0]); sy *= Math.abs(p[5]); notes.push('matrix3d(...)');
+        sx *= Math.abs(p[0]); sy *= Math.abs(p[5]);
       }
+      notes.push('matrix3d(...)');
     }
   }
   for (const v of declRawValues(decl, 'scale')) {
-    const [a, b] = v.split(/\s+/).map(num);
-    if (a != null) { sx *= Math.abs(a); sy *= Math.abs(b ?? a); notes.push(`scale: ${v}`); }
+    if (v.trim() === 'none') continue;
+    const [a, b] = splitTop(v, ' ').map(num);
+    if (a != null) { sx *= Math.abs(a); sy *= Math.abs(b ?? a); }
+    notes.push(`scale: ${v}`);
   }
   for (const v of declRawValues(decl, 'zoom')) {
+    if (v.trim() === 'normal') continue;
     const a = num(v);
-    if (a != null) { sx *= Math.abs(a); sy *= Math.abs(a); notes.push(`zoom: ${v}`); }
+    if (a != null) { sx *= Math.abs(a); sy *= Math.abs(a); }
+    notes.push(`zoom: ${v}`);
   }
-  return { sx, sy, notes };
+  return { sx, sy, notes, unknown };
 }
 
 const SIZE_KEYWORDS = new Set([
@@ -338,16 +431,18 @@ export function auditTapCss(css, file = '<css>') {
   const violations = [];
   let checked = 0;
   const rules = parseCssRules(css);
-  // 同文件自定义属性（后定义覆盖，近似级联）：var() 求值真相源
-  const customProps = new Map();
+  // 自定义属性作用域（R7）：只认全局选择器（:root/html/body/
+  // */:host）定义 + 本规则内定义（后者优先）。无关选择器上的
+  // 同名定义不参与求值——旧口径全文件后定义覆盖，.other{--h:
+  // 100px} 能把 .x-btn{--h:20px;height:var(--h)} 洗成达标。
+  // 祖先选择器继承的 var 静态不可判，按未知 var 不可证处理。
+  const globalProps = new Map();
   for (const r of rules) {
+    if (!/^(:root|html|body|\*|:host)(\[[^\]]*\])?$/.test(r.selector.trim())) continue;
     for (const m of r.decl.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)) {
-      customProps.set(m[1], m[2].trim());
+      globalProps.set(m[1], m[2].trim());
     }
   }
-  const pxValue = makePxValue(customProps);
-  const declValues = (decl, prop) => declRawValues(decl, prop)
-    .map(v => pxValue(v)).filter(v => v != null);
   // 同选择器同上下文合并（基类判定看合并声明）
   const merged = new Map();
   for (const r of rules) {
@@ -357,6 +452,13 @@ export function auditTapCss(css, file = '<css>') {
     else merged.set(key, { ...r, selector: r.selector.replace(/^button(?=\.)/, '') });
   }
   for (const { selector: sel, decl, media } of merged.values()) {
+    const localProps = new Map(globalProps);
+    for (const m of decl.matchAll(/(--[\w-]+)\s*:\s*([^;]+)/g)) {
+      localProps.set(m[1], m[2].trim());
+    }
+    const pxValue = makePxValue(localProps);
+    const declValues = (d, prop) => declRawValues(d, prop)
+      .map(v => pxValue(v)).filter(v => v != null);
     const info = compoundInfo(sel);
     const { classes } = info;
     const cursorPointer = /cursor:\s*pointer/.test(decl);
@@ -367,9 +469,12 @@ export function auditTapCss(css, file = '<css>') {
       || (name === 'tabindex' && val !== '-1'));
     const elementInteractive = ['button', 'a', 'summary', 'select'].includes(info.element)
       || (info.element === 'input' && attrInteractive);
-    const declaresSize = /(?:^|;)\s*(?:min-|max-)?(?:height|width)\s*:/.test(decl);
-    const shrink = shrinkFactors(decl);
-    const declaresShrink = shrink.notes.length > 0;
+    const declaresSize = /(?:^|;)\s*(?:min-|max-)?(?:height|width|block-size|inline-size)\s*:/.test(decl)
+      || /(?:^|;)\s*flex(?:-basis)?\s*:/.test(decl);
+    const shrink = shrinkFactors(decl, pxValue);
+    const declaresClip = declRawValues(decl, 'clip-path')
+      .some(v => v.trim() !== 'none');
+    const declaresShrink = shrink.notes.length > 0 || declaresClip;
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
     // 通配符+尺寸 / 属性-only 后代+尺寸（.wrap [data-x]{height:20px}）
     const evidence = interactive.length > 0 || cursorPointer || elementInteractive
@@ -389,10 +494,11 @@ export function auditTapCss(css, file = '<css>') {
     if (!classes.length && !declaresSize && !declaresShrink) continue;
     checked++;
     const where = `${file} ${sel}${media ? ` ${media}` : ''}`;
-    const heights = declValues(decl, 'height');
-    const minHeights = declValues(decl, 'min-height');
-    const widths = declValues(decl, 'width');
-    const minWidths = declValues(decl, 'min-width');
+    // 逻辑尺寸同审（横排书写模式：block=height、inline=width）
+    const heights = [...declValues(decl, 'height'), ...declValues(decl, 'block-size')];
+    const minHeights = [...declValues(decl, 'min-height'), ...declValues(decl, 'min-block-size')];
+    const widths = [...declValues(decl, 'width'), ...declValues(decl, 'inline-size')];
+    const minWidths = [...declValues(decl, 'min-width'), ...declValues(decl, 'min-inline-size')];
     // 覆盖缩小：任一显式尺寸 <44（height 即使被 min-height 托住也报——
     // 声明意图是缩小，min-height 被别处改掉时立刻破防，R3 构造类）。
     // 例外：min-height:0/min-width:0 是布局重置（flex 收缩）不判，
@@ -405,14 +511,15 @@ export function auditTapCss(css, file = '<css>') {
       }
     }
     // max-height/max-width 封顶 <44：min 达标也救不回被封顶的热区
-    for (const prop of ['max-height', 'max-width']) {
+    for (const prop of ['max-height', 'max-width', 'max-block-size', 'max-inline-size']) {
       for (const v of declValues(decl, prop)) {
         if (v < 44) violations.push(`${where}: ${prop} ${Math.round(v * 10) / 10}px < 44px 热区`);
       }
     }
     // 尺寸不可证：声明了尺寸但求不出 px（未知 var 如 --tap-small、
     // ch/ex 等）且非关键字非 %——不可证不许默认达标。
-    for (const prop of ['height', 'min-height', 'width', 'min-width', 'max-height', 'max-width']) {
+    for (const prop of ['height', 'min-height', 'width', 'min-width', 'max-height', 'max-width',
+      'block-size', 'min-block-size', 'max-block-size', 'inline-size', 'min-inline-size', 'max-inline-size']) {
       for (const raw of declRawValues(decl, prop)) {
         const v = raw.replace(/!important$/, '').trim();
         if (SIZE_KEYWORDS.has(v) || v.includes('%')) continue;
@@ -428,6 +535,76 @@ export function auditTapCss(css, file = '<css>') {
       if (baseH * shrink.sy < 44 - 1e-9 || baseW * shrink.sx < 44 - 1e-9) {
         violations.push(`${where}: ${shrink.notes.join(' + ')} 把热区缩到约 `
           + `${Math.round(baseW * shrink.sx)}x${Math.round(baseH * shrink.sy)}px < 44px`);
+      }
+    }
+    // 收缩因子不可证：scale(var(--未知))/zoom:var(--未知) 求不出
+    // 因子，不许默认不缩（瞬态伪类除外，同上口径）。
+    if (shrink.unknown.length && !/:(active|hover|focus)/.test(sel)) {
+      violations.push(`${where}: ${shrink.notes.join(' + ')} 收缩因子不可证`
+        + `（未知 var: ${shrink.unknown.join(', ')}），不许默认达标`);
+    }
+    // clip-path 裁剪（R7）：inset 按基数折算裁后热区；非 inset
+    // 形态（polygon/circle/ellipse/path/rect/url）静态不可证。
+    // 渲染量测 rect 看不见裁剪，此处是唯一防线（瞬态伪类除外）。
+    if (declaresClip && !/:(active|hover|focus)/.test(sel)) {
+      const baseH = Math.max(44, ...heights, ...minHeights);
+      const baseW = Math.max(44, ...widths, ...minWidths);
+      for (const raw of declRawValues(decl, 'clip-path')) {
+        const v = raw.replace(/!important$/, '').trim();
+        if (v === 'none') continue;
+        const inset = /^inset\((.*)\)$/.exec(v);
+        if (!inset) {
+          violations.push(`${where}: clip-path: ${v} 裁剪后热区不可证 ≥44px（非 inset 形态）`);
+          continue;
+        }
+        const args = splitCssValues(inset[1].split(/\bround\b/)[0]);
+        const sides = args.length === 1 ? [args[0], args[0], args[0], args[0]]
+          : args.length === 2 ? [args[0], args[1], args[0], args[1]]
+          : args.length === 3 ? [args[0], args[1], args[2], args[1]]
+          : args.slice(0, 4);
+        const px = sides.map((a, idx) => {
+          const pct = /^(-?[\d.]+)%$/.exec(a.trim());
+          if (pct) return Number(pct[1]) / 100 * (idx % 2 === 0 ? baseH : baseW);
+          return pxValue(a);
+        });
+        if (px.some(x => x == null)) {
+          violations.push(`${where}: clip-path: ${v} 裁剪量不可证（未知 var/单位）`);
+          continue;
+        }
+        const effH = baseH - px[0] - px[2];
+        const effW = baseW - px[1] - px[3];
+        if (effH < 44 - 1e-9 || effW < 44 - 1e-9) {
+          violations.push(`${where}: clip-path: ${v} 把热区裁到约 `
+            + `${Math.round(effW)}x${Math.round(effH)}px < 44px`);
+        }
+      }
+    }
+    // flex 主轴封顶（R7）：flex:0 0 <44px 或 flex-basis<44 且
+    // grow=0 时主轴尺寸被封在 <44（行/列容器封哪轴都破一维）。
+    // flex:1（basis 0% 靠 grow 撑）与 % basis 不判。
+    {
+      const growDecl = declRawValues(decl, 'flex-grow')[0];
+      const grow = growDecl != null ? Number(growDecl) : null;
+      const checkBasis = (rawBasis, label) => {
+        const b = rawBasis.trim();
+        if (SIZE_KEYWORDS.has(b) || b.includes('%')) return;
+        const v = pxValue(b);
+        if (v == null) {
+          violations.push(`${where}: ${label}: ${b} 主轴尺寸不可证 ≥44px（未知 var/单位）`);
+        } else if (v < 44) {
+          violations.push(`${where}: ${label} ${Math.round(v * 10) / 10}px < 44px 热区（flex 主轴封顶）`);
+        }
+      };
+      for (const raw of declRawValues(decl, 'flex')) {
+        const parts = splitCssValues(raw.replace(/!important$/, ''));
+        if (parts.length === 3 && Number(parts[0]) === 0) checkBasis(parts[2], 'flex');
+        else if (parts.length === 2 && Number(parts[0]) === 0
+          && !/^-?[\d.]+$/.test(parts[1])) checkBasis(parts[1], 'flex');
+      }
+      if (grow === null || grow === 0) {
+        for (const raw of declRawValues(decl, 'flex-basis')) {
+          checkBasis(raw.replace(/!important$/, ''), 'flex-basis');
+        }
       }
     }
     if (violations.some(v => v.startsWith(where))) continue;
@@ -523,9 +700,11 @@ function balancedCall(js, openIdx) {
 }
 
 /**
- * allowlist 类被建成可点元素（button/a 创建调用或 <button> 模板标签，
+ * allowlist 类被建成可点元素（button/a 创建调用、<button>/<a href>
+ * 模板标签、button 变量/创建链的 classList.add/toggle 后补类，
  * 跨行整段判定）且同元素无伴随热区基类 → 豁免失效。
- * 口径下限：classList.add 后补类、变量拼类名不在此对账内。
+ * 口径下限：跨函数传入的元素后补类、变量拼类名、非字面量
+ * classList 参数不在此对账内（R7 收窄明说）。
  */
 export function auditAllowlistJs(js, file = '<js>') {
   const violations = [];
@@ -539,6 +718,32 @@ export function auditAllowlistJs(js, file = '<js>') {
     if (interactive) sites.push(call);
   }
   for (const m of clean.matchAll(/<button\b[^>]*>/gs)) sites.push(m[0]);
+  // <a> 模板（R7）：带 href 或 role=button 才算可点，纯锚点占位不判
+  for (const m of clean.matchAll(/<a\b[^>]*>/gs)) {
+    if (/\bhref\s*=/.test(m[0]) || /\brole\s*=\s*(['"])button\1/.test(m[0])) {
+      sites.push(m[0]);
+    }
+  }
+  // classList 后补类（R7）：button/a 变量与创建链直接 .classList
+  const buttonVars = new Map(); // 变量名 -> 创建调用文本（companion 判定）
+  for (const m of clean.matchAll(
+    /(?:const|let|var)\s+(\w+)\s*=\s*(?:el|h|createElement|button)\s*\(\s*(['"])(button|a)\2/g)) {
+    const openIdx = clean.indexOf('(', m.index);
+    buttonVars.set(m[1], balancedCall(clean, openIdx));
+  }
+  for (const m of clean.matchAll(
+    /(\w+)\.classList\.(?:add|toggle)\s*\(([^)]*)\)/g)) {
+    const creation = buttonVars.get(m[1]);
+    if (creation) sites.push(`${creation} ${m[2]}`);
+  }
+  for (const m of clean.matchAll(
+    /\b(?:el|h|createElement|button)\s*\(\s*(['"])(button|a)\1/g)) {
+    const openIdx = clean.indexOf('(', m.index);
+    const call = balancedCall(clean, openIdx);
+    const after = clean.slice(openIdx + call.length, openIdx + call.length + 80);
+    const add = /^\.classList\.(?:add|toggle)\s*\(([^)]*)\)/.exec(after);
+    if (add) sites.push(`${call} ${add[1]}`);
+  }
   for (const site of sites) {
     for (const cls of ALLOWLIST.keys()) {
       if (!tokenRe(cls.slice(1)).test(site)) continue;
@@ -569,5 +774,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/scale/zoom/matrix/元素/属性/通配/:where，calc/min/clamp/pt/vh 求值，allowlist 跨行对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

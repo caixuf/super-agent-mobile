@@ -174,8 +174,8 @@ export function mountMemoryPanel(root, props = {}) {
     const sig = JSON.stringify([
       state.stats, embedState?.ready, embedState?.error || '',
       pauseInfo().kind, pauseInfo().reason,
-      state.activeItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits]),
-      state.candidateItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits]),
+      state.activeItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits, i.conflict_with]),
+      state.candidateItems.map(i => [i.id, i.updated, i.text, i.kind, i.source, i.hits, i.conflict_with]),
     ]);
     if (keepVisible && sig === lastDataSig) return;
     lastDataSig = sig;
@@ -207,17 +207,35 @@ export function mountMemoryPanel(root, props = {}) {
   }
 
   function itemProps(item) {
+    // 待确认对照（R7）：conflict_with 解析成已有条目传卡片展示成因与
+    // 确认后果（合并取代/保留旧条），不让用户对着孤条盲确认。
+    const byId = new Map([...state.activeItems, ...state.candidateItems]
+      .map(i => [i.id, i]));
+    const rivals = (Array.isArray(item.conflict_with) ? item.conflict_with : [])
+      .map(id => byId.get(id)).filter(r => r && r.id !== item.id);
     return {
       item,
+      rivals,
       mode: state.tab === 'candidate' && !state.searchResults ? 'candidate' : 'active',
       highlight: state.searchResults ? state.query : '',
-      onApprove: id => mutate(() => memory.approve(id), '已确认记住'),
-      onReject: id => forgetWithUndo(id, '已拒绝这条候选'),
+      onApprove: id => mutate(() => memory.approve(id),
+        rivals.length ? '已确认记住，上面那条已被这条取代合并' : '已确认记住'),
+      onReject: id => forgetWithUndo(id,
+        rivals.length ? '已拒绝这条候选，上面那条保留' : '已拒绝这条候选'),
       onCorrect: async (id, text) => {
         const ok = await memory.correct(id, text);
         if (!ok) return false;
-        showToast('已纠正，新说法即时生效');
-        refresh({ keepVisible: true });
+        // 改完仍与已记住的太像会被降回待确认（R7 correct 旁路收口），
+        // toast 必须明说没即时生效，并切到待确认页让用户裁决。
+        const stillCandidate = memory.list('candidate').some(i => i.id === id);
+        if (stillCandidate) {
+          state.tab = 'candidate';
+          refresh({ keepVisible: true });
+          showToast('已纠正，但和已记住的一条太像，先放待确认了；确认后才合并生效');
+        } else {
+          showToast('已纠正，新说法即时生效');
+          refresh({ keepVisible: true });
+        }
         return true;
       },
       onForget: id => forgetWithUndo(id, '已忘掉'),
@@ -397,10 +415,30 @@ export function mountMemoryPanel(root, props = {}) {
       }
       addInput.value = '';
       clearSearchState();
-      state.tab = 'active';
       state.source = 'personal';
-      refresh();
-      showToast(existed ? '这条已经记着了，已帮你置顶' : '记住了，就存在这台手机里');
+      // 按成因明说（R7）：手动记的近重候选/静默吸收不许报「记住了」
+      // 假成功——吸收条数没涨，候选还没生效且不在已记住页。
+      const outcome = item.admit_outcome;
+      if (item.status === 'candidate') {
+        state.tab = 'candidate';
+        refresh();
+        showToast(outcome?.reason === 'semantic-near-dup-candidate'
+          ? '这条和已记住的太像，先放待确认了；去确认合并或拒绝保留旧的'
+          : outcome?.reason === 'conflict-marked'
+            ? '这条和已记住的说法冲突，先放待确认了；确认后才取代旧说法'
+            : '这条先放待确认了，确认后才生效');
+      } else if (outcome?.action === 'deduped'
+        && outcome.reason !== 'trusted-corroboration-promoted') {
+        state.tab = 'active';
+        refresh();
+        showToast(outcome.reason === 'exact-duplicate' || existed
+          ? '这条已经记着了，没重复记'
+          : '和已记住的太像，没重复记');
+      } else {
+        state.tab = 'active';
+        refresh();
+        showToast(existed ? '这条已经记着了，已帮你置顶' : '记住了，就存在这台手机里');
+      }
     } catch (err) {
       addErr.hidden = false;
       addErr.textContent = err && err.message ? err.message : '没记上，再试一次';

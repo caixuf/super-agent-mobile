@@ -1,8 +1,9 @@
 // C11 设置·供应商区 + 配置卡状态机（R6 自 settings.js 真拆分）。
 // 供应商目录/模型发现/key 绑定 UI 接线与 llm/sync 配置卡状态机
 // 同属 BYOK 配置域，收在本模块；settings.js 只做装配与主题/私密/
-// 菜单。安全口径同 settings.js 头注：已存 key 只发已存 origin、
-// 不回填 DOM、不进文案；私密态本层明说不发起发现（见 runDiscovery）。
+// 菜单。安全口径同 settings.js 头注：已存 key/token 只发已存
+// origin、不回填 DOM、不进文案；私密态本层明说不发起发现与
+// 测试连接（见 runDiscovery / test handler，llm/sync 同口径）。
 //
 // mountProviderSection(deps) -> handle
 //   deps: { signal, later, setStatus, fmtCacheTime, fetchImpl,
@@ -417,8 +418,10 @@ export function mountProviderSection(deps) {
         const ageTx = fresh
           ? `先用 ${when} 的列表（还没过期，可以直接点选）`
           : `先用 ${when} 的旧列表（已过期）`;
+        // 手填提示只说一遍（R7 体验 P2-3）：真因里已带手填句就不复读。
+        const handFillTx = /手填|手动填/.test(cause) ? '' : '；也可手填模型名';
         renderModelList(result.models,
-          `刷新没成功：${cause}。${ageTx}；也可手填模型名。`, { stale: true });
+          `刷新没成功：${cause}。${ageTx}${handFillTx}。`, { stale: true });
         setStatus(statusBox, {
           kind: 'warn', title: '刷新没成功，列表还是旧的',
           detail: `${cause}。${ageTx}；当前选：${llmModel.input.value.trim() || '未选'}，也可手填模型名保存。`,
@@ -436,7 +439,6 @@ export function mountProviderSection(deps) {
       if (seq !== discoverySeq || e?.kind === 'aborted') return;
       // 真因就近面板（R5 体验 P2）：401/连不上原因直接写在模型列表
       // 面板里，不用下滑到表单底部状态卡才看得到（下方人话同源）。
-      modelMeta.textContent = '列表没拉到：可以手填模型名保存，不影响使用。';
       const rawDetail = `${e?.message || e}${e?.hint ? ` ${e.hint}` : ''}`;
       // 剥掉括号里的英文原文（Failed to fetch / 上游 error 原文），
       // 屏面只留人话，原文收进技术详情折叠（R4 体验 P1）。
@@ -448,9 +450,13 @@ export function mountProviderSection(deps) {
       // 明说这是旧列表，不让用户以为是这次拉到的。
       const hasOldList = modelListEl.children.length > 0;
       if (hasOldList) modelListEl.classList.add('settings__model-list--stale');
+      // 手填提示只说一遍（R7 体验 P2-3）：引擎真因已带「也可以手动
+      // 填模型名…」时不再追加同义句，meta 不复读。
+      const handFillTx = /手填模型名|手动填模型名/.test(humanDetail)
+        ? '' : ' 可以手填模型名保存，不影响使用。';
       modelMeta.textContent = hasOldList
-        ? `旧列表（这次没拉到新列表）：${humanDetail} 可以手填模型名保存，不影响使用。`
-        : `列表没拉到：${humanDetail} 可以在下面手填模型名保存，不影响使用。`;
+        ? `旧列表（这次没拉到新列表）：${humanDetail}${handFillTx}`
+        : `列表没拉到：${humanDetail}${handFillTx}`;
       setStatus(statusBox, {
         kind: 'error', title: '模型列表没拉到',
         detail: (/手动填模型名|手填模型名/.test(humanDetail)
@@ -550,6 +556,7 @@ export function createConfigState(kind, deps) {
     },
   };
 
+  let saving = false; // 保存进行中（refresh 禁用按钮、保存期编辑保留）
   function refresh() {
     const { badge } = ui;
     if (state.testing) setBadge(badge, 'busy', '测试中…');
@@ -561,15 +568,17 @@ export function createConfigState(kind, deps) {
     else if (state.snapshot.base || state.snapshot.hasSecret) setBadge(badge, 'warn', '配置不完整');
     else setBadge(badge, 'muted', isLlm ? '未配置' : '未配置 · 独立运行');
 
-    btns.saveBtn.disabled = state.testing || (!state.dirty && state.configured);
-    btns.saveBtn.textContent = !state.dirty && state.configured
-      ? '已保存'
-      : (isLlm ? '保存模型配置' : '保存同步配置');
-    btns.testBtn.disabled = state.testing;
+    btns.saveBtn.disabled = saving || state.testing || (!state.dirty && state.configured);
+    btns.saveBtn.textContent = saving
+      ? '保存中…'
+      : !state.dirty && state.configured
+        ? '已保存'
+        : (isLlm ? '保存模型配置' : '保存同步配置');
+    btns.testBtn.disabled = saving || state.testing;
     btns.testBtn.lastChild.textContent = state.testing ? '测试中…' : '测试连接';
     btns.clearBtn.hidden = !(state.snapshot.base || state.snapshot.hasSecret);
-    btns.clearBtn.disabled = state.testing;
-    btns.discardBtn.hidden = !state.dirty || state.testing;
+    btns.clearBtn.disabled = saving || state.testing;
+    btns.discardBtn.hidden = !state.dirty || state.testing || saving;
 
     if (isLlm) {
       providerSection.refreshPresetButtons(fields.base.input.value);
@@ -612,18 +621,23 @@ export function createConfigState(kind, deps) {
     fields.secret.input.value = '';
     fields.secret.remask();
     fields.secret.syncSecretBtns();
-    // 孤儿 key（有 key 无 base，R6 P1）：「留空不改」在此是误导——
-    // 留空保存/测试都会被拦，占位与 hint 直接明说要重填。
-    const orphanSecret = isLlm && state.snapshot.hasSecret && !state.snapshot.base;
+    // 孤儿 secret（有 key/token 无 base，R6 P1 + R7 sync 同构）：
+    // 「留空不改」在此是误导——留空保存/测试都会被拦，占位与
+    // hint 直接明说要重填，llm/sync 同口径。
+    const orphanSecret = state.snapshot.hasSecret && !state.snapshot.base;
     fields.secret.input.placeholder = orphanSecret
-      ? '重新填这家的 key'
+      ? (isLlm ? '重新填这家的 key' : '重新填连接密码')
       : state.snapshot.hasSecret
         ? '已保存，留空不改'
         : (isLlm ? '粘贴你的 API Key' : '留空则不带鉴权');
     fields.secret.hintEl.textContent = orphanSecret
-      ? '已保存的 key 没有绑定地址（旧配置不完整）：留空不能保存也不能测试，重新填这家的 key；若就是同一把，先点「清除」清掉旧配置再填。'
+      ? (isLlm
+        ? '已保存的 key 没有绑定地址（旧配置不完整）：留空不能保存也不能测试，重新填这家的 key；若就是同一把，先点「清除」清掉旧配置再填。'
+        : '已保存的连接密码没有绑定主机地址（旧配置不完整）：留空不能保存也不能测试，重新填连接密码；若就是同一个，先点「清除」清掉旧配置再填。')
       : state.snapshot.hasSecret
-        ? '已保存的不会回显；留空保存保持不变，填新值则替换。换供应商要填新家的 key，旧 key 不会带过去。'
+        ? (isLlm
+          ? '已保存的不会回显；留空保存保持不变，填新值则替换。换供应商要填新家的 key，旧 key 不会带过去。'
+          : '已保存的不会回显；留空保存保持不变，填新值则替换。换主机要填新主机的连接密码，旧连接密码不会带过去。')
         : (isLlm
         ? '只存这台手机。粘上 key 后约 1 秒会自动向上面这家地址拉一次模型列表（只带 key，不带对话）。'
         : '主机开了鉴权才需要填；只存这台手机。');
@@ -647,7 +661,11 @@ export function createConfigState(kind, deps) {
         if (isLlm && !state.snapshot.hasSecret) missing.push('API Key');
         setStatus(ui.status, {
           kind: 'warn', title: `配置不完整：还差 ${missing.join('、')}`,
-          detail: isLlm ? '补齐保存后就能真聊；现在本地记/查记忆不受影响。' : '补齐主机地址后保存即可。',
+          detail: orphanSecret
+            ? (isLlm
+              ? '已保存的 key 没有绑定地址：填地址时要重新填这家的 key，留空保存/测试会被拒绝。'
+              : '已保存的连接密码没有绑定主机地址：填主机地址时要重新填连接密码，留空保存/测试会被拒绝。')
+            : isLlm ? '补齐保存后就能真聊；现在本地记/查记忆不受影响。' : '补齐主机地址后保存即可。',
         });
       } else {
         setStatus(ui.status, {
@@ -683,17 +701,22 @@ export function createConfigState(kind, deps) {
       hasSaved: state.snapshot.hasSecret,
       required: isLlm,
     });
-    // key 绑定来源（R4 P0 + R6 P1 孤儿态）：key 框留空时已保存的
-    // 旧 key 只许用在已保存的 origin——换了 origin、或孤儿态
-    // （有 key 无 base、从未绑过 origin）都前置拦截要求重填，
-    // 保存与测试连接同拦，绝不透传已存 key 出站/换绑。
-    if (isLlm && !secret.error && !secret.value && state.snapshot.hasSecret
+    // secret 绑定来源（R4 P0 + R6 P1 孤儿态 + R7 sync 同构）：
+    // secret 框留空时已保存的旧 key/token 只许用在已保存的
+    // origin——换了 origin、或孤儿态（有 secret 无 base、从未绑
+    // 过 origin）都前置拦截要求重填，保存与测试连接同拦，
+    // 绝不透传已存 secret 出站/换绑。llm/sync 同口径。
+    if (!secret.error && !secret.value && state.snapshot.hasSecret
       && base.value
       && (!state.snapshot.base
         || originOf(base.value) !== originOf(state.snapshot.base))) {
       secret.error = !state.snapshot.base
-        ? '已保存的 key 没有绑定地址，不能直接用到这个地址：重新填这家的 key（若就是同一把，先清除旧配置再填）'
-        : '换了供应商/地址，要填这家的 key（已保存的旧 key 不会带过去）';
+        ? (isLlm
+          ? '已保存的 key 没有绑定地址，不能直接用到这个地址：重新填这家的 key（若就是同一把，先清除旧配置再填）'
+          : '已保存的连接密码没有绑定主机地址，不能直接用到这个主机：重新填连接密码（若就是同一个，先清除旧配置再填）')
+        : (isLlm
+          ? '换了供应商/地址，要填这家的 key（已保存的旧 key 不会带过去）'
+          : '换了主机，要填这台主机的连接密码（已保存的旧连接密码不会带过去）');
     }
     fields.secret.setError(secret.error || '');
     if (secret.error) errors.push(fields.secret);
@@ -725,15 +748,24 @@ export function createConfigState(kind, deps) {
   // 保存零假绿（R6 P1）：store.save 是 async 且会拒绝（孤儿换绑/
   // 落盘失败等），必须 await 成功才报「已保存」；失败人话报错、
   // 保留表单填写、不回填不通知，绝不假报落盘。
-  let saving = false;
   btns.saveBtn.addEventListener('click', async () => {
     if (saving) return;
     const v = validate();
     if (!v) return;
     fields.secret.remask();
     const prev = state.store.cfg || {};
+    // 保存期编辑不被回填冲掉（R7 P3）：记下提交当刻草稿，save
+    // 在途时字段被改动，成功回填后把改动恢复成未保存草稿明说，
+    // 不静默丢失、也不假报改动已保存。
+    const draftAtSave = {
+      base: fields.base.input.value,
+      model: isLlm ? fields.model.input.value : '',
+      secret: fields.secret.input.value,
+      protocol: isLlm ? providerSection.protocol : '',
+      presetId: isLlm ? providerSection.presetId : '',
+    };
     saving = true;
-    btns.saveBtn.disabled = true;
+    refresh();
     try {
       if (isLlm) {
         await state.store.save({
@@ -746,10 +778,12 @@ export function createConfigState(kind, deps) {
     } catch (e) {
       const raw = String(e?.message || e || '');
       const detail = /绑定|换绑|只绑定原来的地址/.test(raw)
-        ? '已保存的 key 只绑定原来的地址，不能换绑到这个地址：重新填这家的 key 再保存（若就是同一把，先清除旧配置再填）。刚才填的还在，没有保存。'
+        ? (isLlm
+          ? '已保存的 key 只绑定原来的地址，不能换绑到这个地址：重新填这家的 key 再保存（若就是同一把，先清除旧配置再填）。刚才填的还在，没有保存。'
+          : '已保存的连接密码只绑定原来的主机地址，不能换绑到这个主机：重新填连接密码再保存（若就是同一个，先清除旧配置再填）。刚才填的还在，没有保存。')
         : /落盘|存储|storage/i.test(raw)
           ? '配置没能存到本机（存储暂时不可用），没有保存成功：刚才填的还在，稍后重试；重启前别指望它还在。'
-          : '保存被拒绝了，没有保存成功：刚才填的还在，检查地址和 key 后重试。';
+          : `保存被拒绝了，没有保存成功：刚才填的还在，检查地址和${isLlm ? ' key' : '连接密码'}后重试。`;
       setStatus(ui.status, {
         kind: 'error', title: '保存没成功', detail,
         techDetail: raw && !(v.secret && raw.includes(v.secret)) ? raw : '',
@@ -760,12 +794,43 @@ export function createConfigState(kind, deps) {
     }
     saving = false;
     const testedOk = state.lastTest?.ok;
+    // 保存期间的编辑（与提交草稿比对）：回填前先收走，填完恢复。
+    const editedDuringSave = {
+      base: fields.base.input.value !== draftAtSave.base
+        ? fields.base.input.value : null,
+      model: isLlm && fields.model.input.value !== draftAtSave.model
+        ? fields.model.input.value : null,
+      secret: fields.secret.input.value !== draftAtSave.secret
+        ? fields.secret.input.value : null,
+      protocol: isLlm && providerSection.protocol !== draftAtSave.protocol
+        ? providerSection.protocol : null,
+      presetId: isLlm && providerSection.presetId !== draftAtSave.presetId
+        ? providerSection.presetId : null,
+    };
+    const hasSavePeriodEdit = Object.values(editedDuringSave).some((x) => x !== null);
     fillFromStore({ keepStatus: true });
+    if (hasSavePeriodEdit) {
+      if (editedDuringSave.base !== null) fields.base.input.value = editedDuringSave.base;
+      if (editedDuringSave.model !== null) fields.model.input.value = editedDuringSave.model;
+      if (editedDuringSave.secret !== null) {
+        fields.secret.input.value = editedDuringSave.secret;
+        fields.secret.syncSecretBtns();
+      }
+      if (isLlm && (editedDuringSave.protocol !== null || editedDuringSave.presetId !== null)) {
+        providerSection.setFromSnapshot({
+          protocol: editedDuringSave.protocol ?? draftAtSave.protocol,
+          presetId: editedDuringSave.presetId ?? draftAtSave.presetId,
+        });
+      }
+    }
     if (testedOk) state.lastTest = { ...state.lastTest };
     setStatus(ui.status, {
-      kind: v.warning ? 'warn' : 'ok',
+      kind: v.warning || hasSavePeriodEdit ? 'warn' : 'ok',
       title: isLlm ? `已保存：${v.model} @ ${hostOf(v.base)}` : `已保存主机：${hostOf(v.base)}`,
-      detail: [v.warning, testedOk ? '刚才测试已通过，可以直接用了。' : '点「测试连接」确认真的能通。']
+      detail: [v.warning,
+        hasSavePeriodEdit
+          ? '保存期间你改的内容还没保存，已保留在表单里，检查后点保存。'
+          : testedOk ? '刚才测试已通过，可以直接用了。' : '点「测试连接」确认真的能通。']
         .filter(Boolean).join(' '),
     });
     refresh();
@@ -826,6 +891,20 @@ export function createConfigState(kind, deps) {
   }, { signal });
 
   btns.testBtn.addEventListener('click', async () => {
+    // 私密态测试连接本层拦截明说（R7 P2，与发现同口径）：不发起
+    // 请求、已存 key/token 零外发；明说暂停原因+恢复路径。
+    // 保存配置是本地操作不受影响。
+    if (isPrivateMode()) {
+      fields.secret.remask();
+      setStatus(ui.status, {
+        kind: 'warn', title: '私密模式暂停测试连接',
+        detail: isLlm
+          ? '私密模式开着，没有向供应商发出请求（已保存的 key 没有发出去）。关掉私密模式（数据与私密）后恢复测试；现在也可以保存配置，保存只存本机。'
+          : '私密模式开着，没有向主机发出请求（已保存的连接密码没有发出去）。关掉私密模式（数据与私密）后恢复测试；现在也可以保存配置，保存只存本机。',
+      });
+      refresh();
+      return;
+    }
     const v = validate();
     if (!v) return;
     fields.secret.remask();

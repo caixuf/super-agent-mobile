@@ -7,7 +7,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { authHeaders } from '../src/modules/providers.js';
-import { createNativeFetch, nativeFetchOrNull } from '../src/modules/native-http.js';
+import {
+  createNativeFetch, nativeFetchOrNull, NATIVE_HTTP_QUEUE_MAX_BYTES,
+} from '../src/modules/native-http.js';
 
 test('authHeaders 头集合钉子（CORS 预检口径）', () => {
   assert.deepEqual(
@@ -39,6 +41,7 @@ function fakePlugin(script) {
   const calls = { start: [], cancel: [] };
   return {
     calls,
+    listeners,
     async addListener(name, fn) {
       assert.equal(name, 'httpEvent');
       listeners.add(fn);
@@ -97,9 +100,12 @@ test('原生桥：abort 取消原生请求并拒绝', async () => {
   const plugin = fakePlugin(() => { /* 永不回事件 */ });
   const ctrl = new AbortController();
   const p = createNativeFetch(plugin)('https://x.example/', { signal: ctrl.signal });
+  await new Promise((r) => { setTimeout(r, 0); }); // 等 start 派发
+  assert.equal(plugin.calls.start.length, 1);
   ctrl.abort();
   await assert.rejects(p, (e) => e.name === 'AbortError');
   assert.equal(plugin.calls.cancel.length, 1);
+  assert.equal(plugin.listeners.size, 0);
 });
 
 test('原生桥：error 事件在 headers 前拒绝、后 reader 抛错', async () => {
@@ -120,14 +126,178 @@ test('nativeFetchOrNull：无插件/非原生回落 null', () => {
   }), null);
   assert.equal(nativeFetchOrNull({
     Capacitor: {
-      Plugins: { HttpStream: { start() {}, addListener() {} } },
+      Plugins: { HttpStream: { start() {}, cancel() {}, addListener() {} } },
       isNativePlatform: () => false,
+    },
+  }), null);
+  assert.equal(nativeFetchOrNull({
+    Capacitor: {
+      // 缺 cancel：abort/超限断不了原生，不算可用桥
+      Plugins: { HttpStream: { start() {}, addListener() {} } },
+      isNativePlatform: () => true,
     },
   }), null);
   assert.equal(typeof nativeFetchOrNull({
     Capacitor: {
-      Plugins: { HttpStream: { start() {}, addListener() {} } },
+      Plugins: { HttpStream: { start() {}, cancel() {}, addListener() {} } },
       isNativePlatform: () => true,
     },
   }), 'function');
+});
+
+// ---- R7 P1-1/N1/N2 对抗组：有界队列 / cancel 墓碑 JS 侧 /
+// ---- 终态先行 settle。Java 侧墓碑/池/生命周期靠读码+编译核对。
+
+const CHUNK_16K_B64 = Buffer.alloc(16384, 0x61).toString('base64');
+
+test('原生桥有界：无消费快流 16MiB，队列字节封顶并 cancel 原生', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    for (let i = 0; i < 1024; i += 1) { // 1024×16KiB = 16MiB
+      emit({ kind: 'chunk', data: CHUNK_16K_B64 });
+    }
+    emit({ kind: 'done' });
+  });
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  const reader = res.body.getReader();
+  let received = 0;
+  await assert.rejects(async () => {
+    for (;;) {
+      const { done, value } = await reader.read(); // eslint-disable-line no-await-in-loop
+      if (done) break;
+      received += value.length;
+    }
+  }, /队列超过上限/);
+  assert.equal(received, NATIVE_HTTP_QUEUE_MAX_BYTES,
+    '驻留队列恰封顶上限，16MiB 快流不无界排队');
+  assert.equal(plugin.calls.cancel.length, 1, '超限 cancel 原生恰一次');
+  assert.equal(plugin.listeners.size, 0, '终态后 listener 已摘');
+});
+
+test('原生桥有界：边读边流总量超上限不误杀（上限是在途窗口）', async () => {
+  let emitFn = null;
+  const calls = { cancel: [] };
+  const plugin = {
+    calls,
+    async addListener(name, fn) {
+      emitFn = (ev) => fn(ev);
+      return { remove() {} };
+    },
+    async start(opts) {
+      queueMicrotask(() => emitFn({ id: opts.id, kind: 'headers', status: 200, headers: {} }));
+      this.id = opts.id;
+    },
+    async cancel(opts) { calls.cancel.push(opts); },
+  };
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  const reader = res.body.getReader();
+  const chunksTotal = (NATIVE_HTTP_QUEUE_MAX_BYTES / 16384) + 64; // 总量 > 上限
+  let received = 0;
+  for (let i = 0; i < chunksTotal; i += 1) {
+    emitFn({ id: plugin.id, kind: 'chunk', data: CHUNK_16K_B64 });
+    const { done, value } = await reader.read(); // eslint-disable-line no-await-in-loop
+    assert.equal(done, false);
+    received += value.length;
+  }
+  emitFn({ id: plugin.id, kind: 'done' });
+  assert.equal((await reader.read()).done, true);
+  assert.equal(received, chunksTotal * 16384);
+  assert.equal(calls.cancel.length, 0, '正常消费不触发 cancel');
+});
+
+test('原生桥有界：headers 前超限 fetch 直接拒绝并 cancel', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    for (let i = 0; i < 256; i += 1) emit({ kind: 'chunk', data: CHUNK_16K_B64 });
+  });
+  await assert.rejects(
+    createNativeFetch(plugin)('https://x.example/', {}), /队列超过上限/);
+  assert.equal(plugin.calls.cancel.length, 1);
+  assert.equal(plugin.listeners.size, 0);
+});
+
+test('原生桥墓碑 JS 侧：预 abort 零 start/零 cancel/零 listener', async () => {
+  const plugin = fakePlugin(() => { throw new Error('不应被调用'); });
+  const ctrl = new AbortController();
+  ctrl.abort();
+  await assert.rejects(
+    createNativeFetch(plugin)('https://x.example/', { signal: ctrl.signal }),
+    (e) => e.name === 'AbortError');
+  assert.equal(plugin.calls.start.length, 0, '预 abort 请求不发出');
+  assert.equal(plugin.calls.cancel.length, 0);
+  assert.equal(plugin.listeners.size, 0);
+});
+
+test('原生桥墓碑 JS 侧：addListener 挂起期 abort 不发 start 不漏 listener', async () => {
+  let resolveListener;
+  let removed = 0;
+  const calls = { start: [], cancel: [] };
+  const plugin = {
+    calls,
+    addListener() {
+      return new Promise((r) => { resolveListener = r; });
+    },
+    async start(opts) { calls.start.push(opts); },
+    async cancel(opts) { calls.cancel.push(opts); },
+  };
+  const ctrl = new AbortController();
+  const p = createNativeFetch(plugin)('https://x.example/', { signal: ctrl.signal });
+  ctrl.abort(); // addListener 仍挂起
+  await assert.rejects(p, (e) => e.name === 'AbortError');
+  resolveListener({ remove: () => { removed += 1; } });
+  await new Promise((r) => { setTimeout(r, 0); }); // 放行挂起的续体
+  assert.equal(calls.start.length, 0, 'abort 先于 start 注册，请求不发出');
+  assert.equal(calls.cancel.length, 0, '未派发无需 cancel');
+  assert.equal(removed, 1, '迟到的 listener 被摘除不泄漏');
+});
+
+test('原生桥：start 挂起不回时 abort 仍可解（超时不永挂）', async () => {
+  const calls = { cancel: [] };
+  const plugin = {
+    calls,
+    async addListener() { return { remove() {} }; },
+    start() { return new Promise(() => { /* 永不 resolve */ }); },
+    async cancel(opts) { calls.cancel.push(opts); },
+  };
+  const ctrl = new AbortController();
+  const p = createNativeFetch(plugin)('https://x.example/', { signal: ctrl.signal });
+  await new Promise((r) => { setTimeout(r, 0); }); // 等 start 派发
+  ctrl.abort();
+  await assert.rejects(p, (e) => e.name === 'AbortError');
+  assert.equal(calls.cancel.length, 1);
+});
+
+test('原生桥终态先行：done 先于 headers 时 fetch settle 不永挂', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'chunk', data: b64('early') });
+    emit({ kind: 'done' }); // headers 永不到
+  });
+  const ctrl = new AbortController();
+  const p = createNativeFetch(plugin)('https://x.example/', { signal: ctrl.signal });
+  await assert.rejects(p, /响应头到达前/);
+  assert.equal(plugin.calls.cancel.length, 1, '协议异常 cancel 原生');
+  assert.equal(plugin.listeners.size, 0);
+  ctrl.abort(); // 已 settle，abort 不再有副作用
+  assert.equal(plugin.calls.cancel.length, 1);
+});
+
+test('原生桥：chunk 先于 headers 到达后正常拼流', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'chunk', data: b64('ab') });
+    emit({ kind: 'headers', status: 200, headers: {} });
+    emit({ kind: 'chunk', data: b64('cd') });
+    emit({ kind: 'done' });
+  });
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  assert.equal(await res.text(), 'abcd');
+});
+
+test('原生桥：坏 base64 chunk 明说错误不静默丢块', async () => {
+  const plugin = fakePlugin((opts, emit) => {
+    emit({ kind: 'headers', status: 200, headers: {} });
+    emit({ kind: 'chunk', data: '!!!not-base64!!!' });
+    emit({ kind: 'done' });
+  });
+  const res = await createNativeFetch(plugin)('https://x.example/', {});
+  await assert.rejects(res.text(), /损坏的数据块/);
+  assert.equal(plugin.calls.cancel.length, 1);
 });

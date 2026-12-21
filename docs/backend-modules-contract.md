@@ -395,24 +395,79 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
 面一律 `redirect:'error'`——主机/供应商是用户自选的、重定向目标
 不是，307/308 会把 body（记忆明文/派单内容/配对码）原样转发
 第三方，自定义鉴权头（x-api-key/X-CSRF-Token/Idempotency-Key）
-跨源不剥；凭据只许去用户选定的地址。
+跨源不剥；凭据只许去用户选定的地址。经原生桥 HttpStream 的面
+（llm 聊天/发现、providers 发现、settings 测试连接）`redirect`
+字段被桥忽略、原生 `setInstanceFollowRedirects(false)` 不跟随、
+3xx 原样回 JS 按 HTTP 错误分类，与 `redirect:'error'` 等义
+（R7 安全席 N4 登记，桥面口径见表后专节）。
 
 | 出站面 | 代际（在途失效） | 私密闸 | 清痕 | 重定向/凭据去向 |
 |---|---|---|---|---|
-| llm chatStream/chatComplete（M6） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ `redirect:'error'`+`credentials:'omit'` |
-| llm discoverModels（M6+M11） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0） | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ `redirect:'error'`；body 总超时/取消/1MiB 上限（R5 P1） |
-| providers discoverModels 纯函数 | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ `redirect:'error'`+`credentials:'omit'` |
-| settings 测试连接 | inflight abort（销毁） | 用户当场操作；私密态不自动触发 | 不落盘 | ✅ `redirect:'error'` |
-| sync flush/fetchHostTasks/fetchHostRecall（M7） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 | ✅ hostRequest `redirect:'error'`+`credentials:'omit'`（R5 P1） |
-| connect probe/tasks（M9） | ✅ probe 过期闸 | private-gate | token 随 connect_cfg 清 | ✅ fetchInit 强制 `redirect:'error'`（R5 P1） |
-| connect dispatch（M9） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 |
-| connect pair（M9，POST 一次性配对码） | 配对码一次性+过期闸 | private-gate | 失败 token 不落盘 | ✅ 同 fetchInit；配对码不跨源转发 |
+| llm chatStream/chatComplete（M6，经原生桥） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 | ✅ 原生不跟随重定向（桥等义 `redirect:'error'`）；浏览器回落 fetch 时 `redirect:'error'`+`credentials:'omit'` |
+| llm discoverModels（M6+M11，经原生桥） | ✅ 捕获 generation，完成/落盘前/落盘后三复检丢弃（落盘窗口不 mutate 共享 cache，R5 P0）；⚠️ 杀进程窗口见下「E1 杀进程窗口」 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 | ✅ 原生不跟随重定向（桥等义）；body 总超时/取消/1MiB 上限（R5 P1） |
+| providers discoverModels 纯函数（默认经原生桥） | 调用方 signal + 本层 timer 罩 fetch+body 全程 | 自带 insecure 闸+boundOrigin 绑定；私密靠调用方 | 不落盘 | ✅ 原生不跟随重定向（桥等义）；注入 fetch 时 `redirect:'error'`+`credentials:'omit'` |
+| settings 测试连接（经原生桥） | inflight abort（销毁） | 用户当场操作；私密态不自动触发（⚠️ 私密态手动可带 key 出站，P2 照旧记账） | 不落盘 | ✅ 原生不跟随重定向（桥等义） |
+| sync flush/fetchHostTasks/fetchHostRecall（M7，**未迁桥**，WebView fetch） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 | ✅ hostRequest `redirect:'error'`+`credentials:'omit'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 |
+| connect probe/tasks（M9，**未迁桥**，WebView fetch） | ✅ probe 过期闸 | private-gate | token 随 connect_cfg 清 | ✅ fetchInit 强制 `redirect:'error'`（R5 P1）；⚠️ 受主机 CORS 约束，见下「sync/connect 未迁桥」 |
+| connect dispatch（M9，**未迁桥**） | ✅ dispatch 代际丢弃 | private-gate | 结果作废不保留 | ✅ 同 fetchInit；body/Idempotency-Key 不跨源转发 |
+| connect pair（M9，POST 一次性配对码，**未迁桥**） | 配对码一次性+过期闸 | private-gate | 失败 token 不落盘 | ✅ 同 fetchInit；配对码不跨源转发 |
 | extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 | 经 llm ✅ |
 | embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 | 本地资产，无凭据 |
-| 原生语音识别 recognizeSpeech（M10+SecretaryPlugin） | 系统弹窗委托，无在途状态 | ✅ secretary 私密闸：私密开/未知拒绝明说（confirmOnlineSpeech 当场确认才放行） | 识别文本只入捕获流程 | 系统服务委托：`EXTRA_PREFER_OFFLINE=true`（偏好非保证，无离线包仍可能联网，故私密硬闸在 JS 层） |
+| 原生语音识别 recognizeSpeech（M10+SecretaryPlugin） | 系统弹窗委托，无在途状态 | ✅ secretary 私密闸：私密开/未知拒绝明说（当场确认走证据绑定：新鲜证据对象才放行、布尔/过期/重放全拒，R7 架构席 P2-6 同步） | 识别文本只入捕获流程 | 系统服务委托：`EXTRA_PREFER_OFFLINE=true`（偏好非保证，无离线包仍可能联网，故私密硬闸在 JS 层） |
 | 原生 TTS speak（M10+SecretaryPlugin） | 无在途状态 | ✅ 同语音识别私密闸 | 不落盘 | 系统 TTS 引擎委托，可能联网取声，私密拒绝明说 |
 | 备份导出（M1 exportBackup + settings 备份区，Filesystem/Share/下载/复制文本） | 用户当场显式触发，无自动/在途出站；生成即明文快照，之后与库内状态脱钩 | ⚠️ 显式操作放行：私密开/闸未知不拦截导出（见下「备份面口径」），放行前提是明文警告当场明说 | ⚠️ 导出文件在 App 外，清痕不清导出文件（见下） | 无网络；**明文出设备**：`sa-memory-backup` schema 2 JSON + checksum（checksum 只检损坏/篡改，不是加密），拿到文件即可读全部记忆 |
 | 备份导入（M1 importBackup，入境写入面，同表登记） | 预览→确认两段，确认才落库；门面 generation bump 作废在途旧 store | ⚠️ 不受 writePause 拦截（见下「备份面口径」）：显式导入是用户意志操作，与日常写入暂停分开 | 导入写入的记忆此后属清痕范围；备份源文件在 App 外，清痕不清源文件 | 无网络；不导入凭据/连接配置/聊天/秘书/日程，入境钳制同 §9.3（verified 不入境、conf 钳制、墓碑防复活） |
+| **原生桥 HttpStream**（`HttpStreamPlugin` start/cancel + `native-http.js`，R7 安全席 N4 登记） | 桥本身无代际概念：取消靠调用方 signal→cancel，代际/私密复检全在 JS 调用方（llm/providers/settings 各行口径）；在途请求被 cancel 后响应事件丢弃 | ⚠️ 桥本身无私密闸：私密/boundOrigin/redirect 策略全靠 JS 调用方，桥是任意 URL 出站原语（见下「桥面口径」受信边界） | 不落盘、不写日志；清痕不适用（在途请求靠调用方 abort，JS 已死时靠插件 destroy 清理） | ✅ 原生 `setInstanceFollowRedirects(false)` 不跟随，3xx 原样回 JS 分类，key 不跨源转发；只收 http/https，明文 http 被 network_security_config 拦（仅 localhost 放行） |
+
+**桥面口径（R7 安全席 N4 / 架构席 P2 登记，写死）**：
+
+- **任意 URL 原语**：HttpStream 只导出 start/cancel 两方法（面窄），
+  但参数全任意——任意 http/https URL、任意 method/headers/body、
+  响应全量可读，绕过 WebView CORS。此前裸 fetch 受 CORS 预检 +
+  跨源不可读约束；桥落地后，任一 WebView 脚本执行点即可绕过
+  JS 层私密闸/boundOrigin/redirect 策略，读任意跨源与
+  LAN/localhost 服务（明文 http 仍被 network_security_config
+  拦、仅 localhost 放行）。这是为根治供应商 CORS 预检
+  （x-api-key/Authorization 头不放行）付出的信任边界扩大，
+  明说不藏。
+- **调用方限定（现行）**：生产调用方只有三处，经
+  `native-http.js` 的 `defaultFetch()`——llm 聊天/发现、
+  providers 发现、settings 测试连接/发现。新增调用方先在本表
+  登记四闸；sync/connect 不在调用方内（见下未迁桥口径）。
+- **受信本地代码口径**：桥的安全前提是 WebView 内只有 App 自有
+  代码在跑——动态文本全走 textContent、innerHTML 仅静态图标/
+  esc() 构建器（R7 安全席 grep 属实），当前无已知注入点。
+  一旦出现脚本注入（XSS/远程内容执行），桥即成为绕闸出站
+  通道，JS 层四闸全部失效；故「无注入点」是桥的承重假设，
+  新增 innerHTML/远程脚本面须按改动出站面评审。
+- **key 去向**：key 只进请求头经桥传原生层，只去调用方选定的
+  地址；不进 URL、不进原生日志（Java 无 Log 调用）、不进事件
+  回传（事件只带 status/响应头/chunk/错误类名与固定文案）。
+  响应头全量回 JS（含 set-cookie 类）属受信面。
+- **重定向**：原生不跟随，3xx 原样回 JS——providers 分类为
+  http 错误、llm 分类为 bad-response 不重试，key 不跨源转发，
+  与 `redirect:'error'` 等义。调用方传的 `redirect`/`credentials`
+  字段被桥忽略，不得据此宣称桥面另有策略。
+
+**sync/connect 未迁桥口径（R7 架构席 P2，写死）**：M7 sync
+（flush/fetchHostTasks/fetchHostRecall）与 M9 connect
+（probe/tasks/dispatch/pair）仍走 WebView 全局 fetch，**未迁
+原生桥**，受主机 CORS 头约束；而 settings 的同步/模型测试
+连接走桥、不受 CORS 约束。裂缝明说：**测试通 ≠ 实际通**——
+主机若无 CORS 放行头，settings 测试连接可以绿，sync 实际
+flush 与 connect 派单/探活仍会被 WebView 拦下失败。验收与
+诊断文案不得拿测试连接通过宣称同步/连接已通；迁桥前真主机
+联调须单独验 sync/connect 两面（或主机补 CORS 头，二选一
+落地前此裂缝照旧记账）。
+
+**E1 杀进程窗口（R7 安全席 P2 明说）**：discover 落盘的回滚写
+覆盖取消/私密复合与回滚写自身失败，但覆盖不了进程死亡——
+杀进程恰落在 discover 列表已落盘（set 完成）与私密 save/
+回滚写之间时，重启后可能出现「私密关 + 这次拉到的远程模型
+列表在盘上」的组合，事后无自动纠正。窗口为原生 IPC 量级
+（毫秒级），概率低但不为零；用户侧恢复路径是重新保存一次
+模型配置/重新开私密。此窗口真机时序未验，照旧记账，不宣称
+落盘窗口已全闭环。
 
 **备份面口径（R6 架构席 P2-4 / 安全席 E3 登记，写死）**：
 
@@ -422,7 +477,7 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
   备份文本（进剪贴板）。任一路成功即记忆明文离开 App 保护范围；
   分享取消/全失败必须明说还没导出，文本兜底常驻，不假报已保存。
 - **私密口径**：导出/导入是用户当场显式操作，私密模式开/闸状态未知
-  都不拦截（与语音 `confirmOnlineSpeech` 同属当场确认放行），但放行
+  都不拦截（与语音当场确认证据放行同属当场意志操作），但放行
   前提是当场明说明文警告：备份是明文、拿到文件可读全部记忆、妥善
   保管、存到 App 外才算数。**现状残差**：基线 `3d1683a` 的 UI 尚无
   明文警告文案（R6 安全席 E3），「不含 API Key」文案亦未加边界——
