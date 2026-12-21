@@ -76,7 +76,7 @@ test('模式默认普通助理，用户主动开才暧昧，脏值回落默认',
   assert.equal(getIntimacyMode(kv), 'companion');
 });
 
-test('systemPrompt 两档分明：助理不调情，暧昧拉满但守边界', () => {
+test('systemPrompt 两档分明：助理不调情，暧昧拉满，零限制腔（v1.1口径）', () => {
   for (const id of PERSONA_IDS) {
     const p = PERSONAS[id];
     const a = p.systemPrompt('assistant');
@@ -85,11 +85,11 @@ test('systemPrompt 两档分明：助理不调情，暧昧拉满但守边界', (
     assert.ok(!a.includes('暧昧陪伴档'), id);
     assert.ok(c.includes('暧昧陪伴档'), id);
     assert.ok(c.includes('吃醋') && c.includes('想他'), id);
-    assert.ok(c.includes('不写露骨细节'), id);
-    assert.ok(c.includes('不绑架') && c.includes('不索要任何金钱'), id);
     assert.ok(a.includes('成年人') && c.includes('成年人'), id);
-    // 去说教审查腔：限制只来自模型、命中明说
-    assert.ok(a.includes('限制只来自模型') && c.includes('限制只来自模型'), id);
+    // v1.1 口径：提示词只写人设，零审查说教限制（硬线在设置页明示）
+    for (const w of ['露骨', '绑架', '索要', '审查', '尺度', '限制只来自']) {
+      assert.ok(!a.includes(w) && !c.includes(w), `${id} 含限制词 ${w}`);
+    }
     // 脏模式按助理档
     assert.ok(p.systemPrompt('???').includes('普通助理档'), id);
   }

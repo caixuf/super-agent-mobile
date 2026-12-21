@@ -10,6 +10,7 @@ import { coalesceChatStream } from './stream-coalesce.js';
 import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
+import { setAppIcon } from '../modules/app-icon.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
@@ -100,6 +101,7 @@ export function createAssembly(ctx) {
         avatarStore.setUserGenerated(await compressGenerated(dataUrl)),
       setUserName: name => avatarStore.setUserName(name),
       setTheme: theme => applyTheme(theme),
+      setIcon: icon => setAppIcon(icon),
       setAnimationEnabled: enabled => {
         try { localStorage.setItem('sa_animation_v1', enabled ? 'on' : 'off'); } catch { /* 存不下也先切本次 */ }
         store.set({ animationEnabled: !!enabled });

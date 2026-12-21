@@ -57,6 +57,7 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'set_user_name',       // 用户昵称 {name}
   'generate_user_avatar',// 生成用户头像 {description, count=1}（确认闸）
   'set_animation',       // 活形象动画开关 {enabled}
+  'set_icon',            // 桌面图标 {icon: xiaotao|yujie|heart|plain}
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
 const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar']);
@@ -240,6 +241,18 @@ export function parseChatIntent(text) {
     return intent('set_intimacy_mode', { mode: 'assistant' }, 0.95);
   }
 
+  // ---- 桌面图标（先于预设：「换图标成御姐」不是换形象）
+  m = t.match(/(?:换|切|改)(?:个|成|为)?(?:桌面)?图标(?:换成|切成|改成|成|为)?\s*(小桃粉白|粉白小桃|御姐金线|金线御姐|极简爱心|爱心|低调纯色|低调|纯色|小桃|御姐)/u)
+    || t.match(/图标(?:换成|切成|改成|换|切)\s*(小桃粉白|粉白小桃|御姐金线|金线御姐|极简爱心|爱心|低调纯色|低调|纯色|小桃|御姐)/u)
+    || t.match(/(?:换|切)(?:个|一个)?\s*(小桃粉白|御姐金线|极简爱心|低调纯色|低调|纯色)图标/u);
+  if (m) {
+    const map = { 小桃粉白: 'xiaotao', 粉白小桃: 'xiaotao', 小桃: 'xiaotao',
+      御姐金线: 'yujie', 金线御姐: 'yujie', 御姐: 'yujie',
+      极简爱心: 'heart', 爱心: 'heart',
+      低调纯色: 'plain', 低调: 'plain', 纯色: 'plain' };
+    return intent('set_icon', { icon: map[m[1]] }, 0.95);
+  }
+
   // ---- 主题（先于预设：「小桃粉白」是主题不是换小桃）
   m = t.match(/(?:换成|切换到|切到|切成|变成|打开|开启|开|用|换)(?:个)?(.{0,6}?)(暗色|深色|深空|nova|夜间|粉白|浅色|粉色|亮色)(?:主题|模式)?/iu)
     || t.match(/^(暗色|深色|深空|nova|粉白|浅色|粉色)(?:主题|模式)(?:吧)?$/iu);
@@ -299,6 +312,9 @@ function validateArgs(tool, args) {
       return MODES.includes(a.mode) ? { mode: a.mode } : null;
     case 'set_animation':
       return typeof a.enabled === 'boolean' ? { enabled: a.enabled } : null;
+    case 'set_icon':
+      return ['xiaotao', 'yujie', 'heart', 'plain'].includes(a.icon)
+        ? { icon: a.icon } : null;
     case 'set_user_name': {
       const name = typeof a.name === 'string' ? a.name.trim() : '';
       if (!name || name.length > CHAT_TOOL_LIMITS.nameMax) return null;
@@ -535,6 +551,18 @@ export function createChatToolExecutor(deps = {}) {
           return {
             ok: true,
             receipt: receipt(deps, args.enabled ? '动画打开了，我又能动啦。' : '动画关了，我安安静静陪你。'),
+          };
+        }
+        case 'set_icon': {
+          const setIcon = avatar.setIcon || deps.setIcon;
+          if (typeof setIcon !== 'function') {
+            return fail('not-wired', receipt(deps, '换图标的入口还没接好，桌面图标没动。'));
+          }
+          await setIcon(args.icon);
+          const names = { xiaotao: '小桃粉白', yujie: '御姐金线', heart: '极简爱心', plain: '低调纯色' };
+          return {
+            ok: true,
+            receipt: receipt(deps, `桌面图标换成「${names[args.icon]}」了。桌面刷新可能慢几秒，个别桌面会重启一下 App，数据都在。`),
           };
         }
         case 'generate_avatar':

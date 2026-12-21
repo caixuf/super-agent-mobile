@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'top.caixuf.superagent',
-  appName: 'Super Agent',
+  appName: '小桃',
   webDir: 'dist',
 };
 

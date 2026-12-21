@@ -624,3 +624,33 @@
   color: var(--st-accent-text);
   width: 1.75rem; height: 1.75rem;
 }
+
+/* App 图标选择 + 系统提示词编辑（v1.1） */
+.settings__icon-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.settings__icon-tile {
+  display: grid; justify-items: center; gap: .2rem;
+  padding: var(--space-2) .2rem;
+  border: 1px solid var(--border); border-radius: var(--radius-m);
+  background: var(--surface); color: var(--text); font: inherit;
+  font-size: var(--fs-s);
+}
+.settings__icon-tile small { color: var(--muted); font-size: var(--fs-xs, .72rem); }
+.settings__icon-tile[data-on="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.settings__icon-img { width: 3.25rem; height: 3.25rem; border-radius: 22%; object-fit: cover; }
+.settings__hard-lines { color: var(--accent-text); }
+.settings__prompt-input {
+  width: 100%; margin-top: var(--space-3);
+  border: 1px solid var(--input-border); border-radius: var(--radius-m);
+  background: var(--input-bg); color: var(--text);
+  font: inherit; font-size: var(--fs-s); line-height: var(--lh-normal);
+  padding: var(--space-3); box-sizing: border-box;
+}
+.settings__prompt-btns { display: flex; gap: var(--space-3); margin-top: var(--space-3); }
+.settings__prompt-btn {
+  min-height: var(--tap); padding: 0 var(--space-5);
+  border: 1px solid var(--border); border-radius: var(--radius-pill);
+  background: var(--surface); color: var(--text); font: inherit;
+}

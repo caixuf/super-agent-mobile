@@ -288,7 +288,7 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       const a = api.currentAssistant();
       let text = a.persona;
       if (intimacy === 'companion') {
-        text += '相处模式是暧昧陪伴：语气更亲近、带一点撩人的暧昧感和陪伴感，像深夜里只对他一个人说话；暧昧不露骨，尊重他的节奏，他谈正事时立刻专业可靠。';
+        text += '相处模式是暧昧陪伴：语气更亲近、带一点撩人的暧昧感和陪伴感，像深夜里只对他一个人说话；他谈正事时立刻专业可靠。';
       }
       if (state.userName) text += `用户昵称是「${state.userName}」，称呼他时自然用上。`;
       return text;

@@ -27,6 +27,11 @@ import { el, iconEl, fmtBytes, mountField } from './primitives.js';
 import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
 import { avatarStore } from '../modules/avatar.js';
+import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
+import {
+  HARD_LINES, defaultSystemPrompt, effectiveSystemPrompt,
+  getSystemPromptOverride, setSystemPromptOverride, resetSystemPrompt,
+} from '../modules/system-prompt.js';
 
 const THEMES = {
   xiaotao: { name: '小桃', label: '小桃粉白', desc: '甜美柔和', sub: '你的甜美专属助理 ♡',
@@ -652,10 +657,100 @@ export function mountSettings(root, props) {
     wrap.append(toggle, body);
     return { wrap, setOpen, isOpen: () => !body.hidden };
   }
+
+  // ---------- App 图标（v1.1 可换图标） ----------
+  const iconSection = el('section', 'settings__icon-section');
+  const iconHint = el('p', 'settings__hint',
+    '桌面图标四款任选，点选即换。桌面刷新可能慢几秒，个别桌面会重启一下 App，数据都在。');
+  const iconGrid = el('div', 'settings__icon-grid');
+  iconGrid.setAttribute('role', 'radiogroup');
+  iconGrid.setAttribute('aria-label', '选择桌面图标');
+  const iconStatus = el('p', 'settings__hint');
+  iconStatus.setAttribute('role', 'status');
+  const iconBtns = new Map();
+  function paintIcons(current) {
+    for (const [id, b] of iconBtns) {
+      const on = id === current;
+      b.setAttribute('aria-checked', String(on));
+      b.dataset.on = String(on);
+    }
+  }
+  for (const icon of APP_ICONS) {
+    const b = el('button', 'settings__icon-tile m-press-soft');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.dataset.appIcon = icon.id;
+    const img = el('img', 'settings__icon-img');
+    img.src = `${assetsBase}icons/${icon.id}.png`;
+    img.alt = '';
+    b.append(img, el('b', '', icon.name), el('small', '', icon.sub));
+    b.addEventListener('click', async () => {
+      try {
+        await setAppIcon(icon.id);
+        paintIcons(icon.id);
+        iconStatus.textContent = `桌面图标已换成「${icon.name}」，回桌面看看（刷新慢几秒也正常）。`;
+      } catch (e) {
+        iconStatus.textContent = e?.message || '图标没换成，桌面没动';
+      }
+    }, { signal });
+    iconBtns.set(icon.id, b);
+    iconGrid.append(b);
+  }
+  paintIcons(savedAppIcon());
+  currentAppIcon().then(paintIcons).catch(() => {});
+  iconSection.append(iconHint, iconGrid, iconStatus);
+
+  // ---------- 系统提示词（全文可见可编辑可重置） ----------
+  const promptSection = el('section', 'settings__prompt-section');
+  const promptHint = el('p', 'settings__hint',
+    '这是发给模型的系统提示词全文，只写人设、记忆使用和工具规则。'
+    + '改了按你的来并存手机本地；恢复默认回到出厂版（人设随当前形象）。'
+    + '每轮召回的记忆片段另行附在提示词之后，不在这段文本里。');
+  const hardLines = el('p', 'settings__hint settings__hard-lines',
+    `硬线仅三条：${HARD_LINES.join('；')}。`);
+  const promptInput = el('textarea', 'settings__prompt-input');
+  promptInput.rows = 10;
+  promptInput.setAttribute('aria-label', '系统提示词全文');
+  const promptStatus = el('p', 'settings__hint');
+  promptStatus.setAttribute('role', 'status');
+  function paintPrompt() {
+    const override = getSystemPromptOverride();
+    promptInput.value = effectiveSystemPrompt(avatarStore.personaPrompt());
+    promptStatus.textContent = override.trim()
+      ? '当前是你的自定义版（人设不再随形象自动变，恢复默认可跟随）。'
+      : '当前是出厂默认版（人设随当前形象与相处模式）。';
+  }
+  const promptSave = el('button', 'settings__prompt-btn m-press', '保存提示词');
+  promptSave.type = 'button';
+  promptSave.addEventListener('click', () => {
+    try {
+      const saved = setSystemPromptOverride(promptInput.value);
+      paintPrompt();
+      promptStatus.textContent = saved.trim()
+        ? '已保存，之后聊天按你的提示词来。' : '已恢复默认提示词。';
+    } catch (e) { promptStatus.textContent = e?.message || '没存上'; }
+  }, { signal });
+  const promptReset = el('button', 'settings__prompt-btn m-press-soft', '恢复默认');
+  promptReset.type = 'button';
+  promptReset.addEventListener('click', () => {
+    resetSystemPrompt();
+    promptInput.value = defaultSystemPrompt(avatarStore.personaPrompt());
+    paintPrompt();
+    promptStatus.textContent = '已恢复出厂默认提示词。';
+  }, { signal });
+  const promptBtnRow = el('div', 'settings__prompt-btns');
+  promptBtnRow.append(promptSave, promptReset);
+  paintPrompt();
+  promptSection.append(promptHint, hardLines, promptInput, promptBtnRow, promptStatus);
+
   const settingsFold = foldGroup('设置', '主题 · 模型 API · 连接主机',
     [themeCard.card, llmCard.card, syncCard.card]);
   const moreFold = foldGroup('更多', '数据与私密 · 记忆管理 · 权限 · 关于',
     [privacyCard.card, menu, cta, foot]);
+  const iconFold = foldGroup('App 图标', '小桃粉白 · 御姐金线 · 极简爱心 · 低调纯色',
+    [iconSection]);
+  const promptFold = foldGroup('系统提示词', '全文可见 · 可编辑 · 可重置',
+    [promptSection]);
   statusRow.addEventListener('click', () => settingsFold.setOpen(true), { signal });
 
   function paintProfile() {
@@ -674,7 +769,7 @@ export function mountSettings(root, props) {
   }
   const unsubAvatar = avatarStore.subscribe(paintProfile);
 
-  root.append(profile, settingsFold.wrap, moreFold.wrap, hero);
+  root.append(profile, settingsFold.wrap, moreFold.wrap, iconFold.wrap, promptFold.wrap, hero);
 
   function goto(route) {
     if (typeof p.onGoto === 'function') p.onGoto(route);

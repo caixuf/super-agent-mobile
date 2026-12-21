@@ -131,7 +131,7 @@ test('亲密程度：默认 assistant，companion 落 sa_intimacy_mode 并进人
   assert.doesNotMatch(store.personaPrompt(), /暧昧陪伴/);
   store.setIntimacy('companion');
   assert.equal(storage._map.get(INTIMACY_STORAGE_KEY), 'companion');
-  assert.match(store.personaPrompt(), /暧昧陪伴.*不露骨/);
+  assert.match(store.personaPrompt(), /暧昧陪伴/);
   const reloaded = createAvatarStore({ storage });
   assert.equal(reloaded.getIntimacy(), 'companion');
   assert.throws(() => store.setIntimacy('wild'), /亲密程度只能是/);

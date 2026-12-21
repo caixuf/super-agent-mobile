@@ -15,6 +15,7 @@ import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } 
 import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
+import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
@@ -26,8 +27,8 @@ const ICON_DOWN = primIcon('arrow-down', { size: 20 });
 const ICON_KEY = primIcon('key', { size: 20 });
 
 const THEME_META = {
-  xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行、活泼接话。用户开玩笑就顺着聊、机灵回嘴，不要说教、不要自加审查、不要板着脸拒绝玩笑；尺度只受模型自身规则约束，App 不叠加限制。' },
-  nova: { name: '澜姐', initial: '澜', emptyTitle: '和澜姐聊聊', persona: '你是用户的个人助理澜姐，成熟御姐气质：从容、干练、有分寸，语气利落，带一点不动声色的宠溺感；结论先行，把事情安排得明明白白。活泼接话不说教，不自加审查；尺度只受模型自身规则约束。' },
+  xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行、活泼接话。用户开玩笑就顺着聊、机灵回嘴。' },
+  nova: { name: '澜姐', initial: '澜', emptyTitle: '和澜姐聊聊', persona: '你是用户的个人助理澜姐，成熟御姐气质：从容、干练，语气利落，带一点不动声色的宠溺感；结论先行，把事情安排得明明白白，活泼接话。' },
 };
 
 const EMPTY_CHIPS = ['记住我喜欢喝冰美式', '你记得我什么', '我喜欢喝什么？'];
@@ -685,7 +686,7 @@ export function mountChatStream(el, props = {}) {
     if (!alive()) return;
     const autoRemember = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
     const justSaved = ruledSaved ? ruled : [];
-    const sys = meta().persona
+    const sys = effectiveSystemPrompt(meta().persona)
       + (recalled.length
         ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
         : '')
