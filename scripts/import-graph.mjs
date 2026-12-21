@@ -45,6 +45,13 @@
 // 算），支持 Object.freeze({...}) 包裹，定义后变异（成员赋值/
 // Object.assign/defineProperty/delete/重赋值）显式报错。别名
 // 引用变异（const R=REGISTRY; R.home=...）静态不可判，明说下限。
+// R12 工程 P2 终局：条目体深度 0 成员白名单 fail-closed——只许
+// 「静态裸键/引号键: 值」（file/mounts 各恰一次，普通元数据键
+// 同形态），后置 spread/计算键/getter/setter/方法简写/简写/
+// unicode 转义键/__proto__ 等一切非白名单形态显式报错，不再逐
+// 形态打补丁（后置成员覆盖 file/mounts 曾全绿）。file 值含反
+// 斜杠转义显式报错，与 extractSpecifiers 同口径（反转义后路径
+// 样但原文带反斜杠 = bad-registry，不许 dist 留未改名路径）。
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
@@ -247,9 +254,21 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
       found.push({ spec: m[2], start, end: start + m[2].length, kind: 'import' });
     }
   }
+  // 字符串转义反解（R12）：file:'components\/home.js' /
+  // 'components/hom\u0065.js' 运行时值是真路径，但原文带反斜杠
+  // 时路径样判定/改名都不认——旧口径零边零错误、dist 留未改名
+  // 路径动态 import 必 404。反转义后路径样且原文带反斜杠的，
+  // 在 registry file 位/相对形态一律 bad-registry 显式报错，
+  // 与 registryMountErrors 条目体白名单同口径。
+  const decodeEscapes = (s) => s.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\s\S]))/g,
+    (_m, u8, u4, x2, ch) => (u8 || u4 || x2
+      ? String.fromCodePoint(parseInt(u8 || u4 || x2, 16))
+      : { n: '\n', t: '\t', r: '\r' }[ch] ?? ch));
   for (const m of code.matchAll(/(['"])([^'"\n]+)\1/g)) {
     const s = m[2];
-    if (!isPathLikeModuleString(s)) continue;
+    const unescaped = s.includes('\\') ? decodeEscapes(s) : s;
+    if (!isPathLikeModuleString(unescaped)) continue;
     const start = m.index + 1;
     if (found.some(f => start >= f.start && start < f.end)) continue;
     // R8/R9 收窄：裸路径样只在 registry 文件 app/assembly.js
@@ -259,7 +278,7 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
     // 锚定，不设窗口上限——旧 2000 字窗口被 >2000 字注释逃逸，
     // dist 留未改名路径。锚定 $ 保证 file: 与值之间除空白/注释
     // 无其它代码；路径样字符串每文件个位数，全前缀扫描可接受）。
-    const relativeShape = s.startsWith('./') || s.startsWith('../');
+    const relativeShape = unescaped.startsWith('./') || unescaped.startsWith('../');
     const beforeValue = importerRel === 'app/assembly.js' && !relativeShape
       ? code.slice(0, m.index)
         .replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -268,6 +287,12 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
     const registryPosition = importerRel === 'app/assembly.js'
       && /(?:^|[{,]\s*)(?:file|'file'|"file")\s*:\s*$/.test(beforeValue);
     if (!relativeShape && !registryPosition) continue;
+    if (s.includes('\\')) {
+      // 反转义后是路径样、原文带反斜杠：改名逻辑不认反斜杠，
+      // 放行即 dist 留未改名路径——显式报错，不许静默丢边。
+      found.push({ spec: s, start, end: start + s.length, kind: 'bad-registry', target: null });
+      continue;
+    }
     if (knownPaths.has(s)) {
       found.push({ spec: s, start, end: start + s.length, kind: 'registry', target: s });
       continue;
@@ -451,6 +476,35 @@ function stripLiteralsAndComments(code) {
       while (i < code.length && /[a-z]/i.test(code[i])) i++;
       blank(a, i); prev = '/'; prevControlClose = false; continue;
     }
+    if (c === '/' && n !== '/' && n !== '*') {
+      // 除法位后正则伪 export（R12 P3）：foo() /export function
+      // mountHome()/g、x /export.../、a[0] /.../、x++ /.../ 上一
+      // 显著字符是 )/]/标识符/++，按除法判不剥，伪 export 进表。
+      // 判别口径：同行闭合的 /.../ 段内含 export 声明形态且无
+      // ';'——合法除法表达式里 export 关键字不可能出现在两斜杠
+      // 之间（export 不是表达式；真 export 声明与前一除法之间
+      // 必有 ';' 或换行，段扫描遇换行即无闭合），故此形态只
+      // 可能是正则字面量伪装，剥之不误伤真代码。
+      let j = i + 1; let inClass = false; let closed = -1;
+      while (j < code.length) {
+        const d = code[j];
+        if (d === '\\') { j += 2; continue; }
+        if (d === '[') inClass = true;
+        else if (d === ']') inClass = false;
+        else if (d === '/' && !inClass) { closed = j; break; }
+        else if (d === '\n') break;
+        j++;
+      }
+      if (closed > i) {
+        const inner = code.slice(i + 1, closed);
+        if (!inner.includes(';')
+          && /\bexport\s+(?:async\s+)?(?:function|const|let|var|class|default|\{|\*)/.test(inner)) {
+          let k = closed + 1;
+          while (k < code.length && /[a-z]/i.test(code[k])) k++; // flags
+          blank(i, k); i = k; prev = '/'; prevControlClose = false; continue;
+        }
+      }
+    }
     if (!/\s/.test(c)) {
       if (c === '(') { parenStack.push(isControlParenOpen(code, i)); prevControlClose = false; }
       else if (c === ')') prevControlClose = parenStack.pop() || false;
@@ -474,7 +528,12 @@ export function importsSpecifier(code, spec) {
   // 关键字在剥离文本定位，间隔与 specifier 回原串读——剥离
   // 文本里字符串也是空格，\s* 会贪吃掉被抹的 specifier 本体。
   for (const m of stripped.matchAll(/\b(?:from|import)\b/g)) {
-    if (stripped[m.index - 1] === '.') continue; // obj.from/import 成员
+    // obj.from/import 成员不算（R12 P3：obj. from() 隔空格、
+    // obj /*c*/ . from、obj\n.from 都绕过只查前一字符的旧口径；
+    // 剥离文本里注释已成空格，回看跳空白找 '.'，含 ?. 与 ...）。
+    let back = m.index - 1;
+    while (back >= 0 && /\s/.test(stripped[back])) back--;
+    if (stripped[back] === '.') continue;
     let at = m.index + m[0].length;
     const skipGap = () => {
       for (;;) {
@@ -623,7 +682,17 @@ function parseRegistryEntries(block) {
       continue;
     }
     if (block[i] === "'" || block[i] === '"') {
+      const rawFrom = i;
       route = skipString();
+      if (block.slice(rawFrom, i).includes('\\')) {
+        // 'hom\u0065': 引号转义键运行时是 home，与裸键条目重复
+        // 覆盖时对账名对不上——白名单口径显式报错（R12）。
+        errors.push(`registry 路由引号键 ${block.slice(rawFrom, i)} 含转义`
+          + '无法静态对账（路由键须裸键或无转义引号键），不许静默跳过');
+        skipWsComments();
+        if (block[i] === ':') { i++; skipValue(); }
+        continue;
+      }
     } else {
       const m = /^[A-Za-z_$][\w$]*/.exec(block.slice(i));
       if (!m) {
@@ -632,6 +701,11 @@ function parseRegistryEntries(block) {
         skipValue(); continue;
       }
       route = m[0]; i += m[0].length;
+      if (block[i] === '\\') {
+        errors.push(`registry 路由键 ${route}\\... 含 unicode 转义`
+          + '无法静态对账（路由键须裸键或无转义引号键），不许静默跳过');
+        skipValue(); continue;
+      }
     }
     skipWsComments();
     if (block[i] !== ':') {
@@ -656,14 +730,23 @@ function parseRegistryEntries(block) {
 }
 
 /**
- * 条目体 file/mounts 提取（R11 工程 P2）：单遍 token 扫描，
- * 与 dupKeys 同口径——注释/字符串/模板/正则整段跳过，里面
- * 的 file:/mounts: 诱饵（/* file:'home.js' *\/、note:"file:
- * 'home.js'"、note:/file:'home.js'/) 不命中，只认深度 0、
- * 键位（前显著字符为始/,/{）的裸键/引号键，值从真 token
- * 读（字符串值反转义）。深度 >0 的 file/mounts 键记嵌套，
- * 与重复键同报（运行时读顶层、解析若读嵌套即假绿）。
- * 返回 {file, mounts, mountsRaw, mountsResidual, dupKeys}。
+ * 条目体成员白名单解析（R12 工程 P2 终局，替代 R11 提取口径）：
+ * 深度 0 成员只许「静态裸键/无转义引号键: 值」一种形态——
+ * file/mounts 各恰一次（值须静态字面量，见 extractValue），
+ * 普通元数据键同形态放行（note:"file:'x'" 类诱饵值整段跳过
+ * 不盖真值，R11 口径保留）。其余一切形态显式记 memberErrors
+ * fail-closed：后置 spread（...evil 可覆盖 file/mounts）、
+ * 计算键（['file']:）、getter/setter（get file(){}）、方法
+ * 简写（file(){}、async file(){}、*file(){}）、简写成员
+ * （{file}）、unicode 转义键（fil\u0065: / 'fil\u0065':）、
+ * __proto__、数字/模板键、成员间缺逗号/空成员。file 值含反
+ * 斜杠转义同记 memberErrors（与 extractSpecifiers 同口径：
+ * 改名逻辑不认反斜杠路径，放行即 dist 留未改名路径）。
+ * 元数据值内嵌套 file/mounts 键记 nestedKeys 同报（运行时读
+ * 顶层、解析若读嵌套即假绿，R11 口径保留）；值内注释/字符串/
+ * 模板/正则整段跳过，诱饵不命中。
+ * 返回 {file, mounts, mountsRaw, mountsResidual, dupKeys,
+ * memberErrors}，调用方任一非空即整条报错。
  */
 function parseRegistryEntryBody(body) {
   let file = null;
@@ -672,9 +755,8 @@ function parseRegistryEntryBody(body) {
   let mountsResidual = '';
   const keyCount = { file: 0, mounts: 0 };
   const nestedKeys = new Set();
+  const memberErrors = [];
   let i = 0;
-  let depth = 0;
-  let prevSig = '';
   const skipWsComments = () => {
     for (;;) {
       while (i < body.length && /\s/.test(body[i])) i++;
@@ -686,11 +768,13 @@ function parseRegistryEntryBody(body) {
       } else return;
     }
   };
-  const readString = () => { // 当前在引号上，返回反转义内文并越过
+  const readString = () => { // 当前在引号上，返回 {value 反转义内文, escaped 原文含反斜杠}
     const q = body[i]; i++;
     let inner = '';
+    let escaped = false;
     while (i < body.length && body[i] !== q) {
       if (body[i] === '\\') {
+        escaped = true;
         const esc = body[i + 1] || '';
         const hex = /^\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/
           .exec(body.slice(i));
@@ -707,7 +791,7 @@ function parseRegistryEntryBody(body) {
       inner += body[i]; i++;
     }
     i = Math.min(i + 1, body.length);
-    return inner;
+    return { value: inner, escaped };
   };
   const skipTemplate = () => { // 当前在反引号上，${} 内平衡跳过
     i++;
@@ -743,34 +827,78 @@ function parseRegistryEntryBody(body) {
     while (i < body.length && /[a-z]/i.test(body[i])) i++; // flags
   };
   const REGEX_OK_AFTER = new Set('( ,=:[!&|?{};+-*%<>^~'.replace(' ', '').split(''));
-  // 键后值提取：i 在 ':' 之后。只提取深度 0 首个同名键的值，
-  // 重复/嵌套键的值照常扫过（深度/诱饵判定不乱），不覆盖。
+  // 跳过一个成员值（到深度 0 逗号前，不吃逗号）：字符串/模板/
+  // 正则/注释整段跳，括号深度跟踪，嵌套 file/mounts 键记账。
+  const skipValue = () => {
+    let depth = 0;
+    let prevSig = '';
+    while (i < body.length) {
+      const c = body[i];
+      if (depth === 0 && c === ',') return;
+      if (/\s/.test(c)) { i++; continue; }
+      if (body.startsWith('//', i) || body.startsWith('/*', i)) {
+        skipWsComments(); continue;
+      }
+      if (c === "'" || c === '"') {
+        const keyPos = prevSig === '{' || prevSig === ',';
+        const { value } = readString();
+        if (depth > 0 && keyPos && (value === 'file' || value === 'mounts')) {
+          const save = i;
+          skipWsComments();
+          if (body[i] === ':') nestedKeys.add(value);
+          i = save;
+        }
+        prevSig = c; continue;
+      }
+      if (c === '`') { skipTemplate(); prevSig = '`'; continue; }
+      if (c === '/' && (prevSig === '' || REGEX_OK_AFTER.has(prevSig)
+        || regexAfterKeyword(body, i))) {
+        skipRegex(); prevSig = '/'; continue;
+      }
+      if (/[A-Za-z_$]/.test(c)) {
+        const name = /^[A-Za-z_$][\w$]*/.exec(body.slice(i))[0];
+        const keyPos = prevSig === '{' || prevSig === ',';
+        i += name.length;
+        if (depth > 0 && keyPos && (name === 'file' || name === 'mounts')) {
+          const save = i;
+          skipWsComments();
+          if (body[i] === ':') nestedKeys.add(name);
+          i = save;
+        }
+        prevSig = name[name.length - 1]; continue;
+      }
+      if ('{[( '.includes(c) && c !== ' ') depth++;
+      else if ('}])'.includes(c)) {
+        if (depth === 0) {
+          memberErrors.push(`成员值括号不平衡（多余 ${c}）`);
+          i++; return;
+        }
+        depth--;
+      }
+      prevSig = c;
+      i++;
+    }
+  };
+  // file/mounts 值提取：i 在 ':' 之后。只提取首个同名键的值，
+  // 重复键的值照常跳过（dupKeys 报错），不覆盖首值。
   const extractValue = (key, take) => {
     skipWsComments();
     if (key === 'file') {
       if (body[i] === "'" || body[i] === '"') {
-        const v = readString();
-        if (take && file === null) file = v;
-        prevSig = "'";
-      } else prevSig = ':'; // 非字符串值留主扫描继续（模板/变量判缺）
+        const { value, escaped } = readString();
+        if (escaped) {
+          memberErrors.push(`file 值含反斜杠转义（${value}），`
+            + '改名逻辑不认反斜杠路径，与 extractSpecifiers 同口径显式报错');
+        }
+        if (take && file === null) file = value;
+      }
       return;
     }
     // mounts
     if (body[i] !== '[') {
-      if (take && mountsRaw === null) {
-        const from = i;
-        let d = 0;
-        while (i < body.length && !(d === 0 && body[i] === ',')) {
-          const c = body[i];
-          if (c === "'" || c === '"') { readString(); continue; }
-          if (c === '`') { skipTemplate(); continue; }
-          if ('{[( '.includes(c) && c !== ' ') d++;
-          else if ('}])'.includes(c)) { if (d === 0) break; d--; }
-          i++;
-        }
-        mountsRaw = body.slice(from, i).trim();
-        prevSig = mountsRaw ? mountsRaw[mountsRaw.length - 1] : ':';
-      } else prevSig = ':';
+      const from = i;
+      skipValue();
+      if (take && mountsRaw === null) mountsRaw = body.slice(from, i).trim();
       return;
     }
     const from = i;
@@ -782,7 +910,9 @@ function parseRegistryEntryBody(body) {
       if (i >= body.length) break;
       if (body[i] === ']') { i++; break; }
       if (body[i] === ',') { i++; continue; }
-      if (body[i] === "'" || body[i] === '"') { names.push(readString()); continue; }
+      if (body[i] === "'" || body[i] === '"') {
+        names.push(readString().value); continue;
+      }
       // 非字符串元素（变量/展开/模板/数字）：整段记残差报错
       const elFrom = i;
       let d = 0;
@@ -801,58 +931,93 @@ function parseRegistryEntryBody(body) {
       mountsRaw = body.slice(from, i);
       mountsResidual = residual.replace(/[\s,]/g, '');
     }
-    prevSig = ']';
   };
-  const onKey = (key) => { // i 在键 token 之后、':' 之前（已确认键位）
-    skipWsComments();
-    i++; // 吃 ':'
+  // 「键: 值」成员的值位处理（i 在 ':' 之后）
+  const memberValue = (key) => {
+    if (key === '__proto__') {
+      memberErrors.push('__proto__ 成员可改条目原型，无法静态对账');
+      skipValue(); return;
+    }
+    if (key !== 'file' && key !== 'mounts') { skipValue(); return; }
     keyCount[key]++;
-    if (depth > 0) nestedKeys.add(key);
-    extractValue(key, depth === 0 && keyCount[key] === 1);
+    extractValue(key, keyCount[key] === 1);
+    skipWsComments();
+    if (i < body.length && body[i] !== ',') {
+      // 值后拖表达式（拼接/成员访问/三元等）：非静态字面量
+      memberErrors.push(`${key} 值非静态字面量形态`
+        + `（值后拖 ${body.slice(i, i + 20).split('\n')[0]}），无法静态对账`);
+      skipValue();
+    }
   };
-  while (i < body.length) {
-    const c = body[i];
-    if (/\s/.test(c)) { i++; continue; }
-    if (body.startsWith('//', i) || body.startsWith('/*', i)) {
-      skipWsComments(); continue;
+  const parseMember = () => {
+    const from = i;
+    const snippet = () => body.slice(from, from + 30).split('\n')[0];
+    if (body.startsWith('...', i)) {
+      memberErrors.push(`spread 成员 ${snippet()} 可覆盖 file/mounts，`
+        + '无法静态对账，不许静默跳过');
+      i += 3; skipValue(); return;
     }
-    if (c === "'" || c === '"') {
-      const keyPos = prevSig === '' || prevSig === ',' || prevSig === '{';
-      const v = readString();
-      const save = i;
-      skipWsComments();
-      if (keyPos && (v === 'file' || v === 'mounts') && body[i] === ':') {
-        onKey(v);
-      } else { i = save; prevSig = c; }
-      continue;
+    if (body[i] === '[') {
+      memberErrors.push(`计算键成员 ${snippet()} 可覆盖 file/mounts，`
+        + '无法静态对账（键须静态裸键/引号键），不许静默跳过');
+      skipValue(); return;
     }
-    if (c === '`') { skipTemplate(); prevSig = '`'; continue; }
-    if (c === '/' && (prevSig === '' || REGEX_OK_AFTER.has(prevSig)
-      || regexAfterKeyword(body, i))) {
-      skipRegex(); prevSig = '/'; continue;
-    }
-    if (/[A-Za-z_$]/.test(c)) {
-      const m = /^[A-Za-z_$][\w$]*/.exec(body.slice(i));
-      const name = m[0];
-      const keyPos = prevSig === '' || prevSig === ',' || prevSig === '{';
-      i += name.length;
-      if (keyPos && (name === 'file' || name === 'mounts')) {
-        const save = i;
+    if (body[i] === "'" || body[i] === '"') {
+      const { value: key, escaped } = readString();
+      if (escaped) {
+        memberErrors.push(`引号键 ${snippet()} 含转义，无法静态对账`
+          + '（键须静态裸键/无转义引号键），不许静默跳过');
         skipWsComments();
-        if (body[i] === ':') { onKey(name); continue; }
-        i = save;
+        if (body[i] === ':') { i++; skipValue(); } else skipValue();
+        return;
       }
-      prevSig = name[name.length - 1];
-      continue;
+      skipWsComments();
+      if (body[i] !== ':') {
+        memberErrors.push(`成员 ${snippet()} 非「键: 值」形态`
+          + '（方法简写/getter/setter 无法静态对账），不许静默跳过');
+        skipValue(); return;
+      }
+      i++; memberValue(key); return;
     }
-    if ('{[( '.includes(c) && c !== ' ') depth++;
-    else if ('}])'.includes(c)) depth = Math.max(0, depth - 1);
-    prevSig = c;
-    i++;
+    if (/[A-Za-z_$]/.test(body[i] || '')) {
+      const key = /^[A-Za-z_$][\w$]*/.exec(body.slice(i))[0];
+      i += key.length;
+      if (body[i] === '\\') {
+        memberErrors.push(`标识符键 ${snippet()} 含 unicode 转义，`
+          + '无法静态对账（键须静态裸键/无转义引号键），不许静默跳过');
+        skipValue(); return;
+      }
+      skipWsComments();
+      if (body[i] !== ':') {
+        const form = key === 'get' || key === 'set' ? 'getter/setter'
+          : key === 'async' ? 'async 方法' : '方法简写/简写成员';
+        memberErrors.push(`成员 ${snippet()} 非「键: 值」形态`
+          + `（${form} 可覆盖 file/mounts，无法静态对账），不许静默跳过`);
+        skipValue(); return;
+      }
+      i++; memberValue(key); return;
+    }
+    // 数字键/模板键/生成器 */私有 #/转义起头 \u0066ile 等其余形态
+    memberErrors.push(`成员 ${snippet()} 非白名单形态`
+      + '（只许静态裸键/引号键: 值），无法静态对账，不许静默跳过');
+    skipValue();
+    if (i === from) i++; // 防御：保证推进，不死循环
+  };
+  let needComma = false;
+  for (;;) {
+    skipWsComments();
+    if (i >= body.length) break;
+    if (body[i] === ',') {
+      if (!needComma) memberErrors.push('条目体空成员/多余逗号，非白名单形态');
+      i++; needComma = false; continue;
+    }
+    if (needComma) memberErrors.push('条目体成员间缺逗号，非白名单形态');
+    parseMember();
+    needComma = true;
   }
   const dupKeys = ['file', 'mounts'].filter(
     k => keyCount[k] > 1 || nestedKeys.has(k));
-  return { file, mounts, mountsRaw, mountsResidual, dupKeys };
+  return { file, mounts, mountsRaw, mountsResidual, dupKeys, memberErrors };
 }
 
 /**
@@ -877,19 +1042,43 @@ export function registryMountErrors(moduleCodes) {
   const stripped = stripLiteralsAndComments(assembly);
   const open = /\bREGISTRY\s*=\s*(?:Object\s*\.\s*freeze\s*\(\s*)?\{/.exec(stripped);
   if (!open) return ['app/assembly.js 未解析到 REGISTRY 表，mounts 对账不许静默跳过'];
-  // 定义后变异守卫（R11 P3）：成员赋值/Object.assign/
-  // defineProperty/delete/重赋值都绕过字面量对账，显式报错；
-  // 别名引用变异静态不可判（明说下限）。读取 REGISTRY[route]
-  // 与 Object.freeze(REGISTRY) 不算变异。
+  // 定义后变异守卫（R11 P3，R12 补残口）：成员赋值（含逻辑赋值
+  // ??=/||=/&&= 与复合赋值）/Object.assign/defineProperty/
+  // delete/重赋值都绕过字面量对账，显式报错；Object['assign']
+  // 计算成员形态回原串同偏移读方法名判定（剥离文本里字符串已
+  // 抹空），非字面量计算方法 Object[fn](REGISTRY) 无法静态
+  // 对账同报 fail-closed。别名引用变异静态不可判（明说下限）。
+  // 读取 REGISTRY[route] 与 Object.freeze(REGISTRY)/Object
+  // ['freeze'](REGISTRY) 不算变异。
   const mutationErrors = [];
-  const memberAssign = /\bREGISTRY\s*(?:\.\s*[\w$]+|\[[^\]]*\])+\s*(?:\+\+|--|[+\-*/%&|^]?=(?![=>]))/;
+  const memberAssign = /\bREGISTRY\s*\)*\s*(?:\.\s*[\w$]+|\[[^\]]*\])+\s*(?:\+\+|--(?![\w$])|(?:\?\?|\|\||&&|\*\*|<<|>>>|>>|[+\-*/%&|^])?=(?![=>]))/;
+  const computedMutate = () => {
+    const mutators = {
+      Object: new Set(['assign', 'defineProperty', 'defineProperties']),
+      Reflect: new Set(['set', 'defineProperty', 'deleteProperty']),
+    };
+    const re = /\b(Object|Reflect)\s*(?:\?\.)?\s*\[([^\]]*)\]\s*(?:\?\.)?\s*\(\s*REGISTRY\b/g;
+    for (const m of stripped.matchAll(re)) {
+      if (m[2].trim() !== '') return true; // 计算方法非字面量，不可证
+      const raw = assembly.slice(m.index, m.index + m[0].length);
+      const lit = /\[\s*(['"])((?:\\.|(?!\1)[\s\S])*)\1\s*\]/.exec(raw);
+      if (!lit) return true;
+      const name = lit[2].replace(
+        /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\s\S]))/g,
+        (_x, u8, u4, x2, ch) => (u8 || u4 || x2
+          ? String.fromCodePoint(parseInt(u8 || u4 || x2, 16)) : ch));
+      if (mutators[m[1]].has(name)) return true;
+    }
+    return false;
+  };
   if (memberAssign.test(stripped)
     || /\bdelete\s+REGISTRY\b/.test(stripped)
     || /(?:\+\+|--)\s*REGISTRY\b/.test(stripped)
-    || /\bObject\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*REGISTRY\b/
+    || /\bObject\s*(?:\?\.)?\s*\.\s*(?:assign|defineProperty|defineProperties)\s*(?:\?\.)?\s*\(\s*REGISTRY\b/
       .test(stripped)
-    || /\bReflect\s*\.\s*(?:set|defineProperty|deleteProperty)\s*\(\s*REGISTRY\b/
-      .test(stripped)) {
+    || /\bReflect\s*(?:\?\.)?\s*\.\s*(?:set|defineProperty|deleteProperty)\s*(?:\?\.)?\s*\(\s*REGISTRY\b/
+      .test(stripped)
+    || computedMutate()) {
     mutationErrors.push('app/assembly.js REGISTRY 定义后变异'
       + '（成员赋值/Object.assign/defineProperty/delete）无法静态对账，'
       + '不许静默跳过，改表须走定义处字面量');
@@ -923,23 +1112,27 @@ export function registryMountErrors(moduleCodes) {
   if (depth !== 0) return ['app/assembly.js REGISTRY 表括号不平衡，mounts 对账不许静默跳过'];
   const { entries: parsed, errors, topKeys } =
     parseRegistryEntries(assembly.slice(blockStart, j - 1));
-  errors.push(...mutationErrors);
+  // 条目数对账只数条目解析错误（R12：变异错误计入曾伴生一条
+  // 假的「条目数对账不一致」误导信息，移出计数、单独报）。
   if (parsed.length + errors.length !== topKeys) {
     errors.push(`REGISTRY 条目数对账不一致：顶层键 ${topKeys} 个，`
       + `解析条目 ${parsed.length} + 报错条目 ${errors.length}，部分条目被静默跳过不许绿`);
   }
+  errors.push(...mutationErrors);
   const entries = [];
   for (const { route, body } of parsed) {
-    // 提取与 dupKeys 同口径单遍 token 扫描（R11 P2，见
-    // parseRegistryEntryBody）：注释/字符串诱饵不盖真值；
-    // mounts 混非字符串元素、file/mounts 重复/嵌套同报。
-    const { file, mounts, mountsRaw, mountsResidual, dupKeys } =
+    // 条目体成员白名单解析（R12 P2，见 parseRegistryEntryBody）：
+    // 非白名单成员/memberErrors、mounts 混非字符串元素、
+    // file/mounts 重复/嵌套同报，整条不入对账表。
+    const { file, mounts, mountsRaw, mountsResidual, dupKeys, memberErrors } =
       parseRegistryEntryBody(body);
-    if (!file || !mounts || !mounts.length || mountsResidual || dupKeys.length) {
+    if (!file || !mounts || !mounts.length || mountsResidual || dupKeys.length
+      || memberErrors.length) {
       errors.push(`registry ${route}: file/mounts 非静态字面量形态，无法静态对账`
         + `（file=${file || '缺'} mounts=${mountsRaw ?? '缺'}`
         + `${mountsResidual ? ` mounts 含非字符串元素: ${mountsResidual}` : ''}`
-        + `${dupKeys.length ? ` 键重复/嵌套: ${dupKeys.join(',')}` : ''}）`);
+        + `${dupKeys.length ? ` 键重复/嵌套: ${dupKeys.join(',')}` : ''}`
+        + `${memberErrors.length ? ` 条目体成员非白名单: ${memberErrors.join('；')}` : ''}）`);
       continue;
     }
     entries.push({ route, file, mounts });

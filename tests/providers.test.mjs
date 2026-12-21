@@ -1266,3 +1266,56 @@ test('R11-3 西里尔同形字变体：31 碎片 id 拒绝 + detail 抹除、正
       return true;
     });
 });
+
+test('R12-2① 希腊/切罗基同形字变体：31 碎片 id 拒绝 + detail 抹除、正常名不误伤', async () => {
+  // key norm 富含希腊同形字可映射字母（a/e/i/k/v/o/p/t/u/x/w/c）
+  const key = `sk-${'aeikvoptuxwc'.repeat(3)}0123456789`;
+  const norm = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const greek = { a: 'α', e: 'ε', i: 'ι', k: 'κ', v: 'ν', o: 'ο',
+    p: 'ρ', t: 'τ', u: 'υ', x: 'χ', w: 'ω', c: 'ϲ' };
+  const greekUpper = { a: 'Α', e: 'Ε', i: 'Ι', k: 'Κ', o: 'Ο',
+    p: 'Ρ', t: 'Τ', x: 'Χ', c: 'Ϲ' };
+  // 切罗基同形（Ꭺ/Ꭼ/Ꮯ/Ꮋ/Ꭹ/Ꮢ/Ꮩ/Ꮪ/Ꮤ 大写形 + 小写形）
+  const cherokee = { a: '\u13aa', e: '\u13ac', c: '\u13df', h: '\u13bb',
+    y: '\u13a9', r: '\u13d2', v: '\u13d9', s: '\u13da', w: '\u13d4' };
+  const cherokeeSmall = { a: '\uab7a', e: '\uab7c', c: '\uabaf' };
+  const disguise = (map) => (s) => [...s].map((ch) => map[ch] || ch).join('');
+  const frag31 = norm.slice(2, 33);
+  assert.equal(frag31.length, 31);
+  assert.equal(isUsableModelId(disguise(greek)(frag31), key), false,
+    '希腊同形字 31 碎片作 id 应拒绝');
+  assert.equal(isUsableModelId(disguise(greek)(norm), key), false,
+    '希腊同形字整 key 作 id 应拒绝');
+  assert.equal(isUsableModelId(disguise(greekUpper)(frag31), key), false,
+    '希腊大写同形字 31 碎片作 id 应拒绝');
+  // 切罗基：碎片须含可映射字母，另造 key 查 a/c/e/h/y/r/v/s/w 段
+  const key2 = `sk-${'acehyrvsw'.repeat(4)}0123456789`;
+  const norm2 = key2.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const frag2 = norm2.slice(2, 33);
+  assert.equal(isUsableModelId(disguise(cherokee)(frag2), key2), false,
+    '切罗基同形字 31 碎片作 id 应拒绝');
+  assert.equal(isUsableModelId(disguise(cherokeeSmall)(frag2), key2), false,
+    '切罗基小写同形字 31 碎片作 id 应拒绝');
+  assert.equal(isUsableModelId('μοντέλο-1', key), true,
+    '正常希腊模型名不误伤');
+  assert.equal(isUsableModelId('\u13e3\u13b3\u13a9-1', key2), true,
+    '正常切罗基模型名不误伤');
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key,
+      fetchImpl: async () => ({
+        ok: false, status: 401,
+        text: async () => JSON.stringify({
+          error: { message: `bad key ${disguise(greek)(frag31)} end` },
+        }),
+      }),
+    }),
+    (e) => {
+      const folded = [...(e.detail || '')]
+        .map((ch) => Object.entries(greek).find(([, v]) => v === ch)?.[0] || ch)
+        .join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+      assert.ok(!folded.includes(frag31),
+        `希腊同形字回显必须抹除，detail=${e.detail}`);
+      return true;
+    });
+});

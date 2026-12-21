@@ -88,7 +88,7 @@ import {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
   discoverModels as discoverModelsPure, DiscoveryError, authHeaders,
   modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel, keyFingerprint,
-  MODELS_CACHE_TTL_MS, readBodyCapped, cancelResponseBody,
+  MODELS_CACHE_TTL_MS, readBodyCapped, cancelResponseBody, SseLineBuffer,
 } from './providers.js';
 import { defaultFetch } from './native-http.js';
 export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
@@ -1042,8 +1042,10 @@ function classifyProviderError(errorObj) {
 // cancel 断流；②增量括号/字符串扫描（每字符只扫一次）判断 JSON
 // 对象是否凑齐，只在括号归零那一刻试 parse 一次，parse 失败即标记
 // 本事件不再试凑（等空行标准派发，届时由 onEvent 明说坏 JSON），
-// 杜绝逐行全量 join/parse；③push 按偏移扫描、单行有界，防整包
-// 多行时逐行 slice 余串的二次方拷贝与无换行巨行无界累积。
+// 杜绝逐行全量 join/parse；③单行有界，防无换行巨行无界累积。
+// R12-1：③的旧实现 buf+=chunk+indexOf 全量扫描在小 chunk 长行
+// 下仍二次方（2MiB 行 1KiB chunk 6.5s），换 providers 单源
+// SseLineBuffer：parts 数组+只扫新文本，凑齐行 join 一次，线性。
 const SSE_EVENT_MAX_CHARS = 2 * 1024 * 1024;
 // 单行上限：合法 data 行 ≤ 事件帽+字段前缀；注释/event 行同帽，
 // 超限同属失控端点，明说拒绝不断言假成功。
@@ -1052,7 +1054,7 @@ const SSE_LINE_MAX_CHARS = SSE_EVENT_MAX_CHARS + 1024;
 class SseParser {
   constructor(onEvent) {
     this.onEvent = onEvent;
-    this.buf = '';
+    this.lines = new SseLineBuffer(SSE_LINE_MAX_CHARS, () => this.oversize('单行'));
     this.resetEvent();
   }
 
@@ -1076,18 +1078,7 @@ class SseParser {
   }
 
   push(text) {
-    this.buf += text;
-    let start = 0;
-    let idx;
-    while ((idx = this.buf.indexOf('\n', start)) >= 0) {
-      let line = this.buf.slice(start, idx);
-      start = idx + 1;
-      if (line.endsWith('\r')) line = line.slice(0, -1);
-      if (line.length > SSE_LINE_MAX_CHARS) throw this.oversize('单行');
-      this.line(line);
-    }
-    this.buf = this.buf.slice(start);
-    if (this.buf.length > SSE_LINE_MAX_CHARS) throw this.oversize('单行');
+    this.lines.push(text, (line) => this.line(line));
   }
 
   // 增量扫一段 data 文本（joined 口径：行间补 \n），返回 true 表示
@@ -1164,7 +1155,8 @@ class SseParser {
   }
 
   flush() {
-    if (this.buf) { const rest = this.buf; this.buf = ''; this.line(rest.replace(/\r$/, '')); }
+    const rest = this.lines.takeRest();
+    if (rest) this.line(rest.replace(/\r$/, ''));
     this.dispatch();
   }
 }

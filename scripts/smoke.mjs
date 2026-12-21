@@ -59,7 +59,8 @@ for (const [sub, parent] of SUBMODULES) {
   const parentJs = readFileSync(join('src/components', `${parent}.js`), 'utf8');
   // 真 import 语句判定（R11：剥注释/字符串/模板/正则后定位
   // from/import 关键字再读真 specifier，注释/字符串诱饵
-  // `// from './x.js'` 不算 import；dist 可达性对账仍是兜底）。
+  // `// from './x.js'` 不算 import；R12：obj. from() 成员空格
+  // 形态回看跳空白判 '.' 同不算；dist 可达性对账仍是兜底）。
   if (!importsSpecifier(parentJs, `./${sub}.js`)) {
     fail(`拆分件 ${sub} 未被 ${parent}.js import，孤儿件不许豁免`);
   }

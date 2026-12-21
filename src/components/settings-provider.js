@@ -254,6 +254,25 @@ export function mountProviderSection(deps) {
         { stale: !!cached.stale });
     } catch { /* 缓存读不到就不展示，不炸屏、不编列表 */ }
   }
+  // 短 key 反馈一处收口（R11 体验 P3-2 刷新路 + R12 体验 P3
+  // 自动路）：字段级人话 + 面板 meta/stale 同步，自动防抖/刷新/
+  // 点供应商三路同口径。meta 只说后果、不复读字段级的位数/粘
+  // 全文案；面板未展示（无旧列表）不硬弹面板，字段级明说足够。
+  function syncShortKeyFeedback() {
+    llmKey.setError('这个 key 太短了（不到 8 位），多半没粘全；粘全后会自动拉模型列表。');
+    if (modelListEl.children.length) {
+      // 视线在面板处时 meta 若仍挂「刚拉到的列表（…共 N 个）」
+      // 易读成已按新 key 更新/刷新成功：同步明说这次没拉、列表
+      // 是上次的并给旧列表 stale 标注（与刷新失败路同口径）。
+      modelPanel.hidden = false;
+      modelListEl.classList.add('settings__model-list--stale');
+      modelMeta.textContent = 'key 太短，这次没拉新列表，列表还是上次拉到的。';
+    } else if (!modelPanel.hidden) {
+      // 面板在屏但无列表（如「正在拉…」残留）：清掉会误读的
+      // 进行时/刚拉到表述，不冒充已刷新。
+      modelMeta.textContent = 'key 太短，这次没拉模型列表。';
+    }
+  }
   // boundOrigin 仅防抖自动发现传（typed key 填写时的地址 origin，
   // R5 S 接线）：防抖窗口内改 base 到新 origin，llm/纯发现层零
   // 出站拒绝并明说。手动刷新/点供应商是当场意志，不传。
@@ -298,22 +317,7 @@ export function mountProviderSection(deps) {
     // key（typed 空）照常刷新，不误伤存量短 key 本地端点。
     const typedKey = llmKey.input.value.trim();
     if (typedKey && key === typedKey && typedKey.length < 8) {
-      llmKey.setError('这个 key 太短了（不到 8 位），多半没粘全；粘全后会自动拉模型列表。');
-      // 就近反馈（R11 体验 P3-2）：点「刷新列表」被闸时视线在
-      // 面板处，meta 若仍挂上一句「刚拉到的列表（…共 N 个）」
-      // 易读成刷新成功/没反应。meta 同步明说这次没拉、列表是
-      // 上次的并给旧列表 stale 标注（与刷新失败路同口径）；
-      // 只说后果、不复读字段级的位数/粘全文案。面板未展示
-      // （无旧列表）不硬弹面板，字段级明说已足够。
-      if (modelListEl.children.length) {
-        modelPanel.hidden = false;
-        modelListEl.classList.add('settings__model-list--stale');
-        modelMeta.textContent = 'key 太短，这次没拉新列表，列表还是上次拉到的。';
-      } else if (!modelPanel.hidden) {
-        // 面板在屏但无列表（如「正在拉…」残留）：清掉会误读的
-        // 进行时/刚拉到表述，不冒充已刷新。
-        modelMeta.textContent = 'key 太短，这次没拉模型列表。';
-      }
+      syncShortKeyFeedback();
       return;
     }
     const seq = ++discoverySeq;
@@ -437,9 +441,18 @@ export function mountProviderSection(deps) {
       const n = llmKey.input.value.trim().length;
       if (n >= 8) void runDiscovery(false, boundOrigin);
       else if (n > 0) {
-        // 短 key 不静默（R5 体验 P2）：粘入不到 8 位不触发自动发现，
-        // 当场明说原因，别让用户对着「约 1 秒自动拉列表」干等。
-        llmKey.setError('这个 key 太短了（不到 8 位），多半没粘全；粘全后会自动拉模型列表。');
+        // 短 key 不静默（R5 体验 P2）：粘入不到 8 位不触发自动
+        // 发现、零出站。反馈与刷新/点供应商路同一收口（R12 体
+        // 验 P3）：此前只出字段级错误，面板 meta 仍挂「刚拉到
+        // 的列表」无 stale，视线下移易读成已按新 key 更新。
+        syncShortKeyFeedback();
+      } else if (modelMeta.textContent.startsWith('key 太短')) {
+        // 短 key 被删空：字段级错误已在 input 时清掉，meta 的
+        // 「key 太短」也不能再挂着与空框矛盾；旧列表仍是上次
+        // 的，stale 标注保留，填好 key 后自动路照常恢复。
+        modelMeta.textContent = modelListEl.children.length
+          ? '列表还是上次拉到的，填好 key 后会自动拉新列表。'
+          : '';
       }
     }, 900);
   }, { signal });

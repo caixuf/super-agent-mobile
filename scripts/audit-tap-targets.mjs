@@ -43,7 +43,12 @@
 //   :not(.is-hidden) 是「非隐藏态」，语义反转不豁免（R10）。
 //   状态形态锚定本体位（R11）：状态类后不许 [\w-]（.is-hidden-x
 //   不是隐藏态）、aria-disabled 只认属性位（类名/属性值里含
-//   子串不算）、属性值里的 .is-hidden 不算状态类。all 值
+//   子串不算）、属性值里的 .is-hidden 不算状态类。豁免锚定
+//   kill 目标复合选择器（R12）：状态形态在兄弟（.is-hidden +
+//   .x-btn）/:is 并集分支（.x-btn:is(.is-hidden,.other)）/
+//   祖先 [disabled] 上不等于本体隐藏/禁用，不豁免；祖先
+//   [hidden]/.is-hidden 确隐藏保留豁免，祖先 fieldset[disabled]
+//   确禁用后代保留。all 值
 //   var() 与 kill 值同口径（R11）：可解析按解析值判重置，
 //   不可解析不可证违规。
 //   仓内现存 display:none 逐条对账（R10）：[hidden] 态与伪
@@ -630,24 +635,109 @@ export function auditTapCss(css, file = '<css>') {
       }
       return out;
     };
-    // 状态形态锚定本体位（R11）：属性形态只认属性名位
-    // （[data-aria-disabled]/类名含 aria-disabled 子串不算），
-    // 值 ="false" 非禁用/隐藏态；类/伪类形态后不许 [\w-]
-    // （.is-hidden-x 不是隐藏态）；属性选择器整体剥掉后再判
-    // 类形态，属性值里的 ".is-hidden" 不算状态类。
+    // 状态形态锚定本体位（R11）+ kill 目标复合选择器（R12）：
+    // 属性形态只认属性名位（[data-aria-disabled]/类名含
+    // aria-disabled 子串不算），值 ="false" 非禁用/隐藏态；
+    // 类/伪类形态后不许 [\w-]（.is-hidden-x 不是隐藏态）；
+    // 属性选择器整体剥掉后再判类形态，属性值里的 ".is-hidden"
+    // 不算状态类。豁免只认最后一个复合选择器（kill 目标本体）
+    // 上的状态形态——整条选择器含状态串即豁免曾让兄弟
+    // （.is-hidden + .x-btn）、:is 并集分支（.x-btn:is(
+    // .is-hidden,.other)）、祖先 [disabled] 全零违规。祖先链
+    // （后代/子组合符相连）上 [hidden]/.is-hidden 语义确隐藏、
+    // fieldset[disabled]/fieldset:disabled 确禁用后代，保留
+    // 豁免；兄弟组合符（+/~）之前的复合段不是祖先，不算。
     const stateExempt = (() => {
-      const bare = stripNotHas(sel);
       const attrRe = /\[\s*([\w-]+)\s*(?:[~|^$*]?=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*[isIS]?)?\]/g;
-      for (const m of bare.matchAll(attrRe)) {
-        const name = m[1].toLowerCase();
-        const val = (m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
-        if (['disabled', 'hidden', 'aria-disabled'].includes(name)
-          && val !== 'false') return true;
+      // 单个复合段（已剥 :not/:has、:is/:where 组另判）的状态判定：
+      // mode 'self' 本体全状态形态；'ancestor' 只认确隐藏形态
+      // （hidden 类/属性）+ fieldset 禁用。
+      const compoundState = (compound, mode) => {
+        const bare = stripNotHas(compound);
+        const isFieldset = /^fieldset(?![\w-])/i.test(bare.trim());
+        for (const m of bare.matchAll(attrRe)) {
+          const name = m[1].toLowerCase();
+          const val = (m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
+          if (val === 'false') continue;
+          if (mode === 'self'
+            && ['disabled', 'hidden', 'aria-disabled'].includes(name)) return true;
+          if (mode === 'ancestor' && name === 'hidden') return true;
+          if (mode === 'ancestor' && isFieldset && name === 'disabled') return true;
+        }
+        const noAttr = bare.replace(attrRe, '');
+        if (mode === 'self') {
+          return /:disabled(?![\w-])|\.is-disabled(?![\w-])|\.is-hidden(?![\w-])/
+            .test(noAttr);
+        }
+        return /\.is-hidden(?![\w-])/.test(noAttr)
+          || (isFieldset && /:disabled(?![\w-])/.test(noAttr));
+      };
+      // 复合段含 :is()/:where() 组：组外状态形态直接算；组内须
+      // 每个并集分支都带状态形态才算（单分支 :is(.is-hidden)
+      // 等于本体，一支 .other 即有非状态匹配面，不豁免）。
+      const compoundExempt = (compound, mode) => {
+        const bare = stripNotHas(compound);
+        const groups = [];
+        let outside = '';
+        let rest = bare;
+        for (;;) {
+          const m = /:(is|where)\(/i.exec(rest);
+          if (!m) { outside += rest; break; }
+          outside += rest.slice(0, m.index);
+          let d = 1; let j = m.index + m[0].length;
+          while (j < rest.length && d > 0) {
+            if (rest[j] === '(') d++;
+            else if (rest[j] === ')') d--;
+            j++;
+          }
+          groups.push(rest.slice(m.index + m[0].length, j - 1));
+          rest = rest.slice(j);
+        }
+        if (compoundState(outside, mode)) return true;
+        return groups.some(inner => splitSelectorList(inner)
+          .every(branch => selectorExempt(branch, mode)));
+      };
+      // 拆复合段 + 组合符（括号/属性/引号外才算分隔）
+      const splitCompounds = (text) => {
+        const parts = [];
+        let cur = ''; let d = 0; let quote = null; let comb = null;
+        const flush = () => {
+          if (cur.trim()) parts.push({ compound: cur.trim(), comb });
+          cur = '';
+        };
+        for (let k = 0; k < text.length; k++) {
+          const c = text[k];
+          if (quote) { cur += c; if (c === quote) quote = null; continue; }
+          if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+          if (c === '(' || c === '[') d++;
+          else if (c === ')' || c === ']') d--;
+          if (d === 0 && (c === '>' || c === '+' || c === '~')) {
+            flush(); comb = c; continue;
+          }
+          if (d === 0 && /\s/.test(c)) {
+            if (cur.trim()) { flush(); comb = ' '; }
+            continue;
+          }
+          // 显式组合符后的空白不覆盖 comb（.a > .b 的 > 不变后代）
+          cur += c;
+        }
+        flush();
+        return parts;
+      };
+      // 整条（子）选择器豁免判定：本体段按 mode 判，祖先链段
+      // （自本体向前、组合符为后代/子）按确隐藏口径判；遇兄弟
+      // 组合符即断链，其前复合段与本体无祖先关系。
+      function selectorExempt(text, mode) {
+        const parts = splitCompounds(text);
+        if (!parts.length) return false;
+        if (compoundExempt(parts[parts.length - 1].compound, mode)) return true;
+        for (let k = parts.length - 1; k > 0; k--) {
+          if (parts[k].comb !== ' ' && parts[k].comb !== '>') break;
+          if (compoundExempt(parts[k - 1].compound, 'ancestor')) return true;
+        }
+        return false;
       }
-      attrRe.lastIndex = 0;
-      const noAttr = bare.replace(attrRe, '');
-      return /:disabled(?![\w-])|\.is-disabled(?![\w-])|\.is-hidden(?![\w-])/
-        .test(noAttr);
+      return selectorExempt(sel, 'self');
     })();
     // 可点证据：交互类 / cursor / 可点元素 / 可点属性 / id+尺寸 /
     // 通配符+尺寸 / 属性-only 后代+尺寸（.wrap [data-x]{height:20px}）
@@ -990,5 +1080,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/all值var同口径/:not不误豁免/状态形态锚定本体位/@MEDIA大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/@layer/width/max-height/逻辑尺寸/flex封顶/clip-path/scale含var/zoom/matrix/嵌套CSS/元素/属性/通配/:where/all重置含!important权重/pointer-events/display:none/content-visibility/visibility/opacity:0/kill值var不可证/all值var同口径/:not不误豁免/状态形态锚定本体位+kill目标复合选择器（兄弟/:is并集/祖先disabled不误豁免）/@MEDIA大小写不敏感，calc/min/clamp/pt/vh 求值，allowlist 跨行+a模板+classList对账）热区均 ≥44px（静态声明层下限）`);
 }

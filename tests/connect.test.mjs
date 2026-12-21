@@ -1315,3 +1315,118 @@ test('R11-3 getJson 重试 sleep 段罩 abort：取消不干等 retryAfter', asy
   await assert.rejects(p, (e) => e.code === CONNECT_ERR.ABORTED);
   assert.ok(Date.now() - t0 < 2000, 'sleep 段取消必须立即 settle');
 });
+
+// ---------------------------------------------------------------- 评审 R12 对抗
+// R12-1 dispatch 小 chunk 长行二次方、R12-2② 卡 id 截断碰撞、
+// ③ raw 整对象外发、⑤ 失败 partial 不带 dropped 计数。
+
+// 把整段 SSE 文本按 chunkBytes 切碎喂 dispatch（probe 先行）。
+async function dispatchChunked(bodyText, chunkBytes, opts = {}) {
+  const enc = new TextEncoder();
+  const payload = enc.encode(bodyText);
+  let mode = 'probe';
+  const c = await configuredConnect(async () => {
+    if (mode === 'probe') return okJsonRes({ tasks: [] });
+    let i = 0;
+    return {
+      ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: () => ({
+        read: async () => (i < payload.length
+          ? { done: false, value: payload.subarray(i, i += chunkBytes) }
+          : { done: true }),
+        cancel: async () => {},
+        releaseLock: () => {},
+      }) },
+    };
+  });
+  mode = 'dispatch';
+  return c.dispatch({ text: '派活', idleTimeoutMs: 5000, ...opts });
+}
+
+test('R12-1 dispatch 250KiB 长行小 chunk 喂入：耗时有界、语义不回归', async () => {
+  const delta = 'd'.repeat(240 * 1024);
+  const body = `data: ${JSON.stringify({ type: 'delta', delta })}\n\n`
+    + 'data: [DONE]\n\n';
+  for (const chunkBytes of [1024, 256]) {
+    const events = [];
+    const t0 = Date.now();
+    const r = await dispatchChunked(body, chunkBytes, {
+      onEvent: (e) => events.push(e),
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(events.find((e) => e.kind === 'delta')?.text.length,
+      delta.length, '长行 delta 完整派发');
+    assert.equal(r.truncated, true, '正文超 TEXT_CAP 明说 truncated');
+    assert.ok(elapsed < 500,
+      `${chunkBytes}B chunk 长行必须线性 settle，实际 ${elapsed}ms`);
+  }
+});
+
+test('R12-2② 卡 id 截断碰撞：同前缀异 id 不静默覆盖、计数明说', async () => {
+  const prefix = 'p'.repeat(200);
+  const card = (id, title, status = 'running') => `data: ${JSON.stringify({
+    type: 'card', card: { id, title, status },
+  })}\n\n`;
+  const body = card(`${prefix}-alpha`, '甲卡')
+    + card(`${prefix}-beta`, '乙卡')
+    + card(`${prefix}-alpha`, '甲卡', 'done') // 同 raw id 更新照常合并
+    + 'data: [DONE]\n\n';
+  const r = await dispatchChunked(body, 4096);
+  assert.equal(r.cards.length, 2, '同 200 前缀异 id 必须留存两张，不静默覆盖');
+  assert.notEqual(r.cards[0].id, r.cards[1].id, '截断 id 靠全长哈希后缀区分');
+  assert.ok(r.cards.every((x) => x.id.length === 200 && x.id_truncated === true),
+    '截断卡 id 恒 200 且 id_truncated 明说');
+  assert.equal(r.cards.find((x) => x.title === '甲卡').status, 'done',
+    '同 raw id 更新仍合并到同一张');
+  assert.equal(r.cards_id_truncated, 3, 'id 截断事件计数明说');
+  assert.equal(r.cards_dropped, 0);
+  assert.equal(r.truncated, true, '发生截断必须 truncated 明说');
+  // normalizeTask 直查：恰 200 不截断、201 截断带哈希
+  assert.equal(normalizeTask({ id: 'i'.repeat(200) }).id_truncated, undefined);
+  const t = normalizeTask({ id: 'i'.repeat(201) });
+  assert.equal(t.id.length, 200);
+  assert.equal(t.id_truncated, true);
+});
+
+test('R12-2③ raw 事件收窄：onEvent 只拿有界 preview、不拿整对象', async () => {
+  const pad = 'p'.repeat(100 * 1024);
+  const body = `data: ${JSON.stringify({ type: 'mystery', pad })}\n\n`
+    + `data: ${JSON.stringify([1, 2, pad])}\n\n`
+    + 'data: "plain-string-event"\n\n'
+    + 'data: [DONE]\n\n';
+  const events = [];
+  await dispatchChunked(body, 8192, { onEvent: (e) => events.push(e) });
+  const raws = events.filter((e) => e.kind === 'raw');
+  assert.equal(raws.length, 3, '未识别事件仍以 raw 信号派发');
+  for (const ev of raws) {
+    assert.ok(!('data' in ev), 'raw 不许带 data 整对象外发');
+    assert.ok(typeof ev.preview === 'string' && ev.preview.length <= 500,
+      `raw preview 有界 ≤500，实际 ${ev.preview?.length}`);
+  }
+  assert.equal(raws[0].preview_truncated, true, '超长 preview 明说截断');
+  assert.equal(raws[2].preview, 'plain-string-event');
+  assert.equal(raws[2].preview_truncated, false);
+});
+
+test('R12-2⑤ dispatch 失败 partial 带 dropped/截断计数明说', async () => {
+  const prefix = 'p'.repeat(200);
+  let body = `data: ${JSON.stringify({ type: 'delta', delta: '半截正文' })}\n\n`;
+  body += `data: ${JSON.stringify({
+    type: 'card', card: { id: `${prefix}-x`, title: '截断卡', status: 'running' },
+  })}\n\n`;
+  for (let i = 0; i < 1001; i++) { // 填满 CARD_CAP 后再多一张被 dropped
+    body += `data: ${JSON.stringify({
+      type: 'card', card: { id: `card-${i}`, title: `t${i}`, status: 'running' },
+    })}\n\n`;
+  }
+  body += `data: ${JSON.stringify({ type: 'error', error: { message: '主机炸了' } })}\n\n`;
+  await assert.rejects(dispatchChunked(body, 65536), (e) => {
+    assert.equal(e.code, CONNECT_ERR.BAD_RESPONSE);
+    assert.equal(e.partial, '半截正文', '失败 partial 正文照旧');
+    assert.ok(e.cards_dropped >= 1,
+      `失败必须带 cards_dropped 计数，实际 ${e.cards_dropped}`);
+    assert.equal(e.cards_id_truncated, 1, '失败必须带 id 截断计数');
+    assert.equal(e.truncated, true, '失败必须带 truncated 明说');
+    return true;
+  });
+});

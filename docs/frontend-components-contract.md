@@ -336,19 +336,25 @@ warmupEmbed()                                     // app.js 装配时调用一�
 ## 9. R10 上帝组件接缝与排期（secretary / tasks 明说，不无声微涨）
 
 R9 条件 1 后半句、R10 工程席复抓：connect 已真拆
-（connect.js 687 + connect-sections.js 639，R11 集成终态；ctx.ui 只读 Proxy 视图已落地），但 secretary /
+（connect.js 773 + connect-sections.js 640，R12 修复集成终态：
+connect.js 687→773 为 ctx.ui/p/config 只读 Proxy 视图补齐
+（preventExtensions/descriptor 陷阱、非普通对象拒绝进视图、
+集合读面不漏本体，R12 工程 P3+R12-2④ 已落地待 R13 复评），
+sections 未动 640；分区纯度 ui/p/config 三面均强制、不再靠
+约定），但 secretary /
 tasks 仍未拆且此前无接缝/排期明说。本节把现状、预定接缝与
 触发条件钉死；**本波不真拆**——本波以稳定收工与真机内测为
 先，拆分须带 AB 截图 + 真渲染回归，不与冻结波次混跑。
 
-### 9.1 现状（R11 修复集成终态实测行数）
+### 9.1 现状（R12 修复集成终态实测行数）
 
 | 件 | 行数 | 结构 | 同账 |
 |---|---|---|---|
 | `src/components/secretary.js`（C16） | 1062 | 纯数据层约 338 行（50–388：PERMISSION_CATALOG / norm* / normalizeSecretaryProps / deriveBriefing / relTime，零 DOM）+ mountSecretary 本体约 674 行（389 起：hero/capture/needYou/items/notifications/permissions/timeline 分区渲染 + runAction/onClick 事件委托） | 现为最大单组件，R11 波次未动 |
 | `src/components/tasks.js`（C10） | 911 | 纯数据层约 122 行（31–152：parseAddInput / normalizeStored / normalizeHost / relLabel）+ mountTasks 本体约 751 行（153 起：renderHead/Progress/Need/List/Host、taskRow/editRow、refreshHost、undo） | R10 基线 904 → R11 基线 911（+7，体验 P3 缺陷修复，属 9.3 触发前只许缺陷真修复口径） |
 | `src/components/connect.css` | 1281 | connect 拆了 JS 没拆 CSS，单件已超原 connect.js | 同账登记，随 connect 下次改动评估按分区拆 CSS 或明说不拆理由 |
-| settings 家族（C11） | 2502 | `settings.js` 699 + `settings-config.js` 666 + `settings-provider.js` 471 + `settings-backup.js` 666，四件均 <700 | R11 基线 2485 → 修复集成终态 2502（+17：provider 456→471 短 key 刷新被闸 meta 就近反馈、backup 664→666 备份帽常量单源引用）；settings.js 699 已贴 700 线、家族连涨四波，下一波再涨逐件说明增量 |
+| settings 家族（C11） | 2515 | `settings.js` 699 + `settings-config.js` 666 + `settings-provider.js` 484 + `settings-backup.js` 666，四件均 <700 | R11 终态 2502 → R12 修复集成终态 2515（+13：provider 471→484 短 key 自动/刷新/点供应商三路同一收口 meta/stale 同步，体验 P3 已落地待 R13 复评；其余三件未动）；settings.js 699 已贴 700 线、家族连涨五波，下一波再涨逐件说明增量 |
+| `src/components/connect.js` + `connect-sections.js`（C15） | 773 + 640 | 容器（状态/事件/ctx 只读视图）+ 纯渲染分区 | R11 终态 687+640 → R12 终态 773+640（+86 全在容器只读视图收口，sections 未动）；connect.css 1281 同账未拆 |
 
 ### 9.2 预定接缝（按什么边界拆，照 connect-sections 先例）
 
@@ -360,8 +366,8 @@ tasks 仍未拆且此前无接缝/排期明说。本节把现状、预定接缝�
   约 720 行。② 若本体仍 >800 或分区继续长，再抽
   `secretary-sections.js` 纯渲染分区（hero/needYou/items/
   notifications/permissions/timeline 只读 ctx 渲染，事件仍由
-  容器委托，data-act 标记不变；ctx.ui 照 connect 已落地口径
-  给只读 Proxy 视图，拆时一并收窄）。
+  容器委托，data-act 标记不变；ctx 照 connect 已落地口径
+  给 ui/p/config 只读 Proxy 视图，拆时一并收窄）。
 - **tasks**：抽 `tasks-sections.js` 纯渲染分区
   （renderHead/Progress/Need/List/Host + taskRow/editRow 只读
   ctx 渲染），容器保留状态、persist、refreshHost、undo 与

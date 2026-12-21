@@ -217,29 +217,50 @@ export function keyFingerprint(key) {
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
-// 回显变体归一化（R8 P2 E5 + R10-3 全角 + R11-3 西里尔同形字）：大小写翻转、去横线、
+// 回显变体归一化（R8 P2 E5 + R10-3 全角 + R11-3 西里尔同形字
+// + R12-2① 希腊/切罗基同形字）：大小写翻转、去横线、
 // 分隔符换成 _/./斜杠、编码串里插分隔符分段、全角字母数字
 // （ｓｋａｂｃ…照着读就能拼回）——截图观众照样能拼回 key。
 // 比对前双方都压成「小写 + 只留字母数字」再查子串，一口径覆盖
 // key 本体与全部编码形态的上述变体（base64 的 +/=、base64url 的
 // -_ 在归一化里同被剥掉，hex 大写与小写同形，全角先折半角）。
-// 西里尔同形字折叠（R11-3③）：а/е/о/р/с/х 等与拉丁字母同形、
-// 照着读能拼回 key，与全角同档。逐字 1:1 映射（保长，scrub 投影
-// 下标映射不漂移）；只折同形字，真西里尔词里的非同形字母不动。
-const CYRILLIC_HOMOGLYPHS = {
+// 同形字折叠：西里尔 а/е/о/р/с/х、希腊 α/ο/ρ/χ/ν/υ 等、切罗基
+// Ꭺ/Ꭼ/Ꮯ 等与拉丁字母同形、照着读能拼回 key，与全角同档。逐字
+// 1:1 映射（保长，scrub 投影下标映射不漂移）；只折同形字，真
+// 西里尔/希腊/切罗基词里的非同形字母不动，正常模型名不误伤。
+// 枚举边界明说：亚美尼亚等其它文字的同形字未折（R12 残差候选），
+// 碎片线（31）与 secret 形态闸仍在，不冒充全文字覆盖。
+const HOMOGLYPHS = {
+  // 西里尔（R11-3③）
   'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x',
   'у': 'y', 'к': 'k', 'м': 'm', 'н': 'h', 'т': 't', 'в': 'b',
   'ѕ': 's', 'і': 'i', 'ј': 'j', 'һ': 'h',
   'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H',
   'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y',
   'Ѕ': 'S', 'І': 'I', 'Ј': 'J', 'Һ': 'H',
+  // 希腊（R12-2①）：α/ε/ι/κ/ν/ο/ρ/τ/υ/χ/ω/μ/ϲ + 大写同形 + µ
+  'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o',
+  'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'ω': 'w', 'μ': 'u',
+  'ϲ': 'c', 'µ': 'u',
+  'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I',
+  'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T',
+  'Χ': 'X', 'Υ': 'Y', 'Ϲ': 'C',
+  // 切罗基（R12-2①）：Ꭺ/Ꭼ/Ꮯ/Ꮋ/Ꭹ/Ꮢ/Ꮩ/Ꮪ/Ꮤ/Ꭰ/Ꮮ/Ꮟ 及小写形
+  // （U+AB70 段与大写同形），用转义写防字形混淆改错码位。
+  '\u13aa': 'A', '\u13ac': 'E', '\u13df': 'C', '\u13bb': 'H',
+  '\u13a9': 'Y', '\u13d2': 'R', '\u13d9': 'V', '\u13da': 'S',
+  '\u13d4': 'W', '\u13a0': 'D', '\u13de': 'L', '\u13cf': 'B',
+  '\uab7a': 'A', '\uab7c': 'E', '\uabaf': 'C', '\uab8b': 'H',
+  '\uab79': 'Y', '\uaba2': 'R', '\uaba9': 'V', '\uabaa': 'S',
+  '\uaba4': 'W', '\uab70': 'D', '\uabae': 'L', '\uab9f': 'B',
 };
+// 字符类由映射表键单源生成：加同形字只改表，不再手抄第二份类。
+const HOMOGLYPH_RE = new RegExp(`[${Object.keys(HOMOGLYPHS).join('')}]`, 'g');
 function foldEchoChars(s) {
   return String(s)
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g,
       (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/[аеорсхукмнтвѕіјһАВЕКМНОРСТХУЅІЈҺ]/g,
-      (c) => CYRILLIC_HOMOGLYPHS[c]);
+    .replace(HOMOGLYPH_RE, (c) => HOMOGLYPHS[c]);
 }
 function normalizeEcho(s) {
   return foldEchoChars(s).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -673,6 +694,60 @@ export function cancelResponseBody(res) {
       try { reader.releaseLock?.(); } catch { /* 已释放 */ }
     }
   } catch { /* 已锁定/已断开，尽力而为 */ }
+}
+
+// SSE 增量行缓冲（R12-1，llm/dispatch 两解析器单源）：旧口径每
+// chunk `buf += chunk` 后 indexOf('\n') 全量扫描，行未凑齐时余串
+// 就是整条部分行，V8 rope 每 chunk 展平 O(已累积长)——2MiB 长行
+// 1KiB chunk 喂入 6.5s CPU、桥上限 16KiB chunk 也 367ms，端点慢
+// 滴小 flush 即可强制（与 R9-1/R10-1/R11-1 同族第三面）。现口径：
+// 未凑齐部分存 parts 数组、只扫新到文本找换行（余串已知无换行，
+// 每字符只扫一次），凑齐行时 join 一次；parts 几何合并（末两段
+// 前段 ≤ 后段即合并，二进制计数器式）使段长严格递减、段数有界，
+// 1 字节慢滴也不攒百万段。单行帽：凑齐行（剥 \r 后）与未凑齐
+// 累积长双查，超帽抛调用方 makeOversize() 的错误明说拒绝。
+export class SseLineBuffer {
+  constructor(maxLineChars, makeOversize) {
+    this.maxLineChars = maxLineChars;
+    this.makeOversize = makeOversize;
+    this.parts = [];
+    this.pendingChars = 0; // 未凑齐部分总长（parts 各段之和）
+  }
+
+  push(text, onLine) {
+    let start = 0;
+    let idx;
+    while ((idx = text.indexOf('\n', start)) >= 0) {
+      const seg = text.slice(start, idx);
+      let line = this.parts.length ? this.parts.join('') + seg : seg;
+      this.parts.length = 0;
+      this.pendingChars = 0;
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (line.length > this.maxLineChars) throw this.makeOversize();
+      onLine(line);
+      start = idx + 1;
+    }
+    if (start < text.length) {
+      const tail = start === 0 ? text : text.slice(start);
+      this.parts.push(tail);
+      this.pendingChars += tail.length;
+      while (this.parts.length >= 2
+        && this.parts[this.parts.length - 2].length
+          <= this.parts[this.parts.length - 1].length) {
+        const last = this.parts.pop();
+        this.parts[this.parts.length - 1] += last;
+      }
+      if (this.pendingChars > this.maxLineChars) throw this.makeOversize();
+    }
+  }
+
+  // 流结束取未凑齐余串（无换行尾行），取后清空；无余串返回 ''。
+  takeRest() {
+    const rest = this.parts.join('');
+    this.parts.length = 0;
+    this.pendingChars = 0;
+    return rest;
+  }
 }
 
 // 纯发现：只发一个 GET，只带鉴权必需头。私密闸/缓存落盘由 llm.js

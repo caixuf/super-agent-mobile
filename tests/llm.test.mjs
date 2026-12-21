@@ -961,3 +961,66 @@ test('R11-1 非标准无空行多事件 + 字符串内括号/转义跨行：语�
   });
   assert.equal(full, 'a}b"c多行}拼接!');
 });
+
+// ---------------------------------------------------------------- 评审 R12-1 对抗
+// SSE 小 chunk 长行拼接二次方：buf+=chunk+indexOf 全量展平，
+// 2MiB 长行 1KiB chunk 旧口径 6.5s CPU。现 parts+只扫新文本线性化。
+
+test('R12-1 SSE 2MiB 长行 1KiB chunk 喂入：耗时有界、语义不回归', async () => {
+  await configure('https://api.example.com/v1');
+  const enc = new TextEncoder();
+  // 单行 data 逼近事件帽 2Mi：正文长串一口气发完（合法长回复形态）
+  const content = 'x'.repeat(2 * 1024 * 1024 - 200);
+  const payload = enc.encode(
+    `data: {"choices":[{"delta":{"content":"${content}"}}]}\n\n`
+    + 'data: [DONE]\n\n');
+  for (const chunkBytes of [1024, 256]) {
+    let i = 0;
+    const t0 = Date.now();
+    const full = await chatStream(MSG, () => {}, {
+      retries: 0,
+      maxResponseChars: 4 * 1024 * 1024,
+      maxResponseBytes: 16 * 1024 * 1024,
+      fetchImpl: async () => ({
+        ok: true, status: 200, headers: { get: () => null },
+        body: { getReader: () => ({
+          read: async () => (i < payload.length
+            ? { done: false, value: payload.subarray(i, i += chunkBytes) }
+            : { done: true }),
+          cancel: async () => {},
+          releaseLock: () => {},
+        }) },
+      }),
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(full.length, content.length, '长行正文完整不截断');
+    assert.ok(full.startsWith('xxx') && full.endsWith('xxx'));
+    assert.ok(elapsed < 500,
+      `${chunkBytes}B chunk 长行必须线性 settle（目标 <500ms），实际 ${elapsed}ms`);
+  }
+});
+
+test('R12-1 SSE 1 字节 chunk 切碎 CRLF/多事件：parts 拼接语义不回归', async () => {
+  await configure('https://api.example.com/v1');
+  const enc = new TextEncoder();
+  const payload = enc.encode(
+    ': keepalive\r\n'
+    + 'data: {"choices":[{"delta":{"content":"你"}}]}\r\n\r\n'
+    + 'data: {"choices":[{"delta":{"content":"好"}}]}\n\n'
+    + 'data: [DONE]\r\n\r\n');
+  let i = 0;
+  const full = await chatStream(MSG, () => {}, {
+    retries: 0,
+    fetchImpl: async () => ({
+      ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: () => ({
+        read: async () => (i < payload.length
+          ? { done: false, value: payload.subarray(i, i += 1) }
+          : { done: true }),
+        cancel: async () => {},
+        releaseLock: () => {},
+      }) },
+    }),
+  });
+  assert.equal(full, '你好');
+});

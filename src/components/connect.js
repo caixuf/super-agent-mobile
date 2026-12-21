@@ -159,49 +159,123 @@ export function pairCodeProblem(raw) {
 
 let uidSeq = 0;
 
-// 分区只读 ui 视图（R11 集成收口）：ctx.ui 不再直交本体可写对象——
-// get 转发活读（本体写后分区下一次渲染读到新值，含嵌套 Set/对象/
-// 数组的方法与成员），set/delete/defineProperty 一律抛错，分区误写
-// 当场显式失败不静默改状态。本体仍持原 ui 引用，自身写 ui 不受影响。
-export function readOnlyUiView(ui) {
+// 分区只读 ui 视图（R11 集成收口 + R12-2④）：ctx.ui 不再直交本体
+// 可写对象——get 转发活读（本体写后分区下一次渲染读到新值，含嵌套
+// Set/对象/数组的方法与成员），set/delete/defineProperty 一律抛错，
+// 分区误写当场显式失败不静默改状态。本体仍持原 ui 引用，自身写
+// ui 不受影响。
+// R12-2④ 绕过面收口：①非普通对象（Date/RegExp/类实例等自带
+// mutator 方法、绑本体执行可改，如嵌套 Date.setTime）拒绝进视图，
+// 访问当场抛错明说——ui 形状只许标量/Set/Map/数组/普通对象，
+// 新字段要带这类值先改形状设计，不许静默漏本体；②普通对象/数组
+// 方法 this 绑视图不绑本体（方法内 this.x= 走 set 陷阱抛错、
+// this.嵌套 读到包装值，数组 map/forEach 元素同理）；③Set/Map
+// 方法须绑本体（内部槽），mutator 单独拦，读方法返回值/迭代器/
+// forEach 回调参数一律再包装，不漏本体元素；④descriptor.value
+// 包装、preventExtensions 抛错（防 freeze 视图冻本体）。
+export function readOnlyUiView(ui, label = 'ui') {
   const cache = new WeakMap();
   // Set/Map/数组的 mutator 方法绑本体执行会绕过 set 陷阱，单独拦。
   const mutators = new Set(['add', 'set', 'delete', 'clear', 'push', 'pop',
     'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin']);
+  const isPlain = (t) => {
+    const p = Object.getPrototypeOf(t);
+    return p === Object.prototype || p === null;
+  };
+  const wrappable = (v) => Array.isArray(v) || v instanceof Set
+    || v instanceof Map || isPlain(v);
+  const refuse = (prop) => {
+    throw new TypeError(
+      `connect 分区 ${label} 只读：字段 ${String(prop)} 是非普通对象`
+      + '（Date/类实例等自带 mutator），不进只读视图，请改 ui 形状');
+  };
+  // 读到的值包装：对象须可包装否则拒绝，标量原样。
+  const wrapValue = (value, prop) => {
+    if (!value || typeof value !== 'object') return value;
+    if (!wrappable(value)) refuse(prop);
+    return wrap(value);
+  };
+  // Set/Map 迭代器：yield 的元素/键值对再包装，不漏本体。
+  const wrapIterator = (it, prop) => ({
+    next() {
+      const r = it.next();
+      if (r.done) return r;
+      const v = Array.isArray(r.value)
+        ? r.value.map((x) => wrapValue(x, prop))
+        : wrapValue(r.value, prop);
+      return { value: v, done: false };
+    },
+    [Symbol.iterator]() { return this; },
+  });
   const wrap = (target) => {
     let view = cache.get(target);
     if (view) return view;
     view = new Proxy(target, {
       get(t, prop) {
         const value = Reflect.get(t, prop, t);
+        // constructor 透传：数组 map/filter 的 species 构造靠它，
+        // 包装成普通函数会让结果数组形态异常；透传不漏本体引用，
+        // Object.assign(view.x, …) 仍走 set 陷阱抛错。
+        if (prop === 'constructor') return value;
         if (typeof value === 'function') {
-          if ((t instanceof Set || t instanceof Map || Array.isArray(t))
-            && mutators.has(prop)) {
+          const isColl = t instanceof Set || t instanceof Map;
+          if ((isColl || Array.isArray(t)) && mutators.has(prop)) {
             return () => {
-              throw new TypeError(`connect 分区 ui 只读，不许 ${String(prop)}`);
+              throw new TypeError(`connect 分区 ${label} 只读，不许 ${String(prop)}`);
             };
           }
-          return value.bind(t);
+          if (isColl) {
+            // 内部槽须绑本体；返回值/迭代器/forEach 参数再包装。
+            return (...args) => {
+              if (prop === 'forEach' && typeof args[0] === 'function') {
+                const cb = args[0];
+                args = [(v, k, m) => cb(
+                  wrapValue(v, prop), wrapValue(k, prop), view), args[1]];
+              }
+              const r = value.apply(t, args);
+              if (r && typeof r === 'object'
+                && typeof r.next === 'function'
+                && typeof r[Symbol.iterator] === 'function') {
+                return wrapIterator(r, prop);
+              }
+              return wrapValue(r, prop);
+            };
+          }
+          // 普通对象/数组方法：this 绑视图，写走 set 陷阱、读到包装值。
+          return (...args) => wrapValue(value.apply(view, args), prop);
         }
-        if (value && typeof value === 'object') return wrap(value);
-        return value;
+        return wrapValue(value, prop);
       },
       set(_t, prop) {
-        throw new TypeError(`connect 分区 ui 只读，不许写 ${String(prop)}`);
+        throw new TypeError(`connect 分区 ${label} 只读，不许写 ${String(prop)}`);
       },
       deleteProperty(_t, prop) {
-        throw new TypeError(`connect 分区 ui 只读，不许删 ${String(prop)}`);
+        throw new TypeError(`connect 分区 ${label} 只读，不许删 ${String(prop)}`);
       },
       defineProperty(_t, prop) {
-        throw new TypeError(`connect 分区 ui 只读，不许定义 ${String(prop)}`);
+        throw new TypeError(`connect 分区 ${label} 只读，不许定义 ${String(prop)}`);
       },
       setPrototypeOf() {
-        throw new TypeError('connect 分区 ui 只读，不许改原型');
+        throw new TypeError(`connect 分区 ${label} 只读，不许改原型`);
+      },
+      preventExtensions() {
+        throw new TypeError(`connect 分区 ${label} 只读，不许 freeze/封扩展`);
+      },
+      getOwnPropertyDescriptor(t, prop) {
+        const desc = Reflect.getOwnPropertyDescriptor(t, prop);
+        if (!desc) return desc;
+        if ('value' in desc) return { ...desc, value: wrapValue(desc.value, prop) };
+        if (typeof desc.get === 'function') {
+          const g = desc.get;
+          return { ...desc, get: () => wrapValue(g.call(t), prop) };
+        }
+        return desc;
       },
     });
     cache.set(target, view);
     return view;
   };
+  if (!wrappable(ui)) refuse('(root)');
   return wrap(ui);
 }
 
@@ -288,13 +362,25 @@ export function mountConnect(el, props = {}) {
   }
 
   // 分区渲染 ctx（R9 真拆）：connect-sections.js 纯函数只读 ctx；
-  // p 用 getter 跟随 update 换引用，uid 是本实例身份，ui 给只读
-  // Proxy 视图（R11：活读转发、写/删抛错），config/kind/commands/
-  // formContext 是读当前 p/ui 的闭包——分区不持有状态、不改状态。
-  const ctx = {
-    uid, ui: readOnlyUiView(ui), config, kind, commands, formContext,
-    get p() { return p; },
+  // p 用 getter 跟随 update 换引用，uid 是本实例身份，ui/p/config
+  // 全给只读 Proxy 视图（R11 ui、R12 p/config 补齐：活读转发、
+  // 写/删/freeze 抛错，分区改 p.status/config().address 当场显式
+  // 失败，纯度不再靠约定），kind/commands/formContext 是读当前
+  // p/ui 的闭包——分区不持有状态、不改状态。视图按本体对象身份
+  // 缓存：同一 p/config 引用恒同一视图，update 换引用给新视图。
+  const viewCache = new WeakMap();
+  const readOnlyOf = (obj, label) => {
+    let view = viewCache.get(obj);
+    if (!view) { view = readOnlyUiView(obj, label); viewCache.set(obj, view); }
+    return view;
   };
+  const emptyConfig = {};
+  const ctx = Object.freeze({
+    uid, ui: readOnlyUiView(ui),
+    config: () => readOnlyOf(p.config || emptyConfig, 'config'),
+    kind, commands, formContext,
+    get p() { return readOnlyOf(p, 'p'); },
+  });
 
   // ---------------------------------------------------------- 渲染骨架
   // 分区签名渲染（R3 P2-8）：每区 HTML 串即签名，未变区保留原 DOM 节点
