@@ -342,3 +342,54 @@
 @media (prefers-reduced-motion: reduce) {
   .avatar-picker * { transition: none !important; animation: none !important; }
 }
+
+/* 照片生成专属形象：同意闸 + 原图预览 + 彻底删除 */
+.avatar-picker__photo-intro {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+  color: var(--muted);
+}
+.avatar-picker__consent {
+  display: flex; align-items: flex-start; gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-s);
+  line-height: var(--lh-normal);
+  color: var(--text);
+  min-height: var(--tap);
+}
+.avatar-picker__consent input {
+  width: 1.25rem; height: 1.25rem; flex: none;
+  margin-top: .1rem;
+  accent-color: var(--accent);
+}
+.avatar-picker__photo-preview {
+  display: block;
+  width: 7.5rem; height: 7.5rem;
+  margin-top: var(--space-4);
+  border-radius: var(--radius-m);
+  object-fit: cover;
+}
+.avatar-picker__photo-btn {
+  width: 100%;
+  min-height: 3rem;
+  margin-top: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit; font-size: var(--fs-m);
+}
+.avatar-picker__photo-btn:disabled { opacity: .55; }
+.avatar-picker__photo .avatar-picker__prompt { margin-top: var(--space-4); }
+.avatar-picker__photo-del {
+  width: 100%;
+  min-height: var(--tap);
+  margin-top: var(--space-4);
+  border: 0;
+  background: none;
+  color: var(--danger, var(--accent-text));
+  font: inherit; font-size: var(--fs-s);
+}

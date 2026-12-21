@@ -245,3 +245,47 @@ test('CSS 纪律：零硬编码色、关键帧只动 transform/opacity、无 blu
     if (state !== 'idle') assert.match(bare, new RegExp(`avatar-stage--${state}`));
   }
 });
+
+test('活形象视频：videoSrc 静音 loop poster=静帧，canplay 后淡入，hidden 暂停', () => {
+  const el = host();
+  const stage = mountAvatarStage(el, {
+    src: 'assets/presets/tu-er-hero.jpg',
+    videoSrc: 'assets/presets/tu-er-live.mp4',
+  });
+  const video = el.querySelector('.avatar-stage__video');
+  assert.ok(video, '视频层已挂载');
+  assert.equal(video.src, 'assets/presets/tu-er-live.mp4');
+  assert.equal(video.muted, true);
+  assert.equal(video.loop, true);
+  assert.equal(video.poster, 'assets/presets/tu-er-hero.jpg');
+  assert.ok(video.classList.contains('is-hidden'), 'canplay 前静帧先行');
+  let plays = 0; let pauses = 0;
+  video.play = () => { plays++; return Promise.resolve(); };
+  video.pause = () => { pauses++; };
+  video.dispatchEvent({ type: 'canplay' });
+  assert.ok(!video.classList.contains('is-hidden'), 'canplay 后视频淡入');
+  assert.ok(rootOf(el).classList.contains('is-live'));
+  assert.ok(plays >= 1, 'canplay 后播放');
+  document.hidden = true;
+  document.dispatchEvent({ type: 'visibilitychange' });
+  assert.ok(pauses >= 1, 'hidden 暂停视频');
+  document.hidden = false;
+  document.dispatchEvent({ type: 'visibilitychange' });
+  stage.destroy();
+  assert.equal(video.getAttribute('src'), null, 'destroy 释放视频源');
+});
+
+test('活形象视频：animate=false 不播只留静帧，error 回落静帧明说', () => {
+  const el = host();
+  const stage = mountAvatarStage(el, {
+    src: 'a.jpg', videoSrc: 'v.mp4', animate: false,
+  });
+  const video = el.querySelector('.avatar-stage__video');
+  assert.ok(video.classList.contains('is-hidden'));
+  assert.ok(!rootOf(el).classList.contains('is-live'));
+  stage.update({ animate: true });
+  video.dispatchEvent({ type: 'error' });
+  assert.ok(video.classList.contains('is-hidden'), '加载错回落静帧');
+  assert.equal(rootOf(el).dataset.videoError, 'true');
+  stage.destroy();
+});

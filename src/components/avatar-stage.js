@@ -2,7 +2,12 @@
 //
 // 契约：
 //   mountAvatarStage(el, { src, state='idle', animate=true, size,
-//                          statesSrc, alt })
+//                          statesSrc, alt, videoSrc })
+//   videoSrc：可选活形象视频（兔耳 tu-er-live.mp4）；静音 loop
+//     playsinline，poster=src 静帧先行，canplay 后淡入盖住静帧；
+//     hidden 暂停、可见恢复，animate=false/reduced-motion 不播
+//     （只留 poster 静帧），播放失败/加载错回落静帧并打
+//     data-video-error 明说，不黑屏不假装在动。
 //     -> { update({ src, state, animate, size, statesSrc }), destroy() }
 //   state ∈ idle | thinking | speaking | happy（非法值抛 RangeError，明说不猜）
 //   size：数字按 px，字符串原样作 CSS 长度；不传则撑满宿主宽度（正方形）。
@@ -59,6 +64,7 @@ export function mountAvatarStage(el, props = {}) {
     size: null,
     statesSrc: null,
     alt: undefined,
+    videoSrc: '',
     ...props,
   };
   assertState(p.state);
@@ -83,9 +89,17 @@ export function mountAvatarStage(el, props = {}) {
     img.draggable = false;
     img.setAttribute('aria-hidden', 'true');
   }
+  const video = mk('video', 'avatar-stage__video is-hidden');
+  video.muted = true;
+  video.loop = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  video.setAttribute('aria-hidden', 'true');
+  video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
   const blink = mk('span', 'avatar-stage__blink');
   const sheen = mk('span', 'avatar-stage__sheen');
-  breathe.append(imgFront, imgBack, blink, sheen);
+  breathe.append(imgFront, imgBack, video, blink, sheen);
   figure.append(breathe);
   const vignette = mk('span', 'avatar-stage__vignette');
   ring.append(figure, vignette);
@@ -210,9 +224,66 @@ export function mountAvatarStage(el, props = {}) {
   imgFront.addEventListener('error', onFrontError);
   imgBack.addEventListener('transitionend', finishFade);
 
+  // ---- 活形象视频（videoSrc）----
+  let videoReady = false;
+  let videoSrcShown = '';
+  function syncVideo() {
+    const want = !destroyed && !!p.videoSrc && !motionOff();
+    if (!want) {
+      try { video.pause(); } catch { /* dom-shim 无 pause 也不炸 */ }
+      video.classList.add('is-hidden');
+      root.classList.remove('is-live');
+      if (!p.videoSrc && videoSrcShown) {
+        videoSrcShown = '';
+        video.removeAttribute('src');
+        videoReady = false;
+        try { video.load?.(); } catch { /* 忽略 */ }
+      }
+      return;
+    }
+    if (videoSrcShown !== p.videoSrc) {
+      videoSrcShown = p.videoSrc;
+      videoReady = false;
+      video.classList.add('is-hidden');
+      root.classList.remove('is-live');
+      root.removeAttribute('data-video-error');
+      if (p.src) video.poster = p.src;
+      video.src = p.videoSrc;
+    }
+    if (doc.hidden) { try { video.pause(); } catch { /* 忽略 */ } return; }
+    if (videoReady) {
+      video.classList.remove('is-hidden');
+      root.classList.add('is-live');
+    }
+    const pr = typeof video.play === 'function' ? video.play() : null;
+    if (pr && typeof pr.catch === 'function') {
+      pr.catch(() => {
+        // 自动播放被拒/解码失败：回落静帧明说，不黑屏
+        video.classList.add('is-hidden');
+        root.classList.remove('is-live');
+        root.dataset.videoError = 'true';
+      });
+    }
+  }
+  function onVideoReady() {
+    if (destroyed) return;
+    videoReady = true;
+    syncVideo();
+  }
+  function onVideoError() {
+    if (destroyed) return;
+    videoReady = false;
+    video.classList.add('is-hidden');
+    root.classList.remove('is-live');
+    root.dataset.videoError = 'true'; // 静帧继续显示，失败显式可见
+  }
+  video.addEventListener('canplay', onVideoReady);
+  video.addEventListener('error', onVideoError);
+
   function onVisibility() {
     if (destroyed) return;
     root.classList.toggle('is-paused', !!doc.hidden);
+    syncVideo(); // hidden 暂停视频，可见恢复
   }
   doc.addEventListener('visibilitychange', onVisibility);
 
@@ -220,11 +291,13 @@ export function mountAvatarStage(el, props = {}) {
     if (destroyed) return;
     applyChrome();
     if (motionOff()) finishFade(); // 切到静帧时淡化立刻落定
+    syncVideo();
   }
   reducedQuery?.addEventListener?.('change', onReducedChange);
 
   applyChrome();
   setFront(effectiveSrc());
+  syncVideo();
 
   return {
     update(patch = {}) {
@@ -235,6 +308,7 @@ export function mountAvatarStage(el, props = {}) {
       applyChrome();
       if (motionOff()) finishFade();
       showSrc(effectiveSrc());
+      syncVideo();
     },
     destroy() {
       if (destroyed) return;
@@ -243,6 +317,12 @@ export function mountAvatarStage(el, props = {}) {
       pendingSrc = null;
       doc.removeEventListener('visibilitychange', onVisibility);
       reducedQuery?.removeEventListener?.('change', onReducedChange);
+      try { video.pause(); } catch { /* 忽略 */ }
+      video.removeEventListener('canplay', onVideoReady);
+      video.removeEventListener('error', onVideoError);
+      videoSrcShown = '';
+      video.removeAttribute('src');
+      try { video.load?.(); } catch { /* 忽略 */ }
       imgFront.removeEventListener('error', onFrontError);
       imgBack.removeEventListener('transitionend', finishFade);
       root.remove();

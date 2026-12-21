@@ -8,6 +8,11 @@ import { createUpdateRouter, editingInScreen } from './update-router.js';
 import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
 import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
+import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
+import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
+import {
+  generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
+} from '../modules/image-gen.js';
 
 const REGISTRY = {
   home: { file: 'components/home.js', mounts: ['mountHome'] },
@@ -67,6 +72,71 @@ export function createAssembly(ctx) {
   };
   const chatStream = coalesceChatStream(chatStreamRaw, { onStreamingChange: setStreamingLive });
 
+  // 聊天驱动配置真接线（v1.1）：本地规则解析命中即真执行+回执，
+  // 界面经 avatarStore 订阅即变（app.js 单源回流）；生成类先过
+  // 费用确认弹窗（confirmDialog），未确认绝不调生图。未命中返回
+  // null 走正常聊天。执行器 deps 全是真入口，不假成功。
+  const compressGenerated = async (dataUrl) => {
+    if (typeof dataUrl !== 'string' || !dataUrl) return '';
+    if (dataUrl.length <= MAX_IMAGE_DATA_URL && /^data:image\//.test(dataUrl)) {
+      try { return await imageToSquareDataUrl(dataUrl); } catch { return dataUrl; }
+    }
+    return imageToSquareDataUrl(dataUrl);
+  };
+  const chatToolExecutor = createChatToolExecutor({
+    avatar: {
+      setPreset: id => avatarStore.setPreset(id),
+      setCustom: async (dataUrl, meta) => {
+        const imgs = meta?.images?.length ? meta.images : [{ dataUrl }];
+        const srcs = [];
+        for (const img of imgs) {
+          const raw = typeof img === 'string' ? img : img?.dataUrl || '';
+          if (raw) srcs.push(await compressGenerated(raw));
+        }
+        if (!srcs.length) throw new Error('生成图没存上：图片数据不可用');
+        avatarStore.addGenerated(srcs, { prompt: meta?.description || '', select: true });
+      },
+      setUserAvatar: async dataUrl =>
+        avatarStore.setUserGenerated(await compressGenerated(dataUrl)),
+      setUserName: name => avatarStore.setUserName(name),
+      setTheme: theme => applyTheme(theme),
+      setAnimationEnabled: enabled => {
+        try { localStorage.setItem('sa_animation_v1', enabled ? 'on' : 'off'); } catch { /* 存不下也先切本次 */ }
+        store.set({ animationEnabled: !!enabled });
+      },
+    },
+    persona: {
+      getCurrent: () => ({
+        id: avatarStore.currentAssistant().presetId,
+        mode: avatarStore.getIntimacy(),
+      }),
+      setMode: mode => avatarStore.setIntimacy(mode),
+      // 不传 setPersona：setPreset 已内同步人设（avatar 单源），防双写
+    },
+    imageGen: {
+      generateAvatarImages,
+      estimateAvatarSetCost,
+      capability: imageGenCapability,
+      get cfg() {
+        const cfg = { ...(llm?.cfg || {}) };
+        if (typeof llm?.privateMode === 'boolean') cfg.privateMode = llm.privateMode;
+        return cfg;
+      },
+    },
+    confirm: info => confirmDialog({
+      title: '确认生成？',
+      body: `生成 ${info.count} 张「${info.args?.description || ''}」，约 ¥${info.costCny}`
+        + '（1K 按张估算，实际以供应商账单为准）。确认后立即调用并计费，图片只存手机本地。',
+      okLabel: '确认生成', cancelLabel: '先不生成',
+    }),
+  });
+  const handleChatTool = async (text) => {
+    const intent = parseChatIntent(text);
+    if (!intent) return null;
+    const r = await chatToolExecutor.execute(intent);
+    return r.receipt;
+  };
+
   const propsFor = createProps({
     store,
     navigate: route => getShell().navigate(route),
@@ -76,6 +146,7 @@ export function createAssembly(ctx) {
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
+    chatTool: handleChatTool,
   });
 
   function refreshCounts() {

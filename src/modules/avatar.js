@@ -45,6 +45,7 @@ export const ASSISTANT_PRESETS = Object.freeze([
   {
     id: 'tu-er', name: '绒绒', tag: '兔耳 · 粉白蕾丝', theme: 'xiaotao',
     avatarSrc: 'assets/presets/tu-er-avatar.jpg', heroSrc: 'assets/presets/tu-er-hero.jpg',
+    liveSrc: 'assets/presets/tu-er-live.mp4',
     sub: '在线 · 蹦蹦跳跳陪你', subOff: '蹦蹦跳跳陪你', initial: '绒',
     homeSub: '耳朵竖起来啦\n今天的事我都听着呢',
     persona: '你是用户的个人助理绒绒（成年虚构角色），兔耳粉白造型，软萌粘人、元气满满，爱撒娇但做事利落；结论先行，不油腻、不说教。',
@@ -129,8 +130,10 @@ function defaultState(themeHint) {
     assistantKind: 'preset', // preset | custom | generated
     presetId: themeHint === 'nova' ? 'lanjie' : 'xiaotao',
     customSrc: '',
-    generated: [], // [{id, src, at, prompt}]
+    generated: [], // [{id, src, at, prompt, origin}] origin: '' | 'photo'
     generatedId: '',
+    photoSrc: '', // 照片生成原图（只存本地，同意闸后才入账）
+    photoConsentAt: 0, // 肖像同意确认时间戳，未确认恒 0
     userName: '',
     userKind: 'preset', // preset | custom | generated
     userPresetId: USER_AVATAR_PRESETS[0].id,
@@ -151,12 +154,17 @@ function sanitize(raw, themeHint) {
       .filter(g => g && typeof g.id === 'string' && isImageDataUrl(g.src)
         && g.src.length <= MAX_IMAGE_DATA_URL)
       .slice(-MAX_GENERATED)
-      .map(g => ({ id: g.id, src: g.src, at: Number(g.at) || 0, prompt: String(g.prompt || '').slice(0, 200) }));
+      .map(g => ({ id: g.id, src: g.src, at: Number(g.at) || 0,
+        prompt: String(g.prompt || '').slice(0, 200),
+        origin: g.origin === 'photo' ? 'photo' : '' }));
   }
   if (s.generated.some(g => g.id === raw.generatedId)) s.generatedId = raw.generatedId;
   // 指向不存在的图就回落预设，不留破图状态
   if (s.assistantKind === 'custom' && !s.customSrc) s.assistantKind = 'preset';
   if (s.assistantKind === 'generated' && !s.generatedId) s.assistantKind = 'preset';
+  if (isImageDataUrl(raw.photoSrc) && raw.photoSrc.length <= MAX_IMAGE_DATA_URL) s.photoSrc = raw.photoSrc;
+  if (Number(raw.photoConsentAt) > 0) s.photoConsentAt = Number(raw.photoConsentAt);
+  if (!s.photoSrc) s.photoConsentAt = 0; // 无原图不留同意残账
   if (typeof raw.userName === 'string') s.userName = raw.userName.trim().slice(0, 24);
   if (['preset', 'custom', 'generated'].includes(raw.userKind)) s.userKind = raw.userKind;
   if (USER_AVATAR_PRESETS.some(p => p.id === raw.userPresetId)) s.userPresetId = raw.userPresetId;
@@ -254,10 +262,15 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
         const g = state.generated.find(x => x.id === state.generatedId);
         if (g) { src = g.src; heroSrc = g.src; }
       }
+      const activeGen = state.assistantKind === 'generated'
+        ? state.generated.find(x => x.id === state.generatedId) : null;
       return {
         kind: state.assistantKind, presetId: preset.id, name: preset.name,
+        aiGenerated: state.assistantKind === 'generated',
+        photoGenerated: activeGen?.origin === 'photo',
         tag: preset.tag, theme: preset.theme, src, heroSrc,
         sub: preset.sub, subOff: preset.subOff, initial: preset.initial,
+        liveSrc: state.assistantKind === 'preset' ? (preset.liveSrc || '') : '',
         homeSub: preset.homeSub, persona: preset.persona, genPrompt: preset.genPrompt,
       };
     },
@@ -300,13 +313,14 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       return commit({ ...state, assistantKind: 'custom', customSrc: src });
     },
     // 生成图集入账（付了费的图先落盘再说）；select=true 立即启用第一张。
-    addGenerated(images, { prompt = '', select = false } = {}) {
+    addGenerated(images, { prompt = '', select = false, origin = '' } = {}) {
       const list = (Array.isArray(images) ? images : [])
         .map(src => (typeof src === 'string' ? src : src?.dataUrl || src?.src || ''))
         .filter(Boolean);
       if (!list.length) throw new Error('没有可保存的生成图');
       for (const src of list) assertImage(src, '生成图');
-      const added = list.map(src => ({ id: uid(), src, at: now(), prompt: String(prompt).slice(0, 200) }));
+      const added = list.map(src => ({ id: uid(), src, at: now(),
+        prompt: String(prompt).slice(0, 200), origin: origin === 'photo' ? 'photo' : '' }));
       let generated = [...state.generated, ...added];
       const keepId = select ? added[0].id : state.generatedId;
       while (generated.length > MAX_GENERATED) {
@@ -333,6 +347,33 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
         generatedId: state.generatedId === id ? '' : state.generatedId,
         ...(wasActive ? { assistantKind: 'preset' } : {}),
       });
+    },
+    // 照片生成专属形象：同意硬闸在 store 层再守一道——未显式
+    // consent:true 原图绝不入账（UI 禁用只是第一层，不提供绕过入口）。
+    setPhotoSource(src, { consent } = {}) {
+      if (consent !== true) {
+        throw new Error('须先确认：照片里的人是本人，或已获肖像本人同意，才能用这张照片生成形象');
+      }
+      assertImage(src, '照片原图');
+      return commit({ ...state, photoSrc: src, photoConsentAt: now() });
+    },
+    photoSource() {
+      return state.photoSrc
+        ? { src: state.photoSrc, consentAt: state.photoConsentAt } : null;
+    },
+    // 一键彻底删除：原图 + 照片生成图全删，正在用则回落预设。
+    clearPhotoGen() {
+      const hadPhoto = !!state.photoSrc;
+      const removedGen = state.generated.filter(g => g.origin === 'photo').length;
+      const generated = state.generated.filter(g => g.origin !== 'photo');
+      const wasActive = state.assistantKind === 'generated'
+        && !generated.some(g => g.id === state.generatedId);
+      commit({
+        ...state, photoSrc: '', photoConsentAt: 0, generated,
+        generatedId: wasActive ? '' : state.generatedId,
+        ...(wasActive ? { assistantKind: 'preset' } : {}),
+      });
+      return { removedPhoto: hadPhoto, removedGenerated: removedGen };
     },
     resetAssistant(presetId) {
       const target = presetById(presetId) ? presetId

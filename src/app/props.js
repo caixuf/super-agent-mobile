@@ -16,7 +16,7 @@ export function createProps(ctx) {
     store, navigate, refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
-    getHostCache, resetHostCache, getSecretaryPerms, chatStream,
+    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool,
   } = ctx;
   const goto = route => navigate(route);
 
@@ -258,6 +258,7 @@ export function createProps(ctx) {
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
         stageState: s.chatBusy ? 'thinking' : 'idle',
+        animate: s.animationEnabled !== false,
         onGoto: cb.goto, onRetry: cb.refreshAll,
       };
       case 'chat': return {
@@ -271,7 +272,7 @@ export function createProps(ctx) {
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
         onBusyChange: cb.onBusyChange, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
-        deps: { chatStream },
+        deps: { chatStream, chatTool },
       };
       // writePause/privateMode 必须进 props 签名（R5 体验 P1 回归根因）：
       // 面板内部直读 llm 判暂停，但 router 靠 props 签名决定是否 update；
@@ -309,7 +310,7 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'animationEnabled'],
   chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],

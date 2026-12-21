@@ -79,11 +79,18 @@ const MODES = Object.freeze(['assistant', 'companion']);
 // （主题匹配也在预设之前，双保险）。
 const PRESET_ALIASES = [
   ['温柔姐姐', 'nuanjie'], ['暖心姐姐', 'nuanjie'], ['治愈系', 'nuanjie'],
+  ['清纯日常', 'qingchun'], ['小恶魔', 'xiao-emo'],
   ['御姐', 'lanjie'], ['澜姐', 'lanjie'],
   ['小桃', 'xiaotao'], ['甜妹', 'xiaotao'], ['桃桃', 'xiaotao'],
   ['霜序', 'shuangxu'], ['冷艳', 'shuangxu'], ['冰山', 'shuangxu'], ['高冷', 'shuangxu'],
+  ['兔耳', 'tu-er'], ['绒绒', 'tu-er'],
+  ['夜魅', 'xiao-emo'], ['清纯', 'qingchun'], ['晴晴', 'qingchun'],
   ['暖姐', 'nuanjie'],
 ];
+// 形象预设全集（avatar.js ASSISTANT_PRESETS 同源 id）：人设四 + v1.1 新三。
+// set_preset/set_persona 都按此校验（新三的人设随预设走，setPreset 内同步）。
+export const CHAT_PRESET_IDS = Object.freeze([...PERSONA_IDS, 'tu-er', 'xiao-emo', 'qingchun']);
+const PRESET_NAMES = { 'tu-er': '绒绒', 'xiao-emo': '夜魅', qingchun: '晴晴' };
 const ALIAS_ALT = PRESET_ALIASES.map(([a]) => a).join('|');
 function aliasToId(alias) {
   const hit = PRESET_ALIASES.find(([a]) => a === alias);
@@ -283,9 +290,9 @@ function validateArgs(tool, args) {
   const a = (args && typeof args === 'object') ? args : {};
   switch (tool) {
     case 'set_preset':
-      return PERSONA_IDS.includes(a.presetId) ? { presetId: a.presetId } : null;
+      return CHAT_PRESET_IDS.includes(a.presetId) ? { presetId: a.presetId } : null;
     case 'set_persona':
-      return PERSONA_IDS.includes(a.personaId) ? { personaId: a.personaId } : null;
+      return CHAT_PRESET_IDS.includes(a.personaId) ? { personaId: a.personaId } : null;
     case 'set_theme':
       return THEMES.includes(a.theme) ? { theme: a.theme } : null;
     case 'set_intimacy_mode':
@@ -322,6 +329,9 @@ const FLAVOR = {
   lanjie: { open: '嗯，', companionClose: '过来，看看姐姐这样你满不满意，乖。' },
   shuangxu: { open: '好。', companionClose: '……只给你一个人看。' },
   nuanjie: { open: '好呀，', companionClose: '以后也这样陪着你，好不好？' },
+  'tu-er': { open: '好哒好哒，', companionClose: '耳朵只竖给你听哦。' },
+  'xiao-emo': { open: '呵，', companionClose: '今晚可不许躲着我。' },
+  qingchun: { open: '好呀，', companionClose: '就这样陪你过日常，好不好？' },
 };
 
 function currentPersona(deps) {
@@ -330,13 +340,13 @@ function currentPersona(deps) {
     cur = deps.persona?.getCurrent?.() || deps.persona?.current
       || (deps.persona ? { id: deps.persona.id, mode: deps.persona.mode } : null);
   } catch { cur = null; }
-  const id = PERSONA_IDS.includes(cur?.id) ? cur.id : 'xiaotao';
+  const id = CHAT_PRESET_IDS.includes(cur?.id) ? cur.id : 'xiaotao';
   return { id, mode: normalizeMode(cur?.mode) };
 }
 
 function receipt(deps, core, { personaId, mode } = {}) {
   const cur = currentPersona(deps);
-  const id = PERSONA_IDS.includes(personaId) ? personaId : cur.id;
+  const id = CHAT_PRESET_IDS.includes(personaId) ? personaId : cur.id;
   const m = mode ? normalizeMode(mode) : cur.mode;
   const f = FLAVOR[id] || FLAVOR.xiaotao;
   const close = m === 'companion' ? f.companionClose : '';
@@ -344,7 +354,7 @@ function receipt(deps, core, { personaId, mode } = {}) {
 }
 
 function personaName(id) {
-  return PERSONAS[id]?.name || id;
+  return PERSONAS[id]?.name || PRESET_NAMES[id] || id;
 }
 
 function imageGenParts(deps) {

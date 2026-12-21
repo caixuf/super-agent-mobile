@@ -135,3 +135,85 @@ test('上传行触发 file input；恢复默认回主题预设', () => {
   assert.equal(store.currentAssistant().presetId, 'lanjie');
   handle.destroy();
 });
+
+test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI、一键彻底删除', async () => {
+  const store = freshStore({});
+  const root = freshRoot();
+  let calls = 0; let lastArgs = null;
+  const handle = mountAvatarPicker(root, {
+    mode: 'assistant', theme: 'xiaotao', store,
+    llm: { cfg: { providerId: 'minimax-cn' }, privateMode: false },
+    deps: {
+      generateAvatarImages: async (args) => {
+        calls++; lastArgs = args;
+        return {
+          images: Array.from({ length: args.count }, () => ({ dataUrl: IMG })),
+          costCny: 0.572,
+        };
+      },
+      estimateAvatarSetCost: n => Math.round(n * 0.143 * 1000) / 1000,
+      imageGenCapability: () => ({ supported: true, reason: '可生图' }),
+      fileToSquareDataUrl: async () => IMG,
+      imageToSquareDataUrl: async src => src,
+    },
+  });
+  byText(root, '.avatar-picker__row', '照片生成').click();
+  const section = root.querySelector('.avatar-picker__photo');
+  assert.equal(section.hidden, false);
+  assert.match(section.textContent, /本人|肖像本人/);
+  assert.match(section.textContent, /只存手机本地/);
+  const consent = section.querySelector('.avatar-picker__consent input');
+  const uploadBtn = section.querySelector('.avatar-picker__photo-btn');
+  const genBtn = section.querySelector('.avatar-picker__gen-btn');
+  // 未勾选：上传与生成双禁用，强行点生成也不调用
+  assert.equal(consent.checked, false);
+  assert.equal(uploadBtn.disabled, true);
+  assert.equal(genBtn.disabled, true);
+  genBtn.click();
+  assert.equal(calls, 0);
+  // 勾选后上传可用；上传入账原图
+  consent.checked = true;
+  consent.dispatchEvent({ type: 'change' });
+  assert.equal(uploadBtn.disabled, false);
+  assert.equal(genBtn.disabled, true, '未上传照片生成仍禁用');
+  const file = [...section.querySelectorAll('input')].find(n => n.type === 'file');
+  file.files = [{ name: 'photo.jpg' }];
+  file.dispatchEvent({ type: 'change' });
+  await tick(); await tick();
+  assert.equal(store.photoSource()?.src, IMG);
+  assert.equal(genBtn.disabled, false);
+  // 费用确认后才生成：edits 参考图=原图，4 张多状态
+  genBtn.click();
+  assert.equal(calls, 0, '未确认费用绝不调用');
+  section.querySelector('.avatar-picker__confirm-yes').click();
+  await tick(); await tick(); await tick();
+  assert.equal(calls, 1);
+  assert.deepEqual(lastArgs.referenceImages, [IMG]);
+  assert.equal(lastArgs.count, 4);
+  assert.equal(store.currentAssistant().kind, 'generated');
+  assert.equal(store.currentAssistant().photoGenerated, true);
+  assert.match(root.querySelector('.avatar-picker__preview-tag').textContent, /AI 生成/);
+  // 一键彻底删除：两段确认后原图+生成图全清、回落预设、同意复位
+  const delBtn = section.querySelector('.avatar-picker__photo-del');
+  assert.equal(delBtn.hidden, false);
+  delBtn.click();
+  assert.ok(store.photoSource(), '第一下只武装确认，不删');
+  delBtn.click();
+  assert.equal(store.photoSource(), null);
+  assert.equal(store.getState().generated.filter(g => g.origin === 'photo').length, 0);
+  assert.equal(store.currentAssistant().kind, 'preset');
+  assert.equal(consent.checked, false);
+  handle.destroy();
+});
+
+test('照片生成 store 硬闸：无 consent 原图拒绝入账', () => {
+  const store = freshStore({});
+  assert.throws(() => store.setPhotoSource(IMG), /肖像本人同意/);
+  assert.throws(() => store.setPhotoSource(IMG, { consent: false }), /肖像本人同意/);
+  assert.equal(store.photoSource(), null);
+  store.setPhotoSource(IMG, { consent: true });
+  assert.equal(store.photoSource().src, IMG);
+  const r = store.clearPhotoGen();
+  assert.equal(r.removedPhoto, true);
+  assert.equal(store.photoSource(), null);
+});

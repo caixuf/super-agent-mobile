@@ -170,6 +170,9 @@ try {
 
   // 设置屏（R4 E2E 补盲区）：供应商区装配 + 表单顺序 地址→Key→列表→模型名
   await click('#tab-me');
+  await waitFor('我的页折叠组装配', `document.querySelectorAll('#screen-me .settings__fold-toggle').length >= 2`);
+  await evaluate(`document.querySelectorAll('#screen-me .settings__fold-toggle')
+    .forEach(b => { if (b.getAttribute('aria-expanded') !== 'true') b.click(); })`);
   await waitFor('设置屏', `!document.querySelector('#screen-me').hidden && document.querySelector('#screen-me').innerText.includes('用自己的模型 API')`);
   const formOrder = await evaluate(`(() => {
     const q = sel => document.querySelector('#screen-me ' + sel);
@@ -212,6 +215,9 @@ try {
   await waitFor('私密冷启动 boot', `window.__saBooted === true`);
   await waitFor('冷启动私密态恢复', `document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')`);
   await click('#tab-me');
+  await waitFor('我的页折叠组装配', `document.querySelectorAll('#screen-me .settings__fold-toggle').length >= 2`);
+  await evaluate(`document.querySelectorAll('#screen-me .settings__fold-toggle')
+    .forEach(b => { if (b.getAttribute('aria-expanded') !== 'true') b.click(); })`);
   await waitFor('冷启动进 settings 明说暂停',
     `!document.querySelector('#screen-me').hidden
      && document.querySelector('#screen-me').innerText.includes('私密模式开着')
@@ -244,7 +250,7 @@ try {
   await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
 
   // 双主题
-  await evaluate(`document.querySelector('[aria-label="切换到深空 Nova 主题"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到澜姐御姐主题"]')?.click()`);
   await waitFor('nova 主题', `document.body.dataset.theme === 'nova'`);
   await click('#tab-home');
   await sleep(600);
@@ -252,6 +258,18 @@ try {
   step('Nova 主题切换');
   await evaluate(`document.querySelector('[aria-label="切换到小桃粉白主题"]')?.click()`);
   await waitFor('回小桃', `document.body.dataset.theme === 'xiaotao'`);
+
+  // 聊天驱动配置（v1.1）：「换成御姐」本地真执行+回执+暗色即变，不走模型
+  await click('#tab-chat');
+  await sendChat('换成御姐');
+  await waitFor('聊天换御姐回执', `document.querySelector('#screen-chat').innerText.includes('换成澜姐了')`);
+  await waitFor('聊天换御姐界面即变', `document.body.dataset.theme === 'nova'`);
+  await shot('chat-set-lanjie.png');
+  step('聊天驱动配置：换成御姐真执行+回执+界面即变');
+  await sendChat('换成小桃');
+  await waitFor('聊天换回小桃', `document.body.dataset.theme === 'xiaotao'
+    && document.querySelector('#screen-chat').innerText.includes('换成小桃了')`);
+  step('聊天驱动配置：换回小桃');
 
   // 二级屏：秘书 / 连接
   await evaluate(`location.hash = '#/secretary'`);

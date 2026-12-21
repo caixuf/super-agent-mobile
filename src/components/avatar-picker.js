@@ -1,5 +1,5 @@
 // avatar-picker — 形象选择页 / 我的头像页（v1.1 线 A）
-// mode='assistant'：四预设形象墙 + 上传方裁 + AI 生成（线 B
+// mode='assistant'：预设形象墙 + 上传方裁 + AI 生成（线 B
 //   image-gen，费用明示确认后才生成）+ 生成图集 + 亲密程度 +
 //   恢复默认。选好后经 modules/avatar.js 单源同步全 App。
 // mode='user'：昵称 + 渐变字预设头像 + 上传 + AI 生成 + 恢复默认。
@@ -71,6 +71,7 @@ export function mountAvatarPicker(root, props = {}) {
     try {
       stageHandle = mountAvatarStage(stageWrap, {
         src: store.currentAssistant().src, state: 'idle', animate: true, alt: '',
+        videoSrc: store.currentAssistant().liveSrc || '',
       });
     } catch (e) {
       console.error('[avatar-picker] stage 装配失败，回落静态图', e);
@@ -251,6 +252,181 @@ export function mountAvatarPicker(root, props = {}) {
     }
   });
 
+  // ---------- 照片生成专属形象（v1.1 追加口径，assistant 专属） ----------
+  // 同意硬闸三层：①未勾选同意，上传/生成按钮禁用；②点击生成时
+  // 代码复查勾选；③store.setPhotoSource 无 consent:true 拒绝入账。
+  // 不提供绕过入口。原图与生成图只存手机本地；生成那一刻照片作
+  // 参考图发给用户自己配置的模型供应商（edits），文案明说。
+  // 生成图 origin='photo' 标注 AI 生成，可一键彻底删除（原图+生成图）。
+  const PHOTO_GEN_COUNT = 4; // 多状态一套：idle/thinking/speaking/happy
+  let photoGenerating = false;
+  let photoConfirmArmed = false;
+  let photoDeleteArmed = false;
+  const photoSection = el('section', 'avatar-picker__gen avatar-picker__photo');
+  photoSection.hidden = true;
+  const photoIntro = el('p', 'avatar-picker__photo-intro',
+    '上传一张照片，生成只属于你的专属助理形象：多状态图（待机/思考/说话/开心）'
+    + ' + 活形象动效，生成图会标注「AI 生成」。原图与生成图只存手机本地，'
+    + '不上传我们的服务器；生成时照片会作为参考图发给你自己配置的模型供应商。'
+    + '随时可一键彻底删除原图与生成图。');
+  const consentLabel = el('label', 'avatar-picker__consent');
+  const consentCheck = el('input');
+  consentCheck.type = 'checkbox';
+  consentCheck.setAttribute('aria-label', '肖像同意确认');
+  consentLabel.append(consentCheck, el('span', '',
+    '我确认：照片里的人是我本人，或我已获得肖像本人的明确同意，'
+    + '同意用这张照片生成 AI 形象。未经本人同意，请不要上传他人的照片。'));
+  const photoPreview = el('img', 'avatar-picker__photo-preview');
+  photoPreview.alt = '已上传的照片原图（只存本地）';
+  photoPreview.hidden = true;
+  const photoFileInput = el('input');
+  photoFileInput.type = 'file';
+  photoFileInput.accept = 'image/*';
+  photoFileInput.hidden = true;
+  photoFileInput.setAttribute('aria-label', '上传照片生成形象');
+  const photoUploadBtn = el('button', 'avatar-picker__photo-btn m-press-soft', '上传照片');
+  photoUploadBtn.type = 'button';
+  const photoPrompt = el('textarea', 'avatar-picker__prompt');
+  photoPrompt.rows = 2;
+  photoPrompt.maxLength = 300;
+  photoPrompt.value = '保持参考照片人物的长相与气质，生成精致的助理形象半身像，'
+    + '成年女性，正面看镜头，干净背景，柔和光线，3D 渲染质感';
+  photoPrompt.setAttribute('aria-label', '照片生成风格描述');
+  const photoFee = el('p', 'avatar-picker__fee');
+  const photoGenBtn = el('button', 'avatar-picker__gen-btn m-press',
+    `生成多状态形象（${PHOTO_GEN_COUNT} 张）`);
+  photoGenBtn.type = 'button';
+  const photoConfirmRow = el('div', 'avatar-picker__confirm');
+  photoConfirmRow.hidden = true;
+  const photoConfirmTx = el('p', 'avatar-picker__confirm-tx');
+  const photoConfirmYes = el('button', 'avatar-picker__confirm-yes m-press', '确认生成');
+  photoConfirmYes.type = 'button';
+  const photoConfirmNo = el('button', 'avatar-picker__confirm-no m-press-soft', '取消');
+  photoConfirmNo.type = 'button';
+  photoConfirmRow.append(photoConfirmTx, photoConfirmYes, photoConfirmNo);
+  const photoDeleteBtn = el('button', 'avatar-picker__photo-del m-press-soft',
+    '一键彻底删除（原图 + 生成图）');
+  photoDeleteBtn.type = 'button';
+  photoDeleteBtn.hidden = true;
+  photoSection.append(photoIntro, consentLabel, photoPreview, photoFileInput,
+    photoUploadBtn, photoPrompt, photoFee, photoGenBtn, photoConfirmRow,
+    photoDeleteBtn);
+
+  function paintPhoto() {
+    if (mode !== 'assistant') return;
+    const photo = store.photoSource();
+    const hasPhotoGen = store.getState().generated.some(g => g.origin === 'photo');
+    if (photo && !consentCheck.checked && photo.consentAt) consentCheck.checked = true;
+    const consented = consentCheck.checked;
+    photoPreview.hidden = !photo;
+    if (photo && photoPreview.getAttribute('src') !== photo.src) photoPreview.src = photo.src;
+    photoUploadBtn.disabled = !consented || photoGenerating;
+    photoUploadBtn.textContent = !consented ? '先勾选上方同意确认'
+      : photo ? '换一张照片' : '上传照片';
+    const cap = capability();
+    const cost = deps.estimate(PHOTO_GEN_COUNT);
+    photoFee.textContent = !cap.supported
+      ? (cap.reason || '当前供应商不支持生图，可改用上传。')
+      : `用你已配置的供应商图像模型生成 ${PHOTO_GEN_COUNT} 张多状态图，`
+        + `${Number.isFinite(cost) ? `约 ¥${cost}` : '按供应商计费'}（1K），`
+        + '照片只在生成时作为参考图发给该供应商，图片只存手机本地。';
+    photoGenBtn.disabled = !consented || !photo || photoGenerating || !cap.supported;
+    photoGenBtn.textContent = photoGenerating ? '生成中…（可能要等一会儿）'
+      : !consented ? '勾选同意确认后才能生成'
+        : !photo ? '先上传照片再生成'
+          : `生成多状态形象（${PHOTO_GEN_COUNT} 张）`;
+    photoConfirmRow.hidden = !photoConfirmArmed || photoGenerating;
+    if (photoConfirmArmed) {
+      photoConfirmTx.textContent = `${photoFee.textContent}确认后立即调用并计费，`
+        + '生成失败以供应商实际扣费为准。';
+    }
+    photoDeleteBtn.hidden = !(photo || hasPhotoGen);
+    photoDeleteBtn.textContent = photoDeleteArmed
+      ? '再点一次确认彻底删除（不可恢复）' : '一键彻底删除（原图 + 生成图）';
+  }
+  consentCheck.addEventListener('change', () => {
+    photoConfirmArmed = false;
+    paintPhoto();
+  });
+  photoUploadBtn.addEventListener('click', () => {
+    if (!consentCheck.checked) { say('先勾选肖像同意确认，才能上传照片', 'error'); return; }
+    photoFileInput.click();
+  });
+  photoFileInput.addEventListener('change', async () => {
+    const file = photoFileInput.files?.[0];
+    photoFileInput.value = '';
+    if (!file) return;
+    if (!consentCheck.checked) { say('未勾选肖像同意确认，照片没有保存', 'error'); return; }
+    say('正在裁切压缩照片…', 'busy');
+    try {
+      const src = await deps.fileToSquare(file);
+      store.setPhotoSource(src, { consent: consentCheck.checked === true });
+      say('照片已存手机本地，点生成多状态形象', 'ok');
+    } catch (e) {
+      say(e?.message || '照片没处理成，换一张试试', 'error');
+    }
+    paintPhoto();
+  });
+  photoGenBtn.addEventListener('click', () => {
+    if (photoGenerating) return;
+    if (!consentCheck.checked) { say('须先勾选肖像同意确认，才能生成', 'error'); return; }
+    if (!store.photoSource()) { say('先上传照片再生成', 'error'); return; }
+    photoConfirmArmed = true; // 费用明示确认后才生成
+    paintPhoto();
+    photoConfirmYes.focus({ preventScroll: true });
+  });
+  photoConfirmNo.addEventListener('click', () => { photoConfirmArmed = false; paintPhoto(); });
+  photoConfirmYes.addEventListener('click', async () => {
+    if (photoGenerating) return;
+    // 硬闸复查：确认生成瞬间再验同意与原图，不靠按钮禁用态
+    if (!consentCheck.checked) {
+      photoConfirmArmed = false; paintPhoto();
+      say('未勾选肖像同意确认，已取消生成', 'error');
+      return;
+    }
+    const photo = store.photoSource();
+    if (!photo) { say('照片原图不在了，先重新上传', 'error'); return; }
+    photoGenerating = true;
+    photoConfirmArmed = false;
+    paintPhoto();
+    say('正在按照片生成多状态形象，图片回来后自动存进图集…', 'busy');
+    try {
+      const prompt = photoPrompt.value.trim()
+        + '。四种状态各一张：待机微笑、思考、说话、开心';
+      const result = await deps.generate({
+        cfg: imageGenCfg(), prompt,
+        referenceImages: [photo.src], count: PHOTO_GEN_COUNT,
+      });
+      const images = Array.isArray(result) ? result
+        : Array.isArray(result?.images) ? result.images : [];
+      const srcs = [];
+      for (const img of images) {
+        const raw = typeof img === 'string' ? img : img?.dataUrl || img?.src || img?.url || '';
+        if (raw) srcs.push(await compressGenerated(raw));
+      }
+      if (!srcs.length) throw new Error('供应商没返回图片，没存上任何图');
+      store.addGenerated(srcs, { prompt, select: true, origin: 'photo' });
+      say(`已生成 ${srcs.length} 张专属形象并启用（AI 生成，活形象动效已开）`
+        + `${result?.costCny ? `，约 ¥${result.costCny}` : ''}`, 'ok');
+    } catch (e) {
+      say(e?.message || '生成失败，照片原图还在本地，可重试或彻底删除', 'error');
+    } finally {
+      photoGenerating = false;
+      if (!destroyed) paintPhoto();
+    }
+  });
+  photoDeleteBtn.addEventListener('click', () => {
+    if (!photoDeleteArmed) { photoDeleteArmed = true; paintPhoto(); return; }
+    photoDeleteArmed = false;
+    try {
+      const r = store.clearPhotoGen();
+      consentCheck.checked = false;
+      say(`已彻底删除：原图${r.removedPhoto ? ' 1 张' : '无'}、生成图 ${r.removedGenerated} 张，本地不再保留`, 'ok');
+    } catch (e) { say(e?.message || '没删掉', 'error'); }
+    paintPhoto();
+  });
+
+
   // ---------- 助理模式主体 ----------
   const presetBtns = new Map();
   let generatedWrap = null;
@@ -382,6 +558,11 @@ export function mountAvatarPicker(root, props = {}) {
         promptInput.focus({ preventScroll: true });
       }
     }),
+    ...(mode === 'assistant' ? [actionRow('camera', '照片生成专属形象',
+      '上传照片生成多状态形象，须本人或已获肖像本人同意', () => {
+        photoSection.hidden = !photoSection.hidden;
+        if (!photoSection.hidden) paintPhoto();
+      })] : []),
     actionRow('undo', '恢复默认', mode === 'user' ? '昵称与头像回到默认' : '回到主题默认形象', () => {
       try {
         if (mode === 'user') { store.resetUser(); nameInput.value = ''; }
@@ -390,7 +571,7 @@ export function mountAvatarPicker(root, props = {}) {
       } catch (e) { say(e?.message || '没恢复成', 'error'); }
     }),
   );
-  root.append(rows, genSection, status);
+  root.append(rows, genSection, ...(mode === 'assistant' ? [photoSection] : []), status);
 
   // ---------- 绘制（订阅单源，输入框内容不被重建冲掉） ----------
   function paint() {
@@ -398,11 +579,12 @@ export function mountAvatarPicker(root, props = {}) {
     const state = store.getState();
     if (mode === 'assistant') {
       const a = store.currentAssistant();
-      if (stageHandle) stageHandle.update({ src: a.src, state: 'idle' });
+      if (stageHandle) stageHandle.update({ src: a.src, state: 'idle', videoSrc: a.liveSrc || '' });
       else if (previewImg.getAttribute('src') !== a.src) previewImg.src = a.src;
       previewName.textContent = a.name;
       previewTag.textContent = a.kind === 'preset' ? a.tag
-        : a.kind === 'custom' ? `${a.tag} · 自定义图` : `${a.tag} · AI 生成图`;
+        : a.kind === 'custom' ? `${a.tag} · 自定义图`
+          : a.photoGenerated ? `${a.tag} · 照片生成 · AI 生成` : `${a.tag} · AI 生成图`;
       for (const [id, b] of presetBtns) {
         const on = state.assistantKind === 'preset' && state.presetId === id;
         b.setAttribute('aria-checked', String(on));
@@ -427,7 +609,8 @@ export function mountAvatarPicker(root, props = {}) {
           img.loading = 'lazy';
           const check = el('span', 'avatar-picker__tile-mark');
           check.append(iconEl('check'));
-          b.append(img, check, el('span', 'avatar-picker__tile-name', on ? '使用中' : '点选启用'));
+          b.append(img, check, el('span', 'avatar-picker__tile-name',
+            on ? '使用中' : g.origin === 'photo' ? 'AI 生成 · 点选启用' : '点选启用'));
           b.addEventListener('click', () => {
             try { store.selectGenerated(g.id); say('已启用这张生成形象', 'ok'); }
             catch (e) { say(e?.message || '没启用成', 'error'); }
@@ -466,6 +649,7 @@ export function mountAvatarPicker(root, props = {}) {
       }
     }
     if (!genSection.hidden) paintGen();
+    if (mode === 'assistant' && !photoSection.hidden) paintPhoto();
   }
   const unsubscribe = store.subscribe(paint);
   paint();

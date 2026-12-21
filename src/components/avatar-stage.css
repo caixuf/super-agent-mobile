@@ -105,6 +105,18 @@
 .avatar-stage__img.is-hidden.is-crossfading { opacity: 1; }
 .avatar-stage__img.is-empty,
 .avatar-stage__img.is-broken { opacity: 0; }
+/* 活形象视频：与静帧同构图叠放，canplay 后淡入（.is-hidden 同 img 口径） */
+.avatar-stage__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 32%;
+  user-select: none;
+  transition: opacity var(--dur-3, 320ms) var(--ease-out, ease-out);
+}
+.avatar-stage__video.is-hidden { opacity: 0; }
 
 /* ---- 眨眼近似：眼线高度柔影带快速下压（无眼部图层时的光影暗示，
    不是真眼睑；周期 5.2s 里只占约 3%，其余时间完全透明） ---- */

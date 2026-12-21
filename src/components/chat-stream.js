@@ -74,6 +74,9 @@ export function mountChatStream(el, props = {}) {
         ? (t) => (props.deps.extractByRules(t) || []).map((text) => ({ text, source: 'chat-rule' }))
         : defaultExtractByRulesDetailed),
     chatStream: props.deps?.chatStream || defaultChatStream,
+    // 聊天驱动配置（v1.1）：装配层注入 handleChatTool(text)->回执|null；
+    // 命中本地指令真执行并回执，不走模型；未注入/未命中走正常聊天。
+    chatTool: typeof props.deps?.chatTool === 'function' ? props.deps.chatTool : null,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
   };
   // 取消能力探测：冻结契约 chatStream(messages,onDelta,{signal}) 支持
@@ -497,6 +500,17 @@ export function mountChatStream(el, props = {}) {
         { footnote: cand ? `另有 ${cand} 条待你确认` : '' },
       );
       return;
+    }
+
+    // 1.5) 聊天驱动配置：换形象/主题/模式/昵称/生成形象等本地指令
+    // 先于规则抽取与模型执行（指令不进记忆本体），回执即助理气泡，
+    // 界面经 avatar 单源订阅即变。生成类费用确认闸在装配层执行器内。
+    if (deps.chatTool) {
+      let receipt = null;
+      try { receipt = await deps.chatTool(userText); }
+      catch (e) { receipt = `这条指令没执行成：${e?.message || e}。界面没动，你再说一次试试。`; }
+      if (!alive()) return;
+      if (receipt != null) { assistantReply(String(receipt)); return; }
     }
 
     // 2) 规则抽取先落盘（不依赖模型）。疑问句不抽，避免「我喜欢喝什么？」被存成记忆。

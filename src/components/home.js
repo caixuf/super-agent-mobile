@@ -78,6 +78,8 @@ function normalize(props) {
     theme,
     copy,
     stageSrc: asst?.src || copy.heroSrc,
+    stageVideo: asst?.liveSrc || '',
+    animate: p.animate !== false,
     stageState: ['idle', 'thinking', 'speaking', 'happy'].includes(p.stageState)
       ? p.stageState : 'idle',
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
@@ -174,7 +176,8 @@ export function mountHome(root, props) {
     sec.append(stageWrap);
     try {
       stageHandle = mountAvatarStage(stageWrap, {
-        src: p.stageSrc, state: p.stageState, animate: true, alt: '',
+        src: p.stageSrc, state: p.stageState, animate: p.animate, alt: '',
+        videoSrc: p.stageVideo,
       });
     } catch (e) {
       // 舞台装配失败优雅缺席：回落静态图，不白屏不破图。
@@ -331,7 +334,7 @@ export function mountHome(root, props) {
         theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
         counts: x.counts, state: x.state, error: x.error, heroSrc: x.heroSrc,
         name: x.copy.name, sub: x.copy.sub, stageSrc: x.stageSrc,
-        stageState: x.stageState,
+        stageState: x.stageState, stageVideo: x.stageVideo, animate: x.animate,
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
