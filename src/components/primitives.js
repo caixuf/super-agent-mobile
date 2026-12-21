@@ -38,20 +38,79 @@ export function esc(value) {
  * 真斜体 *重点*（两侧中文/标点/空白）照常渲染；代价明说：
  * *hello*world、*a & b*（esc 后 &amp; 含分号）这类不渲染，
  * 原样留字不改义。
+ * 粗体边界（R15 体验 P3-1）：与斜体同款，开/闭 ** 紧贴 ASCII
+ * 字母数字不配对——幂运算 2**3**4、x**2**y 原样不吃星；
+ * 中文贴粗体 价格**5**元、你喜欢喝**冰美式** 照常渲染。
+ * 代价明说：英文词内粗体 word**bold**word 不渲染、原样留字。
+ * 代码围栏（R15 体验 P3-2）：``` 围栏段整体隔离不解析
+ * （围栏字面原样留字、不冒充代码块样式），围栏内 ** 不成
+ * 粗体、代码内容不改义；未闭合围栏（流式半截）隔离到文末。
+ * 三重星（R15 体验 P3-3）：***粗斜*** 渲染粗+斜不残星；
+ * 斜内嵌粗 *斜 **粗** 斜* 外层斜体照常成形。
  */
 export function renderInlineMd(text) {
-  const src = String(text ?? '');
-  return src.split(/(`[^`\n]+`)/g).map((seg) => {
-    if (seg.length > 1 && seg.startsWith('`') && seg.endsWith('`')) {
-      return `<code>${esc(seg.slice(1, -1))}</code>`;
+  const src = String(text ?? '').replace(/[\u0000-\u0002]/g, '');
+  // 先切代码围栏段：``` 起、下一个 ``` 止（整段隔离）；无闭合
+  // 且围栏在行首（流式半截）隔离到文末；句中提及 ``` 又无
+  // 闭合不当围栏，后文粗斜照常解析。
+  const segments = [];
+  let rest = src;
+  for (;;) {
+    const open = /```+/.exec(rest);
+    if (!open) { segments.push({ fence: false, text: rest }); break; }
+    const afterOpen = rest.slice(open.index + open[0].length);
+    const close = /```+/.exec(afterOpen);
+    const lineStart = /(^|\n)[ \t]*$/.test(rest.slice(0, open.index));
+    if (!close && !lineStart) {
+      segments.push({ fence: false, text: rest.slice(0, open.index + open[0].length) });
+      rest = afterOpen;
+      continue;
     }
-    return esc(seg)
-      .replace(/\*\*((?:[^*]|\*(?!\*))+?)\*\*/g,
-        (m, inner) => (inner.trim() && inner === inner.trim()
-          ? `<strong>${inner}</strong>` : m))
-      .replace(/(?<![*\w])\*([^\s*，。；：、！？,.;:!?=<>\n](?:[^*，。；：、！？,.;:!?=<>\n\r]*[^\s*，。；：、！？,.;:!?=<>\n])?)\*(?![*\w])/g,
-        '<em>$1</em>');
-  }).join('');
+    if (open.index > 0) {
+      segments.push({ fence: false, text: rest.slice(0, open.index) });
+    }
+    const fenceEnd = close
+      ? open.index + open[0].length + close.index + close[0].length
+      : rest.length;
+    segments.push({ fence: true, text: rest.slice(open.index, fenceEnd) });
+    rest = rest.slice(fenceEnd);
+    if (!rest) break;
+  }
+  return segments.map((seg) => (seg.fence
+    ? esc(seg.text)
+    : seg.text.split(/(`[^`\n]+`)/g).map((part) => {
+      if (part.length > 1 && part.startsWith('`') && part.endsWith('`')) {
+        return `<code>${esc(part.slice(1, -1))}</code>`;
+      }
+      return renderEmphasis(esc(part));
+    }).join(''))).join('');
+}
+
+// 粗/斜/粗斜三式（入参已 esc）：生成标签先占位 stash 再还原，
+// 内层标记不被外层正则二次误吃，斜内嵌粗的外层也能跨过
+// 已成形的 <strong> 配对。占位符用控制字符（原文已剥除）。
+function renderEmphasis(escaped, stash = null) {
+  const top = stash === null;
+  if (top) stash = [];
+  const keep = (html) => {
+    stash.push(html);
+    return `\u0001${stash.length - 1}\u0002`;
+  };
+  const trimmed = (inner) => inner.trim() && inner === inner.trim();
+  let out = escaped
+    .replace(/(?<![A-Za-z0-9*])\*\*\*((?:[^*]|\*(?!\*\*))+?)\*\*\*(?![A-Za-z0-9*])/g,
+      (m, inner) => (trimmed(inner)
+        ? keep(`<strong><em>${renderEmphasis(inner, stash)}</em></strong>`) : m))
+    .replace(/(?<![A-Za-z0-9*])\*\*((?:[^*]|\*(?!\*))+?)\*\*(?![A-Za-z0-9*])/g,
+      (m, inner) => (trimmed(inner)
+        ? keep(`<strong>${renderEmphasis(inner, stash)}</strong>`) : m))
+    .replace(/(?<![*\w])\*([^\s*，。；：、！？,.;:!?=<>\n](?:[^*，。；：、！？,.;:!?=<>\n\r]*[^\s*，。；：、！？,.;:!?=<>\n])?)\*(?![*\w])/g,
+      (m, inner) => keep(`<em>${inner}</em>`));
+  if (!top) return out;
+  while (/\u0001\d+\u0002/.test(out)) {
+    out = out.replace(/\u0001(\d+)\u0002/g, (_m, i) => stash[Number(i)]);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- 图标注册表

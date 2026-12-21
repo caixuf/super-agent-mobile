@@ -974,7 +974,14 @@ test('R12-1 SSE 2MiB 长行 1KiB chunk 喂入：耗时有界、语义不回归',
   const payload = enc.encode(
     `data: {"choices":[{"delta":{"content":"${content}"}}]}\n\n`
     + 'data: [DONE]\n\n');
-  for (const chunkBytes of [1024, 256]) {
+  // 计时口径（R15 工程 P3）：墙钟单跑 500ms 线在并行负载下
+  // 假红（load 8 时 636ms、隔离复跑绿）。改中位数+相对基线：
+  // 同 payload 大 chunk（64KiB）作基线与小 chunk 交错各跑
+  // 3 轮，取中位耗时与中位比值。判别力不放宽：旧版二次方
+  // 拼接 1KiB chunk 6.5s、相对大 chunk 比值两个数量级；
+  // 现版线性比值个位数。绝对线 500ms 保留为无负载口径，
+  // 比值线只救负载抖动，5s 硬帽防真二次方被相对口径洗白。
+  const runChunk = async (chunkBytes) => {
     let i = 0;
     const t0 = Date.now();
     const full = await chatStream(MSG, () => {}, {
@@ -992,11 +999,27 @@ test('R12-1 SSE 2MiB 长行 1KiB chunk 喂入：耗时有界、语义不回归',
         }) },
       }),
     });
-    const elapsed = Date.now() - t0;
     assert.equal(full.length, content.length, '长行正文完整不截断');
     assert.ok(full.startsWith('xxx') && full.endsWith('xxx'));
-    assert.ok(elapsed < 500,
-      `${chunkBytes}B chunk 长行必须线性 settle（目标 <500ms），实际 ${elapsed}ms`);
+    return Date.now() - t0;
+  };
+  const medianOf = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  for (const chunkBytes of [1024, 256]) {
+    const runs = [];
+    const ratios = [];
+    for (let round = 0; round < 3; round++) {
+      const base = await runChunk(64 * 1024);
+      const elapsed = await runChunk(chunkBytes);
+      runs.push(elapsed);
+      ratios.push(elapsed / Math.max(base, 1));
+    }
+    const median = medianOf(runs);
+    const medianRatio = medianOf(ratios);
+    assert.ok(
+      median < 500 || (medianRatio < 12 && median < 5000),
+      `${chunkBytes}B chunk 长行必须线性 settle（目标中位 <500ms），`
+      + `实际中位 ${median}ms（三跑 ${runs.join('/')}ms，`
+      + `相对大 chunk 中位比值 ${medianRatio.toFixed(2)}）`);
   }
 });
 

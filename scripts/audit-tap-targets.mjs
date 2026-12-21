@@ -51,7 +51,10 @@
 //   确禁用后代保留。函数伪类（R13）：:matches/:-webkit-any/
 //   :-moz-any 与 :is/:where 同为并集组，须每支都带状态形态
 //   才豁免；其余函数伪类括号段（:nth-child(1 of .is-hidden)
-//   等）整体剥离再判，内里状态串不算本体状态。all 值
+//   等）整体剥离再判，内里状态串不算本体状态。转义整面
+//   （R15）：类/伪类（含函数伪类名）/属性名/元素名/id 的
+//   ident token 一律去转义再比对，:\6eot(.is-hidden) 不假
+//   豁免、[\68idden] 不误红；证据面从宽、豁免面从严。all 值
 //   var() 与 kill 值同口径（R11）：可解析按解析值判重置，
 //   不可解析不可证违规。
 //   仓内现存 display:none 逐条对账（R10）：[hidden] 态与伪
@@ -74,10 +77,16 @@ const INTERACTIVE_TAIL = new Set([
   'row', 'menu', 'summary', 'thumb', 'handle',
 ]);
 const tailOf = (cls) => cls.replace(/^\./, '').split('__').pop().split('--')[0];
-const isInteractiveClass = (cls) => {
-  const tail = tailOf(cls);
+// 证据面从宽（R15）：转义点并入的单类名 .x-btn\.is-hidden 去转义
+// 后是 x-btn.is-hidden，任一 点分段带交互尾缀即算可点证据；
+// 豁免面从严，该类名不是 .is-hidden 状态类（stateExempt 另判）。
+const classParts = (cls) => cls.replace(/^\./, '').split('.').filter(Boolean);
+const isInteractiveClass = (cls) => classParts(cls).some((part) => {
+  const tail = tailOf(part);
   return INTERACTIVE_TAIL.has(tail) || /(?:btn|button)$/.test(tail);
-};
+});
+const hasInteractiveTail = (cls) => classParts(cls).some((part) =>
+  INTERACTIVE_TAIL.has(tailOf(part).split('-').pop()));
 // 不可点的同名装饰/容器/伴随类（热区由伴随基类提供，见理由）
 const ALLOWLIST = new Map([
   ['.chat-stream__chips', '容器'],
@@ -230,12 +239,110 @@ function makePxValue(customProps) {
   return pxValue;
 }
 
-/** 按顶层逗号切选择器表（括号/属性/引号内逗号不切，:is(a,b) 不碎）。 */
+// CSS 标识符转义整面口径（R15 工程 P3）：类名/伪类名（含函数
+// 伪类名）/属性名/元素名/id 里的转义与字面同义——.is\-hidden、
+// :\6eot(...)、[\68idden]、\66ieldset 都须先按 token 去转义再
+// 比对，不许逐式打补丁（R14 只覆盖类/伪类 token，函数伪类名
+// 转义假豁免、属性名转义误红即由此来）。去转义只作用于单个
+// ident token，绝不整串去转义：\.is-hidden 是类名含字面点、
+// 不是状态类；属性值/引号内文本不参与 ident 比对。
+const CSS_IDENT_SRC = String.raw`(?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S])|[-\w\u0080-\uFFFF])+`;
+const CSS_ESCAPE_RE = /^\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S])/;
+function unescapeCssIdent(raw) {
+  return String(raw).replace(
+    /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([\s\S]))/g,
+    (_m, hex, ch) => (hex
+      ? String.fromCodePoint(parseInt(hex, 16) || 0xfffd) : ch));
+}
+// 跳过引号串/属性段（转义感知），返回段后下标；非此形态返回 -1。
+function skipQuotedOrAttr(text, i) {
+  const c = text[i];
+  if (c === '"' || c === "'") {
+    let j = i + 1;
+    while (j < text.length) {
+      if (text[j] === '\\') { j += 2; continue; }
+      if (text[j] === c) return j + 1;
+      j++;
+    }
+    return text.length;
+  }
+  if (c === '[') {
+    let j = i + 1;
+    while (j < text.length) {
+      const skipped = skipQuotedOrAttr(text, j);
+      if (skipped > j) { j = skipped; continue; }
+      if (text[j] === '\\') {
+        const esc = CSS_ESCAPE_RE.exec(text.slice(j));
+        j += esc ? esc[0].length : 1;
+        continue;
+      }
+      if (text[j] === ']') return j + 1;
+      j++;
+    }
+    return text.length;
+  }
+  return -1;
+}
+// 找下一个函数伪类段（属性段/引号/转义冒号内不算）：
+// 返回 {start, end, name（去转义 lowercase）, inner} 或 null。
+// :\6eot(.a) 的 name 是 not、:\68 as(.a) 是 has、
+// :\6e th-child(...) 是 nth-child，与字面写法同判。
+function findFunctionPseudo(text, from = 0) {
+  const headRe = new RegExp(String.raw`^::?(${CSS_IDENT_SRC})\(`);
+  for (let i = from; i < text.length; i++) {
+    const skipped = skipQuotedOrAttr(text, i);
+    if (skipped > i) { i = skipped - 1; continue; }
+    if (text[i] === '\\') {
+      const esc = CSS_ESCAPE_RE.exec(text.slice(i));
+      i += (esc ? esc[0].length : 1) - 1;
+      continue;
+    }
+    if (text[i] !== ':') continue;
+    const m = headRe.exec(text.slice(i));
+    if (!m) continue;
+    let d = 1; let j = i + m[0].length;
+    const innerStart = j;
+    while (j < text.length && d > 0) {
+      const innerSkipped = skipQuotedOrAttr(text, j);
+      if (innerSkipped > j) { j = innerSkipped; continue; }
+      if (text[j] === '\\') {
+        const esc = CSS_ESCAPE_RE.exec(text.slice(j));
+        j += esc ? esc[0].length : 1;
+        continue;
+      }
+      if (text[j] === '(') d++;
+      else if (text[j] === ')') d--;
+      j++;
+    }
+    return {
+      start: i,
+      end: j,
+      name: unescapeCssIdent(m[1]).toLowerCase(),
+      inner: text.slice(innerStart, d === 0 ? j - 1 : j),
+    };
+  }
+  return null;
+}
+
+/** 按顶层逗号切选择器表（括号/属性/引号内逗号不切，:is(a,b) 不碎；
+ * 转义逗号 \, 是类名字面逗号，同样不切，R15）。 */
 function splitSelectorList(prelude) {
   const parts = [];
   let cur = ''; let d = 0; let quote = null;
-  for (const c of prelude) {
-    if (quote) { cur += c; if (c === quote) quote = null; continue; }
+  for (let i = 0; i < prelude.length; i++) {
+    const c = prelude[i];
+    if (quote) {
+      cur += c;
+      if (c === '\\' && i + 1 < prelude.length) { cur += prelude[++i]; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '\\') {
+      const esc = CSS_ESCAPE_RE.exec(prelude.slice(i));
+      cur += esc ? esc[0] : c;
+      i += (esc ? esc[0].length : 1) - 1;
+      continue;
+    }
     if (c === '"' || c === "'") { quote = c; cur += c; continue; }
     if (c === '(' || c === '[') d++;
     if (c === ')' || c === ']') d--;
@@ -320,12 +427,22 @@ export function parseCssRules(css) {
   return rules;
 }
 
-/** 选择器最后一个复合段（组合符在括号/属性/引号外才算分隔）。 */
+/** 选择器最后一个复合段（组合符在括号/属性/引号外才算分隔；
+ * 转义组合符/空白是 ident 字面字符，不算分隔，R15）。 */
 function lastCompound(sel) {
   let d = 0; let quote = null; let last = 0;
   for (let i = 0; i < sel.length; i++) {
     const c = sel[i];
-    if (quote) { if (c === quote) quote = null; continue; }
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '\\') {
+      const esc = CSS_ESCAPE_RE.exec(sel.slice(i));
+      i += (esc ? esc[0].length : 1) - 1;
+      continue;
+    }
     if (c === '"' || c === "'") { quote = c; continue; }
     if (c === '(' || c === '[') d++;
     else if (c === ')' || c === ']') d--;
@@ -334,21 +451,24 @@ function lastCompound(sel) {
   return sel.slice(last).trim();
 }
 
-/** 剥 :not()/:has()（内里不是本体）与其它伪类，:where/:is 解包保留本体。 */
+/** 剥 :not()/:has()（内里不是本体），并集组解包保留本体；
+ * 函数伪类名转义与字面同判（:\6eot 即 :not，R15）。 */
 function unwrapCompound(compound) {
   let out = compound;
+  let cursor = 0;
   for (;;) {
-    const m = /:(not|has|where|is)\(/.exec(out);
-    if (!m) break;
-    let d = 1; let j = m.index + m[0].length;
-    while (j < out.length && d > 0) {
-      if (out[j] === '(') d++;
-      else if (out[j] === ')') d--;
-      j++;
+    const fn = findFunctionPseudo(out, cursor);
+    if (!fn) break;
+    if (['not', 'has'].includes(fn.name)) {
+      out = out.slice(0, fn.start) + out.slice(fn.end);
+      cursor = fn.start;
+    } else if (['where', 'is', 'matches', '-webkit-any', '-moz-any']
+      .includes(fn.name)) {
+      out = out.slice(0, fn.start) + fn.inner + out.slice(fn.end);
+      cursor = fn.start;
+    } else {
+      cursor = fn.end;
     }
-    const inner = out.slice(m.index + m[0].length, j - 1);
-    const keep = (m[1] === 'where' || m[1] === 'is') ? inner : '';
-    out = out.slice(0, m.index) + keep + out.slice(j);
   }
   return out;
 }
@@ -356,13 +476,61 @@ function unwrapCompound(compound) {
 function compoundInfo(sel) {
   const raw = lastCompound(sel);
   const unwrapped = unwrapCompound(raw);
-  const attrs = [...unwrapped.matchAll(/\[([\w-]+)(?:\s*[*^$|~]?=\s*["']?([^"'\]]*)["']?)?\]/g)]
-    .map(m => [m[1], m[2] || '']);
-  const noAttr = unwrapped.replace(/\[[^\]]*\]/g, '');
-  const noPseudo = noAttr.replace(/::?[a-z-]+(\([^)]*\))?/gi, '');
-  const classes = [...noPseudo.matchAll(/\.([\w-]+)/g)].map(m => `.${m[1]}`);
-  const element = (/^([a-z][\w-]*|\*)/i.exec(noPseudo.trim()) || [])[1]?.toLowerCase() || null;
-  const id = (/#([\w-]+)/.exec(noPseudo) || [])[1] || null;
+  // 属性名/类名/元素名/id 一律 token 去转义再比对（R15 整面）：
+  // [\72ole=button]、.x\-btn、\62utton 与字面写法同判。
+  const attrs = [];
+  let noAttr = '';
+  for (let i = 0; i < unwrapped.length; i++) {
+    const skipped = unwrapped[i] === '['
+      ? skipQuotedOrAttr(unwrapped, i) : -1;
+    if (skipped > i) {
+      const seg = unwrapped.slice(i, skipped);
+      const m = new RegExp(String.raw`^\[\s*(${CSS_IDENT_SRC})\s*(?:[*^$|~]?=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*[isIS]?)?\]$`)
+        .exec(seg);
+      if (m) {
+        attrs.push([unescapeCssIdent(m[1]).toLowerCase(),
+          unescapeCssIdent(m[2] ?? m[3] ?? m[4] ?? '')]);
+      }
+      i = skipped - 1;
+      continue;
+    }
+    noAttr += unwrapped[i];
+  }
+  let noPseudo = '';
+  for (let i = 0; i < noAttr.length;) {
+    const fn = findFunctionPseudo(noAttr, i);
+    const plain = new RegExp(String.raw`::?${CSS_IDENT_SRC}`).exec(noAttr.slice(i));
+    if (noAttr[i] === ':' && fn && fn.start === i) {
+      i = fn.end;
+    } else if (noAttr[i] === ':' && plain && plain.index === 0) {
+      i += plain[0].length;
+    } else {
+      noPseudo += noAttr[i];
+      i++;
+    }
+  }
+  // 类/id 扫描跳过转义序列：\.x-btn 是类名含字面点、不是 .x-btn
+  const classes = [];
+  let id = null;
+  const identAt = new RegExp(String.raw`^(${CSS_IDENT_SRC})`);
+  for (let i = 0; i < noPseudo.length; i++) {
+    if (noPseudo[i] === '\\') {
+      const esc = CSS_ESCAPE_RE.exec(noPseudo.slice(i));
+      i += (esc ? esc[0].length : 1) - 1;
+      continue;
+    }
+    if (noPseudo[i] === '.' || noPseudo[i] === '#') {
+      const m = identAt.exec(noPseudo.slice(i + 1));
+      if (!m) continue;
+      if (noPseudo[i] === '.') classes.push(`.${unescapeCssIdent(m[1])}`);
+      else if (id === null) id = unescapeCssIdent(m[1]);
+      i += m[0].length;
+    }
+  }
+  const elementMatch = new RegExp(
+    String.raw`^(${CSS_IDENT_SRC}|\*)`).exec(noPseudo.trim());
+  const element = elementMatch
+    ? unescapeCssIdent(elementMatch[1]).toLowerCase() : null;
   return { raw, classes, attrs, element, id, universal: element === '*' };
 }
 
@@ -623,21 +791,6 @@ export function auditTapCss(css, file = '<css>') {
     // :not([hidden]) 是明确非隐藏态，内里状态类不豁免；:has()
     // 里是后代状态、不是本体隐藏态，同样不豁免。:is()/:where()
     // 包裹的本体状态类保留豁免。aria-disabled="false" 非禁用态。
-    const stripNotHas = (text) => {
-      let out = text;
-      for (;;) {
-        const m = /:(not|has)\(/i.exec(out);
-        if (!m) break;
-        let d = 1; let j = m.index + m[0].length;
-        while (j < out.length && d > 0) {
-          if (out[j] === '(') d++;
-          else if (out[j] === ')') d--;
-          j++;
-        }
-        out = out.slice(0, m.index) + out.slice(j);
-      }
-      return out;
-    };
     // 状态形态锚定本体位（R11）+ kill 目标复合选择器（R12）：
     // 属性形态只认属性名位（[data-aria-disabled]/类名含
     // aria-disabled 子串不算），值 ="false" 非禁用/隐藏态；
@@ -650,78 +803,111 @@ export function auditTapCss(css, file = '<css>') {
     // （后代/子组合符相连）上 [hidden]/.is-hidden 语义确隐藏、
     // fieldset[disabled]/fieldset:disabled 确禁用后代，保留
     // 豁免；兄弟组合符（+/~）之前的复合段不是祖先，不算。
+    // 转义整面（R15 工程 P3）：函数伪类名/属性名/元素名与类/
+    // 伪类 token 同走 token 去转义——:\6eot(.is-hidden) 是
+    // :not 不假豁免、:\69s(.is-hidden,.other) 并集含非状态支
+    // 不豁免、[\68idden]/[dis\61 bled] 是真状态属性不误红。
     const stateExempt = (() => {
-      const attrRe = /\[\s*([\w-]+)\s*(?:[~|^$*]?=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*[isIS]?)?\]/g;
-      // 剥全部函数伪类括号段（R13 P3）：:nth-child(1 of
-      // .is-hidden)/:host(.is-hidden) 内里状态串不是本体状态，
-      // 子串命中误豁免。:is/:where/:matches 等并集组已在
-      // compoundExempt 另判（每支须带状态），到这里的段一律剥。
-      // 属性段/引号内不剥（[data-x=":nth-child(.is-hidden)"]
-      // 是属性值不是伪类）。
-      const stripFunctionPseudos = (text) => {
-        let out = '';
-        for (let k = 0; k < text.length; k++) {
-          const c = text[k];
-          if (c === '[') {
-            let j = k + 1; let quote = null;
-            while (j < text.length) {
-              if (quote) { if (text[j] === quote) quote = null; }
-              else if (text[j] === '"' || text[j] === "'") quote = text[j];
-              else if (text[j] === ']') { j++; break; }
-              j++;
-            }
-            out += text.slice(k, j); k = j - 1; continue;
+      const UNION_PSEUDOS = ['is', 'where', 'matches', '-webkit-any', '-moz-any'];
+      // 剥 :not()/:has() 段（转义名同判；属性段/引号内不剥，
+      // [data-x=":not(.is-hidden)"] 是属性值不是伪类）。
+      const stripNotHas = (text) => {
+        let out = text;
+        let cursor = 0;
+        for (;;) {
+          const fn = findFunctionPseudo(out, cursor);
+          if (!fn) break;
+          if (fn.name === 'not' || fn.name === 'has') {
+            out = out.slice(0, fn.start) + out.slice(fn.end);
+            cursor = fn.start;
+          } else {
+            cursor = fn.end;
           }
-          const m = /^::?-?[\w-]+\(/.exec(text.slice(k));
-          if (c === ':' && m) {
-            let d = 1; let j = k + m[0].length; let quote = null;
-            while (j < text.length && d > 0) {
-              const ch = text[j];
-              if (quote) { if (ch === quote) quote = null; }
-              else if (ch === '"' || ch === "'") quote = ch;
-              else if (ch === '(') d++;
-              else if (ch === ')') d--;
-              j++;
-            }
-            k = j - 1; continue;
-          }
-          out += c;
         }
         return out;
+      };
+      // 剥全部函数伪类括号段（R13 P3）：:nth-child(1 of
+      // .is-hidden)/:host(.is-hidden) 内里状态串不是本体状态，
+      // 子串命中误豁免。并集组已在 compoundExempt 另判（每支
+      // 须带状态），到这里的段一律剥。转义名同判（R15）：
+      // :\6e th-child(1 of .is-hidden) 同样整段剥。
+      const stripFunctionPseudos = (text) => {
+        let out = text;
+        for (;;) {
+          const fn = findFunctionPseudo(out);
+          if (!fn) break;
+          out = out.slice(0, fn.start) + out.slice(fn.end);
+        }
+        return out;
+      };
+      // 属性段清单（名/值 token 去转义）+ 剥属性段后的文本：
+      // 属性值里的状态串不算状态类，值转义 false 同判非状态。
+      const splitAttrs = (text) => {
+        const attrs = [];
+        let noAttr = '';
+        for (let i = 0; i < text.length; i++) {
+          const skipped = text[i] === '['
+            ? skipQuotedOrAttr(text, i) : -1;
+          if (skipped > i) {
+            const seg = text.slice(i, skipped);
+            const m = new RegExp(String.raw`^\[\s*(${CSS_IDENT_SRC})\s*(?:[~|^$*]?=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*[isIS]?)?\]$`)
+              .exec(seg);
+            if (m) {
+              attrs.push({
+                name: unescapeCssIdent(m[1]).toLowerCase(),
+                val: unescapeCssIdent(m[2] ?? m[3] ?? m[4] ?? '')
+                  .toLowerCase(),
+              });
+            }
+            i = skipped - 1;
+            continue;
+          }
+          noAttr += text[i];
+        }
+        return { attrs, noAttr };
       };
       // 单个复合段（已剥 :not/:has、并集组另判）的状态判定：
       // mode 'self' 本体全状态形态；'ancestor' 只认确隐藏形态
       // （hidden 类/属性）+ fieldset 禁用。
       const compoundState = (compound, mode) => {
         const bare = stripFunctionPseudos(stripNotHas(compound));
-        const isFieldset = /^fieldset(?![\w-])/i.test(bare.trim());
-        for (const m of bare.matchAll(attrRe)) {
-          const name = m[1].toLowerCase();
-          const val = (m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
+        const { attrs, noAttr } = splitAttrs(bare);
+        const elementMatch = new RegExp(
+          String.raw`^(${CSS_IDENT_SRC})`).exec(noAttr.trim());
+        const isFieldset = elementMatch
+          && unescapeCssIdent(elementMatch[1]).toLowerCase() === 'fieldset';
+        for (const { name, val } of attrs) {
           if (val === 'false') continue;
           if (mode === 'self'
             && ['disabled', 'hidden', 'aria-disabled'].includes(name)) return true;
           if (mode === 'ancestor' && name === 'hidden') return true;
           if (mode === 'ancestor' && isFieldset && name === 'disabled') return true;
         }
-        const noAttr = bare.replace(attrRe, '');
-        // CSS 转义类名/伪类名（R14 P3）：.is\-hidden、.is\2dhidden、
-        // .\69s-hidden 与 .is-hidden 同义，曾误红。类/伪类 token
-        // 整段抓取后去转义再比对（不整串去转义：\.is-hidden 是
-        // 类名含字面点、不是状态类，不许假豁免）；token 续字含
-        // 非 ASCII，.is-hiddené 不是隐藏态。属性段已剥，属性值
-        // 里的转义状态串不算。
-        const unescapeIdent = (raw) => raw.replace(
-          /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([\s\S]))/g,
-          (_m, hex, ch) => (hex
-            ? String.fromCodePoint(parseInt(hex, 16) || 0xfffd) : ch));
-        const identRe = String.raw`((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S])|[-\w\u0080-\uFFFF])+)`;
-        const classNames = [...noAttr.matchAll(
-          new RegExp(String.raw`\.${identRe}`, 'g'))]
-          .map((m) => unescapeIdent(m[1]));
-        const pseudoNames = [...noAttr.matchAll(
-          new RegExp(String.raw`::?${identRe}`, 'g'))]
-          .map((m) => unescapeIdent(m[1]).toLowerCase());
+        // 类/伪类 token 整段抓取后去转义再比对（不整串去转义：
+        // \.is-hidden 是类名含字面点、不是状态类，不许假豁免）；
+        // token 续字含非 ASCII，.is-hiddené 不是隐藏态。扫描跳过
+        // 转义序列，字面点/冒号不冒充类/伪类起始。
+        const classNames = [];
+        const pseudoNames = [];
+        const identAt = new RegExp(String.raw`^(${CSS_IDENT_SRC})`);
+        for (let i = 0; i < noAttr.length; i++) {
+          if (noAttr[i] === '\\') {
+            const esc = CSS_ESCAPE_RE.exec(noAttr.slice(i));
+            i += (esc ? esc[0].length : 1) - 1;
+            continue;
+          }
+          if (noAttr[i] === '.') {
+            const m = identAt.exec(noAttr.slice(i + 1));
+            if (m) { classNames.push(unescapeCssIdent(m[1])); i += m[0].length; }
+          } else if (noAttr[i] === ':') {
+            const m = identAt.exec(
+              noAttr.slice(i + (noAttr[i + 1] === ':' ? 2 : 1)));
+            if (m) {
+              pseudoNames.push(unescapeCssIdent(m[1]).toLowerCase());
+              i += m[0].length;
+            }
+          }
+        }
         if (mode === 'self') {
           return pseudoNames.includes('disabled')
             || classNames.includes('is-disabled')
@@ -731,26 +917,26 @@ export function auditTapCss(css, file = '<css>') {
           || (isFieldset && pseudoNames.includes('disabled'));
       };
       // 复合段含并集组（:is/:where 及旧名 :matches/:-webkit-any/
-      // :-moz-any，R13 P3）：组外状态形态直接算；组内须每个并集
-      // 分支都带状态形态才算（单分支 :is(.is-hidden) 等于本体，
-      // 一支 .other 即有非状态匹配面，不豁免）。
+      // :-moz-any，R13 P3；转义名同判，R15）：组外状态形态直接
+      // 算；组内须每个并集分支都带状态形态才算（单分支
+      // :is(.is-hidden) 等于本体，一支 .other 即有非状态匹配面，
+      // 不豁免）。非并集函数伪类整段留组外、由 compoundState
+      // 剥除，内里并集组不冒充本体组。
       const compoundExempt = (compound, mode) => {
         const bare = stripNotHas(compound);
         const groups = [];
         let outside = '';
-        let rest = bare;
+        let cursor = 0;
         for (;;) {
-          const m = /:(is|where|matches|-webkit-any|-moz-any)\(/i.exec(rest);
-          if (!m) { outside += rest; break; }
-          outside += rest.slice(0, m.index);
-          let d = 1; let j = m.index + m[0].length;
-          while (j < rest.length && d > 0) {
-            if (rest[j] === '(') d++;
-            else if (rest[j] === ')') d--;
-            j++;
+          const fn = findFunctionPseudo(bare, cursor);
+          if (!fn) { outside += bare.slice(cursor); break; }
+          if (UNION_PSEUDOS.includes(fn.name)) {
+            outside += bare.slice(cursor, fn.start);
+            groups.push(fn.inner);
+          } else {
+            outside += bare.slice(cursor, fn.end);
           }
-          groups.push(rest.slice(m.index + m[0].length, j - 1));
-          rest = rest.slice(j);
+          cursor = fn.end;
         }
         if (compoundState(outside, mode)) return true;
         return groups.some(inner => splitSelectorList(inner)
@@ -766,14 +952,18 @@ export function auditTapCss(css, file = '<css>') {
         };
         for (let k = 0; k < text.length; k++) {
           const c = text[k];
-          if (quote) { cur += c; if (c === quote) quote = null; continue; }
+          if (quote) {
+            cur += c;
+            if (c === '\\' && k + 1 < text.length) cur += text[++k];
+            else if (c === quote) quote = null;
+            continue;
+          }
           if (c === '"' || c === "'") { quote = c; cur += c; continue; }
           // CSS 转义序列整段入当前复合段（R14 P3）：\- \> \ 空格
           // 与十六进制转义的终止空白（.is\2d hidden）不是组合符/
           // 后代分隔，拆开会把状态类拆没。
           if (c === '\\') {
-            const esc = /^\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[\s\S])/
-              .exec(text.slice(k));
+            const esc = CSS_ESCAPE_RE.exec(text.slice(k));
             cur += esc ? esc[0] : c;
             k += (esc ? esc[0].length : 1) - 1;
             continue;
@@ -814,8 +1004,7 @@ export function auditTapCss(css, file = '<css>') {
     // prim-chip 类，tailOf 只认 __ 尾缀认不出）单独出现
     // pointer-events:none 等构造时也算可点证据，不许漏抓；
     // 尺寸审计口径不变，避免连字符容器类全量误报。
-    const killEvidence = declaresKill && classes.some(cls =>
-      INTERACTIVE_TAIL.has(tailOf(cls).split('-').pop()));
+    const killEvidence = declaresKill && classes.some(hasInteractiveTail);
     const evidence = interactive.length > 0 || cursorPointer || elementInteractive
       || attrInteractive || killEvidence
       || (!!info.id && declaresSize)
@@ -825,8 +1014,10 @@ export function auditTapCss(css, file = '<css>') {
     // allowlist 豁免只给不可点装饰：带 cursor:pointer 转可点即取消豁免
     if (classes.length && classes.every(c => ALLOWLIST.has(c)) && !cursorPointer
       && !elementInteractive && !attrInteractive) continue;
-    // 伪元素不是热区本体（::before/::after/::-webkit-scrollbar 等）
-    if (/::[a-z-]/.test(info.raw)) continue;
+    // 伪元素不是热区本体（::before/::after/::-webkit-scrollbar
+    // 等，转义名 ::\62efore 同判，R15；属性值里的 :: 不算）
+    if (new RegExp(String.raw`::${CSS_IDENT_SRC}`)
+      .test(info.raw.replace(/\[[^\]]*\]/g, ''))) continue;
     if (['svg', 'i', 'img'].includes(info.element)) continue;
     // 无尺寸无收缩的元素/属性基线规则（button{padding:0}）不判：
     // 热区由组件类提供，这里只抓声明层缩小。

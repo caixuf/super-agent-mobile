@@ -1213,6 +1213,10 @@ test('R10-3 scrub 1MiB detail 先截后抹：耗时有界、碎片不泄、detai
   const key = 'sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ';
   const norm = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
   const detail = `${norm.slice(0, 40)} ${'-'.repeat(1024 * 1024)}`;
+  // 计时口径（R15 工程 P3 同面）：三跑中位数，不拿单跑墙钟
+  // 在并行负载下假红；500ms 绝对线不变。
+  const runs = [];
+  for (let round = 0; round < 3; round++) {
   const t0 = Date.now();
   await assert.rejects(
     discoverModels({
@@ -1228,8 +1232,11 @@ test('R10-3 scrub 1MiB detail 先截后抹：耗时有界、碎片不泄、detai
         '巨 detail 里的碎片必须抹除');
       return true;
     });
-  assert.ok(Date.now() - t0 < 500,
-    `1MiB detail scrub 应先截后抹，实际 ${Date.now() - t0}ms`);
+  runs.push(Date.now() - t0);
+  }
+  const median = [...runs].sort((a, b) => a - b)[1];
+  assert.ok(median < 500,
+    `1MiB detail scrub 应先截后抹，实际中位 ${median}ms（三跑 ${runs.join('/')}ms）`);
 });
 
 test('R11-3 西里尔同形字变体：31 碎片 id 拒绝 + detail 抹除、正常名不误伤', async () => {

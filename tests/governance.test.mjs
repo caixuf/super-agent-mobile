@@ -1150,13 +1150,59 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
     return db;
   }
 
-  test('对抗簇 2000 条×400 字 govern 亚秒量级，跳过计数进 counts+audit', () => {
-    const db = clusterDb(20, 100, 400);
+  // 计时口径（R15 工程 P3）：墙钟单跑阈值在并行负载下假红
+  // （load 8 时簇构造单跑 4300ms、隔离复跑绿）。改中位数+
+  // 相对基线：同条数/同字长但文本互不共享 gram 的 distinct 库
+  // 作基线，簇/基线交错各跑 3 轮取中位数与中位比值。判别力
+  // 不放宽：旧版无界计数簇构造 6–12s、基线亚秒，比值 >18；
+  // 现版比值 ~1。绝对线 2500ms 保留为无负载口径，比值线
+  // 只救负载抖动，15s 硬帽防真挂死被相对口径洗白。
+  function distinctDb(n, len) {
+    const db = mkDb();
+    for (let i = 0; i < n; i++) {
+      let base = '';
+      for (let k = 0; k < len; k++) {
+        base += String.fromCodePoint(0x5000 + i * len + k);
+      }
+      fixture(db, {
+        id: `mdistinct${i}`, text: `${base}编号${i}`,
+        source: 'manual', status: 'active', confidence: 0.95,
+        evidence_ledger: [{ source: 'manual', day: '2026-12-21', via: 'admit' }],
+        version: i + 1,
+      });
+    }
+    return db;
+  }
+  const medianOf = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  function timedGovern(makeDb) {
+    const db = makeDb();
     const t = performance.now();
-    const g = govern(db, T0 + DAY);
-    const elapsed = performance.now() - t;
-    // 宽松阈值防 flaky（旧版同构造 6–12s）；桌面实测冷 ~0.5s
-    assert.ok(elapsed < 2500, `govern 簇构造耗时 ${elapsed.toFixed(0)}ms，计数阶段未有界`);
+    const result = govern(db, T0 + DAY);
+    return { db, result, elapsed: performance.now() - t };
+  }
+  function assertGovernBounded(len, label) {
+    const clusterRuns = [];
+    const ratios = [];
+    let first = null;
+    for (let round = 0; round < 3; round++) {
+      const base = timedGovern(() => distinctDb(2000, len));
+      const run = timedGovern(() => clusterDb(20, 100, len));
+      if (!first) first = run;
+      clusterRuns.push(run.elapsed);
+      ratios.push(run.elapsed / Math.max(base.elapsed, 1));
+    }
+    const median = medianOf(clusterRuns);
+    const medianRatio = medianOf(ratios);
+    assert.ok(
+      median < 2500 || (medianRatio < 6 && median < 15000),
+      `${label} govern 簇构造中位耗时 ${median.toFixed(0)}ms`
+      + `（三跑 ${clusterRuns.map((x) => x.toFixed(0)).join('/')}ms，`
+      + `相对基线中位比值 ${medianRatio.toFixed(2)}），计数阶段未有界`);
+    return first;
+  }
+
+  test('对抗簇 2000 条×400 字 govern 亚秒量级，跳过计数进 counts+audit', () => {
+    const { db, result: g } = assertGovernBounded(400, 'len400');
     assert.equal(byStatus(db, 'active').length, 2000, '数值冲突对不得误处置');
     assert.equal(g.merged, 0);
     assert.equal(g.near_dup_marked, 0);
@@ -1172,10 +1218,7 @@ describe('R8 govern 巡检有界（计数预算/代表配对/跳过明说）', (
   });
 
   test('对抗簇 2000 条×120 字同样有界', () => {
-    const db = clusterDb(20, 100, 120);
-    const t = performance.now();
-    govern(db, T0 + DAY);
-    assert.ok(performance.now() - t < 2500, 'len120 簇构造计数未有界');
+    const { db } = assertGovernBounded(120, 'len120');
     assert.equal(byStatus(db, 'active').length, 2000);
   });
 
