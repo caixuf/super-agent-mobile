@@ -11,3 +11,10 @@
 - 分享入口 ShareCaptureActivity SEND text/plain + SEND/SEND_MULTIPLE image/* 已在 Activity Resolver Table。
 - logcat: App pid 3610，error 级 0 条（-t 5000 全局 E 中 caixuf/superagent 命中 0），chromium ERROR/CONSOLE 无。
 - 卡点: 手机安全锁屏 showing=true，wm dismiss-keyguard+上滑无效，屏幕已回 Dozing。UI 项（双主题截图/记忆链路/force-stop 后数据计数/清痕弹窗）待用户解锁并保持亮屏后继续。
+
+## R3 新包装机试聊线（2026-12-21 17:01-17:14 CST，卡：手机未连 USB）
+- 基线 027983f，APK 25,835,766 B，sha256 f3320182...24c67，本机实测一致。
+- 经 Tailscale SSH 公司机 caixuf2（用户 20247）通；adb（C:\tmp\pt-r2\platform-tools）devices 为空，kill-server 重启后仍空。
+- Windows PnP 现存设备无 VID_22D9/VID_18D1、无 Android/ADB/OnePlus 设备——手机当前没插在公司机 USB 上（不是锁屏问题，是物理未连接），17:06-17:14 轮询 7+ 次均无设备。
+- 新包已预置公司机 C:\tmp\sa-mobile-027983f.apk，certutil SHA256=f3320182...24c67 与本机一致；手机插回后可直接 install -r（保留数据）。
+- 未做：install/冷启动/双主题截图/记忆链路/force-stop 计数/清痕弹窗/设置选 MiniMax 国内填 key 试聊——全部等手机 USB 插回公司机+解锁亮屏+用户本人填 key。未清数据、未卸载、未动既有记忆/待办/设置。

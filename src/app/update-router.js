@@ -11,8 +11,9 @@
 //   屏内、或为 null（iOS Safari 点按钮不聚焦的常态，click 还没落）时都延
 //   一帧再 flush；延帧 deliver 前复查 isEditing，用户已重新聚焦输入框则
 //   继续延后不冲编辑态；force 只绕过签名外的「切入即比对」门，不绕编辑
-//   保护——force 时正在编辑同样延后并标脏，失焦/切屏补送（数据不丢，
-//   只是不冲草稿）。
+//   保护、也不绕 click 竞态延帧（R4 工程：force+relatedTarget 在屏内
+//   曾同步 deliver 吞 click）——force 时正在编辑同样延后并标脏，
+//   失焦/切屏补送（数据不丢，只是延一帧）。
 // 本模块不碰 DOM：isEditing 由装配层注入，纯逻辑可单测。
 
 function signature(props) {
@@ -83,7 +84,7 @@ export function createUpdateRouter({ getRoute, isEditing = () => false, schedule
       const focusRace = relatedTarget
         ? !!screenEl?.contains?.(relatedTarget)
         : (fromFocusOut || screenEl != null); // screenEl 只在 focusout 路径传，null relatedTarget 同延帧
-      if (!force && focusRace) {
+      if (focusRace) { // force 也不绕 click 竞态延帧（R4）
         raf(() => {
           if (entries.get(route) !== entry) return;
           if (editingNow()) { entry.dirty = true; return; }

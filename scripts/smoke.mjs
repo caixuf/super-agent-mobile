@@ -1,12 +1,19 @@
 // 冒烟守门（评审 M15 扩围）：全部组件 js/css + 装配模块存在性、index.html
-// 静态 CSS 引用完整且顺序确定、app.js 瘦身线、生产探针已删。src 必查；
-// dist 存在时同查（npm test 不依赖先 build，build 后自动验产物）。
+// 静态 CSS 引用完整且顺序确定、app.js 瘦身线、生产探针已删。
+// R4 工程 P2-2：smoke 先 build 再验产物——验的永远是当前 src 的产物，
+// 不验上次的陈旧 dist。SA_SMOKE_NO_BUILD=1 可跳过 build（此时仍按
+// 整图指纹从 dist 现算比对，陈旧/被改产物照样红）。
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { auditTapTargets } from './audit-tap-targets.mjs';
 
 const fail = msg => { console.error('smoke FAIL:', msg); process.exit(1); };
+if (process.env.SA_SMOKE_NO_BUILD !== '1') {
+  const build = spawnSync(process.execPath, ['scripts/build.mjs'], { stdio: 'inherit' });
+  if (build.status !== 0) fail('build 失败（smoke 前置 build）');
+}
 
 const components = readdirSync('src/components').filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));
 if (!components.length) fail('src/components 为空');
@@ -66,7 +73,8 @@ if (/--[\w-]+\s*:/.test(styleCss.replace(/\/\*[\s\S]*?\*\//g, ''))) fail('style.
 // dist 存在时验产物完整（组件改名/缺失在 build 产物里也要报）
 // R2 M15：dist CSS 已合并为 bundle.css 单文件，index 只引用它
 let distChecked = 0;
-if (existsSync('dist/index.html')) {
+if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产出或被删）');
+{
   const distHtml = readFileSync('dist/index.html', 'utf8');
   const hash8 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 8);
   // bundle/app 入口内容 hash（R3 P2-4）：文件名指纹必须与内容一致
@@ -81,11 +89,8 @@ if (existsSync('dist/index.html')) {
   }
   distChecked++;
   const appFile = readdirSync('dist').find(f => /^app\.[0-9a-f]{8}\.js$/.test(f));
-  if (!appFile) fail('dist 缺 app.<hash>.js（内容指纹）');
+  if (!appFile) fail('dist 缺 app.<hash>.js（整图指纹）');
   if (!distHtml.includes(`src="${appFile}"`)) fail(`dist/index 未引用 ${appFile}`);
-  if (!appFile.includes(hash8(readFileSync(join('dist', appFile))))) {
-    fail(`${appFile} hash 与内容不一致`);
-  }
   distChecked++;
   // dist JS 全量扩查（R3 M15）：src 每个 .js 都要在 dist（app.js 改 hash 名除外），
   // 含 src/modules 全部子模块，不再只查组件与 assembly。
@@ -99,12 +104,30 @@ if (existsSync('dist/index.html')) {
     if (!existsSync(join('dist', rel))) fail(`dist 缺 JS: ${rel}`);
     distChecked++;
   }
+  // 整图指纹现算比对（R4 P2-1）：全部 dist JS（app.<hash>.js 按
+  // app.js 计）+ bundle CSS 重算 graphHash，入口名必须与之一致——
+  // 子模块被改/陈旧而入口名没变时在这里红。
+  const distJs = walkJs('dist')
+    .filter(f => !f.startsWith(join('dist', 'vendor')))
+    .map(f => {
+      let rel = f.slice('dist/'.length);
+      if (/^app\.[0-9a-f]{8}\.js$/.test(rel)) rel = 'app.js';
+      return [rel, readFileSync(f, 'utf8')];
+    })
+    .sort(([a], [b]) => a.localeCompare(b));
+  const graphHash = hash8(distJs.map(([rel, out]) => `${rel}\0${out}`).join('\0')
+    + '\0' + bundle);
+  const appBuf = readFileSync(join('dist', appFile));
+  const expectApp = `app.${hash8(Buffer.concat([appBuf, Buffer.from(`\0${graphHash}`)]))}.js`;
+  if (appFile !== expectApp) {
+    fail(`整图指纹不一致：入口 ${appFile}，现算应为 ${expectApp}（子模块与入口脱节）`);
+  }
   for (const f of ['dist/assets/xiaotao-card.jpg', 'dist/assets/nova-hero.jpg']) {
     if (!existsSync(f)) fail(`missing ${f}`);
     distChecked++;
   }
 }
-console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines, tap-targets ${tap.checked} checked${distChecked ? `, dist ${distChecked} files` : ' (dist 未构建，跳过产物查)'}`);
+console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines, tap-targets ${tap.checked} checked, dist ${distChecked} files（整图指纹现算一致）`);
 // E2E 已进 npm test 常规门禁（R3）：scripts/e2e-gate.mjs 先 build 再跑
-// 真 Chromium，截图隔离到 /tmp；无 Chromium 的机器明说 SKIP 不假绿。
+// 真 Chromium，截图隔离到 /tmp；无 Chromium 门禁红（R4，SKIP 不绿）。
 console.log('note: E2E 在 npm test 链内（e2e-gate：build + Chromium 真渲染，截图 /tmp）');

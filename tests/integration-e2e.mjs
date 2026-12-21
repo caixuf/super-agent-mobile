@@ -157,6 +157,44 @@ try {
   step('聊天流式 mock（SSE 增量渲染）');
   await shot('xiaotao-chat-stream-mock.png');
 
+  // 日程屏（R4 E2E 补盲区）：真装配渲染
+  await click('#tab-tasks');
+  await waitFor('日程屏', `!document.querySelector('#screen-tasks').hidden && document.querySelector('#screen-tasks').innerText.length > 20`);
+  await shot('xiaotao-tasks.png');
+  step('日程屏真渲染');
+
+  // 设置屏（R4 E2E 补盲区）：供应商区装配 + 表单顺序 地址→Key→列表→模型名
+  await click('#tab-me');
+  await waitFor('设置屏', `!document.querySelector('#screen-me').hidden && document.querySelector('#screen-me').innerText.includes('用自己的模型 API')`);
+  const formOrder = await evaluate(`(() => {
+    const q = sel => document.querySelector('#screen-me ' + sel);
+    const base = q('[id$="-llm-base"]'), key = q('[id$="-llm-key"]'),
+      panel = q('.settings__model-panel'), model = q('[id$="-llm-model"]');
+    if (!base || !key || !panel || !model) return 'missing';
+    const before = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return before(base, key) && before(key, panel) && before(panel, model) ? 'ok' : 'wrong-order';
+  })()`);
+  if (formOrder !== 'ok') throw new Error('设置表单顺序应为地址→Key→列表→模型名，实际: ' + formOrder);
+  await shot('xiaotao-settings.png');
+  step('设置屏真渲染 + 表单顺序');
+
+  // 私密态假状态回归（R4 P1）：已配置开私密，modeBar/引导卡明说
+  // 「模型已配置 · 私密模式暂停远程与记忆写入」，禁未填/还没接。
+  await click('#screen-me [aria-label="私密模式"]');
+  await waitFor('私密 modeBar', `document.querySelector('.app-shell__modebar').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
+  const modeText = await evaluate(`document.querySelector('.app-shell__modebar').innerText`);
+  if (/未填模型|还没接/.test(modeText)) throw new Error('私密态 modeBar 假状态文案: ' + modeText);
+  await click('#tab-chat');
+  await waitFor('私密引导卡', `document.querySelector('#screen-chat').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
+  const chatText = await evaluate(`document.querySelector('#screen-chat').innerText`);
+  if (/还没接模型 API/.test(chatText)) throw new Error('私密态聊天引导卡假状态文案');
+  await shot('xiaotao-chat-private-configured.png');
+  step('私密态已配置文案（modeBar+引导卡）');
+  await click('#tab-me');
+  await click('#screen-me [aria-label="私密模式"]');
+  await waitFor('关私密恢复', `document.querySelector('.app-shell__modebar').innerText.includes('已接模型')`);
+  step('关私密恢复已接模型');
+
   // 双主题
   await evaluate(`document.querySelector('[aria-label="切换到深空 Nova 主题"]')?.click()`);
   await waitFor('nova 主题', `document.body.dataset.theme === 'nova'`);
@@ -178,6 +216,23 @@ try {
   await sleep(500);
   await shot('xiaotao-connect.png');
   step('连接中心二级屏装配（未配置诚实态）');
+
+  // 横屏（R4 P2）：932×430 首页四宫格进首屏（卡底在 footer 之上）
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 932, height: 430, deviceScaleFactor: 2, mobile: true });
+  await click('#tab-home');
+  await sleep(700);
+  const land = await evaluate(`(() => {
+    const cards = [...document.querySelectorAll('#screen-home .home-card')];
+    const footer = document.querySelector('#footerMount');
+    if (cards.length !== 4 || !footer) return { ok: false, why: 'cards=' + cards.length };
+    const bottom = Math.max(...cards.map(c => c.getBoundingClientRect().bottom));
+    const top = footer.getBoundingClientRect().top;
+    return { ok: bottom <= top + 1, bottom: Math.round(bottom), footerTop: Math.round(top) };
+  })()`);
+  await shot('xiaotao-home-landscape-932x430.png');
+  if (!land.ok) throw new Error(`横屏四宫格未进首屏: ${JSON.stringify(land)}`);
+  step(`横屏四宫格进首屏（卡底 ${land.bottom} ≤ footer ${land.footerTop}）`);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 430, height: 932, deviceScaleFactor: 2, mobile: true });
 
   const embed = await evaluate(`window.__sa ? document.body.innerText.slice(0,80) : ''`);
   console.log('embed/page head:', embed.replace(/\n/g, ' '));

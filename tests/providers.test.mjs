@@ -17,7 +17,8 @@ globalThis.localStorage = {
 const {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
   modelsUrl, parseModelsPayload, pickDefaultModel, discoverModels,
-  DiscoveryError, MODELS_CACHE_TTL_MS,
+  DiscoveryError, MODELS_CACHE_TTL_MS, sanitizeModelsCache, isCacheFresh,
+  keyFingerprint,
 } = await import('../src/modules/providers.js');
 const { llm } = await import('../src/modules/llm.js');
 await llm.ready;
@@ -44,7 +45,7 @@ const json = (res, status, obj) => {
   res.end(JSON.stringify(obj));
 };
 
-test('目录：id 唯一、来源标注、未实测明说、无内置 key、OAuth 走 key 明说', () => {
+test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未实测明说、无内置 key', () => {
   const ids = PROVIDERS.map((p) => p.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(DEFAULT_PROVIDER_ID, 'minimax-cn');
@@ -52,7 +53,7 @@ test('目录：id 唯一、来源标注、未实测明说、无内置 key、OAut
   assert.equal(mm.base, 'https://api.minimax.cn/anthropic');
   assert.equal(mm.source, 'ccp');
   assert.equal(mm.verified, true);
-  assert.match(mm.note, /OAuth.*走 key/);
+  assert.match(mm.note, /国内站的 key/);
   assert.equal(providerById('minimax-intl').base, 'https://api.minimax.io/anthropic');
   assert.equal(providerById('minimax-intl').verified, false);
   assert.equal(providerById('deepseek').source, 'ccp');
@@ -67,7 +68,9 @@ test('目录：id 唯一、来源标注、未实测明说、无内置 key、OAut
     assert.equal(p.auth, 'api_key', p.id);
     assert.ok(!('key' in p) && !('apiKey' in p), `${p.id} 不许内置 key`);
     if (p.base) assert.match(p.base, /^https:\/\//, p.id);
-    if (!p.verified && p.source !== 'custom') assert.match(p.note, /未.*实测|未 ping/, p.id);
+    if (!p.verified && p.source !== 'custom') assert.match(p.note, /未实测/, p.id);
+    // 用户面 note 禁溯源黑话（R4 体验 P1）：CCP/Hermes/profile/ping/OAuth/协议口/端点
+    assert.doesNotMatch(p.note, /CCP|Hermes|profile|ping|OAuth|协议口|端点/, p.id);
   }
 });
 
@@ -256,12 +259,12 @@ test('过期缓存：刷新失败保留旧列表并明说 stale+原因；无缓�
     const base = `${origin}/anthropic`;
     const t0 = Date.now();
     const r1 = await llm.discoverModels({
-      providerId: 'deepseek', base, protocol: 'anthropic', key: KEY, now: () => t0,
+      providerId: 'deepseek', base, protocol: 'anthropic', key: 'deepseek-key-11111', now: () => t0,
     });
     assert.equal(r1.stale, false);
     fail = true;
     const r2 = await llm.discoverModels({
-      providerId: 'deepseek', base, protocol: 'anthropic', key: KEY,
+      providerId: 'deepseek', base, protocol: 'anthropic', key: 'deepseek-key-11111',
       now: () => t0 + MODELS_CACHE_TTL_MS + 1000,
     });
     assert.deepEqual(r2.models, ['deepseek-flash'], '旧列表保留不清空');
@@ -271,7 +274,7 @@ test('过期缓存：刷新失败保留旧列表并明说 stale+原因；无缓�
     await assert.rejects(
       llm.discoverModels({
         providerId: 'kimi-cn', base: `${origin}/v1`, protocol: 'openai',
-        key: KEY, force: true,
+        key: 'kimi-key-22222', force: true,
       }),
       (e) => e.kind === 'server');
   });
@@ -286,6 +289,9 @@ test('私密同闸：无本地端点拒绝远程发现；有本地端点只走�
   await assert.rejects(
     llm.discoverModels({ providerId: 'minimax-cn', key: KEY, force: true }),
     (e) => e.kind === 'private');
+  // cachedModels 读不抛（R4 P1：私密进设置页不炸、关私密路径可达）
+  assert.equal(llm.cachedModels({ providerId: 'minimax-cn' }), null);
+  assert.equal(llm.cachedModels(), null);
 
   await withServer((req, res) => json(res, 200, { data: [{ id: 'local-llama' }] }),
     async (origin, seen) => {
@@ -299,11 +305,236 @@ test('私密同闸：无本地端点拒绝远程发现；有本地端点只走�
   await llm.setPrivateMode(false);
 });
 
-test('公网 http 拒绝带 key 发现（fail-closed）', async () => {
+test('公网 http 拒绝带 key 发现（fail-closed，llm 层+纯函数自带闸）', async () => {
   await llm.setPrivateMode(false);
   await assert.rejects(
     llm.discoverModels({
-      base: 'http://api.example.com/v1', protocol: 'openai', key: KEY, force: true,
+      base: 'http://api.example.com/v1', protocol: 'openai',
+      key: 'other-key-33333', force: true,
     }),
     (e) => e.kind === 'insecure');
+  // 纯 discoverModels 直调同样拒绝，零 fetch（不靠调用方自觉）
+  let fetched = 0;
+  await assert.rejects(
+    discoverModels({
+      base: 'http://api.example.com/v1', protocol: 'openai', key: 'other-key-33333',
+      fetchImpl: async () => { fetched++; throw new Error('should not fetch'); },
+    }),
+    (e) => e.kind === 'insecure');
+  assert.equal(fetched, 0);
+  // modelsUrl 剥 userinfo/query，凭据不进 URL
+  assert.equal(modelsUrl('https://user:pass@x.example/v1?key=zzz#frag'),
+    'https://x.example/v1/models');
+});
+
+// ---------- R4 线 N 对抗：key 绑定 / 代际 / 回显过滤 / 指纹 ----------
+
+function captureFetch(models = ['m-flash-1']) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({ data: models.map((id) => ({ id })) }) };
+  };
+  return { calls, fetchImpl };
+}
+const MM_KEY = 'minimax-saved-key-aaaa1';
+const DS_KEY = 'deepseek-saved-key-bbbb2';
+
+test('R4 P0 key 绑定双向探针：已存 key 只发已存 origin，换家未填新 key 不出站', async () => {
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  const { calls, fetchImpl } = captureFetch();
+  // ① 点 DeepSeek（只给 providerId）：不拿 MiniMax key 出站
+  await assert.rejects(
+    llm.discoverModels({ providerId: 'deepseek', fetchImpl, force: true }),
+    (e) => e.kind === 'no-key');
+  // ② 给 DeepSeek 地址不给 key：同样扣住已存 key
+  await assert.rejects(
+    llm.discoverModels({
+      providerId: 'deepseek', base: 'https://api.deepseek.com/anthropic',
+      protocol: 'anthropic', fetchImpl, force: true,
+    }),
+    (e) => e.kind === 'no-key');
+  // ③ 显式把已存 MiniMax key 传给 DeepSeek 地址：key-mismatch 拒绝
+  await assert.rejects(
+    llm.discoverModels({
+      providerId: 'deepseek', base: 'https://api.deepseek.com/anthropic',
+      protocol: 'anthropic', key: MM_KEY, fetchImpl, force: true,
+    }),
+    (e) => e.kind === 'key-mismatch');
+  assert.equal(calls.length, 0, '三路拒绝全程零出站');
+  // ④ 给 DeepSeek 新 key 不给地址：去目录地址，不去已存 MiniMax 地址
+  const r = await llm.discoverModels({
+    providerId: 'deepseek', key: DS_KEY, fetchImpl, force: true,
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /^https:\/\/api\.deepseek\.com\//);
+  assert.equal(calls[0].init.headers['x-api-key'], DS_KEY);
+  assert.equal(calls[0].init.redirect, 'error', '发现出站拒绝重定向');
+  assert.deepEqual(r.models, ['m-flash-1']);
+  // ⑤ 同 origin 复用已存 key 合法（不传 key 去已存地址）
+  const r2 = await llm.discoverModels({ fetchImpl, force: true });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /^https:\/\/api\.minimax\.cn\//);
+  assert.equal(calls[1].init.headers['x-api-key'], MM_KEY);
+  assert.ok(r2.models.length);
+  // 反向：已存 DeepSeek 时点 MiniMax 不复用 DeepSeek key
+  await llm.save({
+    base: 'https://api.deepseek.com/anthropic', key: DS_KEY,
+    model: 'deepseek-flash', protocol: 'anthropic', providerId: 'deepseek',
+  });
+  // 有旧缓存时返回 stale+no-key 明说（零出站），无缓存时抛 no-key
+  const rev = await llm.discoverModels(
+    { providerId: 'minimax-cn', fetchImpl, force: true });
+  assert.equal(rev.stale, true);
+  assert.equal(rev.error.kind, 'no-key');
+  assert.equal(calls.length, 2, '反向同样零出站');
+  // 保存路径：换 origin 留空 key 不重新绑定旧 key
+  await assert.rejects(
+    llm.save({ base: 'https://api.minimax.cn/anthropic', providerId: 'minimax-cn' }),
+    (e) => e.code === 'gov/rejected' && /不会自动带到新地址/.test(e.message));
+  assert.equal(llm.cfg.base, 'https://api.deepseek.com/anthropic', '拒绝保存不改配置');
+  assert.equal(llm.cfg.key, DS_KEY);
+});
+
+test('R4 P0 discover 代际：clear/换配置/开私密在途完成一律丢弃不落盘', async () => {
+  const hanging = () => {
+    let release;
+    const fetchImpl = () => new Promise((resolve) => {
+      release = () => resolve({
+        ok: true, status: 200,
+        json: async () => ({ data: [{ id: 'm-flash-1' }] }),
+      });
+    });
+    return { fetchImpl, release: () => release() };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+
+  // clear 在途：完成不复活 llm_cfg（只剩 modelsCache 形态也不许）
+  await llm.clear();
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  let h = hanging();
+  let pending = llm.discoverModels({ fetchImpl: h.fetchImpl, force: true });
+  const clearAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+  await tick();
+  await llm.clear();
+  h.release();
+  await clearAssert;
+  assert.deepEqual(llm.cfg, {}, '清后发现完成不复活配置/缓存');
+
+  // 换配置在途：结果丢弃，新配置不被旧列表缓存污染
+  await llm.save({
+    base: 'https://api.minimax.cn/anthropic', key: MM_KEY,
+    model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
+  });
+  h = hanging();
+  pending = llm.discoverModels({ fetchImpl: h.fetchImpl, force: true });
+  const swapAssert = assert.rejects(pending, (e) => e.kind === 'aborted');
+  await tick();
+  await llm.save({ model: 'MiniMax-M4' });
+  h.release();
+  await swapAssert;
+  assert.equal(llm.cfg.model, 'MiniMax-M4');
+
+  // 开私密在途：远程结果丢弃 kind=private，不落缓存
+  h = hanging();
+  pending = llm.discoverModels({ fetchImpl: h.fetchImpl, force: true });
+  const privAssert = assert.rejects(pending, (e) => e.kind === 'private');
+  await tick();
+  await llm.setPrivateMode(true);
+  h.release();
+  await privAssert;
+  assert.equal(llm.cachedModels(), null, '私密丢弃后无缓存可读（且不抛）');
+  await llm.setPrivateMode(false);
+});
+
+test('R4 P1 模型 id 过滤：回显 key/secret 形态不进列表不落缓存', async () => {
+  const echoKey = 'echo-secret-key-99999';
+  const r = await discoverModels({
+    base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+    fetchImpl: async () => ({
+      ok: true, status: 200,
+      json: async () => ({ data: [
+        { id: echoKey }, { id: `prefix-${echoKey}` },
+        { id: 'sk-1234567890abcdef' }, { id: 'good-model-1' },
+      ] }),
+    }),
+  });
+  assert.deepEqual(r.models, ['good-model-1']);
+  await assert.rejects(
+    discoverModels({
+      base: 'https://api.example.com/v1', protocol: 'openai', key: echoKey,
+      fetchImpl: async () => ({
+        ok: true, status: 200, json: async () => ({ data: [{ id: echoKey }] }),
+      }),
+    }),
+    (e) => e.kind === 'empty');
+  // 存量毒化缓存清洗：secret 形态 id 丢弃
+  const clean = sanitizeModelsCache({
+    k: { models: ['sk-1234567890abcdef', 'good-model-1'], fetchedAt: Date.now(),
+      providerId: 'x', base: 'https://x.example', protocol: 'openai' },
+  });
+  assert.deepEqual(clean.k.models, ['good-model-1']);
+});
+
+test('R4 P1 缓存绑 key 指纹+fetchedAt 未来毒化；本地免 key 发现', async () => {
+  await llm.clear();
+  const { calls, fetchImpl } = captureFetch(['local-flash-1']);
+  const base = 'http://127.0.0.1:9/v1';
+  const r1 = await llm.discoverModels({
+    providerId: 'custom-openai', base, protocol: 'openai',
+    key: 'local-key-aaaa1', fetchImpl,
+  });
+  assert.equal(r1.fromCache, false);
+  const r2 = await llm.discoverModels({
+    providerId: 'custom-openai', base, protocol: 'openai',
+    key: 'local-key-aaaa1', fetchImpl,
+  });
+  assert.equal(r2.fromCache, true, '同 key 新鲜缓存免请求');
+  assert.equal(calls.length, 1);
+  const r3 = await llm.discoverModels({
+    providerId: 'custom-openai', base, protocol: 'openai',
+    key: 'local-key-bbbb2', fetchImpl,
+  });
+  assert.equal(r3.fromCache, false, '换 key 不吃新鲜缓存掩盖鉴权');
+  assert.equal(calls.length, 2);
+  assert.ok(!JSON.stringify(llm.cfg.modelsCache).includes('local-key'),
+    '缓存只记指纹不记 key');
+  assert.ok(JSON.stringify(llm.cfg.modelsCache).includes(keyFingerprint('local-key-bbbb2')));
+  // fetchedAt 未来毒化：不新鲜 + sanitize 丢弃
+  assert.equal(isCacheFresh(
+    { models: ['a'], fetchedAt: Date.now() + 10 * 365 * 86400e3 }), false);
+  assert.deepEqual(sanitizeModelsCache({
+    k: { models: ['a'], fetchedAt: Date.now() + 10 * 365 * 86400e3 },
+  }), {});
+  // 非私密本地端点免 key 发现（与 configured 口径一致），不带鉴权头
+  await llm.clear();
+  const r4 = await llm.discoverModels({
+    providerId: 'custom-openai', base: 'http://127.0.0.1:9/v1',
+    protocol: 'openai', fetchImpl, force: true,
+  });
+  assert.deepEqual(r4.models, ['local-flash-1']);
+  assert.equal(calls.at(-1).init.headers.Authorization, undefined);
+});
+
+test('R4 P1 discovery 可取消：AbortSignal 中止 kind=aborted', async () => {
+  const ctrl = new AbortController();
+  const pending = discoverModels({
+    base: 'https://api.example.com/v1', protocol: 'openai', key: 'cancel-key-11111',
+    signal: ctrl.signal,
+    fetchImpl: (url, init) => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+      });
+    }),
+  });
+  const assertAborted = assert.rejects(pending, (e) => e.kind === 'aborted');
+  ctrl.abort();
+  await assertAborted;
 });

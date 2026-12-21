@@ -211,6 +211,14 @@
   border-color: var(--st-focus);
   background: var(--st-accent-soft);
 }
+/* 未实测角标（R4 P 自查：此前无样式，裸文字粘在供应商名后） */
+.settings__preset-badge {
+  display: inline-block; vertical-align: 1px;
+  margin-left: .4rem; padding: .05rem .4rem;
+  border-radius: 99px;
+  background: var(--st-warn-soft); color: var(--st-on-warn-soft, var(--st-warn));
+  font-size: var(--fs-xs, .75rem); font-weight: 600; line-height: 1.5;
+}
 /* 线 L 上游模型列表面板 */
 .settings__model-panel { display: grid; gap: var(--space-2, .5rem); }
 .settings__model-panel[hidden] { display: none; }
@@ -244,6 +252,19 @@
 .settings .prim-field__box:focus-within {
   border-color: var(--st-focus);
   box-shadow: 0 0 0 3px var(--st-accent-soft);
+}
+/* 单描边（R4 P2）：聚焦指示只留 box 一圈，input 自身 outline 关掉，
+   不再内框+外框双层粉边。 */
+.settings .prim-field__input:focus-visible { outline: none; }
+.settings__status-detail { margin-top: .25rem; }
+.settings__status-detail-summary {
+  display: inline-flex; align-items: center;
+  min-height: var(--tap, 2.75rem);
+  cursor: pointer; font-size: var(--fs-xs, .75rem); color: var(--st-muted);
+}
+.settings__status-detail-body {
+  display: block; overflow-wrap: anywhere;
+  font-size: var(--fs-xs, .75rem); color: var(--st-muted);
 }
 .settings .prim-field.is-error .prim-field__box { border-color: var(--st-danger); }
 .settings .prim-field__hint { font-size: var(--fs-xs, .75rem); }

@@ -66,6 +66,8 @@ function normalize(props) {
     dateLabel: typeof p.dateLabel === 'string' && p.dateLabel ? p.dateLabel : dateLabelFor(now),
     counts,
     llmConfigured: !!p.llmConfigured,
+    llmSavedConfigured: !!p.llmSavedConfigured,
+    privateMode: !!p.privateMode,
     modelName: typeof p.modelName === 'string' && p.modelName ? p.modelName : null,
     online: p.online !== false,
     state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
@@ -97,8 +99,10 @@ function guessItems(p) {
   if (counts.tasksOverdue > 0) {
     items.push({ label: `${counts.tasksOverdue} 条待办已逾期，去看看`, goto: 'tasks' });
   }
-  if (!p.llmConfigured) {
+  if (!p.llmConfigured && !p.llmSavedConfigured) {
     items.push({ label: '配置模型 API，就能真聊真记', goto: 'me' });
+  } else if (p.privateMode && p.llmSavedConfigured) {
+    items.push({ label: '模型已配置 · 私密模式暂停远程，去处理', goto: 'me' });
   }
   if (counts.memoryActive === 0 && counts.memoryCandidate === 0) {
     items.push({ label: '告诉我一件你的事，我会记住', ask: '我想让你记住一件事' });
@@ -124,10 +128,16 @@ function bubbleText(p) {
     if (rest > 0) parts.push(`${rest} 件其它待确认`);
     return `有 ${counts.needYou} 件事需要你：${parts.join('、')}。点下面卡片就能处理哦～`;
   }
+  if (p.privateMode && p.llmSavedConfigured && counts.memoryActive === 0) {
+    return '模型已配置，私密模式暂停远程与记忆写入；关掉私密模式后就能真聊真记。';
+  }
   if (counts.memoryActive === 0) {
     return '有什么想让我帮忙的吗？跟我说一句「记住我喜欢…」，我会存进手机本地记忆哦～';
   }
-  if (!p.llmConfigured) {
+  if (p.privateMode && p.llmSavedConfigured) {
+    return `模型已配置，私密模式暂停远程与记忆写入；我记住了 ${counts.memoryActive} 件事，已有记忆照常可查。`;
+  }
+  if (!p.llmConfigured && !p.llmSavedConfigured) {
     return `我已经记住了 ${counts.memoryActive} 件事。填好模型 API，就能真聊、也能自动帮你记新事哦～`;
   }
   return `我记住了 ${counts.memoryActive} 件事，今天想聊点什么，或者让我帮你安排日程？`;
@@ -151,12 +161,17 @@ function cards(p) {
       badge: counts.memoryCandidate,
     },
     {
-      key: 'model', icon: 'spark', goto: p.llmConfigured ? 'chat' : 'me', title: '模型状态',
-      value: p.llmConfigured ? '已配置' : '未配置', unit: '',
-      sub: p.llmConfigured
-        ? (p.modelName ? p.modelName : '可以真聊真记')
-        : '填好自己的 API 就能真聊',
-      tone: p.llmConfigured ? 'ok' : 'warn',
+      key: 'model', icon: 'spark',
+      goto: p.llmConfigured && !p.privateMode ? 'chat' : 'me', title: '模型状态',
+      value: p.llmConfigured || p.llmSavedConfigured ? '已配置' : '未配置', unit: '',
+      sub: p.privateMode && p.llmSavedConfigured
+        ? '私密模式暂停远程与记忆写入'
+        : p.llmConfigured
+          ? (p.modelName ? p.modelName : '可以真聊真记')
+          : p.llmSavedConfigured ? '当前未生效，点开检查'
+            : '填好自己的 API 就能真聊',
+      tone: p.privateMode && p.llmSavedConfigured ? 'warn'
+        : p.llmConfigured ? 'ok' : 'warn',
     },
     {
       key: 'need', icon: 'bell', goto: 'tasks', title: '需要你',
@@ -376,7 +391,9 @@ export function mountHome(root, props) {
       // 浅比较早退：数据面与回调都没变就不重建 hero/卡片（M3）。
       const sig = (x) => JSON.stringify({
         theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
-        counts: x.counts, llmConfigured: x.llmConfigured, modelName: x.modelName,
+        counts: x.counts, llmConfigured: x.llmConfigured,
+        llmSavedConfigured: x.llmSavedConfigured, privateMode: x.privateMode,
+        modelName: x.modelName,
         online: x.online, state: x.state, error: x.error,
         heroSrc: x.heroSrc, avatarSrc: x.avatarSrc,
       });

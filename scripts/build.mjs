@@ -12,6 +12,39 @@ const refs = [...indexHtml.matchAll(/(?:href|src)="([^"#]+\.(?:css|js))"/g)].map
 for (const ref of refs) {
   if (!existsSync(join('src', ref))) { console.error('build FAIL: index 引用不存在文件', ref); process.exit(1); }
 }
+// JS 预转译（R4 工程 P2-4）：diagnostics 有错即 build 失败，且在删
+// dist 之前判定——语法坏的懒加载屏不许打进包等用户点进去才爆。
+// typescript 是已声明 devDep，缺失即环境坏，明说失败不回退原样拷贝。
+function walkJsEarly(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+    const p = join(dir, e.name);
+    return e.isDirectory() ? walkJsEarly(p) : e.name.endsWith('.js') ? [p] : [];
+  });
+}
+let ts = null;
+try { ts = (await import('typescript')).default; } catch { /* 下方失败 */ }
+if (!ts) { console.error('build FAIL: typescript 缺失（已声明 devDep，先 npm install）'); process.exit(1); }
+const jsOutputs = new Map(); // rel -> transpiled
+for (const f of walkJsEarly('src')) {
+  const rel = f.slice('src/'.length);
+  const result = ts.transpileModule(readFileSync(f, 'utf8'), {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+      removeComments: true,
+    },
+    reportDiagnostics: true,
+    fileName: rel,
+  });
+  const diags = (result.diagnostics || [])
+    .filter(d => d.category === ts.DiagnosticCategory.Error);
+  if (diags.length) {
+    for (const d of diags) {
+      console.error(`build FAIL: ${rel}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
+    }
+    process.exit(1);
+  }
+  jsOutputs.set(rel, result.outputText);
+}
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 cpSync('src', 'dist', { recursive: true });
@@ -68,26 +101,20 @@ for (const f of srcJs) {
     : f.startsWith(join('src', 'app')) ? 'app' : 'top';
   jsByArea[area] = (jsByArea[area] || 0) + statSync(f).size;
 }
-let ts = null;
-try { ts = (await import('typescript')).default; } catch { /* 下方明说 */ }
 let jsDistBytes = 0;
 for (const f of srcJs) {
   const rel = f.slice('src/'.length);
-  const raw = readFileSync(f, 'utf8');
-  const out = ts
-    ? ts.transpileModule(raw, {
-        compilerOptions: {
-          target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
-          removeComments: true,
-        },
-      }).outputText
-    : raw;
+  const out = jsOutputs.get(rel);
   writeFileSync(join('dist', rel), out);
   jsDistBytes += bytes(out);
 }
-// app 入口改 hash 名（其相对 import 不受影响），index 同步引用
+// 整图指纹（R4 工程 P2-1）：全部 JS 转译产物 + CSS bundle 的内容
+// 哈希编进入口文件名——只改子模块时 app 名与 index 必变，Web/WebView
+// 缓存不会拿旧子模块配新入口。smoke 按同一算法从 dist 现算比对。
+const graphHash = hash8([...jsOutputs.entries()].sort(([a], [b]) => a.localeCompare(b))
+  .map(([rel, out]) => `${rel}\0${out}`).join('\0') + '\0' + cssMin);
 const appOut = readFileSync('dist/app.js');
-const appName = `app.${hash8(appOut)}.js`;
+const appName = `app.${hash8(Buffer.concat([appOut, Buffer.from(`\0${graphHash}`)]))}.js`;
 writeFileSync(join('dist', appName), appOut);
 rmSync('dist/app.js', { force: true });
 distHtml = distHtml.replace('src="app.js"', `src="${appName}"`);
@@ -102,7 +129,7 @@ writeFileSync('dist/index.html', distHtml);
 console.log(`css bundle: ${cssLinks.length} files ${bytes(cssRaw)}B -> ${bundleName} ${bytes(cssMin)}B `
   + `(-${Math.round((1 - bytes(cssMin) / bytes(cssRaw)) * 100)}%)`);
 console.log(`js: src 全量 ${jsRawBytes}B（modules ${jsByArea.modules || 0}B / components ${jsByArea.components || 0}B / app ${jsByArea.app || 0}B / top ${jsByArea.top || 0}B）`
-  + ` -> dist ${jsDistBytes}B（${ts ? 'typescript 去注释，未做变量改名 minify' : 'typescript 缺失，未压缩原样拷贝'}）入口 ${appName}`);
+  + ` -> dist ${jsDistBytes}B（typescript 去注释+diagnostics 门禁，未做变量改名 minify）入口 ${appName} 整图指纹 ${graphHash}`);
 
 // 本地 embedding 运行时 + 模型（预装进 App，离线可用；模型文件不进 git）
 const ortDist = 'node_modules/onnxruntime-web/dist';

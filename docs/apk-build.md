@@ -1,10 +1,10 @@
 # Android APK 构建（小小飞电脑，2026-12-21 验证）
 
 结论：debug APK 已在本机打出并验签。`android/app/build/outputs/apk/debug/app-debug.apk`
-（仓根副本 `super-agent-mobile-debug.apk`，同字节），R3 修复波集成产物
-（基线 `dd8109c` + 五线未提交改动）25,835,766 字节（约 24.6 MiB，含
+（仓根副本 `super-agent-mobile-debug.apk`，同字节），R4 修复集成产物
+（基线 `027983f` + N/O/P 未提交改动）25,926,501 字节（约 24.7 MiB，含
 24,010,842 B embedding 模型 `model_quantized.onnx`），
-sha256 `f3320182b3c3bc5ef4a7bb1508ff4f7dcd4b42d9695888f208385b5eb5624c67`，
+sha256 `4c756e424fe443ed3e2813041a2355c1e2e8356709b5527d9da2063f258b99c2`，
 包名 `top.caixuf.superagent`，versionCode 1 / versionName 1.0，minSdk 22，target/compileSdk 34，
 debug 签名。clean 构建耗时 59 秒（86 tasks，首次验证时）。当前基线包真机 UI 全链路
 复验未走完，未验项总账见 `README.md`「未验项与残差」。
@@ -117,6 +117,8 @@ curl -L -o gradle-8.2.1-all.zip https://services.gradle.org/distributions/gradle
   不代表当前基线）。装机命令：`adb install -r super-agent-mobile-debug.apk`
   （同包名同签名升级保留数据）。
 - release 包 / 正式签名未做；基线包 debug 签名证书 SHA-256
-  `8a38516af5b1577839a74696a0b0da8567760f44ee441c0825220fb3a5401ef2`
-  （`apksigner verify --print-certs` 实测；换机器重打证书会变，升级安装会失败）。
+  `1089c5608869d9d61db4bd93c8f2f6c4098da1cd8cc3561e694e4d791bd2fe75`
+  （`apksigner verify --print-certs` 实测；与此前文档记录的 `8a38516a…` 不同——
+  若手机上装的是旧证书签的包，`adb install -r` 会因签名不一致失败，需先卸载
+  （清数据，重要记忆先导出备份）或找回原 debug keystore；换机器重打证书同样会变）。
 - 交付前按上面命令重打并重新验签/量字节，勿引用旧包数字（约 1 分钟）。

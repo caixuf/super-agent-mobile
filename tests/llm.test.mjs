@@ -672,10 +672,11 @@ test('R2 P1: 流式累计大小上限——正文/原始字节超帽中断带 pa
 
 test('R2 P1: LAN http 本地端点明说真机 cleartext 拦截；兜底双真相源已拆', async () => {
   await llm.save({ base: 'https://api.example.com/v1', key: TEST_KEY, model: 'm',
-    localBase: 'http://192.168.1.10:11434/v1', localModel: 'ollama' });
+    localBase: 'http://192.168.1.10:11434/v1', localModel: 'ollama', localKey: '' });
   assert.ok(llm.endpointWarnings.some((w) => /cleartext/.test(w) && /真机/.test(w)),
     `LAN http 须明说真机拦截: ${llm.endpointWarnings}`);
-  await llm.save({ localBase: 'http://127.0.0.1:11434/v1' });
+  // 换本地端点 origin 须明说 localKey 去留（key 绑定不变量）：显式清空
+  await llm.save({ localBase: 'http://127.0.0.1:11434/v1', localKey: '' });
   assert.ok(!llm.endpointWarnings.some((w) => /cleartext 只放行 localhost，此端点在真机将被/.test(w)),
     'localhost 不误报拦截');
   assert.deepEqual(llm.dependencyFallback, [], '动态兜底已拆，无双真相源');
@@ -742,6 +743,7 @@ test('Anthropic 流式：/v1/messages + x-api-key + system 抽顶层 + thinking 
   assert.equal(seen.url, 'https://api.minimax.cn/anthropic/v1/messages');
   assert.equal(seen.init.headers['x-api-key'], TEST_KEY);
   assert.equal(seen.init.headers['anthropic-version'], '2023-06-01');
+  assert.equal(seen.init.redirect, 'error', '聊天出站拒绝重定向，x-api-key 不跨源转发');
   assert.ok(!('Authorization' in seen.init.headers), 'Anthropic 不发 Bearer');
   assert.equal(seen.body.system, '你是小桃');
   assert.equal(seen.body.max_tokens, 4096);

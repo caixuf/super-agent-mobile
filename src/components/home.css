@@ -329,10 +329,8 @@
   font-variant-numeric: tabular-nums;
 }
 .home-card--warn .home-card__value strong { color: color-mix(in srgb, var(--warn) 80%, var(--text)); }
-/* 模型状态值是文字不是数字：字号降档，层级与数字卡统一（R3 体验 P2） */
-.home-card[data-key="model"] .home-card__value strong {
-  font-size: 1.18rem; letter-spacing: .01em;
-}
+/* 模型卡大字与数字卡同级（R4 体验 P2）：不再降档 */
+.home-card[data-key="model"] .home-card__value strong { letter-spacing: .01em; }
 .home-card__value small {
   margin-left: .35rem;
   font-size: var(--fs-xs, .75rem); color: var(--muted);
@@ -455,23 +453,30 @@
   .home-skel__hero { min-height: 7.6rem; }
 }
 
-/* 横屏密度（R3 体验 P2）：932×430 hero 不再占满，气泡/卡片进首屏 */
+/* 横屏密度（R4 体验 P2）：932×430 hero 压缩成横幅、四宫格四列一行
+   进首屏（壳层横屏放宽 phone 列，见 app-shell.css）。chips 热区
+   仍 44px 不缩，压缩只收 hero/气泡/卡片视觉密度。 */
 @media (orientation: landscape) and (max-height: 500px) {
-  .home { padding-top: var(--space-2, .5rem); }
-  .home-hero { min-height: 6.2rem; }
-  .home-hero__text { max-width: 70%; padding: .55rem 0 .55rem 1rem; }
-  .home-hero__title { font-size: 1.3rem; line-height: 1.2; }
-  .home-hero__sub { margin-top: .2rem; font-size: .78rem; line-height: 1.4; }
-  .home-hero__date { margin-top: .35rem; padding: .15rem .5rem; font-size: .7rem; }
-  .home-bubble-row { margin-top: var(--space-2, .5rem); }
-  .home-bubble__avatar { width: 1.9rem; height: 1.9rem; }
-  .home-bubble { padding: .45rem .7rem; font-size: .88rem; line-height: 1.45; }
-  .home-chips { margin-top: var(--space-2, .5rem); }
-  .home-grid { margin-top: var(--space-2, .5rem); }
-  .home-card { min-height: 4.6rem; padding: .5rem .7rem; gap: .1rem; }
-  .home-card__value strong { font-size: 1.22rem; }
-  .home-card[data-key="model"] .home-card__value strong { font-size: 1.05rem; }
-  .home-skel__hero { min-height: 6.2rem; }
+  .home { max-width: 100%; padding-top: var(--space-1, .25rem); }
+  .home-hero { min-height: 3.4rem; }
+  .home-hero__text { max-width: 72%; padding: .4rem 0 .4rem 1rem; }
+  .home-hero__title { font-size: 1.12rem; line-height: 1.2; }
+  .home-hero__title br { display: none; }
+  .home-hero__sub { display: none; }
+  .home-hero__date { display: none; }
+  .home-bubble-row { margin-top: .35rem; }
+  .home-bubble__avatar { width: 1.7rem; height: 1.7rem; }
+  .home-bubble { padding: .3rem .65rem; font-size: .82rem; line-height: 1.35; }
+  .home-chips { margin-top: .35rem; }
+  .home-grid { grid-template-columns: repeat(4, 1fr); margin-top: .35rem; }
+  .home-card { min-height: 4rem; padding: .42rem .65rem; gap: .05rem; }
+  .home-card__ic { width: 1.45rem; height: 1.45rem; border-radius: .5rem; }
+  .home-card__svg { width: .95rem; height: .95rem; }
+  .home-card__title { white-space: nowrap; font-size: .8rem; }
+  .home-card__value strong { font-size: 1.12rem; }
+  .home-card__sub { font-size: .68rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .home-skel__hero { min-height: 3.4rem; }
+  .home-skel__grid { grid-template-columns: repeat(4, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

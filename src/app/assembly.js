@@ -75,12 +75,34 @@ export function createAssembly(ctx) {
   function refreshEnv() {
     const embed = { ready: !!embedState.ready, error: embedState.error || null };
     const cur = store.get().embed;
+    // 已保存配置 ≠ 当前生效（R4 体验 P1）：私密模式无本地端点时
+    // llm.configured=false（生效态拒绝远程），但用户填的配置还在。
+    // UI 必须分开读这两个状态，禁止把私密暂停说成「未填/还没接」。
+    let cfg = {};
+    try { cfg = llm.cfg || {}; } catch { cfg = {}; }
+    const llmSavedConfigured = !!llm.configured
+      || !!(cfg.base && cfg.model && cfg.key);
+    // writePause 等值守卫（R4 工程 P2-6）：memoryWritePauseInfo 每读
+    // 新建对象，不守卫则 store 按引用恒通知、shell/router 空转。
+    // reason 尾巴「，记忆写入已暂停」剥掉：modeBar/健康度模板自带
+    // 前缀，不剥就是同义重复（R4 体验 P2-1）。
+    const rawPause = llm.memoryWritePauseInfo || null;
+    const nextPause = rawPause ? {
+      paused: !!rawPause.paused, kind: rawPause.kind || null,
+      reason: rawPause.reason
+        ? String(rawPause.reason).replace(/[，；]记忆写入已暂停$/, '') : null,
+      recovery: rawPause.recovery || null,
+    } : null;
+    const curPause = store.get().writePause;
+    const pauseSame = JSON.stringify(curPause || null) === JSON.stringify(nextPause);
     store.set({
       online: navigator.onLine,
       llmConfigured: !!llm.configured,
-      modelName: llm.configured ? (llm.cfg.model || null) : null,
+      llmSavedConfigured,
+      privateMode: !!llm.privateMode,
+      modelName: llmSavedConfigured ? (cfg.model || null) : null,
       // 写入暂停状态透传（R3 P1）：modeBar 渲染在 app-shell，状态先通到 store
-      writePause: llm.memoryWritePauseInfo || null,
+      ...(pauseSame ? {} : { writePause: nextPause }),
       syncConfigured: !!sync.configured,
       connectState: connect.state,
       ...(embed.ready === cur.ready && embed.error === cur.error ? {} : { embed }),

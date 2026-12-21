@@ -15,7 +15,7 @@ const store = createStore({
   route: 'home',
   theme: savedTheme === 'nova' ? 'nova' : 'xiaotao',
   online: navigator.onLine,
-  llmConfigured: false, modelName: null,
+  llmConfigured: false, llmSavedConfigured: false, privateMode: false, modelName: null,
   embed: { ready: false, error: null },
   syncConfigured: false, connectState: 'unpaired', hostPending: 0,
   writePause: null, // assembly.refreshEnv 透传 llm.memoryWritePauseInfo，modeBar 渲染

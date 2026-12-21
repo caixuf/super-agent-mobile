@@ -326,8 +326,12 @@ test('核心链路：BYOK 保存（DOM 级）+ 主题单写权行为（M5/M7）'
   assert.match(root.textContent, /当前：小桃粉白/);
 
   // BYOK 保存：填地址/模型/Key -> 保存 -> store 落盘、Key 不回显
-  const inputs = root.querySelectorAll('.prim-field__input');
-  const [baseInput, modelInput, keyInput] = inputs;
+  // 表单顺序 地址→Key→列表→模型名（R4 P2）：按 id 取不靠 DOM 次序猜
+  const byIdSuffix = suf => root.querySelectorAll('.prim-field__input')
+    .find(i => i.id.endsWith(suf));
+  const baseInput = byIdSuffix('-llm-base');
+  const modelInput = byIdSuffix('-llm-model');
+  const keyInput = byIdSuffix('-llm-key');
   baseInput.value = 'https://api.example.com/v1';
   modelInput.value = 'gpt-4o-mini';
   keyInput.value = 'sk-test-secret-123';

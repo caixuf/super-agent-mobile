@@ -8,7 +8,13 @@
 // - 覆盖规则（后代组合 / --修饰 / @media 内 / 伪类态）：只要声明了
 //   height/min-height/width/min-width 且 <44 即违规（缩小覆盖不许藏）；
 // - width 维度同审：显式固定 width/min-width <44 违规。
-// 装饰徽标与容器在 ALLOWLIST 注明理由，不许默默加。
+// R4 扩审（新构造 6 类）：max-height<44、静态 transform scale 缩小、
+// 元素/属性/id 选择器（button{}/[role=button]/#id）、@supports 内
+// 缩小、allowlist 类带 cursor:pointer 转可点、calc(var(--tap)/2)。
+// 口径诚实下限：静态 CSS 审计抓声明层缩小；运行时 JS 注入样式、
+// 继承/级联最终计算值不在此审计内，由真渲染热区量测兜底。
+// 装饰徽标与容器在 ALLOWLIST 注明理由，不许默默加；allowlist 与
+// markup 可点性对账（auditTapTargets 扫组件 JS 的 button 创建）。
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -67,7 +73,14 @@ function pxValue(v) {
   const s = String(v).trim().replace(/!important$/, '').trim();
   if (/var\(--tap/.test(s)) {
     const mul = /var\(--tap[^)]*\)\s*\*\s*([\d.]+)/.exec(s);
+    const div = /var\(--tap[^)]*\)\s*\/\s*([\d.]+)/.exec(s);
+    if (div) return 44 / Number(div[1]);
     return 44 * (mul ? Number(mul[1]) : 1);
+  }
+  const calcPx = /^calc\(\s*([\d.]+)px\s*([*/])\s*([\d.]+)\s*\)$/.exec(s);
+  if (calcPx) {
+    return calcPx[2] === '*' ? Number(calcPx[1]) * Number(calcPx[3])
+      : Number(calcPx[1]) / Number(calcPx[3]);
   }
   const m = /^([\d.]+)(px|rem|em)$/.exec(s);
   if (m) return Number(m[1]) * (m[2] === 'px' ? 1 : 16);
@@ -96,6 +109,7 @@ export function parseCssRules(css) {
       }
       const body = text.slice(open + 1, j - 1);
       if (/^@media/.test(prelude)) walk(body, prelude.replace(/^@media\s*/, ''));
+      else if (/^@supports/.test(prelude)) walk(body, prelude.replace(/^@supports\s*/, '@supports '));
       else if (/^@/.test(prelude)) { /* keyframes 等跳过 */ }
       else if (prelude) {
         for (const sel of prelude.split(',')) {
@@ -137,11 +151,21 @@ export function auditTapCss(css, file = '<css>') {
   }
   for (const { selector: sel, decl, media } of merged.values()) {
     const classes = lastCompoundClasses(sel);
-    if (!classes.length) continue;
     const cursorPointer = /cursor:\s*pointer/.test(decl);
     const interactive = classes.filter(isInteractiveClass);
-    if (!cursorPointer && !interactive.length) continue;
-    if (classes.every(c => ALLOWLIST.has(c))) continue;
+    // 元素/属性/id 选择器（R4）：button{height:20px}、[role="button"]、
+    // #save{height:20px} 无类名也要审——末段是可点元素或带 role/id
+    // 且声明了尺寸缩小才查，避免全局 button{} 基础规则误报。
+    const lastSegRaw = sel.split(/\s*[>+~]\s*|\s+/).pop() || '';
+    const elementInteractive = /^(button|a|summary|select)\b/.test(lastSegRaw)
+      || /^input\[type=["']?(button|submit|checkbox|radio)/.test(lastSegRaw)
+      || /\[role=["']?(button|tab|switch|menuitem|option)/.test(lastSegRaw)
+      || /^#[\w-]+/.test(lastSegRaw);
+    const declaresSize = /(?:^|;)\s*(?:min-|max-)?(?:height|width)\s*:/.test(decl);
+    if (!classes.length && !(elementInteractive && declaresSize)) continue;
+    if (!cursorPointer && !interactive.length && !elementInteractive) continue;
+    // allowlist 豁免只给不可点装饰：带 cursor:pointer 转可点即取消豁免
+    if (classes.length && classes.every(c => ALLOWLIST.has(c)) && !cursorPointer) continue;
     // 伪元素/图标子件不是热区本体
     if (/::(before|after)/.test(sel)) continue;
     const lastSeg = sel.split(/\s*[>+~]\s*|\s+/).pop();
@@ -160,9 +184,29 @@ export function auditTapCss(css, file = '<css>') {
         if (v < 44) violations.push(`${where}: ${prop} ${v}px < 44px 热区`);
       }
     }
+    // max-height 封顶 <44（R4）：min-height 达标也救不回被封顶的热区
+    for (const v of declValues(decl, 'max-height')) {
+      if (v < 44) violations.push(`${where}: max-height ${v}px < 44px 热区`);
+    }
+    for (const v of declValues(decl, 'max-width')) {
+      if (v < 44) violations.push(`${where}: max-width ${v}px < 44px 热区`);
+    }
+    // 静态 transform scale 缩小（R4）：:active/:hover 瞬态按压反馈不算，
+    // 静态 scale 把 44px 热区缩到 <44 即违规（按声明高或 44 基准算）。
+    if (!/:(active|hover|focus)/.test(sel)) {
+      const scaleM = /(?:^|;)\s*transform\s*:[^;]*scale\(\s*([\d.]+)\s*\)/.exec(decl);
+      if (scaleM) {
+        const scale = Number(scaleM[1]);
+        const baseH = Math.max(44, ...heights, ...minHeights);
+        if (scale > 0 && baseH * scale < 44) {
+          violations.push(`${where}: transform scale(${scale}) 把热区缩到约 ${Math.round(baseH * scale)}px < 44px`);
+        }
+      }
+    }
     if (violations.some(v => v.startsWith(where))) continue;
     // 基类（单类、无 media、无修饰）：有效高度须可证 ≥44
-    const isBase = !media && /^\.[\w-]+$/.test(sel) && !sel.includes('--');
+    const isBase = !media && /^\.[\w-]+$/.test(sel) && !sel.includes('--')
+      && !(classes.length && classes.every(c => ALLOWLIST.has(c)));
     if (!isBase) continue;
     const best = Math.max(0, ...heights, ...minHeights);
     if (best >= 44) continue;
@@ -197,6 +241,26 @@ export function auditTapTargets(root = 'src/components') {
     checked += r.checked;
     violations.push(...r.violations);
   }
+  // allowlist 对账（R4）：豁免类若在 markup 里被建成 button/a 或带
+  // role=button，豁免失效——装饰类转可点不许靠旧 allowlist 免检。
+  for (const file of readdirSync(root).filter(f => f.endsWith('.js')).sort()) {
+    const js = readFileSync(join(root, file), 'utf8');
+    // 伴随热区提供者：同元素带这些基类时热区由基类保证（allowlist
+    // 理由已注明），不算豁免失效。
+    const COMPANION = ['prim-btn', 'tasks__text-btn', 'tasks__add-btn'];
+    for (const cls of ALLOWLIST.keys()) {
+      const bare = cls.slice(1).replace(/[-]/g, '\\-');
+      const tokenRe = new RegExp(`(?<![\\w-])${bare}(?![\\w-])`);
+      for (const line of js.split('\n')) {
+        if (!tokenRe.test(line)) continue;
+        if (COMPANION.some(c => new RegExp(`(?<![\\w-])${c}(?![\\w-])`).test(line))) continue;
+        if (/(?:el|createElement)\(\s*['"](?:button|a)['"]/.test(line)
+          || /<button\b/.test(line) || /role=["']button["']/.test(line)) {
+          violations.push(`${file}: allowlist 类 ${cls} 被建成可点元素，豁免失效（${ALLOWLIST.get(cls)}）`);
+        }
+      }
+    }
+  }
   return { checked, violations };
 }
 
@@ -206,5 +270,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`tap-target audit FAIL (${violations.length}):\n` + violations.join('\n'));
     process.exit(1);
   }
-  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/width）热区均 ≥44px`);
+  console.log(`tap-target audit PASS: ${checked} 条可点规则（含后代/修饰/@media/@supports/width/max-height/transform/元素选择器，allowlist 已与 markup 对账）热区均 ≥44px（静态声明层下限）`);
 }

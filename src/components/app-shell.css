@@ -196,6 +196,11 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
 }
 
 /* ---------- 横屏矮屏：顶栏/导航收紧，对话区优先 ---------- */
+@media (orientation: landscape) and (max-height: 500px) {
+  /* 横屏放宽手机列（R4）：932 宽不再只用 430 列居中留白，
+     首页四宫格四列一行进首屏，其余屏内容面同步变宽。 */
+  .phone { width: min(760px, 100vw); }
+}
 @media (max-height: 500px) {
   .app-shell__topbar { padding-top: calc(var(--safe-t) + var(--space-2)); padding-bottom: 0; }
   .app-shell__avatar { width: 36px; height: 36px; }

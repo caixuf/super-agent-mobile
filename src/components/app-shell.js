@@ -158,16 +158,34 @@ export function mountAppShell(root, props) {
     // （memory-health）同口径，已有记忆可查明说；点段去「我的」处理。
     // 缺省/未暂停不占位；reason 缺失只说暂停不编原因（不套私密文案）。
     const pause = s.writePause?.paused ? s.writePause : null;
-    if (pause) {
+    // 私密+已配置（R4 体验 P1）：配置还在、只是暂停远程，禁止说
+    // 「未填/还没接」；暂停段与模型段合并成一句真状态，不重复报。
+    const privateSaved = !!s.llmSavedConfigured
+      && (pause?.kind === 'private' || s.privateMode);
+    if (privateSaved) {
       segs.push({
         ic: 'alert-triangle', cls: 'is-warn', action: 'me',
-        tx: pause.reason
-          ? `记忆写入已暂停：${pause.reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢 · 点这里去处理`
+        tx: `模型已配置 · 私密模式暂停远程与记忆写入${s.modelName ? `（${s.modelName}）` : ''}。`
+          + `${pause?.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}。已有记忆照常可查，没有丢 · 点这里去处理`,
+      });
+    } else if (pause) {
+      // reason 可能自带尾巴「，记忆写入已暂停」：剥掉再加前缀，
+      // 不出现「记忆写入已暂停：…，记忆写入已暂停」同义重复。
+      const reason = pause.reason
+        ? String(pause.reason).replace(/[，；]记忆写入已暂停$/, '') : '';
+      segs.push({
+        ic: 'alert-triangle', cls: 'is-warn', action: 'me',
+        tx: reason
+          ? `记忆写入已暂停：${reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢 · 点这里去处理`
           : '记忆写入已暂停，新的记不进去；已有记忆照常可查 · 点这里去检查私密模式与模型配置',
       });
     }
-    if (s.llmConfigured) segs.push({ ic: 'sparkles', tx: `已接模型 ${s.modelName || ''}`.trim(), cls: 'is-ok' });
-    else segs.push({ ic: 'sparkles', tx: '未填模型 API · 点这里去配置', action: 'me' });
+    if (!privateSaved) {
+      if (s.llmConfigured) segs.push({ ic: 'sparkles', tx: `已接模型 ${s.modelName || ''}`.trim(), cls: 'is-ok' });
+      else if (s.llmSavedConfigured) {
+        segs.push({ ic: 'sparkles', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
+      } else segs.push({ ic: 'sparkles', tx: '未填模型 API · 点这里去配置', action: 'me' });
+    }
     if (!s.online) segs.push({ ic: 'wifi-off', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
     if (s.embed?.ready) segs.push({ ic: 'brain', tx: '本地语义记忆就绪', cls: 'is-ok' });
     else if (s.embed?.error) segs.push({ ic: 'brain', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
@@ -254,7 +272,7 @@ export function mountAppShell(root, props) {
     if (route === 'memory') return `已记住 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0}`;
     if (route === 'tasks' || route === 'secretary') return `待办 ${c.tasksOpen ?? 0} · 已逾期 ${c.tasksOverdue ?? 0} · 需要你 ${c.needYou ?? 0}`;
     if (route === 'connect') return `主机${s.syncConfigured ? '已配置' : '未配置'}`;
-    if (route === 'me') return `${s.llmConfigured ? `模型 ${s.modelName || '已配置'}` : '模型未配置'} · 主机同步${s.syncConfigured ? '已配置' : '未配置'}`;
+    if (route === 'me') return `${s.llmSavedConfigured || s.llmConfigured ? `模型已配置${s.privateMode ? '（私密模式暂停远程）' : s.modelName ? ` ${s.modelName}` : ''}` : '模型未配置'} · 主机同步${s.syncConfigured ? '已配置' : '未配置'}`;
     return `记忆 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0} · 待办 ${c.tasksOpen ?? 0} · 需要你 ${c.needYou ?? 0}`;
   }
   function renderPlaceholder(route) {
@@ -392,7 +410,7 @@ export function mountAppShell(root, props) {
         if (screenState[r.key] && screenState[r.key].status !== 'ready') renderPlaceholder(r.key);
       }
     }
-    if (!changed || changed.some(k => ['llmConfigured', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
+    if (!changed || changed.some(k => ['llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);
     }
   }
@@ -410,6 +428,7 @@ export function mountAppShell(root, props) {
       // 浅比较早退（R2）：store 相关字段签名不变不全量 render
       const s = store.get();
       const sig = JSON.stringify([s.route, s.theme, s.online, s.llmConfigured,
+        s.llmSavedConfigured, s.privateMode,
         s.modelName, s.syncConfigured, s.embed, s.counts, s.writePause]);
       if (sig === lastUpdateSig) return;
       lastUpdateSig = sig;

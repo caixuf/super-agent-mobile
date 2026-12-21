@@ -246,11 +246,13 @@ export function createProps(ctx) {
       case 'home': return {
         // greeting/dateLabel 不传：home 组件按真实时钟自算，装配层不复制第三份问候逻辑。
         ...base,
-        llmConfigured: s.llmConfigured, modelName: s.modelName,
+        llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
+        privateMode: s.privateMode, modelName: s.modelName,
         onAsk: cb.onAsk, onGoto: cb.goto, onRetry: cb.refreshAll,
       };
       case 'chat': return {
         ...base, avatarSrc: themeMeta(s.theme).avatarSrc, llmConfigured: s.llmConfigured,
+        llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
         onBusyChange: cb.onBusyChange, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
@@ -275,11 +277,11 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'modelName'],
-  chat: ['theme', 'online', 'llmConfigured'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName'],
+  chat: ['theme', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode'],
   memory: ['theme', 'counts', 'online'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
-  me: ['theme', 'counts', 'online', 'llmConfigured', 'syncConfigured'],
+  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured'],
   secretary: ['theme', 'counts', 'online'],
   connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured'],
 };

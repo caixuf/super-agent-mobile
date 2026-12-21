@@ -46,6 +46,7 @@ src/modules/
   connect/        # M9 子模块：constants/state-machine/endpoint/pairing/guide/
                   #   normalize/private-gate/http/dispatch（R2 拆分，导出面不变）
   secretary.js    # M10 贴身秘书：提醒/任务/确认/原生捕获 drain（口径见 §9.5）
+  providers.js    # M11 供应商目录+模型自动发现纯逻辑（口径见 §4 M11，R4 收录）
   errors.js       # 共享：错误码枚举 + SaError（唯一跨模块共享文件，改动须协调者批）
 src/memory.js     # 门面（facade）：保持现有导出签名，内部组装 M1+M3+M4，对前端零破坏
 src/llm.js        # 门面：re-export M6（签名兼容）
@@ -57,6 +58,7 @@ android/app/src/main/java/top/caixuf/superagent/
 tests/
   storage.test.mjs  embedding.test.mjs  recall.test.mjs  governance.test.mjs
   extraction.test.mjs  llm.test.mjs  sync.test.mjs  security.test.mjs  facade.test.mjs
+  providers.test.mjs  # M11 供应商发现（含 R4 key 绑定/代际对抗用例）
 ```
 
 并行纪律：每条模块线只改自己模块文件 + 自己 tests 文件；门面文件（memory/llm/api/embed.js）
@@ -325,6 +327,69 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
 - 验收：redact 覆盖常见形态、validateEndpoint 矩阵、Manifest 断言（脚本 grep）、
   全仓 grep 无硬编码 key/token、导出备份不含凭据。
 
+### M11 providers —— 供应商目录与模型自动发现（R4 收录，线 L 落地/线 N 硬化）
+
+落点 `src/modules/providers.js`（纯逻辑：目录/URL/解析/分类/默认选中/
+缓存策略，零配置 IO）+ `src/modules/llm.js` 接线（私密闸/缓存落盘/
+key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点选）。
+
+- **目录来源标注口径**：每条带 `source`（ccp/hermes/custom）+ `verified`
+  布尔；溯源细节只写代码注释，**用户面 note 只留人话**（填哪家的 key、
+  国内/国际不通用、未实测），禁止把 CCP/Hermes/profile/ping/OAuth 流等
+  内部词倒给用户；未实测条目目录按钮带「未实测」角标。无内置 key；
+  私人中转/需额外头的服务不进目录（走自定义，明说理由）。OAuth 登录流
+  移动端未接，一律 API key，不假装支持。
+- **发现同闸**：`llm.discoverModels` 与聊天同闸——未水合等确证、闸未知
+  fail-closed、私密只走本地端点+localKey（远程 key 永不发本地）、无本地
+  端点拒绝、公网 http 拒绝、本地端点可免 key（与 configured 口径一致）。
+  纯 `providers.discoverModels` 自带端点安全闸（validateEndpoint+
+  剥 userinfo/query），不靠调用方自觉。请求只带鉴权必需头，
+  `credentials:'omit'`、`redirect:'error'`（跨源重定向不剥 x-api-key，
+  key 只去用户选定的地址；聊天/测试连接出站同口径）。
+- **key 绑定来源不变量（R4 P0）**：已存 key 只许发往已存 base 的
+  origin。换供应商未填新 key 不自动发现、不复用旧 key（kind=no-key
+  明说）；显式传入与已存相同的 key 而目标 origin 不同拒绝
+  （kind=key-mismatch），除非显式 `confirmKeyReuse`（用户确认同一把
+  通用，UI 不自动传）。保存路径同收口：换 origin 留空 key 保存拒绝
+  重新绑定。settings 点供应商按钮不触发带旧 key 出站，为上一家填的
+  key 切家作废。双向探针（MiniMax key 不发 DeepSeek 地址、反之）
+  入仓 tests/providers.test.mjs。
+- **代际+私密复检（R4 P0）**：discover 发起捕获 generation，完成
+  落缓存/返回前校验——clear/清痕/换配置（代际已变，kind=aborted）
+  或在途开私密且目标远程（kind=private）一律丢弃不落盘明说，
+  清痕后 llm_cfg 不许以只剩 modelsCache 形态复活；过期缓存兜底
+  同样不许在代际失效后上屏。`opts.signal` 可取消，settings 切
+  供应商/销毁/开私密取消在途发现。
+- **缓存策略**：24h 新鲜免请求须 **key 指纹一致**（条目只记指纹
+  不记 key，换账号/换错 key 不吃新鲜缓存掩盖鉴权失败）；过期先
+  展示+刷新失败保留旧列表 stale 明说；手动刷新强制重拉；
+  `fetchedAt` 未来毒化条目丢弃、负 age 不算新鲜；sanitize 只留
+  模型 id/时间戳/身份/指纹，条目/模型数双上限。模型 id 过
+  secret 形态+含本次 key 过滤（服务端回显 key 不落缓存不上屏）。
+  `cachedModels` 读路径永不抛（私密无本地返回 null），settings
+  进屏/点供应商不炸、关私密恢复路径可达。
+- **错误分类**：kind 九类+key-mismatch 明说，message 人话不拼上游
+  英文原文（原文 scrub 后只进 `error.detail`），key 不进错误/URL/日志。
+- **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
+  UI hint 必须明说（只带 key 不带对话）。
+
+#### 出站面清单（新增出站面必须登记三闸，R4 P0 机制留痕）
+
+凡新增/改动出站面，先在本表登记代际/私密/清痕三闸再上线；未登记
+的出站面评审直接按漏闸处理。
+
+| 出站面 | 代际（在途失效） | 私密闸 | 清痕 |
+|---|---|---|---|
+| llm chatStream/chatComplete（M6） | 发起前确证；流中 clear 靠 partial/取消语义（残差明说） | 同闸 fail-closed，只走本地/拒绝 | clear 后 cfg 清、排队落盘失效 |
+| llm discoverModels（M6+M11） | ✅ 捕获 generation，完成复检丢弃 | ✅ 同闸+完成复检 | ✅ 丢弃不落盘，llm_cfg 不复活 |
+| providers discoverModels 纯函数 | 调用方（llm/settings）负责 signal 取消 | 自带 insecure 闸；私密靠调用方 | 不落盘 |
+| settings 测试连接 | inflight abort（销毁） | 用户当场操作；私密态不自动触发 | 不落盘 |
+| sync flush/fetchHostTasks/fetchHostRecall（M7） | ✅ flush 在途 clear 丢弃 | assertRemoteAllowed 同闸 | 队列键不写回 |
+| connect probe/dispatch（M9） | ✅ dispatch 代际丢弃、probe 过期闸 | private-gate | token 随 connect_cfg 清 |
+| extraction LLM 抽取（M5） | 经 llm 出站，同聊天口径 | 私密暂停信号停抽取落盘 | 不另存 |
+| embedding 模型文件 fetch（M2） | 本地资产加载，无凭据 | 不出设备（包内资产） | 不适用 |
+
+
 ## 5. 模块间依赖图（无环，箭头=依赖）
 
 ```
@@ -334,7 +399,8 @@ storage(M1) ──▶ errors, security(桥)
 embedding(M2) ──▶ errors
 governance(M4) ──▶ errors, embedding(近重复判据的 vec 由调用方传入，M4 不直接调推理)
 recall(M3) ──▶ errors            （纯函数，零 IO）
-llm(M6) ──▶ errors, security, storage(配置落盘)
+llm(M6) ──▶ errors, security, storage(配置落盘), providers(M11 目录/发现纯逻辑)
+providers(M11) ──▶ security(isSecretLike/validateEndpoint 单源)
 extraction(M5) ──▶ errors, llm, governance(判据复用)
 sync(M7) ──▶ errors, security, storage(队列), governance(merge 规则)
 门面 memory.js ──▶ storage, embedding, recall, governance
@@ -435,6 +501,7 @@ import { sync } from './api.js';                            // sync.cfg/configur
 | verified | **不随远端自报**：远端条目 verified 一律 false，本机面板确认后才 verified（manual 跨设备保真也不例外） |
 | flags | 入境重算（secret-like/absolute-rule/harmful-suspect），manual 冒充+secret 文本同样降级 |
 | id/vec | id 长度上限、vec.d 长度与 dim 一致性校验，超限拒绝计数（防存储 DoS） |
+| 墓碑同文 thash（R4 P1） | sync 与 import 同口径：入境条目文本 thash 撞墓碑一律挡、不删墓碑（import 异 id 同文同挡、不分 source；sync 同 id 挡，异 id 同文 manual 仍放行=已明说信任边界，见 §9.11）；异文高 version 才算墓碑后新建并清墓碑 |
 | valid_until | state-fragment 钳 created+7d（admit/sync/import/govern 四处同口径）；已过期入境即 expired；非法值（0/负/字符串/NaN）在场按已过期处理（sync 记 0、import 记入境时刻，均为过期标记），不洗成 null 永生；缺失/null 才无过期（state 除外） |
 
 状态：**已落地销账**（R3 复评：import version 毒化拒绝计数、verified
@@ -581,7 +648,14 @@ M9 细节以 `docs/connect-contract.md` 为准（v2 同步）：1524 行单文�
   version 严格大于墓碑且文本 thash 与墓碑不同才算墓碑后新建；
   同文高 version 一律挡且不删墓碑（source 自报冒充不了用户重述，
   本机重述走本机 admit）。墓碑无 thash（expired 自然过期）只比
-  version。undo-restore 入境仍一律不复活（§9.2）。
+  version。undo-restore 入境仍一律不复活（§9.2）。**R4 补齐
+  import 同口径**（此前 import merge 只比 version，同 id 同文
+  manual/dream 高 version 经备份复活且与墓碑共存）：import 入境
+  条目撞任一墓碑 thash（同/异 id、不分 source）一律挡，异文高
+  version 清墓碑；replace 同过滤。选边明说：sync 异 id 同文
+  manual 撞墓碑仍放行（跨设备保真信任边界 §9.4），import 更严
+  （备份文件无保真理由）；本机已 active 的同文条目不因导入墓碑
+  异 id 删除（本机用户意志优先）。
 - **判据单源**：ABSOLUTE/INJECTION/STATE 三正则与 secret 补充表
   （证件/银行卡/验证码/长随机串/短标签值）单源在 M8 security
   （`ABSOLUTE_RULE_RE`/`INJECTION_RE`/`STATE_FRAGMENT_RE`/
@@ -604,5 +678,10 @@ M9 细节以 `docs/connect-contract.md` 为准（v2 同步）：1524 行单文�
   `extractByRules` 只返回 chat-rule 档不冒充用户原话）；LLM 抽取
   转发整段候选带 `source='import'`。装配层切 detailed 并按档 admit
   为残差（切前转发内容不落记忆，安全方向）。
-- 模块头注释冻结 v1→v2：M4/M5/M7/M8 已改；M2/M3/M6 头注释仍标
-  v1，归各自模块线/协调者收口（残差明说，不假装全仓已改）。
+- 模块头注释冻结 v1→v2：M1–M8 已全部改 v2（R4 核：M2/M3/M6 此前
+  已改、本条旧述「仍标 v1」已反向过期，storage 头本波改 v2）；
+  M9 connect/M10 secretary 头注释尚无契约版本标注，归各自模块线
+  收口（残差明说）。
+- **providers 收录（R4）**：M11 节+出站面清单见 §4 M11；key 绑定
+  来源与 discover 代际/私密复检为 P0 不变量，对抗用例入仓
+  tests/providers.test.mjs。

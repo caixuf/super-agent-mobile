@@ -87,6 +87,10 @@ export function mountChatStream(el, props = {}) {
     theme: props.theme === 'nova' ? 'nova' : 'xiaotao',
     avatarSrc: props.avatarSrc || '',
     llmConfigured: !!props.llmConfigured,
+    // 已保存配置与生效态分开（R4 P1）：私密暂停远程时 configured=false
+    // 但配置还在，引导卡/回执禁止说「还没接/填好 key」。
+    llmSavedConfigured: !!props.llmSavedConfigured,
+    privateMode: !!props.privateMode,
     online: props.online !== false,
   };
   let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory } = props;
@@ -191,15 +195,19 @@ export function mountChatStream(el, props = {}) {
     const cards = [];
     if (!state.llmConfigured) {
       const pause = pauseInfo();
+      const privateSaved = state.llmSavedConfigured
+        && (state.privateMode || pause.kind === 'private');
       cards.push({
         kind: 'setup',
         icon: ICON_KEY,
-        title: '还没接模型 API',
+        title: privateSaved ? '模型已配置 · 私密模式暂停远程与记忆写入' : '还没接模型 API',
         // 写入暂停时不宣称记记忆正常（R3 P1 明说一致性）
-        body: pause.paused
-          ? `${pause.reason}。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
-          : '填好你自己的 key 就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
-        cta: onNeedSettings ? '去设置' : '',
+        body: privateSaved
+          ? `${pause.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}；已有记忆照常可查，记忆不出手机。配置没有丢，不用重新填 key。`
+          : pause.paused
+            ? `${String(pause.reason || '').replace(/[，；]记忆写入已暂停$/, '')}，记忆写入已暂停。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
+            : '填好你自己的 key 就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
+        cta: onNeedSettings ? (privateSaved ? '去处理' : '去设置') : '',
         onCta: onNeedSettings,
       });
     }
@@ -248,7 +256,11 @@ export function mountChatStream(el, props = {}) {
     const h = document.createElement('h2');
     h.textContent = meta().emptyTitle;
     const p = document.createElement('p');
-    p.textContent = '说「记住我喜欢…」我会存进手机本地记忆；填好模型 API 就能真聊。';
+    p.textContent = state.llmSavedConfigured && state.privateMode
+      ? '模型已配置，私密模式暂停远程与记忆写入；已有记忆照常可查。'
+      : state.llmConfigured || state.llmSavedConfigured
+        ? '说「记住我喜欢…」我会存进手机本地记忆。'
+        : '说「记住我喜欢…」我会存进手机本地记忆；填好模型 API 就能真聊。';
     const chips = document.createElement('div');
     chips.className = 'chat-stream__chips';
     for (const text of EMPTY_CHIPS) {
@@ -485,7 +497,9 @@ export function mountChatStream(el, props = {}) {
         assistantReply((ruledActive
           ? '记下来啦，已存进手机本地记忆。'
           : '这是转发内容，我先存成待确认，没直接当你的话记住；去记忆面板确认后才算数。')
-          + '\n填好「我的 → 模型 API」我就能真聊了；现在记 / 查记忆都正常。', {
+          + (state.llmSavedConfigured
+            ? '\n模型已配置，当前暂停远程；关掉私密模式就能真聊。'
+            : '\n填好「我的 → 模型 API」我就能真聊了；现在记 / 查记忆都正常。'), {
           footnote: savedFootnote(),
         });
         return;
@@ -493,10 +507,12 @@ export function mountChatStream(el, props = {}) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（这是从本地记忆里找的；填好模型 API 后我能聊得更自然）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n（这是从本地记忆里找的；${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '填好模型 API 后我能聊得更自然'}）`, { footnote: local.footnote });
         return;
       }
-      assistantReply('我还没接模型 API 呢——点上方「去设置」填你自己的 key 就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
+      assistantReply(state.llmSavedConfigured && state.privateMode
+        ? '模型已配置 · 私密模式暂停远程与记忆写入，配置没有丢。关掉私密模式（我的 → 数据与私密）就能真聊；已有记忆照常可查。'
+        : '我还没接模型 API 呢——点上方「去设置」填你自己的 key 就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
       return;
     }
 
@@ -586,9 +602,17 @@ export function mountChatStream(el, props = {}) {
         const facts = (await deps.extractByLLM(userText, finalText)) || [];
         if (!alive()) return;
         let added = 0;
+        // 规则记住与抽取候选同内容去重（R4 P2）：「我喜欢喝冰美式」
+        // 与抽取的「用户喜欢喝冰美式」是同一条，归一后比对，
+        // 不再各记一份、脚注不重复报数。
+        const normFact = (t) => String(t || '')
+          .replace(/^(用户|我)(?=[^，。；：、\s])/, '')
+          .replace(/[\s，。；：、,.!?！？「」『』"']/g, '');
+        const seenFacts = new Set(ruled.map(normFact));
         for (const rawFact of facts) {
           const f = stripMemoryPrefix(rawFact);
-          if (!f || ruled.includes(f)) continue;
+          if (!f || seenFacts.has(normFact(f))) continue;
+          seenFacts.add(normFact(f));
           const item = await deps.memory.add(f, { source: '自动抽取', status: 'candidate' });
           if (item) added += 1;
         }
@@ -598,7 +622,7 @@ export function mountChatStream(el, props = {}) {
         }
         // 候选被暂停挡下不静默丢（R3 P0/P1）：抽到了却一条没存上，
         // 脚注明说没存上+原因，用户恢复后可重说。
-        const candDropped = !added && facts.length > 0
+        const candDropped = !added && seenFacts.size > ruled.length
           && (pauseInfo().paused || deps.memory.writePaused === true);
         if (added || candDropped) {
           // 候选产生必须在聊天内明说(R1 P1: 不能只让角标悄悄变);
@@ -607,7 +631,7 @@ export function mountChatStream(el, props = {}) {
             : ruledSaved ? savedFootnote('') : '';
           out.footnote = added
             ? (base ? `${base} · 另学到 ${added} 条待确认` : `学到 ${added} 条新记忆 · 待你确认`)
-            : (base || `学到的 ${facts.length} 条没存上 · ${pauseInfo().reason || '记忆写入已暂停'}`);
+            : (base || `学到的 ${seenFacts.size - ruled.length} 条没存上 · ${pauseInfo().reason || '记忆写入已暂停'}`);
           syncView(out);
           save(true);
           maybeScroll();
@@ -707,6 +731,15 @@ export function mountChatStream(el, props = {}) {
       }
       if (next.llmConfigured !== undefined && !!next.llmConfigured !== state.llmConfigured) {
         state.llmConfigured = !!next.llmConfigured;
+        guideDirty = true;
+      }
+      if (next.llmSavedConfigured !== undefined
+        && !!next.llmSavedConfigured !== state.llmSavedConfigured) {
+        state.llmSavedConfigured = !!next.llmSavedConfigured;
+        guideDirty = true;
+      }
+      if (next.privateMode !== undefined && !!next.privateMode !== state.privateMode) {
+        state.privateMode = !!next.privateMode;
         guideDirty = true;
       }
       if (next.online !== undefined && !!next.online !== state.online) {

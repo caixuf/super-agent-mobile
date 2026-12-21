@@ -1,4 +1,4 @@
-// M1 storage —— 存储与迁移（契约 docs/backend-modules-contract.md §4 M1，冻结版 v1）
+// M1 storage —— 存储与迁移（契约 docs/backend-modules-contract.md §4 M1，冻结版 v2，与契约同版）
 //
 // 后端选择：
 //   Capacitor 原生插件 SecureStore 在场 → SQLite + 字段级 AES-256-GCM（Android Keystore 托管密钥）
@@ -99,6 +99,18 @@ export function cyrb53(str, seed = 0) {
 /** item/tombstone 完整性哈希：cyrb53(text + id)（契约 §2）。 */
 export function itemHash(text, id) {
   return cyrb53(String(text) + String(id));
+}
+
+/**
+ * 纯文本 hash（墓碑 thash）：cyrb53('t:'+normalizeText(text))，与
+ * M4 governance memoryTextHash 同口径。M4 import 本模块的 cyrb53，
+ * 本模块不能反向 import M4（无环），规范化正则在此镜像、须与
+ * governance.normalizeText 逐字一致（迁移路径同镜像，集成测试
+ * 交叉守卫）。import 墓碑同文收紧（R4 P1）用它与 sync 对齐。
+ */
+export function memoryTextHashLocal(text) {
+  return cyrb53('t:' + String(text ?? '').toLowerCase()
+    .replace(/[\s，。、；：？！·…—\-_~`'\"“”‘’《》〈〉【】\[\]（）(){}<>|\\/@#$%^&*+=]+/g, ''));
 }
 
 const utf8Len = (s) => {
@@ -1259,6 +1271,9 @@ function parseBackup(str) {
  * mode='replace'：整库替换（保留本机 device_id 防身份克隆，条目仍过清洗/钳制）。
  * mode='merge'：按 id 合并——墓碑先行（version≥item 时删条目且防复活），
  *   同 id 比 version、再比 updated，本地胜出计 skipped；added 含新增与被更新版本替换数。
+ *   墓碑同文 thash 收紧（R4 P1，与 sync 对齐）：入境条目文本 thash 撞任一
+ *   墓碑（同/异 id、不分 source）一律挡且不删墓碑；异文高 version 才算
+ *   墓碑后新建并清墓碑。replace 同口径过滤备份内同文条目。
  * @returns {{added: number, skipped: number, tombstoned: number, rejected: number}}
  *   rejected = version 超入境上限（本地时钟+1e6 / 绝对 1e8）被拒绝的条目+墓碑数。
  */
@@ -1288,7 +1303,11 @@ export function importBackup(str, opts = {}) {
   if (mode === 'replace') {
     const local = local0;
     const tombIds = new Set(inTombs.map((t) => t.id));
-    const items = inItems.filter((i) => !tombIds.has(i.id));
+    // 同文 thash 收紧（R4 P1，与 sync 对齐）：备份内条目撞任一墓碑
+    // thash（同 id 或异 id 同文）一律不入境，不与墓碑共存复活。
+    const tombThashes = new Set(inTombs.map((t) => t.thash).filter(Boolean));
+    const items = inItems.filter((i) => !tombIds.has(i.id)
+      && !tombThashes.has(memoryTextHashLocal(i.text)));
     const db = emptyDb(local.device_id, now);
     db.items = items;
     db.tombstones = inTombs;
@@ -1320,12 +1339,22 @@ export function importBackup(str, opts = {}) {
       tombstoned++;
     }
   }
+  // 墓碑同文 thash 集合（本机+入境墓碑）：入境条目撞任一 thash
+  // 一律挡（R4 P1 与 sync 收紧对齐，且异 id 同文同挡——被忘内容
+  // 换 id/换管道经备份回来正是 thash 防线要堵的；source 自报
+  // manual/dream 都不豁免，本机用户重述走本机 admit）。
+  const tombThashes = new Set(
+    [...tombById.values()].map((t) => t.thash).filter(Boolean));
   for (const item of inItems) {
     const tomb = tombById.get(item.id);
     // undo-restore 入境不可信：撞墓碑一律不复活、不删墓碑（哪怕 version 更高，
     // 评审 E2）；本机用户真要恢复走本机 admit/面板，不经备份文件冒充意志。
     if (tomb && item.source === 'undo-restore') { skipped++; continue; }
+    if (tombThashes.has(memoryTextHashLocal(item.text))) {
+      skipped++; continue; // 同文复活挡下，墓碑不删
+    }
     if (tomb && tomb.version >= item.version) { skipped++; continue; } // 墓碑防复活
+    if (tomb) tombById.delete(item.id); // 异文高 version=墓碑后新建，清墓碑不共存
     const local = itemById.get(item.id);
     if (!local) { itemById.set(item.id, item); added++; continue; }
     if (item.version > local.version

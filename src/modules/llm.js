@@ -53,13 +53,13 @@ export const MODEL_PRESETS = [
     id: 'minimax-flash', label: 'MiniMax 秘书（推荐）', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M3.1-Flash',
-    note: 'CCP 里给助手用的便宜档，贴身秘书默认选它；填 MiniMax 的 key。',
+    note: '便宜的秘书档，默认选它；填 MiniMax 国内站的 key。',
   },
   {
     id: 'minimax-m4', label: 'MiniMax-M4 旗舰', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M4',
-    note: 'CCP 默认编程旗舰，强但贵；填 MiniMax 的 key。',
+    note: '旗舰档，强但贵；填 MiniMax 国内站的 key。',
   },
   {
     id: 'minimax-deepseek-flash', label: 'MiniMax 通道 · DeepSeek Flash', vendor: 'MiniMax',
@@ -71,7 +71,7 @@ export const MODEL_PRESETS = [
     id: 'deepseek-flash', label: 'DeepSeek Flash', vendor: 'DeepSeek',
     protocol: 'anthropic', base: 'https://api.deepseek.com/anthropic',
     model: 'deepseek-flash',
-    note: 'CCP 当前激活档；填 DeepSeek 的 key（注意账户余额）。',
+    note: '填 DeepSeek 的 key（注意账户余额）。',
   },
   {
     id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
@@ -87,7 +87,7 @@ import { SaError, ERR } from './errors.js';
 import {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
   discoverModels as discoverModelsPure, DiscoveryError,
-  modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel,
+  modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel, keyFingerprint,
   MODELS_CACHE_TTL_MS,
 } from './providers.js';
 export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
@@ -365,33 +365,84 @@ function notifyPrivateMode() {
   }
 }
 
-// 线 L 发现目标解析：入参（UI 当前填写）优先，缺省用已保存配置。
+function originOf(url) {
+  try { return new URL(String(url || '').trim()).origin; } catch { return ''; }
+}
+
+// 线 L 发现目标解析 + R4 P0 key 绑定来源不变量：
+//   已存 key 只许发往已存 base 的 origin。provider/base/protocol/key
+//   不再各自回退拼凑——换供应商（provider 显式不同）时 base 取目录
+//   地址、不回退已存地址；未新填 key 时不复用已存 key（keyWithheld
+//   明说，调用方拒绝出站）；显式传入的 key 若与已存 key 相同而目标
+//   origin 不同，同样拒绝（kind=key-mismatch），除非调用方显式
+//   confirmKeyReuse（用户确认同一把 key 确实通用，settings 不自动传）。
+//   新填的 key 与显式 base 的配对是用户当场意志，放行。
 // 私密模式同闸（与 runChat 一致 fail-closed）：只许本地端点+localKey，
 // 远程 key 永不发往本地、本地发现也不许偷走远程；无本地端点拒绝。
-function resolveDiscoveryTarget({ providerId, base, protocol, key } = {}) {
-  const provider = providerById(providerId || cache.providerId || cache.presetId)
-    || providerByBase(base || cache.base, protocol || cache.protocol);
-  let targetBase = (base !== undefined ? base : (cache.base || provider?.base || '')) || '';
-  let targetProtocol = normalizeProtocol(
-    protocol !== undefined ? protocol : (cache.protocol || provider?.protocol),
-    provider?.protocol || 'openai');
-  let targetKey = key !== undefined ? key : (cache.key || '');
+function resolveDiscoveryTarget({ providerId, base, protocol, key, confirmKeyReuse } = {}) {
   if (cache.privateMode) {
     if (!cache.localBase) {
       throw new DiscoveryError('private',
         '私密模式开着且未设置本地模型端点：已拒绝拉模型列表（不走远程）；设置本地端点或关掉私密模式后再试',
         { hint: '本地模型名可手动填。' });
     }
-    targetBase = cache.localBase;
-    targetProtocol = 'openai';
-    targetKey = cache.localKey || ''; // 远程 key 永不发往本地端点
+    return {
+      // 私密本地发现不冒用远程供应商 id 拼缓存键（身份标注诚实）
+      providerId: 'local', provider: null,
+      base: stripEndpointSuffix(String(cache.localBase).trim()),
+      protocol: 'openai',
+      key: cache.localKey || '', // 远程 key 永不发往本地端点
+      keyWithheld: false,
+    };
+  }
+  const savedProvider = providerById(cache.providerId || cache.presetId);
+  const explicitProvider = providerId !== undefined && providerId !== ''
+    ? providerById(providerId) : null;
+  const providerChanged = !!(explicitProvider && savedProvider
+    && explicitProvider.id !== savedProvider.id);
+  const hasBase = base !== undefined && String(base).trim() !== '';
+  let targetBase;
+  if (hasBase) targetBase = String(base).trim();
+  else if (providerChanged || (explicitProvider && !cache.base)) {
+    // 换供应商没给地址：用目录地址，绝不回退已存供应商的地址
+    // （DeepSeek key 发 MiniMax 地址的反向探针在此切断）。
+    targetBase = explicitProvider.base || '';
+  } else targetBase = cache.base || explicitProvider?.base || '';
+  targetBase = stripEndpointSuffix(targetBase);
+  const provider = explicitProvider
+    || providerByBase(targetBase, protocol)
+    || (originOf(targetBase) && originOf(targetBase) === originOf(cache.base)
+      ? savedProvider : null);
+  const sameOriginAsSaved = !!targetBase && !!cache.base
+    && originOf(targetBase) === originOf(cache.base);
+  const targetProtocol = normalizeProtocol(
+    protocol !== undefined ? protocol
+      : (providerChanged ? explicitProvider.protocol
+        : providerByBase(targetBase)?.protocol
+          || (sameOriginAsSaved ? cache.protocol : provider?.protocol)),
+    provider?.protocol || 'openai');
+  const typedKey = key !== undefined && typeof key === 'string' ? key.trim() : '';
+  let targetKey = '';
+  let keyWithheld = false;
+  if (typedKey) {
+    if (cache.key && typedKey === cache.key && !sameOriginAsSaved && !confirmKeyReuse) {
+      throw new DiscoveryError('key-mismatch',
+        '已保存的 key 只绑定原来的地址，不会发给新地址：换供应商请填这家的 key',
+        { hint: '填上这家的 key 后模型列表会自动出现。' });
+    }
+    targetKey = typedKey;
+  } else if (cache.key && sameOriginAsSaved && !providerChanged) {
+    targetKey = cache.key; // 同 origin 同供应商：复用已存 key 合法
+  } else if (cache.key && targetBase) {
+    keyWithheld = true; // 有已存 key 但目标已换：扣住不发，明说
   }
   return {
     providerId: provider?.id || providerId || '',
     provider,
-    base: stripEndpointSuffix(String(targetBase || '').trim()),
+    base: targetBase,
     protocol: targetProtocol,
-    key: typeof targetKey === 'string' ? targetKey.trim() : '',
+    key: targetKey,
+    keyWithheld,
   };
 }
 
@@ -401,12 +452,17 @@ export const llm = {
   get providers() { return PROVIDERS.map((p) => ({ ...p, fallbackModels: [...p.fallbackModels] })); },
   get modelsCacheTtlMs() { return MODELS_CACHE_TTL_MS; },
   // 已缓存的模型列表（不发请求）：UI 进屏先展示+时间戳，过期明说。
+  // 读路径永不抛（R4 P1：私密无本地时旧实现抛 private，settings
+  // 进屏即炸、关私密的恢复路径被堵死）——无缓存/私密拒绝一律 null，
+  // 出站拒绝仍由 discoverModels 明说。
   cachedModels({ providerId, base, protocol } = {}) {
-    const target = resolveDiscoveryTarget({ providerId, base, protocol });
-    const entry = (cache.modelsCache || {})[modelsCacheKey(target)];
-    if (!entry) return null;
-    return { ...entry, models: [...entry.models],
-      fresh: isCacheFresh(entry), stale: !isCacheFresh(entry) };
+    try {
+      const target = resolveDiscoveryTarget({ providerId, base, protocol });
+      const entry = (cache.modelsCache || {})[modelsCacheKey(target)];
+      if (!entry) return null;
+      return { ...entry, models: [...entry.models],
+        fresh: isCacheFresh(entry), stale: !isCacheFresh(entry) };
+    } catch { return null; }
   },
   get cfg() { return { ...cache }; }, // 副本：外部改返回值不污染内部状态
   // 生效配置（私密模式切本地端点后的实际去向），前端展示实际模型用
@@ -466,6 +522,29 @@ export const llm = {
   async save(input = {}) {
     if (!input || typeof input !== 'object') throw new TypeError('llm.save 需要配置对象');
     const next = normalizeCfg(input, cache);
+    // key 绑定来源不变量·保存路径（R4 P0 同族）：换 base origin 后
+    // 留空/掩码 key 保存，不许把已存 key 重新绑定到新供应商——必须
+    // 新填 key，或显式 confirmKeyReuse（用户确认同一把通用）。
+    // localKey/localBase 同口径。内部 save（私密开关/点选模型）不换
+    // origin，不触发。
+    for (const [baseField, keyField, label] of [
+      ['base', 'key', 'API 地址'], ['localBase', 'localKey', '本地端点地址'],
+    ]) {
+      // save 入参显式带 key = 调用方当场配对意志（settings 层负责
+      // 不透传已存 secret，见 settings validate 绑定校验）；留空/
+      // 掩码/未传才算「复用已存 key」，在此拒绝重新绑定。
+      const typed = typeof input[keyField] === 'string'
+        && input[keyField].trim() && !/^•+$/.test(input[keyField].trim());
+      if (!typed && cache[keyField] && next[keyField] === cache[keyField]
+        && next[baseField]
+        && originOf(next[baseField]) !== originOf(cache[baseField])
+        && input.confirmKeyReuse !== true) {
+        const err = makeError(ERR.GOV_REJECTED,
+          `换了${label}但没填新 key：已保存的 key 只绑定原来的地址，不会自动带到新地址，未保存；请填这家的 key 再保存`);
+        lastError = err;
+        throw err;
+      }
+    }
     if (next.base) {
       const v = endpointRejection(next.base);
       if (!v.ok) {
@@ -539,21 +618,28 @@ export const llm = {
     await pending;
   },
 
-  // 线 L 上游模型自动发现：选供应商+填 key → 拉 /v1/models 自动出列表。
+  // 线 L 模型自动发现：选供应商+填 key → 拉 /v1/models 自动出列表。
   // 同闸口径与聊天一致：未水合等确证、闸未知 fail-closed、私密只走本地
-  // 端点（远程 key 不外发）、公网 http 拒绝带 key 出站。
-  // 缓存：24h 内新鲜直接用（force=true 手动刷新强制重拉）；过期先拉新，
-  // 拉失败保留旧列表并以 stale+error 明说，不清空、不假装新鲜；
-  // 无缓存且拉失败 → 抛 DiscoveryError（kind 区分原因），UI 手填兜底。
+  // 端点（远程 key 不外发）、公网 http 拒绝带 key 出站、redirect 拒绝。
+  // R4 P0 两条不变量：①key 绑定来源（resolveDiscoveryTarget，已存 key
+  // 只发已存 origin，换供应商未填新 key 不自动发现）；②代际+私密复检
+  // ——发起捕获 generation，完成落缓存/返回前校验，clear/换配置/开
+  // 私密后结果丢弃不落盘、kind 明说（aborted/private），清痕后
+  // llm_cfg 不许以只剩 modelsCache 的形态复活。
+  // 缓存：24h 内新鲜且 key 指纹一致直接用（force 强制重拉；换 key
+  // 不吃新鲜缓存掩盖鉴权失败）；过期先拉新，拉失败保留旧列表并以
+  // stale+error 明说；无缓存且拉失败 → 抛 DiscoveryError，UI 手填兜底。
   // 返回 {models, providerId, base, protocol, fetchedAt, fromCache, stale,
   //       defaultModel, defaultReason, error?}；不自动改已保存 model，
-  //       点选走 selectModel（不丢 key/会话）。
+  //       点选走 selectModel（不丢 key/会话）。opts.signal 可取消。
   async discoverModels(opts = {}) {
     if (!hydrated) await ready;
     if (gateUnknown) {
       throw new DiscoveryError('private',
         `私密模式状态无法确证（${gateUnknownReason}）：已拒绝拉模型列表（fail-closed）；请重新保存模型配置后再试`);
     }
+    const gen = generation;
+    const wasPrivate = !!cache.privateMode;
     const target = resolveDiscoveryTarget(opts);
     if (!target.base) {
       throw new DiscoveryError('no-base', '还没填 API 地址，先选供应商或填地址');
@@ -580,35 +666,80 @@ export const llm = {
         defaultReason: pick.reason, ...extra,
       };
     };
-    if (cached && !opts.force && isCacheFresh(cached, nowMs)) {
+    // 完成时复检（落缓存与返回之前各一次）：代际已变（clear/清痕/
+    // 换配置/私密开关都 bump）→ 丢弃；发起后新开私密且目标是远程
+    // → 丢弃。请求已出站不可召回，但落盘与返回必须停。
+    const assertStillValid = () => {
+      if (!wasPrivate && cache.privateMode && !isLocalEndpoint(baseForUrl)) {
+        throw new DiscoveryError('private',
+          '拉取期间开了私密模式：远程模型列表已丢弃、没有保存',
+          { hint: '关掉私密模式后可重新拉；本地模型名可手动填。' });
+      }
+      if (gen !== generation) {
+        throw new DiscoveryError('aborted',
+          '配置已变化或已清除：这次拉到的模型列表已丢弃、没有保存',
+          { hint: '确认当前配置后再刷新列表。' });
+      }
+    };
+    const keyFp = keyFingerprint(target.key);
+    // 新鲜命中须指纹一致：无指纹的旧条目不算新鲜（重拉一次补指纹），
+    // 换 key/换账号不吃旧列表。本地免 key 时指纹为空串、同样比对。
+    if (cached && !opts.force && isCacheFresh(cached, nowMs)
+      && (cached.keyFp || '') === keyFp && target.key) {
       return finish(cached, { fromCache: true, stale: false });
+    }
+    if (cached && !opts.force && isCacheFresh(cached, nowMs)
+      && !target.key && !target.keyWithheld && (cached.keyFp || '') === '') {
+      return finish(cached, { fromCache: true, stale: false });
+    }
+    // 本地端点可免 key 发现（与 configured 口径一致，非私密亦然）；
+    // 远程无 key：已存 key 被绑定不变量扣住时明说，不拿旧 key 试。
+    const allowNoKey = isLocalEndpoint(baseForUrl);
+    if (!target.key && !allowNoKey) {
+      const err = new DiscoveryError('no-key', target.keyWithheld
+        ? '换了供应商还没填这家的 key：不会拿已保存的旧 key 去试，填上这家的 key 后列表会自动出现'
+        : '还没填 key：填上 key 就能自动拉模型列表');
+      if (cached) {
+        return finish(cached, {
+          fromCache: true, stale: true,
+          error: { kind: err.kind, message: err.message },
+        });
+      }
+      throw err;
     }
     try {
       const { models } = await discoverModelsPure({
         base: baseForUrl, protocol: target.protocol, key: target.key,
-        allowNoKey: !!(cache.privateMode && isLocalEndpoint(baseForUrl)),
+        allowNoKey,
         fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, signal: opts.signal,
       });
+      assertStillValid();
       const entry = {
         models, fetchedAt: nowMs, providerId: target.providerId,
         base: baseForUrl, protocol: target.protocol,
+        ...(keyFp ? { keyFp } : {}),
       };
-      // 缓存随 llm_cfg 落安全区（只存模型 id+时间戳，无 key）；落盘失败
-      // 不吞：列表照常返回但 cachePersisted=false 明说，重启后需重拉。
+      // 缓存随 llm_cfg 落安全区（模型 id+时间戳+key 指纹，无 key 本体）；
+      // 落盘失败不吞：列表照常返回但 cachePersisted=false 明说。
       let cachePersisted = true;
       try {
         const nextCache = sanitizeModelsCache(
-          { ...(cache.modelsCache || {}), [cacheId]: entry });
+          { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs);
         cache = { ...cache, modelsCache: nextCache };
         const snapshot = { ...cache };
         await enqueuePersist(async () => {
           await secureStore.set(SECURE_KEY, JSON.stringify(snapshot));
         });
       } catch { cachePersisted = false; }
+      assertStillValid(); // 落盘等待期间 clear/开私密：结果同样丢弃明说
       return finish(entry, { fromCache: false, stale: false, cachePersisted });
     } catch (e) {
       const err = e instanceof DiscoveryError ? e
-        : new DiscoveryError('network', redactText(e?.message || e));
+        : new DiscoveryError('network', '连不上对方拉模型列表：检查网络与地址',
+          { detail: redactText(e?.message || e) });
+      // 代际/私密丢弃与用户取消不走过期缓存兜底（旧列表也不许复活上屏）
+      if (err.kind === 'aborted' || err.kind === 'private') throw err;
+      assertStillValid();
       if (cached) {
         // 过期缓存兜底：旧列表可用但明说过期+刷新失败原因
         return finish(cached, {
@@ -1277,6 +1408,10 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
           },
           body,
           signal: ctrl.signal,
+          // redirect:'error'（R4 P1 E3）：跨源重定向不剥 x-api-key，
+          // key 只许去用户选定的地址，重定向一律拒绝不跟随。
+          redirect: 'error',
+          credentials: 'omit', referrerPolicy: 'no-referrer',
         });
         resetIdle();
         if (!res.ok) {

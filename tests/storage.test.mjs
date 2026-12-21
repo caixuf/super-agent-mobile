@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createStorage, loadDb, saveDb, exportBackup, importBackup,
   emptyDb, migrateV1, serializeEnvelope, parseEnvelope,
-  setPruneHook, itemHash, cyrb53, STORAGE_LIMITS,
+  setPruneHook, itemHash, cyrb53, STORAGE_LIMITS, memoryTextHashLocal,
 } from '../src/modules/storage.js';
 import { SaError, ERR } from '../src/modules/errors.js';
 
@@ -947,4 +947,53 @@ test('R3 P1-3: import valid_until 钳制——state 钳 created+7d/已过期即 
   assert.equal(byId.mstr.status, 'expired');
   assert.equal(byId.mstate2.valid_until, NOW - 23 * DAY);
   assert.equal(byId.mstate2.status, 'expired');
+});
+
+test('对抗 R4 P1: import 墓碑同文 thash 收紧与 sync 对齐（同/异 id、不分 source）', () => {
+  const store = memStore();
+  const db = loadDb({ store, now: NOW });
+  const goneText = '被忘掉的同文内容';
+  db.tombstones.push({
+    id: 'mgone', hash: itemHash(goneText, 'mgone'),
+    thash: memoryTextHashLocal(goneText),
+    at: NOW, version: 5, origin: db.device_id,
+  });
+  db.lamport = 5;
+  saveDb(db, { store, now: NOW });
+
+  const evil = emptyDb('dev-evil', NOW);
+  // 同 id 同文 manual 高 version（R4 探针原形）
+  seedItem(evil, goneText, { id: 'mgone', source: 'manual', status: 'active', version: 99 });
+  // 异 id 同文 dream 高 version（换 id 再蒸馏经备份回来）
+  seedItem(evil, goneText, { id: 'mnewid', source: 'dream', status: 'candidate', version: 99 });
+  // 标点变体同文（thash 规范化相同）
+  seedItem(evil, '被忘掉的同文内容。', { id: 'mpunct', source: 'manual', status: 'active', version: 99 });
+  const r = importBackup(forgedBackup(evil), { mode: 'merge', store, now: NOW });
+  const back = loadDb({ store, now: NOW });
+  assert.equal(back.items.length, 0, '同文三路全挡，不复活');
+  assert.ok(back.tombstones.some((t) => t.id === 'mgone'), '墓碑不删');
+  assert.equal(r.added, 0);
+  assert.ok(r.skipped >= 3);
+
+  // 异文高 version = 墓碑后新建：入境且清墓碑，不共存
+  const evil2 = emptyDb('dev-evil', NOW);
+  seedItem(evil2, '完全不同的新内容', { id: 'mgone', source: 'manual', status: 'active', version: 100 });
+  const r2 = importBackup(forgedBackup(evil2), { mode: 'merge', store, now: NOW });
+  const back2 = loadDb({ store, now: NOW });
+  assert.equal(r2.added, 1);
+  assert.ok(back2.items.some((i) => i.id === 'mgone' && i.text === '完全不同的新内容'));
+  assert.ok(!back2.tombstones.some((t) => t.id === 'mgone'), '异文新建清墓碑');
+
+  // replace：备份内同文条目撞自带墓碑 thash 同样过滤
+  const evil3 = emptyDb('dev-evil', NOW);
+  seedItem(evil3, goneText, { id: 'mother', source: 'manual', status: 'active', version: 9 });
+  seedItem(evil3, '保留的正常内容', { id: 'mkeep', source: 'manual', status: 'active', version: 9 });
+  evil3.tombstones.push({
+    id: 'mgone', hash: itemHash(goneText, 'mgone'),
+    thash: memoryTextHashLocal(goneText), at: NOW, version: 10, origin: 'dev-evil',
+  });
+  const store2 = memStore();
+  importBackup(forgedBackup(evil3), { mode: 'replace', store: store2, now: NOW });
+  const back3 = loadDb({ store: store2, now: NOW });
+  assert.deepEqual(back3.items.map((i) => i.id), ['mkeep'], 'replace 同文过滤、异文保留');
 });
