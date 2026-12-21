@@ -9,43 +9,69 @@
     <div class="who"><b id="botName">小桃 <span class="v">✓</span></b><small><i class="dot"></i><span id="botSub">在线 · 随时陪你</span></small></div>
     <button id="themeBtn" title="切换主题">🌙</button><button>⋯</button>
   </header>
+  <div id="modeBar" class="modebar"></div>
 
   <main id="screen-home" class="screen on">
     <section class="hero">
       <div class="hero-text"><h1 id="heroTitle">下午好呀，<br>我是小桃 ♡</h1><p id="heroSub">今天也要一起把生活<br>变得更美好哦～</p><span class="date" id="dateChip"></span></div>
-      <img id="heroImg" src="assets/xiaotao-card.jpg" alt="">
+      <img id="heroImg" src="assets/xiaotao-card-crop.jpg" alt="">
     </section>
-    <div class="bubble-row"><img class="mini" src="assets/xiaotao-avatar.jpg" alt=""><p class="bubble">有什么想让我帮忙的吗？可以陪你聊天、查天气、安排日程、推荐美食哦～</p></div>
-    <div class="chips"><button>☀ 查天气</button><button>📅 今日日程</button><button>🎵 推荐音乐</button><button>✈ 旅行规划</button><button>💬 陪我聊天</button></div>
+    <div class="bubble-row"><img class="mini" src="assets/xiaotao-avatar.jpg" alt=""><p class="bubble" id="homeBubble">有什么想让我帮忙的吗？可以陪你聊天、记住你的喜好、安排日程哦～</p></div>
+    <div class="chips"><button>记住我喜欢喝冰美式</button><button>📅 今日日程</button><button>🧠 你记得我什么</button><button>💬 陪我聊天</button></div>
     <section class="grid">
-      <article><span class="ic">📅</span><b>日程提醒</b><small>帮你不迟到 ♡</small></article>
-      <article><span class="ic">☀️</span><b>天气播报</b><small>实时更新</small></article>
-      <article><span class="ic">🎵</span><b>音乐推荐</b><small>治愈好心情</small></article>
-      <article><span class="ic">🎁</span><b>生活灵感</b><small>每日惊喜</small></article>
+      <article data-goto="tasks"><span class="ic">📅</span><b>日程提醒</b><small>帮你不迟到 ♡</small></article>
+      <article data-goto="memory"><span class="ic">🧠</span><b>我的记忆</b><small id="memCount">本地记忆 · 不出手机</small></article>
+      <article data-goto="chat"><span class="ic">💬</span><b>陪我聊天</b><small>记得住你的助理</small></article>
+      <article data-goto="me"><span class="ic">🎁</span><b>生活灵感</b><small>每日惊喜</small></article>
     </section>
     <p class="hint">✦ 猜你想问</p>
-    <div class="chips"><button>明天会下雨吗？</button><button>帮我订周末的餐厅</button><button>推荐一首歌</button></div>
+    <div class="chips"><button>我喜欢喝什么？</button><button>帮我安排周末</button><button>推荐一首歌</button></div>
   </main>
 
   <main id="screen-chat" class="screen">
     <div id="msgs"></div>
   </main>
 
+  <main id="screen-memory" class="screen">
+    <h2>🧠 我的记忆</h2><p class="sub" id="memStats">本地记忆引擎 · 数据不出手机</p>
+    <div class="mem-search"><input id="memQuery" placeholder="搜记忆，如：咖啡"><button id="memSearchBtn">召回</button></div>
+    <div class="mem-add"><input id="memNew" placeholder="手动记一条，如：妈妈生日是3月5号"><button id="memAddBtn">记住</button></div>
+    <div id="memList"></div>
+    <h3 class="mem-h" id="candH" hidden>待确认候选</h3>
+    <div id="candList"></div>
+  </main>
+
   <main id="screen-tasks" class="screen">
     <h2>今日待办</h2><p class="sub" id="taskDate"></p>
     <div id="taskList"></div>
-    <section class="remind"><b>🔔 15:00 提醒已设置</b><small>开会前我会轻轻提醒你哦～</small><span class="switch on"></span></section>
+    <div class="mem-add"><input id="taskNew" placeholder="加一条待办，如：18:30 健身"><button id="taskAddBtn">添加</button></div>
+    <section class="remind"><b>🔔 提醒</b><small>本地待办保存在手机里，杀进程不丢哦～</small><span class="switch on"></span></section>
   </main>
 
   <main id="screen-me" class="screen">
-    <section class="me-hero"><img src="assets/xiaotao-hero.jpg" alt=""><div><h2>小桃 <span class="pro">PRO</span></h2><p>你的甜美专属助理 ♡</p></div></section>
+    <section class="me-hero"><img src="assets/xiaotao-hero-crop.jpg" alt=""><div><h2>小桃 <span class="pro">PRO</span></h2><p>你的甜美专属助理 ♡</p></div></section>
+    <section class="cfg">
+      <h3>🤖 模型 API（BYOK）</h3>
+      <p class="sub">填你自己的模型 API 就能真聊真记；记忆库本体不出手机。</p>
+      <input id="llmBase" placeholder="API 地址，如 https://api.example.com/v1">
+      <input id="llmKey" type="password" placeholder="API Key（只存本机）">
+      <input id="llmModel" placeholder="模型名，如 gpt-4o-mini">
+      <button class="cta small" id="llmSave">保存模型配置</button>
+      <p class="sub" id="llmState"></p>
+    </section>
+    <section class="cfg">
+      <h3>🔌 主机同步（可选增强）</h3>
+      <p class="sub">不连主机 App 也全功能独立运行；连了可同步记忆、把重活外包主机。</p>
+      <input id="syncBase" placeholder="主机地址，如 http://100.x.x.x:8765">
+      <input id="syncToken" type="password" placeholder="admin token（只存本机，可选）">
+      <button class="cta small" id="syncSave">保存同步配置</button>
+      <p class="sub" id="syncState"></p>
+    </section>
     <div class="menu">
-      <button>👤 人设与形象<small>更换服装 · 新增表情</small></button>
-      <button>🎙 声音设置<small>甜美音色 · 语音回复</small><em>已开启</em></button>
       <button id="menuTheme">🎨 主题装扮<small>粉白 · 深空 Nova</small></button>
+      <button data-goto="memory">🧠 记忆管理<small>纠正 · 忘掉 · 溯源</small></button>
+      <button>🎙 声音设置<small>甜美音色 · 语音回复</small><em>已开启</em></button>
       <button>💗 亲密度<small>Lv.5 · 再聊 120 次升级哦</small></button>
-      <button>⚙ 通用设置<small>消息通知 · 隐私 · 帮助</small></button>
-      <button id="backendBtn">🔌 后端连接<small id="backendState">未配置 · 演示模式</small></button>
     </div>
     <button class="cta" id="goodnight">和 小 桃 说 晚 安</button>
   </main>
@@ -55,7 +81,7 @@
     <nav>
       <button data-tab="home" class="on">⌂<small>首页</small></button>
       <button data-tab="chat">💬<small>对话</small></button>
-      <button class="bow" data-tab="chat">🎀</button>
+      <button class="bow" data-tab="memory">🎀<small>记忆</small></button>
       <button data-tab="tasks">📅<small>日程</small></button>
       <button data-tab="me">👤<small>我的</small></button>
     </nav>

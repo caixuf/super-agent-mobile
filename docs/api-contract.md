@@ -1,9 +1,15 @@
-# 后端 API 复用契约
+# 接口契约（v2 独立 App）
 
-移动端只认这一层适配（`src/api.js`），后端接口变动只改适配层。
+## 本地（权威端在手机）
+- 记忆：src/memory.js — add/recall/list/correct/forget/approve/stats，墓碑防同步复活
+- 抽取：规则层本地跑；模型抽取进候选，面板确认后转正（未验证不直接 active）
+- 聊天：src/llm.js BYOK OpenAI 兼容 POST {base}/chat/completions（stream SSE），
+  系统提示注入本地召回 top5；key 只存本机 localStorage
 
-- 配置：`localStorage.sa_base_url`（如 Tailscale 地址 `http://100.x.x.x:8765` 家里 / `:8787` 公司、guanguan），`sa_token` 鉴权头。
-- 聊天：`POST {base}/api/chat/stream`，SSE 流式（主仓已有此端点，2026-12-15 验收记录）。请求体字段以主仓当前实现为准，联调时对齐，未联调前不冒充。
-- 任务/状态：走 Workbench 只读 API（任务列表、需要你确认），端点联调时逐个核对后写入本表。
-- 降级：未配置 base 或请求失败 → 本地演示回复，UI 明说「演示模式，未连后端」，绝不假装真回复。
-- 安全：token 只存设备本地；生产 guanguan 只读/派单走既有鉴权，不在移动端硬编码任何凭据。
+## 可选主机同步（已一手核实 2026-12-21，家里 main d028f337，端点实打 401 非 404）
+- POST /api/chat/stream {conversation_id, messages:[{role,content}], model} SSE
+- GET /api/tasks / GET /api/tasks/pending
+- GET /api/memories/recall?q=&limit=&depth=&scope=
+- GET /api/memories/lifecycle
+- 鉴权：admin token Bearer 或飞书 session cookie(+CSRF)
+- 前置缺口：家里 Workbench 绑 127.0.0.1:8765，手机直连需改绑/Tailscale serve（可选同步才需要）

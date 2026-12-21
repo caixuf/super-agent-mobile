@@ -1,32 +1,33 @@
-// 后端适配层：只认这里，接口变动只改这里。未配置后端时明确走演示模式。
-export const backend = {
-  get base() { return localStorage.getItem('sa_base_url') || ''; },
-  get token() { return localStorage.getItem('sa_token') || ''; },
-  get configured() { return !!this.base; },
+// 可选同步通道（连主机只是增强，不是使用前提）
+// 已一手核实家里 super-agent 真实端点（2026-12-21，main d028f337）：
+//   POST /api/chat/stream        {conversation_id, messages:[{role,content}], model} SSE
+//   GET  /api/tasks              任务列表（Workbench 只读）
+//   GET  /api/tasks/pending      待处理/需要你
+//   GET  /api/memories/recall?q=&limit=&depth=&scope=   主机记忆召回
+//   GET  /api/memories/lifecycle 记忆生命周期
+//   鉴权: admin token（Authorization: Bearer）或飞书 session cookie(+CSRF)
+//   注意: 家里 Workbench 现绑 127.0.0.1:8765，手机直连需主机改绑/Tailscale serve，属可选同步前置。
+const KEY = 'sa_sync_v1';
+export const sync = {
+  get cfg() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } },
+  get configured() { return !!this.cfg.base; },
+  save(cfg) { localStorage.setItem(KEY, JSON.stringify(cfg)); },
+  clear() { localStorage.removeItem(KEY); },
 };
-
-export async function sendChat(text, onDelta) {
-  if (!backend.configured) {
-    const demo = `（演示模式，未连后端）收到啦：「${text}」。在「我的 → 后端连接」填上 super-agent 地址，我就能真干活了 ♡`;
-    for (const ch of demo) { onDelta(ch); await new Promise(r => setTimeout(r, 12)); }
-    return { demo: true };
-  }
-  const res = await fetch(`${backend.base.replace(/\/$/, '')}/api/chat/stream`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(backend.token ? { Authorization: `Bearer ${backend.token}` } : {}) },
-    body: JSON.stringify({ message: text }),
-  });
-  if (!res.ok || !res.body) throw new Error(`后端返回 ${res.status}`);
-  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
-  for (;;) {
-    const { done, value } = await reader.read(); if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split('\n'); buf = lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith('data:')) continue;
-      try { const j = JSON.parse(line.slice(5)); onDelta(j.delta || j.text || j.content || ''); }
-      catch { onDelta(line.slice(5)); }
-    }
-  }
-  return { demo: false };
+function headers() {
+  const { token } = sync.cfg;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+export async function fetchHostTasks() {
+  const { base } = sync.cfg;
+  const res = await fetch(`${base.replace(/\/$/, '')}/api/tasks`, { headers: headers() });
+  if (!res.ok) throw new Error(`主机返回 ${res.status}`);
+  return res.json();
+}
+export async function fetchHostRecall(q) {
+  const { base } = sync.cfg;
+  const res = await fetch(`${base.replace(/\/$/, '')}/api/memories/recall?q=${encodeURIComponent(q)}&limit=10`,
+    { headers: headers() });
+  if (!res.ok) throw new Error(`主机返回 ${res.status}`);
+  return res.json();
 }
