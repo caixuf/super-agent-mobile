@@ -172,6 +172,9 @@ function isEligible(item, now) {
   if (isFiniteNum(item.valid_until) && item.valid_until <= now) return false;  // 已过期
   if (isFiniteNum(item.valid_from) && item.valid_from > now) return false;     // 尚未生效
   if (isSecretLikeItem(item)) return false;                // secret 永不进召回注入
+  // harmful-suspect 永不进召回（评审 E9）：召回文本会被拼进 system 角色，
+  // 注入式指令条目即提示注入通道；面板仍可见可删，只挡召回注入面。
+  if (Array.isArray(item.flags) && item.flags.includes('harmful-suspect')) return false;
   return true;
 }
 function confidenceOf(item) {

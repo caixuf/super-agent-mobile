@@ -33,43 +33,42 @@ public class SecretaryNotificationListener extends NotificationListenerService {
             Notification n = sbn.getNotification();
             if (n == null) return;
 
-            JSONObject vault = SecretaryVault.load(this);
-            JSONObject prefs = vault.optJSONObject("prefs");
-            boolean contentCapture = prefs != null && prefs.optBoolean("contentCapture", false);
-            JSONArray allow = prefs == null ? null : prefs.optJSONArray("allowlist");
-            boolean allowed = false;
-            if (allow != null) {
-                for (int i = 0; i < allow.length(); i++) {
-                    if (pkg.equals(allow.optString(i))) { allowed = true; break; }
+            // 事务式 RMW：与分享/插件并发不丢更新（SecretaryVault.update 持锁全程）
+            SecretaryVault.update(this, vault -> {
+                JSONObject prefs = vault.optJSONObject("prefs");
+                boolean contentCapture = prefs != null && prefs.optBoolean("contentCapture", false);
+                JSONArray allow = prefs == null ? null : prefs.optJSONArray("allowlist");
+                boolean allowed = false;
+                if (allow != null) {
+                    for (int i = 0; i < allow.length(); i++) {
+                        if (pkg.equals(allow.optString(i))) { allowed = true; break; }
+                    }
                 }
-            }
-
-            JSONObject item = new JSONObject();
-            item.put("key", sbn.getKey() + ":" + sbn.getPostTime());
-            item.put("packageName", pkg);
-            item.put("appLabel", appLabel(pkg));
-            item.put("category", n.category == null ? "" : n.category);
-            item.put("postedAt", sbn.getPostTime());
-            if (contentCapture && allowed) {
-                Bundle extras = n.extras;
-                CharSequence title = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE);
-                CharSequence text = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TEXT);
-                item.put("title", truncate(title, 120));
-                item.put("text", truncate(text, 300));
-            }
-
-            JSONArray list = vault.getJSONArray("notifications");
-            long cutoff = System.currentTimeMillis() - RETENTION_MS;
-            JSONArray kept = new JSONArray();
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject old = list.getJSONObject(i);
-                if (old.optLong("postedAt") >= cutoff
-                        && !item.getString("key").equals(old.optString("key"))) kept.put(old);
-            }
-            kept.put(item);
-            while (kept.length() > MAX_STORED) kept.remove(0);
-            vault.put("notifications", kept);
-            SecretaryVault.save(this, vault);
+                JSONObject item = new JSONObject();
+                item.put("key", sbn.getKey() + ":" + sbn.getPostTime());
+                item.put("packageName", pkg);
+                item.put("appLabel", appLabel(pkg));
+                item.put("category", n.category == null ? "" : n.category);
+                item.put("postedAt", sbn.getPostTime());
+                if (contentCapture && allowed) {
+                    Bundle extras = n.extras;
+                    CharSequence title = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE);
+                    CharSequence text = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TEXT);
+                    item.put("title", truncate(title, 120));
+                    item.put("text", truncate(text, 300));
+                }
+                JSONArray list = vault.getJSONArray("notifications");
+                long cutoff = System.currentTimeMillis() - RETENTION_MS;
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject old = list.getJSONObject(i);
+                    if (old.optLong("postedAt") >= cutoff
+                            && !item.getString("key").equals(old.optString("key"))) kept.put(old);
+                }
+                kept.put(item);
+                while (kept.length() > MAX_STORED) kept.remove(0);
+                vault.put("notifications", kept);
+            });
         } catch (Exception ignored) {
             // 监听回调绝不崩系统通知链；丢一条汇总可接受，JS 侧计数以 drain 为准
         }

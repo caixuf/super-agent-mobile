@@ -250,6 +250,9 @@
 
 /* ---------- 按钮 ---------- */
 .settings__btn-row { display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem); }
+.settings__sync-summary { margin: 0; }
+.settings__sync-advanced { display: grid; gap: var(--space-3, .75rem); }
+.settings__sync-advanced[hidden] { display: none; }
 .settings__btn {
   display: inline-flex; align-items: center; justify-content: center; gap: .45rem;
   min-height: 3rem;

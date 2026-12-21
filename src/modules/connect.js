@@ -33,6 +33,8 @@ import {
   redact,
   validateEndpoint,
   classifyHost,
+  isPrivateModeEnabled,
+  sanitizeOutboundMessages,
 } from './security.js';
 
 // 错误码单一真相源在 errors.js（集成收口并入）；本地别名保持调用点不变。
@@ -469,6 +471,7 @@ function extractList(body, keys) {
  * 创建连接实例。deps 注入（测试/组装）：
  * {secureStore, fetchImpl, now, random, sleep, setTimeout, clearTimeout,
  *  autoProbe=true, autoReconnect=true, maxReconnectAttempts=8,
+ *  isPrivateMode?():boolean（缺省读 llm_cfg.privateMode 单一真相源，M8 闸）,
  *  device:{name,platform,app_version}}
  * 单例 connect 为默认环境；测试用工厂隔离状态与 mock server。
  */
@@ -534,6 +537,23 @@ export function createConnect(deps = {}) {
     return `${prefix}-${s}`;
   }
 
+  // 私密模式闸（与 M6/M7 同一真相源 llm_cfg.privateMode）：开启时派单/
+  // 主机召回拒绝发出，health 明说 private_mode_paused；探活/任务列表为
+  // 无内容读，不在此闸（token 仍只发给用户自配主机）。
+  function privateModeOn() {
+    try {
+      return typeof deps.isPrivateMode === 'function'
+        ? !!deps.isPrivateMode() : isPrivateModeEnabled(secureStore);
+    } catch { return false; }
+  }
+  function gatePrivate(flow) {
+    if (privateModeOn()) {
+      throw makeError(ERR.GOV_REJECTED,
+        `私密模式已开启：${flow}已暂停，未向主机发出；关掉私密模式再试`,
+        { detail: 'private-mode-paused' });
+    }
+  }
+
   // ---- 快照与订阅 ----
   function health() {
     return {
@@ -556,6 +576,7 @@ export function createConnect(deps = {}) {
       consecutive_failures: consecutiveFailures,
       next_retry_at: nextRetryAt,
       manual_disconnect: manualDisconnect,
+      private_mode_paused: privateModeOn(),
       storage_backend: secureStore.backend || 'unknown',
       warnings: [...warnings],
     };
@@ -1060,7 +1081,8 @@ export function createConnect(deps = {}) {
     timeoutMs = 0, idleTimeoutMs = 120_000,
   } = {}) {
     gateConfigured();
-    let msgs = messages;
+    gatePrivate('派单');
+    let msgs = sanitizeOutboundMessages(messages);
     if (msgs === undefined && typeof text === 'string' && text.trim()) {
       msgs = [{ role: 'user', content: text }];
     }
@@ -1286,6 +1308,7 @@ export function createConnect(deps = {}) {
   }
   async function recallHost(query, { limit = 10, depth, scope, ...opts } = {}) {
     gateConfigured();
+    gatePrivate('主机召回');
     const q = typeof query === 'string' ? query.trim() : '';
     if (!q) throw makeError(CONNECT_ERR.BAD_RESPONSE, '主机召回 query 不能为空', { detail: 'invalid-query' });
     const params = new URLSearchParams({
@@ -1482,6 +1505,7 @@ export function createConnect(deps = {}) {
     deploymentGuide,
     // M7 sync 注入形状（契约 §7）
     getState: () => state,
+    get privateMode() { return privateModeOn(); },
     getBase: () => cfg?.base ?? null,
     getAuthHeaders: () => authHeaders(),
     onAuthFailure() {

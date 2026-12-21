@@ -17,8 +17,11 @@ const kv = {
 export const secretary = createSecretary({
   kv,
   memorySink: async ({ text, source }) => {
+    // 信任分级：用户相机/自选图+自写 note（secretary-photo）才 manual；
+    // 分享进来的图片 note 是第三方文本（secretary-share-photo）一律 import
+    // 候选，绝不直达 verified active（评审 P0-4）。
     const item = await memory.add(text, {
-      source: source === 'secretary-photo' ? 'manual' : 'chat-rule',
+      source: source === 'secretary-photo' ? 'manual' : 'import',
     });
     return item; // null = 私密模式暂停写入，调用方据此明说未入记忆
   },

@@ -146,6 +146,9 @@ function bubbleText(p) {
     const parts = [];
     if (counts.memoryCandidate > 0) parts.push(`${counts.memoryCandidate} 条记忆等你确认`);
     if (counts.tasksOverdue > 0) parts.push(`${counts.tasksOverdue} 条待办已逾期`);
+    // needYou 还含秘书/主机待确认等来源, 差额明说, 总数与分项必须对得上。
+    const rest = counts.needYou - counts.memoryCandidate - counts.tasksOverdue;
+    if (rest > 0) parts.push(`${rest} 件其它待确认`);
     return `有 ${counts.needYou} 件事需要你：${parts.join('、')}。点下面卡片就能处理哦～`;
   }
   if (counts.memoryActive === 0) {
@@ -185,8 +188,9 @@ function cards(p) {
     {
       key: 'need', icon: 'bell', goto: 'tasks', title: '需要你',
       value: String(counts.needYou), unit: '件事',
-      sub: counts.needYou > 0 ? '候选记忆 + 逾期待办' : '暂无待确认事项',
-      badge: counts.needYou,
+      sub: counts.needYou > 0 ? '点开逐件处理' : '暂无待确认事项',
+      // 不叠角标: 候选记忆已在「我的记忆」卡角标计过一次, 这里大数字即总数,
+      // 再叠一枚同数角标是重复计数(R1 P1)。
       tone: counts.needYou > 0 ? 'warn' : '',
     },
   ];
@@ -231,9 +235,11 @@ export function mountHome(root, props) {
     h.append(document.createTextNode(`${p.greeting}，`));
     h.append(el('br'));
     h.append(document.createTextNode('我是'));
-    h.append(el('em', 'home-hero__name', p.copy.name));
-    const heart = icon('heart', 'home-hero__heart');
-    h.append(heart);
+    // 名字+爱心不拆行(原爱心孤行, R1 C03)
+    const nameWrap = el('span', 'home-hero__name-wrap');
+    nameWrap.append(el('em', 'home-hero__name', p.copy.name));
+    nameWrap.append(icon('heart', 'home-hero__heart'));
+    h.append(nameWrap);
     text.append(h);
     text.append(el('p', 'home-hero__sub', p.copy.sub));
     const date = el('span', 'home-hero__date');

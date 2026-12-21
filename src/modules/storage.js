@@ -16,6 +16,7 @@
 // 原生写路径：同步缓存 + write-through 防抖 300ms 合并（最长滞留 2s）；flush() 强制落盘。
 // 切后台/进程被杀前未 flush 的写入可能丢失最近 ≤2s 的变更——门面应在 visibilitychange 时 flush。
 import { SaError, ERR } from './errors.js';
+import { redact, isSecretLike } from './security.js'; // M8 脱敏/secret 判据单一真相源
 
 export const STORAGE_LIMITS = Object.freeze({
   maxItems: 2000, // active + candidate
@@ -225,6 +226,7 @@ export function createStorage(env = {}) {
   let hydrated = !plugin;
   let lastError = null;
   let nativeDbBytes = null;
+  let downgradedFromNative = false; // B线降级段：原生不可用降明文时 stats 明说
 
   const noteError = (err) => { lastError = `${err.code}: ${err.message}`; };
 
@@ -387,12 +389,14 @@ export function createStorage(env = {}) {
         keys: cache.size,
         last_error: lastError,
         pending: pending.size,
+        ...(downgradedFromNative ? { degraded_from_native: true,
+          warning: '原生安全存储不可用，已降级明文后端；原生恢复时明文数据将回迁加密区并抹除' } : {}),
         ...(nativeDbBytes !== null ? { native_db_bytes: nativeDbBytes } : {}),
       };
     },
   };
 
-  // ---- 原生水合 ----
+  // ---- 原生水合 ----（B线降级段：降级不分叉，评审 E7）
   if (plugin) {
     instance.ready = (async () => {
       let info;
@@ -401,12 +405,31 @@ export function createStorage(env = {}) {
       } catch (e) {
         const err = mapNativeError(e, '原生安全存储探测失败');
         if (err.code === ERR.STORAGE_UNAVAILABLE) {
-          // 插件明确不可用（如 API<23 无 Keystore AES）：显式降级到明文后端并明说，
-          // 此前从未成功写过原生库，不存在数据分叉。
-          backend = ls ? 'localstorage-plain' : 'memory-test';
-          noteError(new SaError(ERR.STORAGE_UNAVAILABLE,
-            `原生安全存储不可用，已降级为 ${backend}（明文）：${err.message}`));
-          hydrated = true;
+          // 降级明文只许在「原生库确为空」时：经 keys() 枚举证实无任何键
+          // （如 API<23 从未写过原生库）。枚举失败或库里有数据（Keystore
+          // 瞬时故障）一律 fail-closed 保持原生后端显式报错——降明文会写出
+          // 分叉副本，原生恢复后降级期数据「消失」且明文永久残留。
+          let nativeKeys = null;
+          if (typeof plugin.keys === 'function') {
+            try {
+              const res = await plugin.keys();
+              if (Array.isArray(res?.keys)) nativeKeys = res.keys;
+            } catch { nativeKeys = null; }
+          }
+          if (nativeKeys !== null && nativeKeys.length === 0) {
+            backend = ls ? 'localstorage-plain' : 'memory-test';
+            downgradedFromNative = true;
+            noteError(new SaError(ERR.STORAGE_UNAVAILABLE,
+              `原生安全存储不可用且原生库为空，已降级为 ${backend}（明文）：${err.message}`));
+            hydrated = true;
+            return;
+          }
+          const closed = new SaError(ERR.STORAGE_UNAVAILABLE,
+            '原生安全存储探测失败且无法确认原生库为空：拒绝降级明文（防数据分叉与明文残留），'
+            + `请重启 App 重试：${err.message}`, { retryable: true });
+          noteError(closed);
+          hydrated = true; // 保持原生后端，loadDb 走显式 error 状态
+          slotErrors.set(KEY_MAIN, closed);
           return;
         }
         noteError(err);
@@ -432,6 +455,40 @@ export function createStorage(env = {}) {
           const err = mapNativeError(e, `原生存储读取失败（key=${key}）`);
           slotErrors.set(key, err);
           noteError(err);
+        }
+      }
+      // 明文回迁：降级期写进 localStorage 的 sa_* 键（记忆信封/秘书状态等）
+      // 原生恢复后搬回加密区并抹明文。原生已有同键且内容不同 = 分叉副本，
+      // 明文版加密保存到 <key>_plain_fork 待人工对账后抹明文，绝不静默丢弃
+      // 也不留明文残留。
+      if (ls) {
+        const plainKeys = [];
+        try {
+          for (let i = 0; i < ls.length; i++) {
+            const k = ls.key(i);
+            // 只回迁 storage 自有键；sa_chat_v1/sa_theme 等本就住 localStorage 的键不动
+            if (k && (k.startsWith('sa_mem_') || k.startsWith('sa_secretary_v1')
+              || k === KEY_DEVICE)) plainKeys.push(k);
+          }
+        } catch { /* 枚举失败不阻断水合，明文残留由 clearTraces 账目兜底 */ }
+        for (const k of plainKeys) {
+          let plain = null;
+          try { plain = ls.getItem(k); } catch { plain = null; }
+          if (plain === null) continue;
+          try {
+            if (!cache.has(k)) {
+              await plugin.set({ key: k, value: plain });
+              cache.set(k, plain);
+            } else if (cache.get(k) !== plain) {
+              await plugin.set({ key: `${k}_plain_fork`, value: plain });
+              noteError(new SaError(ERR.STORAGE_UNAVAILABLE,
+                `明文分叉副本已加密隔离到 ${k}_plain_fork（原生版为准，明文已抹除，待人工对账）`));
+            }
+            try { ls.setItem(k, '0'.repeat(plain.length)); } catch { /* 覆写尽力而为 */ }
+            ls.removeItem(k);
+          } catch (e) {
+            noteError(mapNativeError(e, `明文回迁失败（key=${k}），明文保留未抹`));
+          }
         }
       }
       hydrated = true;
@@ -470,12 +527,13 @@ function getOrCreateDeviceId(store, now) {
 const SOURCE_MAP = {
   '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
   chat: 'chat-rule', manual: 'manual', 'chat-rule': 'chat-rule',
+  '撤销恢复': 'undo-restore', 'undo-restore': 'undo-restore',
   'llm-extract': 'llm-extract', dream: 'dream', import: 'import',
   sync: 'sync', test: 'test',
 };
 // confidence 按 source 标定（契约 M4 上限表；迁移不通胀）
 const CONF_BY_SOURCE = {
-  manual: 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
+  manual: 0.95, 'undo-restore': 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
   'llm-extract': 0.60, dream: 0.60, sync: 0.60,
 };
 const KINDS = new Set(['fact', 'preference', 'relation', 'state', 'rule']);
@@ -518,6 +576,7 @@ function migrateItem(raw, deviceId, now) {
     superseded_by: null,
     conflict_with: [],
     evidence: 1,
+    evidence_sources: [SOURCE_MAP[raw.source] || source],
     evidence_days: [dayStr(created)],
     hits: Number.isFinite(raw.hits) ? raw.hits : 0,
     last_recalled: null,
@@ -694,6 +753,53 @@ export function loadDb(opts = {}) {
  * @param {object} db v2 信封（就地更新 db.checksum / db.audit 截断）
  * @param {{store?: object, now?: number, limits?: {maxItems?: number, maxBytes?: number}}} [opts]
  */
+/**
+ * bak 轮换净化（B线 bak 段）：旧主槽进 bak 前剔除——
+ * ① 新库墓碑 id 的条目（被忘内容）；② 新库同 id 已改文的旧条目（纠正前
+ * 原文）；③ 全部条目 history（可能含旧文）；④ 墓碑 text 字段；
+ * ⑤ audit detail 中出现的被剔明文片段。返回重新序列化的信封原文。
+ * 代价明说：主槽损坏恢复 bak 时，被忘/被纠正条目不在 bak 里（隐私优先）。
+ */
+function scrubBakEnvelope(oldDb, newDb) {
+  const tombIds = new Set((newDb.tombstones || []).map((t) => t?.id).filter(Boolean));
+  const newTextById = new Map((newDb.items || []).map((i) => [i.id, i.text]));
+  const forbidden = [];
+  const items = [];
+  for (const it of oldDb.items || []) {
+    const changed = newTextById.has(it.id) && newTextById.get(it.id) !== it.text;
+    if (tombIds.has(it.id) || changed) {
+      if (typeof it.text === 'string' && it.text) forbidden.push(it.text);
+      continue;
+    }
+    const copy = { ...it, history: [] };
+    items.push(copy);
+  }
+  for (const it of oldDb.items || []) {
+    for (const h of it.history || []) {
+      for (const v of Object.values(h || {})) {
+        if (typeof v === 'string' && v.length >= 4) forbidden.push(v);
+      }
+    }
+  }
+  const audit = (oldDb.audit || []).map((a) => {
+    if (!a || typeof a.detail !== 'string') return a;
+    let detail = a.detail;
+    for (const f of forbidden) if (f && detail.includes(f)) detail = detail.split(f).join('[scrubbed]');
+    return detail === a.detail ? a : { ...a, detail };
+  });
+  const bak = {
+    ...oldDb,
+    items,
+    tombstones: (oldDb.tombstones || []).map((t) => {
+      if (!t || !('text' in t)) return t;
+      const { text: _drop, ...rest } = t;
+      return rest;
+    }),
+    audit,
+  };
+  return serializeEnvelope(bak);
+}
+
 export function saveDb(db, opts = {}) {
   const store = opts.store || storage;
   const now = opts.now ?? Date.now();
@@ -728,9 +834,11 @@ export function saveDb(db, opts = {}) {
     try {
       // 轮换：仅当现主槽完好时才覆盖 bak（主槽已坏时保留旧 bak 这个最后完好版本）。
       // bak 写入失败（配额紧时双槽翻倍占用）不拖死主槽保存：降级明说，主槽优先落盘。
+      // B线 bak 段（评审 E8）：bak 不得保留被忘/被纠正的旧明文——轮换前按
+      // 新库墓碑与改文剔除（scrubBakEnvelope），「忘掉」是真清痕不是逻辑删除。
       const curMain = tryParseSlot(store, KEY_MAIN, now);
       if (curMain.db && curMain.raw !== raw) {
-        try { store._setOrThrow(KEY_BAK, curMain.raw); }
+        try { store._setOrThrow(KEY_BAK, scrubBakEnvelope(curMain.db, db)); }
         catch (e) {
           store._noteError(new SaError(e.code || ERR.STORAGE_UNAVAILABLE,
             `备份槽轮换失败（主槽继续保存，bak 保持旧版）：${e.message}`));
@@ -749,8 +857,10 @@ export function saveDb(db, opts = {}) {
 
 const SECRET_KEY_RE = /key|token|secret|password|credential/i;
 
-/** 深拷贝并剔除任何疑似凭据字段（导出备份绝不含 key/token，契约 M1/M8）。 */
+/** 深拷贝并剔除疑似凭据字段，且所有字符串过 M8 redact：记忆原文里嵌的
+ * secret 形态（sk-/AIza/Bearer/标签赋值等）不随备份外泄（评审 E2a）。 */
 function stripSecrets(value) {
+  if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map(stripSecrets);
   if (value && typeof value === 'object') {
     const out = {};
@@ -764,7 +874,9 @@ function stripSecrets(value) {
 }
 
 /**
- * 导出备份：JSON + schema + checksum，不含 key/token（凭据字段深剔除，墓碑无明文）。
+ * 导出备份：JSON + schema + checksum，不含凭据字段与 secret 原文
+ * （字段深剔除 + 全字符串 redact，墓碑无明文）。被 redact 的条目回导入时
+ * hash 按脱敏文本重算，secret 本体不恢复——这是刻意的不可逆。
  * 格式：{kind:'sa-memory-backup', schema:2, exported_at, checksum, payload:<信封JSON串>}
  */
 export function exportBackup(db, opts = {}) {
@@ -784,30 +896,50 @@ export function exportBackup(db, opts = {}) {
 }
 
 const CONF_CAP = {
-  manual: 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
+  manual: 0.95, 'undo-restore': 0.95, 'chat-rule': 0.85, test: 0.85, import: 0.70,
   'llm-extract': 0.60, dream: 0.60, sync: 0.60,
 };
-const UNTRUSTED_SOURCES = new Set(['llm-extract', 'dream', 'sync', 'import']);
+// 只有 manual/chat-rule/undo-restore 的 active 恢复保留；其余（含未知来源/test）一律 candidate
+const TRUSTED_IMPORT_SOURCES = new Set(['manual', 'chat-rule', 'undo-restore']);
+// flags 入境重算（不信文件自报）：secret 判据走 M8，absolute/injection/state
+// 与 M4 governance.harmfulScan 同口径镜像（M1 不依赖 M4，见 prune hook 纪律）。
+const IMPORT_ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
+const IMPORT_INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
+const IMPORT_STATE_RE = /(\bPID\s*[:：]?\s*\d+|进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+|当前(?:模型|版本|进程|运行|使用的?模型)|正在运行|版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+|\bv\d+\.\d+(?:\.\d+)?\b)/i;
+function scanImportedFlags(text, source, trusted) {
+  const flags = [];
+  if (isSecretLike(text)) flags.push('secret-like');
+  if (!trusted && IMPORT_ABSOLUTE_RE.test(text)) flags.push('absolute-rule');
+  if (IMPORT_INJECTION_RE.test(text)) flags.push('harmful-suspect');
+  if (IMPORT_STATE_RE.test(text)) flags.push('state-fragment');
+  return flags;
+}
 
 /**
- * 导入条目白名单清洗：字段逐个校验、confidence 按 source 钳制、不可信来源强制 candidate
- * （导入文件不得成为绕过治理的后门；manual/chat-rule/test 的 active 恢复保留）。
- * hash 重算不信任文件。非法条目返回 null。
+ * 导入条目白名单清洗：字段逐个校验、confidence 按 source 钳制、不可信来源强制
+ * candidate、flags 入境重算、evidence 钳 1 且佐证日只记导入日（转正资格不随
+ * 备份文件旅行，评审 P0-2/E2）。manual active 亦须过 secret 复扫，命中降
+ * candidate。hash 重算不信任文件。非法条目返回 null。
  */
 function sanitizeImportedItem(raw, now) {
   if (!raw || typeof raw.id !== 'string' || !raw.id
       || typeof raw.text !== 'string' || !raw.text.trim()) return null;
-  const flags = Array.isArray(raw.flags)
-    ? raw.flags.filter((f) => typeof f === 'string').slice(0, 8) : [];
   let text = raw.text;
-  if (text.length > STORAGE_LIMITS.maxTextChars) {
-    text = text.slice(0, STORAGE_LIMITS.maxTextChars);
-    if (!flags.includes('truncated')) flags.push('truncated');
-  }
+  const truncated = text.length > STORAGE_LIMITS.maxTextChars;
+  if (truncated) text = text.slice(0, STORAGE_LIMITS.maxTextChars);
   const source = SOURCE_MAP[raw.source] || (typeof raw.source === 'string' ? raw.source : 'import');
+  const trusted = TRUSTED_IMPORT_SOURCES.has(source);
+  const flags = scanImportedFlags(text, source, trusted);
+  if (truncated) flags.push('truncated');
   let status = STATUSES.has(raw.status) ? raw.status : 'candidate';
-  if (UNTRUSTED_SOURCES.has(source) && status === 'active') status = 'candidate';
-  const cap = CONF_CAP[source] ?? 0.50;
+  if (!trusted && status === 'active') status = 'candidate';
+  // secret/harmful/state 强制 candidate（manual 自报 verified 也不豁免 secret 复扫）
+  if (flags.some((f) => ['secret-like', 'harmful-suspect', 'state-fragment'].includes(f))
+      && status === 'active') status = 'candidate';
+  let cap = CONF_CAP[source] ?? 0.50;
+  if (flags.includes('secret-like') || flags.includes('absolute-rule')
+      || flags.includes('harmful-suspect')) cap = Math.min(cap, 0.5);
+  if (flags.includes('state-fragment')) cap = Math.min(cap, 0.6);
   const created = Number.isFinite(raw.created) ? raw.created : now;
   const vec = raw.vec && typeof raw.vec === 'object'
     && typeof raw.vec.model === 'string' && Number.isInteger(raw.vec.dim) && raw.vec.dim > 0
@@ -822,7 +954,8 @@ function sanitizeImportedItem(raw, now) {
     source,
     status,
     confidence: Math.min(cap, Math.max(0, num(raw.confidence, cap))),
-    verified: source === 'manual' && raw.verified === true,
+    verified: source === 'manual' && raw.verified === true && status === 'active'
+      && !flags.includes('secret-like'),
     cluster: typeof raw.cluster === 'string' ? raw.cluster : null,
     created,
     updated: num(raw.updated, created),
@@ -832,9 +965,10 @@ function sanitizeImportedItem(raw, now) {
     superseded_by: typeof raw.superseded_by === 'string' ? raw.superseded_by : null,
     conflict_with: Array.isArray(raw.conflict_with)
       ? raw.conflict_with.filter((x) => typeof x === 'string').slice(0, 16) : [],
-    evidence: Math.max(0, Math.floor(num(raw.evidence, 0))),
-    evidence_days: Array.isArray(raw.evidence_days)
-      ? raw.evidence_days.filter((x) => typeof x === 'string').slice(0, 64) : [],
+    // 佐证入境归一：自报 evidence/evidence_days/evidence_sources 全不采信
+    evidence: 1,
+    evidence_sources: [CONF_CAP[source] !== undefined ? source : 'unknown'],
+    evidence_days: [dayStr(now)],
     hits: Math.max(0, Math.floor(num(raw.hits, 0))),
     last_recalled: Number.isFinite(raw.last_recalled) ? raw.last_recalled : null,
     vec,

@@ -112,6 +112,14 @@ export function mountComposer(el, props = {}) {
   }
 
   function autosize() {
+    // 隐藏期间(display:none 的屏) scrollHeight 为 0, 量出的高度会把草稿
+    // 上半截裁掉(R1 P1 实测复现)。隐藏时不写死高度, 回到 auto 自然高,
+    // 显示后由 ResizeObserver / focus / update 重算。
+    if (!textarea.offsetParent && textarea.getClientRects().length === 0) {
+      textarea.style.height = '';
+      textarea.style.overflowY = 'hidden';
+      return;
+    }
     // 1–4 行自适应；超过 4 行内部滚动。先归零再测，避免只增不减。
     textarea.style.height = 'auto';
     const line = parseFloat(getComputedStyle(textarea).lineHeight) || 24;
@@ -225,6 +233,12 @@ export function mountComposer(el, props = {}) {
 
   render();
   autosize();
+  // 屏从隐藏切回可见时重算高度(草稿可能在隐藏期间被 setValue 填入)。
+  let ro = null;
+  if (typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(() => { if (el.offsetParent) autosize(); });
+    ro.observe(el);
+  }
 
   return {
     update(next = {}) {
@@ -237,12 +251,14 @@ export function mountComposer(el, props = {}) {
       if (next.placeholder !== undefined) state.placeholder = next.placeholder || '';
       if (next.onSend !== undefined) onSend = next.onSend;
       render();
+      autosize();
     },
-    focus() { textarea.focus(); },
+    focus() { autosize(); textarea.focus(); },
     setValue,
     clear() { setValue(''); },
     destroy() {
       destroyed = true;
+      ro?.disconnect();
       ac.abort();
       el.replaceChildren();
       el.classList.remove('composer', 'is-busy');

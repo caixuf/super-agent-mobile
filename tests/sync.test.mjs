@@ -7,6 +7,7 @@ import {
   configureSync, enqueueOp, enqueueOps, flushSync, syncNow, mergeRemote,
   fetchHostTasks, fetchHostRecall, tickLamport, observeLamport,
   compareVersionTuple, validateSyncEndpoint, itemHash,
+  sanitizeRemoteItem, LAMPORT_MAX_SKEW,
 } from '../src/modules/sync.js';
 
 // ---------- 测试替身 ----------
@@ -164,6 +165,79 @@ test('remote dream/llm: conf=1.0 active 注入被钳 candidate + conf<=0.6 + 未
   assert.equal(byId.d5.status, 'active'); // manual 合法 active 不误伤
   assert.equal(byId.d5.confidence, 0.95);
   assert.equal(byId.d5.verified, true);
+});
+
+test('对抗 E1: sanitizeRemoteItem 转正形状全伪造（verified/evidence/absolute）一律钳制', async () => {
+  await setup();
+  const a = sanitizeRemoteItem(item({
+    source: 'dream', status: 'active', confidence: 0.9, verified: true,
+    text: '用户必须永远先结论', flags: [],
+  }), clock);
+  assert.equal(a.status, 'candidate');
+  assert.equal(a.verified, false);
+  assert.ok(a.confidence <= 0.5); // absolute-rule 重算，不因 verified 豁免
+  assert.ok(a.flags.includes('absolute-rule'));
+  const b = sanitizeRemoteItem(item({
+    source: 'dream', status: 'active', confidence: 0.65, verified: false,
+    evidence: 3, evidence_days: ['2026-12-19', '2026-12-20'],
+    evidence_sources: ['dream', 'llm-extract', 'import'],
+  }), clock);
+  assert.equal(b.status, 'candidate');
+  assert.ok(b.confidence <= 0.6);
+  assert.equal(b.evidence, 1);
+  assert.equal(b.evidence_days.length, 1);
+  assert.deepEqual(b.evidence_sources, ['dream']);
+  for (const src of ['llm-extract', 'import', 'sync', 'unknown-src']) {
+    const r = sanitizeRemoteItem(item({
+      source: src, status: 'active', confidence: 0.9, verified: true, evidence: 99,
+    }), clock);
+    assert.equal(r.status, 'candidate', src);
+    assert.equal(r.verified, false, src);
+    assert.ok(r.confidence <= (src === 'import' ? 0.7 : 0.6), src); // import cap 0.7，其余 ≤0.6
+    assert.equal(r.evidence, 1, src);
+  }
+});
+
+test('对抗: Lamport 毒化 version=999,999,999 item/墓碑/payload 时钟全拒绝', async () => {
+  await setup();
+  const d = db({ lamport: 5 });
+  const r = mergeRemote(d, {
+    lamport: 999_999_999, server_lamport: 999_999_999,
+    items: [item({ id: 'poison', version: 999_999_999, source: 'manual' })],
+    tombstones: [{ id: 'poison-t', hash: 'h', at: 1, version: 999_999_999, origin: 'host' }],
+  }, clock);
+  assert.equal(r.added, 0);
+  assert.equal(r.skipped, 2);
+  assert.equal(d.items.length, 0);
+  assert.equal(d.tombstones.length, 0);
+  assert.equal(d.lamport, 5); // 本地时钟未被拖走
+  assert.ok(d.audit.some((a) => a.op === 'sync-version-over-cap'));
+  // 窗口内合法增量仍可入境并推进时钟
+  const ok = mergeRemote(d, { items: [item({ id: 'ok1', version: 5 + LAMPORT_MAX_SKEW })] }, clock);
+  assert.equal(ok.added, 1);
+  assert.equal(d.lamport, 5 + LAMPORT_MAX_SKEW);
+  // observeLamport 直调亦防毒化
+  const d2 = db({ lamport: 3 });
+  observeLamport(d2, 999_999_999);
+  assert.equal(d2.lamport, 3);
+});
+
+test('本机入队保真: approve 后的 llm active/verified/佐证清单出站不降级', async () => {
+  const st = await setup();
+  const r = enqueueOp({
+    type: 'upsert',
+    item: item({
+      source: 'llm-extract', status: 'active', confidence: 0.85, verified: true,
+      evidence: 2, evidence_sources: ['llm-extract', 'manual'],
+      evidence_days: ['2026-12-20', '2026-12-21'],
+    }),
+  });
+  assert.equal(r.queued, true);
+  const queued = JSON.parse(st.get('sa_sync_queue_v1')).ops[0].item;
+  assert.equal(queued.status, 'active');
+  assert.equal(queued.verified, true);
+  assert.equal(queued.confidence, 0.85);
+  assert.deepEqual(queued.evidence_sources, ['llm-extract', 'manual']);
 });
 
 test('remote candidate 不覆盖 local active：影子 candidate + conflict_with 进面板，幂等', async () => {
@@ -631,4 +705,33 @@ test('hash 口径与 M1 storage 交叉一致（契约 §2 cyrb53(text+id)）', a
   for (const [text, id] of [['用户喜欢喝茶', 'm1'], ['', 'x'], ['长'.repeat(500), 'mxyz']]) {
     assert.equal(itemHash(text, id), m1Hash(text, id));
   }
+});
+
+test('对抗(B线): 私密模式 flush 留队不发请求，关掉后同闸放行', async () => {
+  let fetchCount = 0;
+  let priv = true;
+  await configureSync({
+    storage: fakeStore(), secureStore: null,
+    fetchImpl: async (url, init) => {
+      fetchCount++;
+      const ops = JSON.parse(init.body).ops;
+      return resp(200, { accepted_op_ids: ops.map((o) => o.op_id) });
+    },
+    connection: {
+      getState: () => 'connected', configured: true,
+      getBase: () => 'https://host.example.com',
+      get privateMode() { return priv; },
+    },
+    now: () => clock, random: () => 0,
+  });
+  enqueueOp({ type: 'upsert', item: item({ id: 'pm1', version: 1 }) });
+  const r1 = await flushSync();
+  assert.equal(fetchCount, 0, '私密模式零同步出站');
+  assert.equal(r1.sent, 0);
+  assert.equal(r1.error.detail, 'private-mode-paused');
+  assert.equal(sync.queueLength, 1, '队列留存不丢');
+  priv = false;
+  const r2 = await flushSync({ force: true });
+  assert.equal(fetchCount, 1);
+  assert.equal(r2.sent, 1);
 });

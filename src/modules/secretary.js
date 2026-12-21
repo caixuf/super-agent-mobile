@@ -73,14 +73,14 @@ export const PERMISSION_CATALOG = Object.freeze([
     degrade: '改用非精确闹钟，可能迟到几分钟；App 内到期显示不受影响',
   }),
   Object.freeze({
-    id: 'microphone', kind: 'runtime', android: ['android.permission.RECORD_AUDIO'],
-    title: '麦克风', purpose: '语音速记时听你说话转成文字；只在你按住说话时录，不后台监听',
-    when: '第一次用语音输入时', degrade: '语音输入不可用，打字记事照常；系统语音识别弹窗路线不需要此权限',
+    id: 'microphone', kind: 'delegated', android: [],
+    title: '麦克风', purpose: '语音速记走系统语音识别弹窗（RecognizerIntent 委托），App 不申请 RECORD_AUDIO、不自己录音',
+    when: '第一次用语音输入时（系统弹窗自带授权）', degrade: '系统无语音识别服务时语音不可用，打字记事照常',
   }),
   Object.freeze({
-    id: 'camera', kind: 'runtime', android: ['android.permission.CAMERA'],
-    title: '相机', purpose: '拍照记事：拍下票据/白板/快递单存进记忆附件',
-    when: '第一次拍照记事时', degrade: '不能直接拍，可从相册选图或分享图片进来',
+    id: 'camera', kind: 'delegated', android: [],
+    title: '相机', purpose: '拍照记事走系统相机委托（ACTION_IMAGE_CAPTURE），App 不申请 CAMERA 权限',
+    when: '第一次拍照记事时（系统相机自带授权）', degrade: '系统无相机应用时不能直接拍，可从相册选图或分享图片进来',
   }),
   Object.freeze({
     id: 'location', kind: 'runtime',
@@ -132,9 +132,9 @@ export function permissionPlan(ids) {
 /** grantedMap: {id:'granted'|'denied'|'unknown'} → 每项状态 + 降级说明（拒绝不装没事）。 */
 export function assessPermissions(grantedMap = {}) {
   return PERMISSION_CATALOG.map((p) => {
-    const status = grantedMap[p.id] || 'unknown';
+    const status = p.kind === 'delegated' ? 'not-required' : (grantedMap[p.id] || 'unknown');
     return { id: p.id, title: p.title, kind: p.kind, status,
-      purpose: p.purpose, degrade: status === 'granted' ? null : p.degrade,
+      purpose: p.purpose, degrade: (status === 'granted' || status === 'not-required') ? null : p.degrade,
       ...(p.privacy ? { privacy: p.privacy } : {}) };
   });
 }
@@ -352,7 +352,20 @@ export function createSecretary(env = {}) {
   const idGen = env.idGen || defaultId;
   let state = emptyState();
   let loaded = false;
+  let loadFailed = false;
   let persistChain = Promise.resolve();
+  let lastPersistError = null;
+
+  // 水合守卫（评审 P0-4）：未 load 成功前一切写操作显式拒绝，绝不拿空
+  // state 覆盖已持久化数据；load 失败（损坏隔离）后同样禁止写，原数据保留。
+  function assertLoaded(op) {
+    if (!loaded) {
+      fail(loadFailed ? SECRETARY_ERR.STORE_CORRUPT : SECRETARY_ERR.INVALID,
+        loadFailed
+          ? `秘书数据 load 失败（已隔离原文），禁止 ${op} 覆盖原数据；请先处理损坏数据`
+          : `秘书尚未 load 完成，禁止 ${op}（先 await load()，防覆盖已持久化数据）`);
+    }
+  }
 
   const resolveNative = () => env.native
     || globalThis.Capacitor?.Plugins?.Secretary || null;
@@ -365,37 +378,73 @@ export function createSecretary(env = {}) {
   }
   function persist() {
     const raw = JSON.stringify(state);
-    persistChain = persistChain.then(() => kv.set(STORE_KEY, raw)).catch((e) => {
-      state.lastError = `persist failed: ${e?.message || e}`;
-    });
-    return persistChain;
+    const run = persistChain.then(() => kv.set(STORE_KEY, raw)).then(
+      () => {
+        lastPersistError = null;
+        if (typeof state.lastError === 'string' && state.lastError.startsWith('persist failed')) {
+          state.lastError = null;
+        }
+      },
+      (e) => {
+        lastPersistError = e;
+        state.lastError = `persist failed: ${e?.message || e}`;
+        throw e;
+      },
+    );
+    persistChain = run.catch(() => {}); // 链本身不堵后续写；失败由 flush() 报告
+    return run;
   }
-  const touch = (op, id, detail, now = nowFn()) => { audit(op, id, detail, now); persist(); };
+  // 同步 API 的落盘失败进 lastError + flush() reject（不假成功）；异步 API 用 touchAsync 等落盘。
+  const touch = (op, id, detail, now = nowFn()) => {
+    audit(op, id, detail, now);
+    persist().catch(() => {});
+  };
+  async function touchAsync(op, id, detail, now = nowFn()) {
+    audit(op, id, detail, now);
+    await persist();
+  }
+  async function flush() {
+    await persistChain;
+    if (lastPersistError) {
+      fail(SECRETARY_ERR.STORE_CORRUPT,
+        `秘书数据落盘失败，未保存：${lastPersistError?.message || lastPersistError}`,
+        { cause: lastPersistError });
+    }
+  }
 
   async function load() {
-    const raw = await kv.get(STORE_KEY);
-    if (raw === null || raw === undefined || raw === '') { loaded = true; return stats(); }
+    let raw;
+    try { raw = await kv.get(STORE_KEY); } catch (e) {
+      loadFailed = true;
+      state.lastError = 'store-corrupt';
+      fail(SECRETARY_ERR.STORE_CORRUPT, '秘书数据读取失败，禁止写覆盖原数据', { cause: e });
+    }
+    if (raw === null || raw === undefined || raw === '') { loaded = true; loadFailed = false; return stats(); }
     let parsed;
     try { parsed = JSON.parse(raw); } catch (e) {
       // 损坏绝不静默空库：隔离原文 + 显式抛错（旧 load() 病灶不重犯）
       try { await kv.set(STORE_QUARANTINE_KEY, raw); } catch { /* 隔离失败也照样抛原错 */ }
+      loadFailed = true;
       state.lastError = 'store-corrupt';
       fail(SECRETARY_ERR.STORE_CORRUPT,
         `秘书数据损坏，已隔离到 ${STORE_QUARANTINE_KEY}，未覆盖原数据`, { cause: e });
     }
     if (!parsed || parsed.schema !== 1 || !Array.isArray(parsed.reminders)) {
       try { await kv.set(STORE_QUARANTINE_KEY, raw); } catch { /* 同上 */ }
+      loadFailed = true;
       state.lastError = 'store-corrupt';
       fail(SECRETARY_ERR.STORE_CORRUPT, '秘书数据 schema 不认识，已隔离，未覆盖原数据');
     }
     state = { ...emptyState(), ...parsed,
       notificationPrefs: { ...emptyState().notificationPrefs, ...(parsed.notificationPrefs || {}) } };
     loaded = true;
+    loadFailed = false;
     return stats();
   }
 
   // ---------------------------------------------------------- 提醒
   function createReminder(input = {}, now = nowFn()) {
+    assertLoaded('createReminder');
     if (state.reminders.filter((r) => r.status === 'scheduled' || r.status === 'due').length
         >= SECRETARY_LIMITS.reminders) fail(SECRETARY_ERR.QUOTA, '活跃提醒已达上限 500');
     const title = requireText(input.title, SECRETARY_LIMITS.titleChars, '提醒标题');
@@ -431,6 +480,10 @@ export function createSecretary(env = {}) {
 
   /** 到期扫描（App 打开/回前台/原生闹钟唤醒时调）。幂等：同一 fireAt 只产一条 delivery。 */
   function tick(now = nowFn()) {
+    if (!loaded) {
+      return { deliveries: [], missed: [], expiredConfirmations: 0, followUps: [],
+        warning: loadFailed ? '秘书 load 失败，tick 未执行（原数据保留）' : '秘书尚未 load，tick 未执行' };
+    }
     const deliveries = []; const missed = [];
     for (const r of state.reminders) {
       if (r.status !== 'scheduled' || r.nextFire === null || r.nextFire > now) continue;
@@ -476,6 +529,7 @@ export function createSecretary(env = {}) {
   }
 
   function snoozeReminder(id, minutes = 10, now = nowFn()) {
+    assertLoaded('snoozeReminder');
     const r = findReminder(id);
     if (!['due', 'scheduled'].includes(r.status)) {
       fail(SECRETARY_ERR.BAD_TRANSITION, `状态 ${r.status} 的提醒不能贪睡`);
@@ -493,6 +547,7 @@ export function createSecretary(env = {}) {
   }
 
   function completeReminder(id, now = nowFn()) {
+    assertLoaded('completeReminder');
     const r = findReminder(id);
     if (!['due', 'scheduled'].includes(r.status)) {
       fail(SECRETARY_ERR.BAD_TRANSITION, `状态 ${r.status} 的提醒不能完成`);
@@ -508,6 +563,7 @@ export function createSecretary(env = {}) {
   }
 
   function cancelReminder(id, now = nowFn()) {
+    assertLoaded('cancelReminder');
     const r = findReminder(id);
     if (['done', 'cancelled'].includes(r.status)) return structuredClone(r); // 幂等
     r.status = 'cancelled'; r.nextFire = null; r.pendingDelivery = null; r.updated = now;
@@ -516,6 +572,7 @@ export function createSecretary(env = {}) {
   }
 
   function rescheduleReminder(id, rule, now = nowFn()) {
+    assertLoaded('rescheduleReminder');
     const r = findReminder(id);
     if (['done', 'cancelled', 'expired'].includes(r.status)) {
       fail(SECRETARY_ERR.BAD_TRANSITION, `状态 ${r.status} 的提醒不能改期，请新建`);
@@ -557,6 +614,7 @@ export function createSecretary(env = {}) {
 
   // ---------------------------------------------------------- 任务跟进
   function createTask(input = {}, now = nowFn()) {
+    assertLoaded('createTask');
     if (state.tasks.filter((t) => !['done', 'cancelled'].includes(t.status)).length
         >= SECRETARY_LIMITS.tasks) fail(SECRETARY_ERR.QUOTA, '未完成任务已达上限 1000');
     const t = {
@@ -578,6 +636,7 @@ export function createSecretary(env = {}) {
     return t;
   };
   function transitionTask(id, to, opts = {}, now = nowFn()) {
+    assertLoaded('transitionTask');
     const t = findTask(id);
     if (!TASK_TRANSITIONS[t.status]?.includes(to)) {
       fail(SECRETARY_ERR.BAD_TRANSITION, `任务不能从 ${t.status} 转到 ${to}`);
@@ -621,6 +680,7 @@ export function createSecretary(env = {}) {
 
   // ---------------------------------------------------------- 需要你确认队列
   function enqueueConfirmation(input = {}, now = nowFn()) {
+    assertLoaded('enqueueConfirmation');
     const dedupeKey = clean(input.dedupeKey, 120) || null;
     if (dedupeKey) {
       const existing = state.confirmations.find((c) => c.dedupeKey === dedupeKey && c.status === 'pending');
@@ -652,6 +712,7 @@ export function createSecretary(env = {}) {
     return n;
   }
   function decideConfirmation(id, decision, opts = {}, now = nowFn()) {
+    assertLoaded('decideConfirmation');
     const c = state.confirmations.find((x) => x.id === id);
     if (!c) fail(SECRETARY_ERR.NOT_FOUND, `确认项不存在: ${id}`);
     if (!['approved', 'rejected'].includes(decision)) {
@@ -688,6 +749,7 @@ export function createSecretary(env = {}) {
 
   // ---------------------------------------------------------- 快速捕获
   function captureText(input = {}, now = nowFn()) {
+    assertLoaded('captureText');
     const text = requireText(input.text, SECRETARY_LIMITS.textChars, '捕获内容');
     const source = clean(input.source || 'manual', 30);
     const hash = hashText(text);
@@ -724,6 +786,7 @@ export function createSecretary(env = {}) {
   }
 
   function processCapture(id, now = nowFn()) {
+    assertLoaded('processCapture');
     const cap = state.captures.find((c) => c.id === id);
     if (!cap) fail(SECRETARY_ERR.NOT_FOUND, `捕获不存在: ${id}`);
     cap.status = 'processed';
@@ -733,6 +796,7 @@ export function createSecretary(env = {}) {
 
   /** 拍照/选图记事：附件元数据入收件箱；OCR 无 adapter 明说 unavailable；入记忆走注入 sink。 */
   async function capturePhoto(input = {}, now = nowFn()) {
+    assertLoaded('capturePhoto');
     const uri = requireText(input.uri, 1000, '图片 uri');
     const mime = clean(input.mime || 'image/jpeg', 60);
     if (!mime.startsWith('image/')) fail(SECRETARY_ERR.INVALID, `只接受图片附件，收到 ${mime}`);
@@ -748,19 +812,30 @@ export function createSecretary(env = {}) {
       ocrText: null, ocrError: env.ocr ? null
         : '本机无离线 OCR 引擎（未引入 ML Kit 依赖）；图片已存附件，识别待主机/视觉模型 adapter',
       nativeId: clean(input.nativeId, 120) || null,
-      memoryLinked: false, created: now,
+      memoryLinked: false, memoryLinkNote: null, created: now,
     };
     state.attachments.push(att);
     if (env.memorySink) {
-      await env.memorySink({ text: att.note || '拍照记事（图片附件）',
-        attachment: structuredClone(att), source: 'secretary-photo' });
-      att.memoryLinked = true;
+      // 分享来源 note 是第三方文本：source 标 secretary-share-photo，门面映射
+      // import/candidate，绝不直达 manual/verified（评审 P0-4）。用户相机/
+      // 自选图 + 自写 note 才走 secretary-photo（manual）。
+      const sinkSource = att.source === 'share' ? 'secretary-share-photo' : 'secretary-photo';
+      const sunk = await env.memorySink({ text: att.note || '拍照记事（图片附件）',
+        attachment: structuredClone(att), source: sinkSource });
+      // memoryLinked 以 sink 返回值判定：null/false/undefined = 未入记忆
+      // （如私密模式暂停写入），明说不假报（评审 E6b）。
+      att.memoryLinked = sunk != null && sunk !== false;
+      att.memoryLinkNote = att.memoryLinked ? null
+        : '未入记忆（私密模式暂停写入或记忆层拒绝），附件已存秘书收件箱';
+    } else {
+      att.memoryLinkNote = '未注入 memorySink：附件只存秘书收件箱，未入记忆';
     }
-    touch('capture.photo', att.id, att.source, now);
+    await touchAsync('capture.photo', att.id, att.source, now);
     return structuredClone(att);
   }
 
   async function runOcr(attachmentId, now = nowFn()) {
+    assertLoaded('runOcr');
     const att = state.attachments.find((a) => a.id === attachmentId);
     if (!att) fail(SECRETARY_ERR.NOT_FOUND, `附件不存在: ${attachmentId}`);
     if (!env.ocr?.recognize) {
@@ -826,6 +901,7 @@ export function createSecretary(env = {}) {
 
   // ---------------------------------------------------------- 位置提醒
   async function createGeofence(input = {}, now = nowFn()) {
+    assertLoaded('createGeofence');
     const label = requireText(input.label, 60, '地点名');
     const { lat, lng } = input;
     if (!isFiniteNum(lat) || lat < -90 || lat > 90 || !isFiniteNum(lng) || lng < -180 || lng > 180) {
@@ -855,6 +931,7 @@ export function createSecretary(env = {}) {
   }
 
   function onGeofenceEvent(event = {}, now = nowFn()) {
+    assertLoaded('onGeofenceEvent');
     const fence = state.geofences.find((g) => g.id === event.geofenceId);
     if (!fence) fail(SECRETARY_ERR.NOT_FOUND, `围栏不存在: ${event.geofenceId}`);
     if (fence.trigger !== 'both' && event.transition && fence.trigger !== event.transition) {
@@ -872,6 +949,7 @@ export function createSecretary(env = {}) {
 
   // ---------------------------------------------------------- 通知汇总
   function setNotificationPrefs(prefs = {}, now = nowFn()) {
+    assertLoaded('setNotificationPrefs');
     if (typeof prefs.contentCapture === 'boolean') {
       state.notificationPrefs.contentCapture = prefs.contentCapture;
     }
@@ -891,6 +969,7 @@ export function createSecretary(env = {}) {
 
   /** 原生监听 drain 进来后在此二次把关：内容捕获关/不在 allowlist → 只留计数元数据。 */
   function ingestNotifications(items, now = nowFn()) {
+    assertLoaded('ingestNotifications');
     const prefs = state.notificationPrefs;
     let added = 0; let stripped = 0;
     const seen = new Set(state.notifications.map((n) => n.key));
@@ -924,35 +1003,73 @@ export function createSecretary(env = {}) {
     summarizeNotifications(state.notifications, { now: nowFn(), ...opts });
 
   // ---------------------------------------------------------- 原生捕获 drain
-  /** 分享菜单/小组件/快捷方式/通知监听/围栏事件统一入口；nativeId 幂等。 */
+  /**
+   * 分享菜单/小组件/快捷方式/通知监听/围栏事件统一入口；nativeId 幂等。
+   * 两阶段（评审 P1-7）：① drainCaptures 只 peek 不清保险箱；② JS 入账并
+   * flush 落盘确认后才 ackCaptures 清原生队列。落盘/处理失败不 ack，
+   * 下次 drain 重读并以 nativeId/通知 key 去重——崩溃不丢捕获。
+   * 旧原生无 ackCaptures（读后即清的旧语义）：明说 ackMode legacy。
+   */
   async function drainNative(now = nowFn()) {
+    assertLoaded('drainNative');
     const native = resolveNative();
     if (!native?.drainCaptures) {
       return { mode: 'no-native', captures: 0, notifications: 0, actions: [],
         warning: '原生桥不在场：分享/小组件/快捷方式捕获无从读取' };
     }
     const res = await native.drainCaptures();
-    let captures = 0; const actions = [];
+    let captures = 0; const actions = []; const failed = [];
+    const ackIds = [];
     for (const item of res?.captures || []) {
-      if (item.nativeId && (state.captures.some((c) => c.nativeId === item.nativeId)
-          || state.attachments.some((a) => a.nativeId === item.nativeId))) continue;
-      if (item.kind === 'image' && item.uri) {
-        await capturePhoto({ uri: item.uri, mime: item.mime, source: item.source || 'share',
-          note: item.text || '', nativeId: item.nativeId }, now);
-        captures++;
-      } else if (item.text) {
-        captureText({ text: item.text, source: item.source || 'share',
-          url: item.url, nativeId: item.nativeId }, now);
-        captures++;
-      } else if (item.action) {
-        actions.push(item.action); // widget/shortcut 动作交前端路由（capture/voice/photo/today）
+      try {
+        if (item.nativeId && (state.captures.some((c) => c.nativeId === item.nativeId)
+            || state.attachments.some((a) => a.nativeId === item.nativeId))) {
+          ackIds.push(item.nativeId); // 已入账（上次 ack 失败重读）：可清
+          continue;
+        }
+        if (item.kind === 'image' && item.uri) {
+          await capturePhoto({ uri: item.uri, mime: item.mime, source: item.source || 'share',
+            note: item.text || '', nativeId: item.nativeId }, now);
+          captures++;
+        } else if (item.text) {
+          captureText({ text: item.text, source: item.source || 'share',
+            url: item.url, nativeId: item.nativeId }, now);
+          captures++;
+        } else if (item.action) {
+          actions.push(item.action); // widget/shortcut 动作交前端路由（capture/voice/photo/today）
+        }
+        if (item.nativeId) ackIds.push(item.nativeId);
+      } catch (e) {
+        // 单条失败不 ack 该条（原生保留待重试），其余照常入账
+        failed.push({ nativeId: item.nativeId || null, error: clean(e?.message || e, 200) });
       }
     }
-    const notif = ingestNotifications(res?.notifications || [], now);
+    const notifItems = res?.notifications || [];
+    const notif = ingestNotifications(notifItems, now);
+    const ackNotifKeys = notifItems.map((n) => n?.key).filter((k) => typeof k === 'string');
     for (const ev of res?.geofenceEvents || []) {
-      try { onGeofenceEvent(ev, now); } catch { /* 未知围栏事件丢弃，不阻断 drain */ }
+      try {
+        onGeofenceEvent(ev, now);
+        if (ev.nativeId) ackIds.push(ev.nativeId);
+      } catch { /* 未知围栏事件丢弃并 ack，不阻断 drain */ if (ev.nativeId) ackIds.push(ev.nativeId); }
     }
-    return { mode: 'native', captures, notifications: notif.added, actions };
+    // 落盘确认后才 ack：flush 失败抛错且不 ack，原生捕获保留
+    await flush();
+    let ackMode = 'two-phase';
+    let ackWarning = null;
+    if (typeof native.ackCaptures === 'function') {
+      try {
+        await native.ackCaptures({ nativeIds: ackIds, notificationKeys: ackNotifKeys });
+      } catch (e) {
+        ackMode = 'ack-failed';
+        ackWarning = `原生 ack 失败（${clean(e?.message || e, 120)}）：捕获已入账落盘，下次 drain 去重后重试 ack`;
+      }
+    } else {
+      ackMode = 'legacy-drain-cleared-on-read';
+      ackWarning = '原生桥无 ackCaptures（旧版读后即清）：本次捕获已入账，但崩溃窗口不保证不丢，请升级原生层';
+    }
+    return { mode: 'native', captures, notifications: notif.added, actions,
+      failed, ackMode, ...(ackWarning ? { warning: ackWarning } : {}) };
   }
 
   // ---------------------------------------------------------- 权限申请（逐项）
@@ -962,6 +1079,10 @@ export function createSecretary(env = {}) {
     const base = { id, title: p.title, purpose: p.purpose, degrade: p.degrade,
       ...(p.privacy ? { privacy: p.privacy } : {}) };
     if (p.kind === 'install') return { ...base, status: 'granted', note: '安装时自动授予' };
+    if (p.kind === 'delegated') {
+      return { ...base, status: 'not-required',
+        note: '系统委托路线（相机/语音识别弹窗），App 不申请此权限' };
+    }
     const native = resolveNative();
     if (!native?.requestPermission) {
       return { ...base, status: 'unavailable',
@@ -988,6 +1109,7 @@ export function createSecretary(env = {}) {
 
   /** 系统相机拍照 → 附件入收件箱（无桥显式报错，前端降级为选图/分享进来）。 */
   async function takePhoto(opts = {}, now = nowFn()) {
+    assertLoaded('takePhoto');
     const native = resolveNative();
     if (!native?.capturePhoto) {
       fail(SECRETARY_ERR.NATIVE_UNAVAILABLE,
@@ -1012,6 +1134,7 @@ export function createSecretary(env = {}) {
   }
 
   async function removeGeofence(id, now = nowFn()) {
+    assertLoaded('removeGeofence');
     const idx = state.geofences.findIndex((g) => g.id === id);
     if (idx === -1) fail(SECRETARY_ERR.NOT_FOUND, `围栏不存在: ${id}`);
     state.geofences.splice(idx, 1);
@@ -1045,7 +1168,7 @@ export function createSecretary(env = {}) {
   }
 
   return {
-    load, flush: () => persistChain, stats,
+    load, flush, stats,
     createReminder, listReminders, tick, snoozeReminder, completeReminder,
     cancelReminder, rescheduleReminder, nativeAlarmPlan, syncNativeAlarms,
     createTask, listTasks, transitionTask, tickTasks,

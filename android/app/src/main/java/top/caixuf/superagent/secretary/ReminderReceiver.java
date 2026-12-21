@@ -43,17 +43,17 @@ public class ReminderReceiver extends BroadcastReceiver {
             } else if (ACTION_DONE.equals(action)) {
                 SecretaryNotifications.cancel(ctx, id);
                 // 一次性提醒完成后从保险箱移除；重复系列的下一期已在 FIRE 时续排，不动
-                JSONObject vault = SecretaryVault.load(ctx);
-                JSONArray alarms = vault.getJSONArray("alarms");
-                JSONArray kept = new JSONArray();
-                for (int i = 0; i < alarms.length(); i++) {
-                    JSONObject a = alarms.getJSONObject(i);
-                    JSONObject rule = a.optJSONObject("rule");
-                    boolean once = rule == null || "once".equals(rule.optString("type"));
-                    if (!(once && id.equals(a.optString("id")))) kept.put(a);
-                }
-                vault.put("alarms", kept);
-                SecretaryVault.save(ctx, vault);
+                SecretaryVault.update(ctx, vault -> {
+                    JSONArray alarms = vault.getJSONArray("alarms");
+                    JSONArray kept = new JSONArray();
+                    for (int i = 0; i < alarms.length(); i++) {
+                        JSONObject a = alarms.getJSONObject(i);
+                        JSONObject rule = a.optJSONObject("rule");
+                        boolean once = rule == null || "once".equals(rule.optString("type"));
+                        if (!(once && id.equals(a.optString("id")))) kept.put(a);
+                    }
+                    vault.put("alarms", kept);
+                });
             }
         } catch (Exception ignored) {
             // 接收器内异常不能崩进程；通知已弹/未弹由 JS tick 对账兜底
@@ -65,16 +65,16 @@ public class ReminderReceiver extends BroadcastReceiver {
         JSONObject rule = new JSONObject(ruleJson);
         long next = SecretaryScheduler.nextOccurrence(rule, System.currentTimeMillis());
         if (next <= 0) return;
-        JSONObject vault = SecretaryVault.load(ctx);
-        JSONArray alarms = vault.getJSONArray("alarms");
-        for (int i = 0; i < alarms.length(); i++) {
-            JSONObject a = alarms.getJSONObject(i);
-            if (id.equals(a.optString("id"))) {
-                a.put("fireAt", next);
-                SecretaryScheduler.schedule(ctx, a);
-                break;
+        SecretaryVault.update(ctx, vault -> {
+            JSONArray alarms = vault.getJSONArray("alarms");
+            for (int i = 0; i < alarms.length(); i++) {
+                JSONObject a = alarms.getJSONObject(i);
+                if (id.equals(a.optString("id"))) {
+                    a.put("fireAt", next);
+                    SecretaryScheduler.schedule(ctx, a);
+                    break;
+                }
             }
-        }
-        SecretaryVault.save(ctx, vault);
+        });
     }
 }

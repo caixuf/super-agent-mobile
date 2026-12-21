@@ -38,7 +38,8 @@
 // 隐私原则（路线图「不设防、不说教，靠架构保证」，进安全席账）：
 //   本模块不做任何内容审查/评判；提供三件可测的架构件——
 //   dataFlowManifest() 数据流向清单（什么出设备、去哪、什么只留本地、App 不叠加审查）、
-//   privateMode 私密模式策略闸（暂停记忆写入/同步、模型只走本地，决策对象供 M4/M6/M7 执行）、
+//   私密模式单一真相源在 llm_cfg.privateMode（M6 落盘），本模块只提供 isPrivateModeEnabled/
+//   assertRemoteAllowed 同一闸供 M6/M7/M9 出站前查，不再自持第二份开关状态、
 //   clearTraces() 分级清痕（覆写+删除+回读验证+残差明说，报告不含任何值）。
 //
 // 边界明说：redact/isSecretLike 是形态启发式，不是密码学保证——无形态特征的
@@ -416,7 +417,7 @@ export function createSecureStore(env = {}) {
   // （M7 以 await secureStore.get 读 token/队列，未水合会误读 null，故登记在此；
   // 键名请协调者冻结，新增凭据键须同步登记或调用方先 hydrate()）。
   const knownKeys = new Set(env.knownKeys ?? [
-    SECURE_KEYS.LLM_CFG, SECURE_KEYS.SYNC_CFG, 'sa_sync_token_v1', 'sa_sync_queue_v1',
+    SECURE_KEYS.LLM_CFG, SECURE_KEYS.SYNC_CFG, 'sa_sync_token_v1', 'sa_sync_queue_v1', 'connect_cfg_v1',
   ]);
   const state = {
     backend, hydrated: false, last_error: null, migration: null,
@@ -660,10 +661,16 @@ export function createSecureStore(env = {}) {
   // ---- 清痕（隐私原则：彻底且可验证）----
   // scope 'session'（默认）：会话痕迹（sa_chat_v1、sessionStorage、安全区 session/chat/trace 键），
   //   保留记忆库、凭据、任务、主题——清痕不是删号。
-  // scope 'all'：本机全部 App 数据（记忆库各槽、凭据、同步队列、任务、主题、明文命名空间），
-  //   等同恢复出厂，须 confirm:true 显式确认，防误触。
-  // 每项删除后回读验证（localStorage 枚举复扫 + 安全区 getAsync），报告只含键名不含值；
-  // verified=false 时 failed 明列哪项没清掉，绝不假报清净。物理残差见报告 residual。
+  // scope 'all'：本机全部 App 数据，等同恢复出厂，须 confirm:true 显式确认，防误触。
+  //   账目三本，缺一不可 verified：① localStorage 全部 sa_*/sa_sec_v1:*；
+  //   ② 原生 SecureStore 插件全部键——经 plugin.keys() 枚举 + 登记表
+  //      NATIVE_ALL_KEYS（M1 记忆信封/秘书状态/device_id 直连键不在 sec: 命名空间，
+  //      只清 knownKeys 会漏，评审 E5）；keys() 不可用/失败时登记表照删但
+  //      verified=false（无法证明未知键已清，不假报）；删后 keys() 复扫为空才算清。
+  //   ③ 秘书原生保险箱 + 附件目录 + 拍照 cache——经 Secretary.clearAllData()
+  //      原生清理并回读计数；原生平台上该接口缺失/失败/有残留一律 verified=false。
+  //      非原生（浏览器）无此落点，记 skipped 不影响 verified。
+  // 报告只含键名/计数不含值；物理残差见报告 residual。
   async function clearTraces({ scope = 'session', confirm = false } = {}) {
     if (scope !== 'session' && scope !== 'all') {
       throw new TypeError(`clearTraces scope 非法：${redact(String(scope))}（session|all）`);
@@ -679,9 +686,14 @@ export function createSecureStore(env = {}) {
         'localStorage 底层（LevelDB/闪存）覆写不保证物理擦除，靠 allowBackup=false 与加密后端兜底',
         '已导出的备份文件、模型提供方服务器日志、已同步到自部署主机的副本不在本机清痕范围',
         'WebView HTTP 缓存/IndexedDB 若存在由原生层清理（JS 层仅尽力尝试，见 failed/skipped）',
+        '附件原文件为 App 私有目录明文（见 dataFlowManifest attachments），清痕删文件本体，闪存物理残差同上',
       ],
       skipped: [],
     };
+    const failItem = (key, message) => report.failed.push({
+      key, error: { name: 'SaError', code: ERR.STORAGE_UNAVAILABLE, message },
+    });
+    // ① localStorage
     const localTargets = new Set(scope === 'all' ? ALL_LOCAL_KEYS : SESSION_LOCAL_KEYS);
     if (ls) {
       try {
@@ -699,20 +711,107 @@ export function createSecureStore(env = {}) {
       else if (w.status === 'missing' || w.status === 'no-localstorage') report.already_absent.push(k);
       else report.failed.push({ key: k, error: w.error });
     }
-    // 安全区键：session 只清会话类键，all 清全部已知键 + 凭据登记键
-    const secureTargets = [...knownKeys].filter((k) =>
-      scope === 'all' || /(?:session|chat|trace)/i.test(k));
-    for (const k of secureTargets) {
-      try {
-        const before = await store.getAsync(k);
-        await store.remove(k);
-        const after = await store.getAsync(k);
-        if (after != null) {
-          report.failed.push({ key: `secure:${k}`, error: { name: 'SaError', code: ERR.STORAGE_UNAVAILABLE, message: '删除后回读仍存在' } });
-        } else if (before == null) report.already_absent.push(`secure:${k}`);
-        else report.cleared.push(`secure:${k}`);
-      } catch (err) {
-        report.failed.push({ key: `secure:${k}`, error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, '清痕删除失败')) });
+    if (scope === 'all' && plugin) {
+      // ② 原生插件全部键（原始键名直删，不经 sec: 前缀层）
+      let enumerated = null;
+      if (typeof plugin.keys === 'function') {
+        try {
+          const r = await plugin.keys();
+          const list = Array.isArray(r) ? r : (r && r.keys) || null;
+          if (Array.isArray(list)) enumerated = list.filter((k) => typeof k === 'string');
+        } catch { enumerated = null; }
+      }
+      if (enumerated === null) {
+        failItem('native:keys-enumerate',
+          '原生 SecureStore keys() 不可用/失败：登记表键照删，但无法证明无未知键残留，不报 verified');
+      }
+      const nativeTargets = new Set([...NATIVE_ALL_KEYS, ...(enumerated || [])]);
+      for (const k of nativeTargets) {
+        try {
+          const before = await plugin.get({ key: k });
+          const had = before && typeof before === 'object' ? before.value != null : before != null;
+          await plugin.remove({ key: k });
+          const after = await plugin.get({ key: k });
+          const still = after && typeof after === 'object' ? after.value != null : after != null;
+          if (still) failItem(`native:${k}`, '删除后回读仍存在');
+          else (had ? report.cleared : report.already_absent).push(`native:${k}`);
+          if (k.startsWith(NATIVE_PREFIX)) cache.delete(k.slice(NATIVE_PREFIX.length));
+        } catch (err) {
+          report.failed.push({
+            key: `native:${k}`,
+            error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, '原生清痕删除失败')),
+          });
+        }
+      }
+      // 复扫：枚举仍有任何键 = 账实不符
+      if (enumerated !== null) {
+        try {
+          const r = await plugin.keys();
+          const rest = (Array.isArray(r) ? r : (r && r.keys) || [])
+            .filter((k) => typeof k === 'string');
+          for (const k of rest) failItem(`native:${k}`, '清痕复扫仍残留');
+        } catch (err) {
+          report.failed.push({
+            key: 'native:keys-rescan',
+            error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, '原生清痕复扫失败')),
+          });
+        }
+      }
+      for (const k of [...knownKeys]) cache.delete(k);
+    } else {
+      // session，或 all 但无原生插件（明文/内存后端）：安全区已知键层
+      const secureTargets = [...knownKeys].filter((k) =>
+        scope === 'all' || /(?:session|chat|trace)/i.test(k));
+      for (const k of secureTargets) {
+        try {
+          const before = await store.getAsync(k);
+          await store.remove(k);
+          const after = await store.getAsync(k);
+          if (after != null) failItem(`secure:${k}`, '删除后回读仍存在');
+          else if (before == null) report.already_absent.push(`secure:${k}`);
+          else report.cleared.push(`secure:${k}`);
+        } catch (err) {
+          report.failed.push({
+            key: `secure:${k}`,
+            error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, '清痕删除失败')),
+          });
+        }
+      }
+      if (scope === 'all' && native && !plugin) {
+        failItem('native:secure-store-plugin',
+          '原生平台 SecureStore 插件缺失：原生库键无法枚举清理，不报 verified');
+      }
+    }
+    // ③ 秘书保险箱 + 附件（scope=all）
+    if (scope === 'all') {
+      const secretaryPlugin = 'secretaryPlugin' in env ? env.secretaryPlugin
+        : (() => { try { return globalThis.Capacitor?.Plugins?.Secretary ?? null; } catch { return null; } })();
+      if (secretaryPlugin && typeof secretaryPlugin.clearAllData === 'function') {
+        try {
+          const r = await secretaryPlugin.clearAllData();
+          const remaining = Number(r?.remaining ?? NaN);
+          if (r?.verified === true && remaining === 0) {
+            report.cleared.push('native:secretary-vault', 'native:secretary-attachments');
+            report.native_secretary = {
+              vault_cleared: r.vaultCleared === true,
+              attachments_removed: Number(r.attachmentsRemoved ?? 0),
+              remaining: 0,
+            };
+          } else {
+            failItem('native:secretary-vault',
+              `秘书原生清理未证实清净（verified=${r?.verified} remaining=${r?.remaining}）`);
+          }
+        } catch (err) {
+          report.failed.push({
+            key: 'native:secretary-vault',
+            error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, '秘书保险箱/附件清理失败')),
+          });
+        }
+      } else if (native || plugin) {
+        failItem('native:secretary-clear-unavailable',
+          '原生平台秘书 clearAllData 接口缺失：保险箱与附件无法清理验证，不报 verified');
+      } else {
+        report.skipped.push('native-secretary-unavailable-non-native');
       }
     }
     // sessionStorage（会话痕迹的另一落点）
@@ -723,18 +822,29 @@ export function createSecureStore(env = {}) {
         const had = ss.length > 0;
         ss.clear();
         if (ss.length === 0) (had ? report.cleared : report.already_absent).push('sessionStorage');
-        else report.failed.push({ key: 'sessionStorage', error: { name: 'SaError', code: ERR.STORAGE_UNAVAILABLE, message: 'clear 后仍有残留' } });
+        else failItem('sessionStorage', 'clear 后仍有残留');
       } catch (err) {
-        report.failed.push({ key: 'sessionStorage', error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, 'sessionStorage 清理失败')) });
+        report.failed.push({
+          key: 'sessionStorage',
+          error: redactError(asSaError(err, ERR.STORAGE_UNAVAILABLE, 'sessionStorage 清理失败')),
+        });
       }
     } else {
       report.skipped.push('sessionStorage-unavailable');
     }
-    // 复扫验证：目标键无一残留才 verified
+    // 复扫验证：localStorage 目标无一残留 + failed 为空才 verified
     let rescanClean = report.failed.length === 0;
     if (ls) {
       for (const k of localTargets) {
         try { if (ls.getItem(k) != null) rescanClean = false; } catch { rescanClean = false; }
+      }
+      if (scope === 'all') {
+        try {
+          for (let i = 0; i < ls.length; i++) {
+            const k = ls.key(i);
+            if (k && (k.startsWith('sa_') || k.startsWith(PLAIN_PREFIX))) rescanClean = false;
+          }
+        } catch { rescanClean = false; }
       }
     }
     report.verified = rescanClean;
@@ -805,9 +915,24 @@ export function wipeLegacyPlaintext(keys) {
 /** 清痕目标登记（键名清单，供安全席核账；新增落盘键须同步登记，否则清痕漏项）。 */
 export const SESSION_LOCAL_KEYS = Object.freeze(['sa_chat_v1']);
 export const ALL_LOCAL_KEYS = Object.freeze([
-  'sa_chat_v1', 'sa_tasks_v1', 'sa_theme',
+  'sa_chat_v1', 'sa_tasks_v1', 'sa_theme', 'sa_private_v1', 'sa_device_id',
   'sa_mem_v1', 'sa_mem_v1_backup', 'sa_mem_v2', 'sa_mem_v2_bak', 'sa_mem_v2_quarantine',
+  'sa_secretary_v1', 'sa_secretary_v1_quarantine',
   'sa_llm_v1', 'sa_sync_v1',
+]);
+
+/**
+ * 原生 SecureStore 插件原始键登记表（clearTraces scope=all 必删清单；
+ * keys() 枚举在此之上兜未知键）。含 M1/M10 直连键（无 sec: 前缀）与
+ * M8 安全区键（sec: 前缀）。新增原生落盘键须同步登记，否则清痕漏项。
+ */
+export const NATIVE_ALL_KEYS = Object.freeze([
+  'sa_mem_v2', 'sa_mem_v2_bak', 'sa_mem_v2_quarantine',
+  'sa_mem_v1', 'sa_mem_v1_backup',
+  'sa_secretary_v1', 'sa_secretary_v1_quarantine',
+  'sa_device_id', 'sa_tasks_v1', 'sa_chat_v1', 'sa_theme', 'sa_private_v1',
+  'sec:llm_cfg', 'sec:sync_cfg', 'sec:connect_cfg_v1',
+  'sec:sa_sync_token_v1', 'sec:sa_sync_queue_v1',
 ]);
 
 function endpointClass(base) {
@@ -849,9 +974,9 @@ export function dataFlowManifest({ llmBase = null, syncBase = null, privateMode:
     },
     {
       id: 'attachments', what: '附件/拍照记事原文件',
-      destination: 'local-only', leavesDevice: false, encryptedAtRest: encrypted,
-      userControl: '随清痕删除（原生文件清理归集成层核账）',
-      note: '只留本地；发给模型时仅当次用户主动附带',
+      destination: 'local-only', leavesDevice: false, encryptedAtRest: false,
+      userControl: '随 clearTraces scope=all 删除（Secretary.clearAllData 原生清理并回读计数）',
+      note: '只留本地 App 私有目录，但文件本体明文（未做文件级加密，明说不假装）；发给模型时仅当次用户主动附带',
     },
     {
       id: 'chat-to-model', what: '当次对话 + 本地召回的记忆片段',
@@ -905,48 +1030,46 @@ export function dataFlowManifest({ llmBase = null, syncBase = null, privateMode:
 }
 
 /**
- * 私密模式策略闸：一键切本地/暂停写入/暂停同步，即时生效。
- * 本模块只产出决策，执行归调用方（M4 写入前查 memoryWrite、M6 发送前查
- * remoteDecision('chat-to-model')、M7 flush 前查 sync）；集成层未接线前
- * 不宣称已生效，安全席按接线证据核账。状态仅内存（不落盘留痕），
- * audit 只记开关动作与时间，不记任何内容。
+ * 私密模式单一真相源：llm_cfg.privateMode（M6 llm.save/setPrivateMode 落盘，
+ * 安全区乐观缓存同步可见）。本模块不再自持开关状态（删双轨，评审 E4）；
+ * M6 发送、M7 sync flush、M9 connect dispatch 出站前统一查此闸。
+ * store 可注入（测试/工厂实例）；读不到/解析失败按未开启处理——配置损坏
+ * 由 M6 水合显式报错，此处不另造状态。
  */
-export function createPrivateMode({ now = () => Date.now() } = {}) {
-  let enabled = false;
-  const audit = [];
-  const mode = {
-    get enabled() { return enabled; },
-    get state() {
-      return {
-        enabled,
-        memoryWrite: enabled ? 'paused' : 'allowed',
-        modelRoute: enabled ? 'local-only' : 'user-configured',
-        sync: enabled ? 'paused' : 'allowed',
-        audit: [...audit],
-      };
-    },
-    enable() {
-      if (!enabled) { enabled = true; audit.push({ at: now(), action: 'enable' }); }
-      return mode.state;
-    },
-    disable() {
-      if (enabled) { enabled = false; audit.push({ at: now(), action: 'disable' }); }
-      return mode.state;
-    },
-    /** 远程流量决策：私密模式下 chat/sync 一律拒绝（拒绝而非静默降级发送）。 */
-    remoteDecision(flowId) {
-      if (!enabled) return { allowed: true, flowId, reason: '私密模式未开启' };
-      if (flowId === 'chat-to-model' || flowId === 'sync-to-host') {
-        return { allowed: false, flowId, reason: '私密模式：远程流量暂停，只走本地' };
-      }
-      return { allowed: true, flowId, reason: '本地流量不受私密模式影响' };
-    },
-  };
-  return mode;
+export function isPrivateModeEnabled(store = secureStore) {
+  try {
+    const raw = store?.get?.(SECURE_KEYS.LLM_CFG);
+    if (!raw || typeof raw !== 'string') return false;
+    return JSON.parse(raw)?.privateMode === true;
+  } catch { return false; }
 }
 
-/** 私密模式单例（设置页一键开关接此；清痕动作另调 clearTraces）。 */
-export const privateMode = createPrivateMode();
+/**
+ * 私密模式远程流量闸：开启时 chat/sync/dispatch 一律拒绝（拒绝而非静默
+ * 降级发送）。flowId: 'chat-to-model' | 'sync-to-host' | 'dispatch-to-host'。
+ * 本地流量（memory-db 等）不受影响。拒绝抛 SaError(gov/rejected)。
+ */
+export function assertRemoteAllowed(flowId, store = secureStore) {
+  if (!isPrivateModeEnabled(store)) return { allowed: true, flowId };
+  if (['chat-to-model', 'sync-to-host', 'dispatch-to-host'].includes(flowId)) {
+    throw new SaError(ERR.GOV_REJECTED,
+      '私密模式已开启：远程流量暂停（聊天只走本地端点，同步/派单不发出）；关掉私密模式再试');
+  }
+  return { allowed: true, flowId };
+}
+
+/**
+ * 出站消息净化（提示注入防线，评审 E9）：带 harmful-suspect flag 的条目
+ * 不得进 system 注入——凡 flags 含 harmful-suspect 的消息整条剔除（不分
+ * 角色，宁可少一条召回也不让可疑指令冒充系统/用户发言）；其余消息原样
+ * 透传（App 不做内容审查，见文件头隐私原则）。调用方拼 system 时应只拼
+ * 未标记召回；此闸是出站最后一道，防上游漏标/直传。
+ */
+export function sanitizeOutboundMessages(messages) {
+  if (!Array.isArray(messages)) return messages;
+  return messages.filter((m) => !(Array.isArray(m?.flags)
+    && m.flags.includes('harmful-suspect')));
+}
 
 /** 单例版清痕：scope 'session' 默认；'all' 须 confirm:true。报告含回读验证与残差。 */
 export function clearTraces(opts) {

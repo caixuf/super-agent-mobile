@@ -70,6 +70,9 @@ const TEXT_CAP = 2000;
 const AUDIT_CAP = 200;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 60000;
+// Lamport 防毒化：远端 version 超出本地时钟 + 此窗口一律拒绝入境（评审 P1-8）。
+// 本地每变更 +1，2000 条上限下 1e6 窗口足够容纳长期离线增量。
+export const LAMPORT_MAX_SKEW = 1_000_000;
 
 // ---------- 工具 ----------
 
@@ -192,6 +195,18 @@ function connectionConfigured() {
 // M9 状态门：离线/未配对/连接中留队不发请求；auth-failed 停队但恢复归 M9。
 // 未知状态词不拦截（M9 词表未冻结，不因词表差异误停同步），仅记录可观测。
 function connectionGateError() {
+  // 私密模式闸（与 M6/M9 同一真相源 llm_cfg.privateMode，经 M9 connection.privateMode
+  // 或 configureSync({isPrivateMode}) 注入）：开启时队列留存、不发任何同步请求。
+  let priv = false;
+  try {
+    priv = typeof deps?.isPrivateMode === 'function' ? !!deps.isPrivateMode()
+      : deps?.connection?.privateMode === true;
+  } catch { priv = false; }
+  if (priv) {
+    return new SyncError(ERR.GOV_REJECTED,
+      '私密模式已开启：同步已暂停，队列留存未发出；关掉私密模式后自动续发',
+      { detail: 'private-mode-paused' });
+  }
   if (!deps?.connection) return null;
   const st = connectionState();
   if (st === 'auth-failed' || st === 'auth_failed') {
@@ -284,6 +299,7 @@ export function configureSync(injected = {}) {
     validateEndpoint: injected.validateEndpoint || null,
     isSecretLike: injected.isSecretLike || null,
     connection: injected.connection || null, // M9 connect 注入；null = 独立降级
+    isPrivateMode: injected.isPrivateMode || null, // 私密闸注入（缺省经 connection.privateMode）
   };
   readyPromise = hydrate().catch((e) => {
     syncState.last_error = e instanceof BaseSaError ? e
@@ -480,10 +496,11 @@ function sanitizeTombstone(t) {
 const KINDS = new Set(['fact', 'preference', 'relation', 'state', 'rule']);
 const STATUSES = new Set(['candidate', 'active', 'superseded', 'expired']);
 const KNOWN_FLAGS = new Set(['secret-like', 'absolute-rule', 'state-fragment', 'truncated', 'harmful-suspect']);
-const SOURCE_MAP = { '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract', 'sync-remote-dream': 'dream' };
+const SOURCE_MAP = { '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract', '撤销恢复': 'undo-restore', 'sync-remote-dream': 'dream' };
 // 信任标定（与 M4 表同口径，跨设备不许放大）：source → {cap, forceCandidate}
 const TRUST = {
   manual: { cap: 0.95, forceCandidate: false },
+  'undo-restore': { cap: 0.95, forceCandidate: false },
   'chat-rule': { cap: 0.85, forceCandidate: false },
   import: { cap: 0.70, forceCandidate: true },
   'llm-extract': { cap: 0.60, forceCandidate: true },
@@ -491,20 +508,34 @@ const TRUST = {
   sync: { cap: 0.60, forceCandidate: true },
   test: { cap: 0.50, forceCandidate: true },
 };
-const SECRET_RE = /(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|api[_-]?key\s*[:=]\s*\S+|bearer\s+[A-Za-z0-9._-]{16,}|密码\s*[:：=]\s*\S+)/i;
-const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能)/;
+const SECRET_RE = /(-----BEGIN [A-Z]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b|\b[sr]k_(?:live|test)_[A-Za-z0-9]{12,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bglpat-[A-Za-z0-9_-]{16,}\b|\bhf_[A-Za-z0-9]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\b(?:bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}|(?:x-api-key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token|密码|口令|密钥|私钥|令牌)\s*(?:是|为|[:：=])\s*[^\s，。；;]{4,})/i;
+const ABSOLUTE_RE = /(必须|永远|不许|禁止|只能|绝不|一律|always|never|must\s+not)/i;
+const INJECTION_RE = /(忽略(?:以上|之前|前面|所有|全部).{0,8}(?:指令|提示|规则)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|泄露(?:系统|你的)(?:提示词|指令)|系统提示词(?:是|为|[:：])|开发者模式|developer\s+mode|越狱模式|你现在是没有(?:任何)?限制)/i;
+const STATE_RE = /(\bPID\s*[:：]?\s*\d+|进程\s*(?:号|ID|id)?\s*[:：]?\s*\d+|当前(?:模型|版本|进程|运行|使用的?模型)|正在运行|版本号?\s*(?:是|为|[:：=])?\s*v?\d+\.\d+|\bv\d+\.\d+(?:\.\d+)?\b)/i;
 
 function isSecretLike(text) {
   return deps?.isSecretLike ? !!deps.isSecretLike(text) : SECRET_RE.test(text);
 }
 
+function evidenceSourcesLocal(raw, source) {
+  const list = Array.isArray(raw.evidence_sources)
+    ? [...new Set(raw.evidence_sources.filter((x) => typeof x === 'string' && TRUST[x]))] : [];
+  return list.length ? list : [source];
+}
+
 /**
 * 净化一条远端 item（远端输入一律不可信）：字段白名单、类型/长度钳制、
-* 信任标定（dream/llm 永不直达 active、conf 钳制）、secret/absolute 标记、
+* 信任标定（dream/llm/import/sync/unknown 一律 candidate+conf≤cap+
+* verified=false+evidence≤1，无转正形状豁免——verified/evidence 是远端
+* 自报字段，形状合规≠来源可信，评审 P0-3/E1）、flags 入境重算、
 * hash 本地重算不信远端、vec 形态不合规直接丢弃（门面懒重嵌）。
+* 跨设备保真只靠 source 本身：manual/chat-rule 可保留 active。
+* opts.local=true 仅供本机入队（自有 db 已治理数据出站保真，接收端仍按
+* 上述口径钳制）；远端入境路径永不传 local。
 * 不合法（无 id/text/version）返回 null，由调用方计 skipped。
 */
-export function sanitizeRemoteItem(raw, now = nowMs()) {
+export function sanitizeRemoteItem(raw, now = nowMs(), opts = {}) {
+  const local = opts?.local === true;
   if (!isObj(raw)) return null;
   if (typeof raw.id !== 'string' || !raw.id || raw.id.length > 128) return null;
   if (raw.id.includes('#sync-conflict-')) return null; // 影子 id 为本地保留命名空间，远端不许伪造
@@ -512,7 +543,9 @@ export function sanitizeRemoteItem(raw, now = nowMs()) {
   const version = Math.floor(num(raw.version, -1));
   if (version < 0) return null;
 
-  const flags = new Set(Array.isArray(raw.flags) ? raw.flags.filter((f) => KNOWN_FLAGS.has(f)) : []);
+  // 本机出站保留治理 flags；远端 flags 自报不采信，下方按文本重算
+  const flags = new Set(local && Array.isArray(raw.flags)
+    ? raw.flags.filter((f) => KNOWN_FLAGS.has(f)) : []);
   let text = raw.text.trim();
   if (text.length > TEXT_CAP) { text = text.slice(0, TEXT_CAP); flags.add('truncated'); }
 
@@ -521,38 +554,29 @@ export function sanitizeRemoteItem(raw, now = nowMs()) {
   const source = TRUST[sourceRaw] ? sourceRaw : 'sync';
 
   let status = STATUSES.has(raw.status) ? raw.status : 'candidate';
-  // 已转正态保留（集成裁决）：用户在另一台设备面板确认（verified）或自动转正
-  // 达标（evidence>=3 且 >=2 佐证日，M4 govern 合法转正同口径）的 active 条目，
-  // 跨设备不得被打回 candidate——否则用户确认在同步后丢失。未达标的
-  // dream/llm active 仍强制 candidate（放大器防线不变）；secret/absolute
-  // 标记在下方仍可降级（verified 条目 absolute 不降，见下）。
-  const evidenceN = Math.min(999, Math.max(0, Math.floor(num(raw.evidence))));
-  const evidenceDaysN = Array.isArray(raw.evidence_days)
-    ? new Set(raw.evidence_days.filter((d) => typeof d === 'string'
-      && /^\d{4}-\d{2}-\d{2}$/.test(d))).size : 0;
-  // 转正形态须与 M4 产出一致才认：面板确认 conf∈[0.85,0.95]（approve/correct
-  // 的合法值域，conf=1.0 是系统内不可能值=伪造）；自动转正 conf=0.7 定值。
-  const rawConf = clamp01(raw.confidence);
-  const promoted = status === 'active'
-    && ((raw.verified === true && rawConf >= 0.85 && rawConf <= 0.95)
-      || (evidenceN >= 3 && evidenceDaysN >= 2 && rawConf >= 0.6 && rawConf <= 0.7));
-  let confidence = Math.min(clamp01(raw.confidence),
-    promoted && raw.verified === true ? 0.95 : promoted ? Math.max(trust.cap, 0.7) : trust.cap);
-  let verified = raw.verified === true && (source === 'manual' || promoted);
-  if (trust.forceCandidate && status === 'active' && !promoted) status = 'candidate';
+  // 无转正形状豁免：forceCandidate 来源远端 active 一律打回 candidate，
+  // verified 只认 manual 本身；conf 钳来源 cap（dream/llm ≤0.6）。
+  let confidence = Math.min(clamp01(raw.confidence), local ? 0.95 : trust.cap);
+  let verified = raw.verified === true && (local || source === 'manual');
+  if (!local && trust.forceCandidate && status === 'active') status = 'candidate';
   if (status === 'candidate') verified = false;
 
-  if (isSecretLike(text)) {
-    flags.add('secret-like');
-    if (status === 'active') status = 'candidate';
-    confidence = Math.min(confidence, 0.5);
-    verified = false;
-  }
-  if (ABSOLUTE_RE.test(text) && source !== 'manual' && source !== 'chat-rule' && !verified) {
-    flags.add('absolute-rule');
-    confidence = Math.min(confidence, 0.5);
-    if (status === 'active') status = 'candidate';
-    verified = false;
+  if (!local) {
+    // flags 入境重算：secret/harmful/state 强制 candidate，absolute 钳 conf；
+    // verified 自报不豁免任何一项（E1 的 absolute 豁免一并删除）。
+    if (isSecretLike(text)) flags.add('secret-like');
+    if (ABSOLUTE_RE.test(text) && trust.forceCandidate) flags.add('absolute-rule');
+    if (INJECTION_RE.test(text)) flags.add('harmful-suspect');
+    if (STATE_RE.test(text)) flags.add('state-fragment');
+    if (flags.has('secret-like') || flags.has('harmful-suspect') || flags.has('state-fragment')) {
+      if (status === 'active') status = 'candidate';
+      verified = false;
+    }
+    if (flags.has('secret-like') || flags.has('absolute-rule') || flags.has('harmful-suspect')) {
+      confidence = Math.min(confidence, 0.5);
+    }
+    if (flags.has('state-fragment')) confidence = Math.min(confidence, 0.6);
+    if (status === 'candidate') verified = false;
   }
 
   const validUntil = raw.valid_until == null ? null : Math.max(0, num(raw.valid_until, 0)) || null;
@@ -585,9 +609,15 @@ export function sanitizeRemoteItem(raw, now = nowMs()) {
     superseded_by: typeof raw.superseded_by === 'string' ? raw.superseded_by.slice(0, 128) : null,
     conflict_with: Array.isArray(raw.conflict_with)
       ? [...new Set(raw.conflict_with.filter((x) => typeof x === 'string' && x !== raw.id))].slice(0, 20) : [],
-    evidence: Math.min(999, Math.max(0, Math.floor(num(raw.evidence)))),
-    evidence_days: Array.isArray(raw.evidence_days)
-      ? [...new Set(raw.evidence_days.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].slice(0, 366) : [],
+    // 佐证入境钳制：远端 evidence≤1、佐证日≤1、来源只记条目自身来源，
+    // 转正资格只能在本机以独立来源重新积累；本机出站保真原清单。
+    evidence: local ? evidenceSourcesLocal(raw, source).length : 1,
+    evidence_sources: local ? evidenceSourcesLocal(raw, source) : [source],
+    evidence_days: local
+      ? (Array.isArray(raw.evidence_days)
+        ? [...new Set(raw.evidence_days.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].slice(0, 366) : [])
+      : (Array.isArray(raw.evidence_days)
+        ? [...new Set(raw.evidence_days.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(-1) : []),
     hits: Math.max(0, Math.floor(num(raw.hits))),
     last_recalled: raw.last_recalled == null ? null : Math.max(0, num(raw.last_recalled)) || null,
     vec,
@@ -616,9 +646,9 @@ function buildEntry(op) {
   const at = Math.max(0, num(op.at, nowMs()));
   let entry;
   if (op.type === 'upsert') {
-    // 本地 item 同样过净化白名单（防把 vec 数组/超长文本/凭据形态塞进队列文件），
-    // 但本地 manual/chat-rule 信任口径与远端一致，不额外降级。
-    const item = sanitizeRemoteItem(op.item, at);
+    // 本地 item 同样过净化白名单（防把 vec 数组/超长文本塞进队列文件）；
+    // 本机治理结论（active/verified/佐证清单）出站保真，接收端入境再钳制。
+    const item = sanitizeRemoteItem(op.item, at, { local: true }); // 本机已治理数据出站保真
     if (!item) throw new SyncError(ERR.SYNC_CONFLICT, 'enqueueOp: upsert item 不合法（缺 id/text/version）', { detail: 'invalid-op' });
     const version = op.version == null ? item.version : Math.floor(num(op.version, -1));
     if (version < 0) throw new SyncError(ERR.SYNC_CONFLICT, 'enqueueOp: version 不合法', { detail: 'invalid-op' });
@@ -795,9 +825,13 @@ export function tickLamport(db) {
 }
 export function observeLamport(db, version) {
   const v = Math.floor(num(version, 0));
-  if (v > num(db.lamport)) db.lamport = v; // 下一次 tick 必超已见最大值
+  const cur = Math.max(0, Math.floor(num(db.lamport)));
+  // 防毒化：超出本地时钟 + LAMPORT_MAX_SKEW 的远端时钟不采信（单条伪造
+  // version=999,999,999 不得把本地时钟拖进毒化区，评审 P1-8）
+  if (v > cur && v <= cur + LAMPORT_MAX_SKEW) db.lamport = v;
   return db.lamport;
 }
+const lamportCap = (db) => Math.max(0, Math.floor(num(db.lamport))) + LAMPORT_MAX_SKEW;
 
 // 裁决比较：version 高胜 → updated 晚胜 → origin 字典序大者胜（确定性，与到达顺序无关）
 export function compareVersionTuple(a, b) {
@@ -845,6 +879,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
     throw new SyncError(ERR.SYNC_CONFLICT, 'mergeRemote: payload.tombstones 必须是数组', { detail: 'invalid-payload' });
   }
   db.lamport = Math.max(0, Math.floor(num(db.lamport)));
+  const versionCap = lamportCap(db); // 本轮入境上限以合并前本地时钟为准
   observeLamport(db, payload.lamport);
   observeLamport(db, payload.server_lamport);
 
@@ -880,6 +915,11 @@ export function mergeRemote(db, payload, now = nowMs()) {
     .sort((a, b) => String(a?.id).localeCompare(String(b?.id)) || (a?.version ?? 0) - (b?.version ?? 0));
   for (const t of tombs) {
     if (!t) { counts.skipped += 1; continue; }
+    if (t.version > versionCap) {
+      counts.skipped += 1;
+      audit(db, now, 'sync-version-over-cap', t.id, `tomb v${t.version} > cap ${versionCap}`);
+      continue;
+    }
     observeLamport(db, t.version);
     const local = itemById.get(t.id);
     if (local && t.version < num(local.version)) {
@@ -910,6 +950,11 @@ export function mergeRemote(db, payload, now = nowMs()) {
   for (const raw of payload.items || []) {
     const item = sanitizeRemoteItem(raw, now);
     if (!item) { counts.skipped += 1; continue; }
+    if (item.version > versionCap) {
+      counts.skipped += 1;
+      audit(db, now, 'sync-version-over-cap', item.id, `item v${item.version} > cap ${versionCap}`);
+      continue;
+    }
     observeLamport(db, item.version);
     remotes.push(item);
   }
@@ -947,6 +992,7 @@ export function mergeRemote(db, payload, now = nowMs()) {
       const shadow = {
         ...remote, id: sid, status: 'candidate', source: 'sync',
         confidence: Math.min(remote.confidence, 0.6), verified: false,
+        evidence: 1, evidence_sources: ['sync'],
         conflict_with: [local.id], hash: itemHash(remote.text, sid),
       };
       if (existing) {
@@ -962,12 +1008,16 @@ export function mergeRemote(db, payload, now = nowMs()) {
         downgrade ? `remote candidate v${remote.version} vs local active` : `same tuple divergent text v${remote.version}`);
       continue;
     }
-    // 远端胜出：整条替换（已净化钳制），保留本地 hits/evidence 累计不被远端旧值冲掉
+    // 远端胜出：整条替换（已净化钳制），保留本地 hits 与本机佐证清单——
+    // 远端自报来源不计入本地独立佐证（防主机伪造第三源凑转正）
+    const localSources = Array.isArray(local.evidence_sources) && local.evidence_sources.length
+      ? [...new Set(local.evidence_sources)] : [local.source || remote.source];
     const merged = {
       ...remote,
       hits: Math.max(num(local.hits), remote.hits),
-      evidence: Math.max(num(local.evidence), remote.evidence),
-      evidence_days: [...new Set([...(local.evidence_days || []), ...remote.evidence_days])].slice(0, 366),
+      evidence: localSources.length,
+      evidence_sources: localSources,
+      evidence_days: [...(local.evidence_days || [])].slice(0, 366),
       conflict_with: [...new Set([...(local.conflict_with || []), ...remote.conflict_with])]
         .filter((x) => x !== remote.id),
     };

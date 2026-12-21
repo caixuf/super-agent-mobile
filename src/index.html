@@ -5,10 +5,30 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#fff5f7">
 <title>Super Agent · 小桃</title>
+<!-- CSS 确定性加载（评审 M2）：静态 link 固定级联顺序，禁止运行时探活/注入。
+     tokens -> base -> motion -> primitives -> states -> app-shell -> 各组件 -> style.css(空标记) -->
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/base.css">
+<link rel="stylesheet" href="styles/motion.css">
+<link rel="stylesheet" href="components/primitives.css">
+<link rel="stylesheet" href="components/states.css">
+<link rel="stylesheet" href="components/app-shell.css">
+<link rel="stylesheet" href="components/home.css">
+<link rel="stylesheet" href="components/chat-stream.css">
+<link rel="stylesheet" href="components/message-bubble.css">
+<link rel="stylesheet" href="components/composer.css">
+<link rel="stylesheet" href="components/memory-panel.css">
+<link rel="stylesheet" href="components/memory-item.css">
+<link rel="stylesheet" href="components/memory-health.css">
+<link rel="stylesheet" href="components/tasks.css">
+<link rel="stylesheet" href="components/settings.css">
+<link rel="stylesheet" href="components/secretary.css">
+<link rel="stylesheet" href="components/connect.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-theme="xiaotao">
-<!-- 内联 SVG 图标库（C02 维护符号表，C14 icon() 引用）：零依赖、currentColor 跟随双主题 -->
+<script>try{document.body.dataset.theme=localStorage.getItem('sa_theme')==='nova'?'nova':'xiaotao'}catch(e){}</script>
+<!-- 内联 SVG sprite：仅 memory-panel 仍引用 #i-*（其迁移归组件线）；壳与共享层已走 C14 primitives icon() 单份 -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.5 12 4l8 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
 <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H9l-5 4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
@@ -43,11 +63,11 @@
 </defs></svg>
 
 <!-- C02 AppShell 壳：顶栏/tabbar/状态条由 app-shell.js 渲染进挂载点；
-     五屏 main 是各组件的 mount 点，组件未到齐时由壳渲染优雅占位，绝不白屏 -->
+     各屏 main 是组件 mount 点，未装配时壳用 C12 占位，绝不白屏。
+     toast/confirm/errBar 由 C12 states 自挂载，输入栏由 C06 composer 挂载 -->
 <div class="phone" id="phone">
   <header id="topbarMount"></header>
   <div id="modeBarMount"></div>
-  <div id="errBarMount"></div>
 
   <main id="screen-home" class="screen" data-route="home" aria-label="首页" tabindex="-1"></main>
   <main id="screen-chat" class="screen" data-route="chat" aria-label="对话" tabindex="-1" hidden></main>
@@ -62,7 +82,6 @@
     <nav id="tabbarMount" aria-label="主导航"></nav>
   </footer>
 
-  <div id="toastMount" aria-live="polite"></div>
   <div id="bootFallback" class="boot-fallback" hidden>
     <p><b>小桃没能启动起来</b></p>
     <p>装配层加载失败，本地记忆和待办都还在手机里，没有丢。</p>

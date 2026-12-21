@@ -14,13 +14,17 @@
 //          llm?, sync?, fetchImpl?, testTimeoutMs? }
 //   counts/storage 来自 C02 store 真数据; 缺失时菜单不编数字。
 //   llm/sync/fetchImpl 可注入(验收 harness 用), 缺省走后端模块与全局 fetch。
-// 隐私(路线图「隐私原则」): 数据流向明说; 私密模式开关落盘 sa_private_v1 并经
+// 隐私(路线图「隐私原则」): 数据流向明说; 私密模式经后端 llm.setPrivateMode
+// 落盘（llm_cfg.privateMode 单一真相源，组件不直写存储键）并经
 //   onPrivateModeChange 通知壳层(聊天页据此暂停记忆写入/不发模型 API);
-//   清痕经 onClearTraces 回调, 缺省清本机对话记录 sa_chat_v1。本地小模型
-//   尚未接入, 私密模式不假装切了本地模型。
+//   清痕接 M8 clearTraces 真实现: 对话痕迹 scope=session, 「清除全部本机
+//   数据」scope=all 二次确认; 报告 verified 才报清净, 失败明列不假报。
+//   onClearTraces prop 可注入覆盖(验收 harness)。私密模式无本地端点时
+//   聊天拒绝发送, 不走远程。
 // 返回 { update(nextProps), destroy() }。
 
 import { llm as defaultLlm } from '../llm.js';
+import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 
 const THEMES = {
@@ -435,7 +439,7 @@ export function mountSettings(root, props) {
   // ---------- 模型 API 卡 ----------
   const llmCard = makeCard({
     iconName: 'key', title: '模型 API（BYOK）',
-    desc: '填你自己的模型 API 就能真聊真记；记忆库本体不出手机，发给模型的只有当次对话与本地召回片段。',
+    desc: '填你自己的模型 API 就能真聊真记；记忆库本体不出手机，发给模型的只有当次对话与本地找到的相关记忆。',
   });
   const llmBase = makeField({
     id: `${uid}-llm-base`, label: 'API 地址', inputMode: 'url',
@@ -454,10 +458,12 @@ export function mountSettings(root, props) {
   const llmBtns = makeButtons({ saveLabel: '保存模型配置', testLabel: '测试连接', clearLabel: '清除' });
   llmCard.card.append(llmBase.wrap, llmModel.wrap, llmKey.wrap, llmBtns.row, llmBtns.confirm, llmCard.status);
 
-  // ---------- 主机同步卡 ----------
+  // ---------- 主机卡: 呈现收敛(R1 P1 双入口) ----------
+  // 连接/配对的唯一入口是连接中心; 这里只展示状态 + 跳转。旧同步地址表单
+  // 折进「高级」保留能力(日程主机任务仍读这份配置), 不再与连接中心并列抢填。
   const syncCard = makeCard({
-    iconName: 'sync', title: '主机同步（可选增强）',
-    desc: '不连主机 App 也全功能独立运行；连了可在「日程」页看主机任务。',
+    iconName: 'sync', title: '连接主机（可选增强）',
+    desc: '不连主机 App 也全功能独立运行。配对和连接统一在连接中心完成，这里只看状态，不用两边填。',
   });
   const syncBase = makeField({
     id: `${uid}-sync-base`, label: '主机地址', inputMode: 'url',
@@ -470,7 +476,29 @@ export function mountSettings(root, props) {
     hint: '主机开了鉴权才需要填；只存这台手机。',
   });
   const syncBtns = makeButtons({ saveLabel: '保存同步配置', testLabel: '测试连接', clearLabel: '清除' });
-  syncCard.card.append(syncBase.wrap, syncToken.wrap, syncBtns.row, syncBtns.confirm, syncCard.status);
+  const syncSummary = el('p', 'settings__hint settings__sync-summary',
+    '还没连主机，App 独立运行不受影响。');
+  const syncActions = el('div', 'settings__btn-row');
+  const syncGotoBtn = el('button', 'settings__btn settings__btn--primary', '去连接中心配对');
+  syncGotoBtn.type = 'button';
+  syncGotoBtn.addEventListener('click', () => goto('connect'), { signal });
+  const syncAdvancedBtn = el('button', 'settings__btn settings__btn--ghost', '高级：直接填同步地址');
+  syncAdvancedBtn.type = 'button';
+  syncAdvancedBtn.setAttribute('aria-expanded', 'false');
+  const syncAdvanced = el('div', 'settings__sync-advanced');
+  syncAdvanced.hidden = true;
+  syncAdvanced.append(
+    el('p', 'settings__hint', '这是给日程页主机任务用的旧同步地址；一般不用填，连接中心配对即可。两处填了以这里保存的为准看主机任务。'),
+    syncBase.wrap, syncToken.wrap, syncBtns.row, syncBtns.confirm,
+  );
+  syncAdvancedBtn.addEventListener('click', () => {
+    const open = syncAdvanced.hidden;
+    syncAdvanced.hidden = !open;
+    syncAdvancedBtn.setAttribute('aria-expanded', String(open));
+    syncAdvancedBtn.textContent = open ? '收起高级同步设置' : '高级：直接填同步地址';
+  }, { signal });
+  syncActions.append(syncGotoBtn, syncAdvancedBtn);
+  syncCard.card.append(syncSummary, syncActions, syncAdvanced, syncCard.status);
 
 
   // ---------- 数据与私密(路线图隐私原则) ----------
@@ -489,7 +517,7 @@ export function mountSettings(root, props) {
     return { row, whatEl };
   }
   const flowModel = flowRow('send', '发给模型 API',
-    '聊天时：当次对话 + 本地召回的记忆片段，地址就是上面你填的那个。');
+    '聊天时：当次对话 + 本地找到的相关记忆，地址就是上面你填的那个。');
   const flowLocal = flowRow('lock', '只留本地',
     '记忆库本体、附件、API Key / token，只存这台手机。');
   const flowHost = flowRow('home', '连主机时',
@@ -501,7 +529,7 @@ export function mountSettings(root, props) {
   const privateTx = el('div', 'settings__switch-tx');
   privateTx.append(
     el('b', null, '私密模式'),
-    el('small', null, '开启后暂停记忆写入；有本地模型端点就切本地，没有会明说。'),
+    el('small', null, '开启后暂停记忆写入与同步/派单；有本地模型端点就切本地，没有则拒绝发送聊天。'),
   );
   const privateSwitch = el('button', 'settings__switch');
   privateSwitch.type = 'button';
@@ -515,15 +543,16 @@ export function mountSettings(root, props) {
   tracesBtns.clearBtn.remove();
   tracesBtns.saveBtn.className = 'settings__btn settings__btn--ghost settings__btn--traces';
   tracesBtns.saveBtn.replaceChildren(icon('trash'), document.createTextNode('清除对话痕迹'));
+  const tracesAllBtn = el('button', 'settings__btn settings__btn--danger-ghost settings__btn--traces');
+  tracesAllBtn.type = 'button';
+  tracesAllBtn.replaceChildren(icon('trash'), document.createTextNode('清除全部本机数据'));
+  tracesBtns.row.append(tracesAllBtn);
   privacyCard.card.append(flowList, privateRow, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
 
   const llmStoreRef = p.llm || defaultLlm;
-  const backendPrivate = typeof llmStoreRef.setPrivateMode === 'function';
   let privateMode = typeof p.privateMode === 'boolean'
     ? p.privateMode
-    : (typeof llmStoreRef.privateMode === 'boolean'
-      ? llmStoreRef.privateMode
-      : (() => { try { return localStorage.getItem('sa_private_v1') === '1'; } catch { return false; } })());
+    : llmStoreRef.privateMode === true;
   const hasLocalEndpoint = () => !!(llmStoreRef.cfg && llmStoreRef.cfg.localBase);
 
   function renderPrivacy() {
@@ -536,8 +565,8 @@ export function mountSettings(root, props) {
     flowModel.whatEl.textContent = privateMode
       ? (hasLocalEndpoint()
         ? '私密模式开着：已切本地模型端点，不发远程 API。'
-        : '私密模式开着：记忆写入已暂停；本地端点未设置，聊天仍发上面配置的模型 API。')
-      : '聊天时：当次对话 + 本地召回的记忆片段，地址就是上面你填的那个。';
+        : '私密模式开着：记忆写入与同步/派单已暂停；本地端点未设置，聊天将被拒绝发送（不走远程）。')
+      : '聊天时：当次对话 + 本地找到的相关记忆，地址就是上面你填的那个。';
     flowHost.whatEl.textContent = syncStateRef?.configured
       ? '任务与同步数据只在你自己的设备之间流动。'
       : '还没连主机，这条不发生；连了也只在你自己的设备之间流动。';
@@ -547,8 +576,8 @@ export function mountSettings(root, props) {
   privateSwitch.addEventListener('click', async () => {
     const next = !privateMode;
     try {
-      if (backendPrivate) await llmStoreRef.setPrivateMode(next);
-      else localStorage.setItem('sa_private_v1', next ? '1' : '0');
+      if (typeof llmStoreRef.setPrivateMode !== 'function') throw new Error('no-backend');
+      await llmStoreRef.setPrivateMode(next);
     } catch {
       setStatus(privacyCard.status, {
         kind: 'error', title: '私密模式没切成',
@@ -563,14 +592,22 @@ export function mountSettings(root, props) {
       ? { kind: 'warn', title: '私密模式已开启',
           detail: hasLocalEndpoint()
             ? '记忆写入已暂停，模型已切本地端点；关掉即恢复。'
-            : '记忆写入已暂停；本地模型端点未设置，聊天仍发远程模型 API，这点不糊弄。' }
+            : '记忆写入与同步/派单已暂停；本地模型端点未设置，聊天将被拒绝发送（不走远程）。' }
       : { kind: 'info', title: '私密模式已关闭',
           detail: '恢复正常聊天与记忆写入。' });
     if (typeof p.onPrivateModeChange === 'function') p.onPrivateModeChange(privateMode);
   }, { signal });
 
+  let tracesScope = 'session';
   tracesBtns.saveBtn.addEventListener('click', () => {
+    tracesScope = 'session';
     tracesBtns.confirmTx.textContent = '清除这台手机上的对话记录；记忆库不动，要删记忆去「记忆管理」。';
+    tracesBtns.confirm.hidden = false;
+    tracesBtns.confirmNo.focus();
+  }, { signal });
+  tracesAllBtn.addEventListener('click', () => {
+    tracesScope = 'all';
+    tracesBtns.confirmTx.textContent = '清除全部本机数据：记忆库、秘书数据、附件、API Key / token、连接配置全部删除且不可恢复。确定吗？';
     tracesBtns.confirm.hidden = false;
     tracesBtns.confirmNo.focus();
   }, { signal });
@@ -580,27 +617,32 @@ export function mountSettings(root, props) {
   }, { signal });
   tracesBtns.confirmYes.addEventListener('click', async () => {
     tracesBtns.confirm.hidden = true;
+    const scope = tracesScope;
     try {
-      let detail = '本机对话记录已清除，记忆库未动。';
-      if (typeof p.onClearTraces === 'function') {
-        const r = await p.onClearTraces();
-        if (r && Number.isFinite(r.removed)) detail = `已清除 ${r.removed} 条对话记录，记忆库未动。`;
-      } else {
-        const raw = localStorage.getItem('sa_chat_v1');
-        let n = null;
-        try { const arr = JSON.parse(raw || '[]'); if (Array.isArray(arr)) n = arr.length; } catch { /* 按字节报 */ }
-        localStorage.removeItem('sa_chat_v1');
-        detail = n != null
-          ? `已清除 ${n} 条对话记录，记忆库未动。`
-          : `本机对话记录已清除（约 ${fmtBytes((raw || '').length * 2)}），记忆库未动。`;
-      }
+      const clearFn = typeof p.onClearTraces === 'function' ? p.onClearTraces : defaultClearTraces;
+      const r = await clearFn(scope === 'all' ? { scope: 'all', confirm: true } : { scope: 'session' });
       llmKey.remask(); syncToken.remask();
-      setStatus(privacyCard.status, { kind: 'ok', title: '痕迹已清', detail });
+      if (r && r.verified === true) {
+        setStatus(privacyCard.status, { kind: 'ok', title: '痕迹已清',
+          detail: scope === 'all'
+            ? `全部本机数据已清除并回读验证（清掉 ${r.cleared?.length ?? 0} 项）。`
+            : `本机对话痕迹已清除并回读验证（清掉 ${r.cleared?.length ?? 0} 项），记忆库未动。` });
+      } else if (r && Array.isArray(r.failed)) {
+        // 账实不符不假报清净：明列没清掉的项
+        setStatus(privacyCard.status, { kind: 'error', title: '没完全清掉',
+          detail: `以下没清掉：${r.failed.map((f) => f.key).join('、') || '未知项'}。其余已清，稍后重试或重启 App 再清。` });
+      } else if (r && Number.isFinite(r.removed)) {
+        setStatus(privacyCard.status, { kind: 'ok', title: '痕迹已清',
+          detail: `已清除 ${r.removed} 条对话记录，记忆库未动。` });
+      } else {
+        setStatus(privacyCard.status, { kind: 'error', title: '清痕结果未证实',
+          detail: '清痕没有返回验证报告，不敢说已清净；请重试。' });
+      }
       renderStorageSub();
     } catch {
       setStatus(privacyCard.status, {
         kind: 'error', title: '没清掉',
-        detail: '本机存储暂时不可用，稍后再试；对话记录还在。',
+        detail: '本机存储暂时不可用，稍后再试；数据还在。',
       });
     }
   }, { signal });
@@ -662,8 +704,8 @@ export function mountSettings(root, props) {
     } else menuTasks.sub.textContent = '本地待办';
     menuSecretary.sub.textContent = '提醒 · 快速捕获 · 需要你确认';
     menuConnect.sub.textContent = syncStateRef?.configured
-      ? '已配置主机 · 健康度与派单'
-      : '可选增强 · 家里部署 / 云服务器 / 只用 App';
+      ? '连接主机的唯一入口 · 状态与派单'
+      : '连接主机的唯一入口 · 家里部署 / 云服务器 / 只用 App';
     renderStorageSub();
   }
 
@@ -762,6 +804,9 @@ export function mountSettings(root, props) {
         else if (state.lastTest && !state.dirty) setPill(pillSync, 'error', '主机连接失败');
         else if (state.configured) setPill(pillSync, 'info', '主机已配置 · 未测试');
         else setPill(pillSync, 'muted', '独立运行 · 未连主机');
+        syncSummary.textContent = state.configured
+          ? `已配置主机 ${hostOf(state.snapshot.base) || ''}，状态看右上角；改连接去连接中心。`
+          : '还没连主机，App 独立运行不受影响。想连就去连接中心配对。';
       }
     }
     state.refresh = refresh;

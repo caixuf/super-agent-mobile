@@ -25,7 +25,10 @@
 // online, dispatching, dispatchError, error（连接层错误文案）,
 // installCommands: {home, cloud}（一键脚本命令，M9 发布后注入覆盖默认值）,
 // initialGuideStep?,
-// onTierChange(tier), onScanPair(), onPairCode(code),
+// onTierChange(tier), onScanPair(), onPairCode(code), onBack?(), onGoto?(route),
+// scanAvailable?（扫码桥真接入时才传 true 点亮扫码钮；缺省置灰明说未接入。
+// 只注入 onScanPair 不点亮——避免必然报错的 handler 把死路做成可点按钮，
+// 手动配对（粘贴配对内容/填地址）是现在的主路径）,
 // onSaveConfig({tier,address,addressKind,token}) token 为 undefined = 保持已存,
 // onTestConnection(), onCancelConnect(), onRetry(), onDisconnect(), onForgetHost(),
 // onDispatch(text), onNeedYouAction(id,'approve'|'reject'|'open'), onTaskOpen(id),
@@ -126,7 +129,7 @@ const DEFAULT_INSTALL_COMMANDS = {
     'curl -fsSL https://get.super-agent.dev/install.sh | sh\nsuper-agent pair --domain agent.example.com',
 };
 
-// 分步引导（检测 → 一键脚本 → 扫码 → 健康检查），文案按档位分流。
+// 分步引导（检测 → 一键脚本 → 粘贴配对/手动填 → 健康检查），文案按档位分流。
 function guideSteps(tier, commands) {
   if (tier === 'cloud') {
     return [
@@ -143,13 +146,13 @@ function guideSteps(tier, commands) {
       {
         key: 'install',
         title: '在服务器上跑一键脚本',
-        body: 'SSH 登录服务器后粘贴运行。脚本会装好 super-agent、签好 HTTPS 证书、生成强 token，并弹出配对二维码。token 只在服务器和这台手机里，别发到聊天软件。',
+        body: 'SSH 登录服务器后粘贴运行。脚本会装好 super-agent、签好 HTTPS 证书、生成强 token，并显示可复制的配对内容。token 只在服务器和这台手机里，别发到聊天软件。',
         command: commands.cloud,
       },
       {
         key: 'pair',
-        title: '扫码配对',
-        body: '用下方「扫码配对」扫服务器终端里的二维码，地址形态与主机指纹会自动带过来，指纹对不上会当场拦下。',
+        title: '粘贴配对内容配对',
+        body: '把服务器终端里配对二维码的完整内容复制下来，粘到下方「粘贴配对内容」里，地址与主机指纹会一起核对，对不上当场拦下。也可以直接手动填地址和 token。',
       },
       {
         key: 'health',
@@ -172,13 +175,13 @@ function guideSteps(tier, commands) {
     {
       key: 'install',
       title: '在主机上跑一键脚本',
-      body: '在主机终端粘贴运行。脚本会装好 super-agent 并弹出配对二维码，顺便把局域网与 Tailscale 两种地址都准备好。',
+      body: '在主机终端粘贴运行。脚本会装好 super-agent 并显示配对内容（二维码和可复制文本），顺便把局域网与 Tailscale 两种地址都准备好。',
       command: commands.home,
     },
     {
       key: 'pair',
-      title: '扫码配对',
-      body: '用下方「扫码配对」扫主机屏幕上的二维码，地址、token 和主机指纹一次带齐，不用手打。扫不了也能粘贴配对码或手动填。',
+      title: '配对这台手机',
+      body: '把主机屏幕上配对二维码的完整内容复制下来，粘到下方配对框里，地址、token 和主机指纹一次核对。也可以直接手动填地址和 token，不用等扫码。',
     },
     {
       key: 'health',
@@ -192,7 +195,7 @@ function guideSteps(tier, commands) {
 function diagnosticsFor(kind, status) {
   if (status === 'auth-failed') {
     return [
-      'token 可能被主机轮换过：在主机配对页重新扫码，或把新 token 填到下面',
+      'token 可能被主机轮换过：在主机配对页重新生成配对内容，或把新 token 填到下面',
       '确认填的是 admin token，不是模型 API Key',
       kind === 'domain'
         ? '域名档强制鉴权：服务器重装后 token 会变，旧的作废'
@@ -203,7 +206,7 @@ function diagnosticsFor(kind, status) {
     return [
       '打开 Tailscale，看主机是不是在线（灰了就是主机睡了或断网）',
       '手机 Tailscale 是否还连着，换网络后有时要手动重连',
-      '主机地址变了？Tailscale 地址一般不变，变了就重新扫码',
+      '主机地址变了？Tailscale 地址一般不变，变了就重新配对',
     ];
   }
   if (kind === 'domain') {
@@ -216,7 +219,7 @@ function diagnosticsFor(kind, status) {
   return [
     '手机和主机还在同一个 Wi-Fi 吗（访客网络、5G 切换都会断）',
     '主机是不是睡了或关机了，super-agent 还在跑吗',
-    '路由器重启后主机地址可能变了，固定 IP 或重新扫码',
+    '路由器重启后主机地址可能变了，固定 IP 或重新配对',
   ];
 }
 
@@ -259,7 +262,7 @@ export function validateConfig({ tier, address, addressKind, token, tokenSaved }
   const errors = {};
   const warnings = [];
   const url = parseAddress(address);
-  if (!String(address ?? '').trim()) errors.address = '先填主机地址，或直接扫码配对';
+  if (!String(address ?? '').trim()) errors.address = '先填主机地址，或粘贴主机给的配对内容';
   else if (!url) errors.address = '这个地址看不懂，检查一下是不是少了端口或写错了';
   else if (!['http:', 'https:'].includes(url.protocol)) errors.address = '只支持 http / https 地址';
 
@@ -291,7 +294,7 @@ export function validateConfig({ tier, address, addressKind, token, tokenSaved }
     else warnings.push('token 偏短，自家局域网问题不大，出门远程前建议换长的');
   }
   if (!tokenText && !tokenSaved && tier === 'home') {
-    warnings.push('没填 token：主机若开了鉴权会连不上，扫码配对会自动带上');
+    warnings.push('没填 token：主机若开了鉴权会连不上，配对内容里一般会带上');
   }
 
   let normalized = null;
@@ -449,7 +452,9 @@ export function mountConnect(el, props = {}) {
       degraded: '独立助理模式照常，主机回来自动接上',
       'auth-failed': '主机在，但它不认这台手机了',
     }[st];
-    return `<header class="connect__head">
+    return `<button type="button" class="connect__back" data-act="back"
+        aria-label="返回上一页">${xicon('chevron-right', 18)}<span>返回</span></button>
+    <header class="connect__head">
       <div class="connect__head-text">
         <h2 class="connect__title">连接中心</h2>
         <p class="connect__sub">${esc(sub)}</p>
@@ -478,7 +483,7 @@ export function mountConnect(el, props = {}) {
       <p class="connect__hero-body">不连主机，${esc(p.assistantName || '小桃')}也是完整的个人助理：记忆、聊天、待办都在手机里。连上你自己部署的主机，多子代理并行、长任务、真浏览器、完整开发链路一起解锁。</p>
       <ul class="connect__unlock">
         <li>${xicon('zap', 15)}重活派单，进度回 App</li>
-        <li>${xicon('database', 15)}记忆加密同步，主机重排召回</li>
+        <li>${xicon('database', 15)}记忆加密同步到主机</li>
         <li>${xicon('clock', 15)}24 小时监工与晨报</li>
         <li>${xicon('shield', 15)}数据在你自己机器上</li>
       </ul>
@@ -559,7 +564,7 @@ export function mountConnect(el, props = {}) {
                     ${xicon(ui.copiedKey === s.key ? 'check' : 'copy', 17)}
                   </button>
                 </div>
-                <p class="connect__command-note" role="status">${ui.copiedKey === s.key ? '已复制，去主机终端粘贴运行' : '在主机终端粘贴运行，跑完会弹出配对二维码'}</p>`
+                <p class="connect__command-note" role="status">${ui.copiedKey === s.key ? '已复制，去主机终端粘贴运行' : '在主机终端粘贴运行，跑完会显示可复制的配对内容'}</p>`
                   : ''
               }
               <div class="connect__step-actions">
@@ -581,25 +586,22 @@ export function mountConnect(el, props = {}) {
 
   // ---------------------------------------------------------- 配对与手动配置
   function renderPairing(tier) {
-    const scanReady = typeof p.onScanPair === 'function';
+    // 主路径 = 粘贴配对内容 / 手动填地址（现在就能走通）；
+    // 扫码依赖真机相机桥，未接入时绝不做主 CTA（R1 P1 死路主按钮）。
+    const scanReady = p.scanAvailable === true && typeof p.onScanPair === 'function';
     return `<section class="connect__card connect__pair" aria-labelledby="${uid}-pair-h">
-      <h3 id="${uid}-pair-h" class="connect__card-title">${xicon('qr', 18)}配对这台手机</h3>
-      <p class="connect__card-body">主机跑完一键脚本后，屏幕上会有二维码。扫一下，地址形态、token 和主机指纹一次带齐。</p>
-      <button type="button" class="prim-btn prim-btn--primary prim-btn--block connect__scan"
-        data-act="scan" ${scanReady ? '' : 'disabled aria-describedby="' + uid + '-scan-note"'}>
-        ${xicon('qr', 20)}<span>扫码配对</span>
-      </button>
-      ${scanReady ? '' : `<p class="connect__note" id="${uid}-scan-note">扫码需要真机相机，当前环境还没接入；先用下面的配对码或手动填写。</p>`}
+      <h3 id="${uid}-pair-h" class="connect__card-title">${xicon('link', 18)}配对这台手机</h3>
+      <p class="connect__card-body">这里是连接主机的唯一入口（设置里只看状态，不用两边填）。主机跑完一键脚本后，把它显示的配对内容整段复制下来粘到下面，地址、token 和主机指纹一次核对；也可以直接手动填地址和 token。</p>
       <div class="connect__pair-code">
-        <label class="prim-field__label" for="${uid}-pair-code">或粘贴配对码</label>
+        <label class="prim-field__label" for="${uid}-pair-code">粘贴配对内容</label>
         <div class="connect__inline-field">
           <span class="prim-field__box connect__inline-box">
             <input class="prim-field__input" id="${uid}-pair-code" data-focus-key="pair-code"
-              data-field="pairCode" value="${esc(ui.pairCode)}" placeholder="sa-pair://… 或主机显示的配对码"
+              data-field="pairCode" value="${esc(ui.pairCode)}" placeholder="把主机显示的配对内容整段粘进来"
               autocomplete="off" spellcheck="false" enterkeyhint="go">
           </span>
-          <button type="button" class="prim-btn prim-btn--soft" data-act="pair-code"
-            ${ui.pairCode.trim() ? '' : 'disabled'}>配对</button>
+          <button type="button" class="prim-btn prim-btn--primary" data-act="pair-code"
+            ${ui.pairCode.trim() ? '' : 'disabled'}>用配对内容连接</button>
         </div>
         ${ui.formErrors.pairCode ? `<p class="prim-field__err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.formErrors.pairCode)}</span></p>` : ''}
       </div>
@@ -609,6 +611,11 @@ export function mountConnect(el, props = {}) {
         <span class="connect__step-chev" aria-hidden="true">${xicon('chevron-down', 17)}</span>
       </button>
       ${ui.manualOpen ? `<div id="${uid}-manual">${renderConfigForm(tier)}</div>` : ''}
+      <button type="button" class="prim-btn prim-btn--ghost prim-btn--block connect__scan"
+        data-act="scan" ${scanReady ? '' : 'disabled aria-describedby="' + uid + '-scan-note"'}>
+        ${xicon('qr', 18)}<span>扫码配对${scanReady ? '' : '（还没接入）'}</span>
+      </button>
+      ${scanReady ? '' : `<p class="connect__note" id="${uid}-scan-note">扫码需要真机相机桥，当前还没接入，所以置灰；上面的粘贴配对和手动填写现在就能用。</p>`}
     </section>`;
   }
 
@@ -733,7 +740,7 @@ export function mountConnect(el, props = {}) {
       <span class="connect__banner-ic">${xicon('lock', 20)}</span>
       <div class="connect__banner-main">
         <b>主机在，但鉴权没通过</b>
-        <p>多半是 token 被轮换或填错了。独立助理模式照常，先把新 token 给它，或重新扫码配对。</p>
+        <p>多半是 token 被轮换或填错了。独立助理模式照常，先把新 token 给它，或重新配对。</p>
       </div>
     </section>`;
   }
@@ -770,7 +777,7 @@ export function mountConnect(el, props = {}) {
       ${ui.authError ? `<p class="prim-field__err" role="alert">${xicon('alert-triangle', 15)}<span>${esc(ui.authError)}</span></p>` : ''}
       ${
         typeof p.onScanPair === 'function'
-          ? `<button type="button" class="prim-btn prim-btn--ghost prim-btn--block" data-act="scan">${xicon('qr', 18)}<span>或者重新扫码配对</span></button>`
+          ? `<button type="button" class="prim-btn prim-btn--ghost prim-btn--block" data-act="scan">${xicon('qr', 18)}<span>或者重新配对</span></button>`
           : ''
       }
       <ul class="connect__check-list connect__diag-list">
@@ -925,7 +932,7 @@ export function mountConnect(el, props = {}) {
       st === 'degraded'
         ? '主机离线，派单暂停。写好的话先留在这，连回来再发，不会丢。'
         : st === 'auth-failed'
-          ? '鉴权没通过前派不了单，先换 token 或重新扫码。'
+          ? '鉴权没通过前派不了单，先换 token 或重新配对。'
           : typeof p.onDispatch !== 'function'
             ? '派单接口待后端接入，这里先不假装能发。'
             : '';
@@ -1036,7 +1043,7 @@ export function mountConnect(el, props = {}) {
           ${
             ui.confirmForget
               ? `<div class="connect__confirm" role="alertdialog" aria-label="确认忘记主机">
-                <p>忘记这台主机？地址和 token 会从这台手机删掉，下次要重新扫码配对。</p>
+                <p>忘记这台主机？地址和 token 会从这台手机删掉，下次要重新配对。</p>
                 <div class="connect__row-actions">
                   <button type="button" class="prim-btn prim-btn--danger" data-act="forget-yes">确认忘记</button>
                   <button type="button" class="prim-btn prim-btn--ghost" data-act="confirm-cancel">再想想</button>
@@ -1112,6 +1119,11 @@ export function mountConnect(el, props = {}) {
   }
 
   const actions = {
+    back: () => {
+      if (typeof p.onBack === 'function') p.onBack();
+      else if (typeof p.onGoto === 'function') p.onGoto('me');
+      else location.hash = 'me';
+    },
     tier: (btn) => {
       ui.tier = btn.dataset.tier;
       ui.guideStep = 0;
@@ -1136,7 +1148,7 @@ export function mountConnect(el, props = {}) {
       ui.guideStep = -1;
       ui.manualOpen = false;
       render();
-      el.querySelector('[data-act="scan"]')?.focus({ preventScroll: false });
+      el.querySelector('[data-field="pairCode"]')?.focus({ preventScroll: false });
     },
     'copy-command': async (btn) => {
       const steps = guideSteps(ui.tier, commands());
@@ -1174,13 +1186,13 @@ export function mountConnect(el, props = {}) {
     'pair-code': async () => {
       const code = ui.pairCode.trim();
       if (!/^(sa-pair:\/\/|https?:\/\/)/i.test(code) && code.length < 8) {
-        ui.formErrors = { pairCode: '配对码太短了，核对一下是不是复制全了' };
+        ui.formErrors = { pairCode: '配对内容太短了，核对一下是不是整段复制全了' };
         render();
         return;
       }
       ui.formErrors = {};
       if (typeof p.onPairCode !== 'function') {
-        ui.formErrors = { pairCode: '配对码接口待后端接入，先用扫码或手动填写。' };
+        ui.formErrors = { pairCode: '配对接口待后端接入，先用下面的手动填写。' };
         render();
         return;
       }

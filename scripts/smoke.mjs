@@ -1,6 +1,71 @@
-import { existsSync, readFileSync } from 'node:fs';
-const need = ['dist/index.html', 'dist/style.css', 'dist/app.js', 'dist/api.js', 'dist/assets/xiaotao-card.jpg', 'dist/assets/nova-hero.jpg'];
-for (const f of need) if (!existsSync(f)) { console.error('missing', f); process.exit(1); }
-const html = readFileSync('dist/index.html', 'utf8');
-for (const s of ['小桃', '今日待办', 'screen-chat', 'data-theme']) if (!html.includes(s)) { console.error('missing marker', s); process.exit(1); }
-console.log('smoke PASS', need.length, 'files');
+// 冒烟守门（评审 M15 扩围）：全部组件 js/css + 装配模块存在性、index.html
+// 静态 CSS 引用完整且顺序确定、app.js 瘦身线、生产探针已删。src 必查；
+// dist 存在时同查（npm test 不依赖先 build，build 后自动验产物）。
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const fail = msg => { console.error('smoke FAIL:', msg); process.exit(1); };
+
+const components = readdirSync('src/components').filter(f => f.endsWith('.js')).map(f => f.slice(0, -3));
+if (!components.length) fail('src/components 为空');
+for (const name of components) {
+  if (!existsSync(join('src/components', `${name}.css`))) fail(`组件缺 CSS: ${name}.css`);
+}
+const needSrc = [
+  'src/index.html', 'src/style.css', 'src/app.js', 'src/api.js',
+  'src/app/counts.js', 'src/app/props.js', 'src/app/assembly.js',
+  'src/app/update-router.js', 'src/app/stream-coalesce.js',
+  'src/styles/tokens.css', 'src/styles/base.css', 'src/styles/motion.css',
+  'assets/xiaotao-card.jpg', 'assets/nova-hero.jpg',
+  ...components.flatMap(n => [`src/components/${n}.js`, `src/components/${n}.css`]),
+];
+for (const f of needSrc) if (!existsSync(f)) fail(`missing ${f}`);
+
+const html = readFileSync('src/index.html', 'utf8');
+for (const s of ['小桃', '今日待办', 'screen-chat', 'data-theme']) {
+  if (!html.includes(s)) fail(`index 缺标记 ${s}`);
+}
+// CSS 静态引用：每个 link 指向真文件，级联顺序 tokens 在组件之前、style.css 最后。
+const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m => m[1]);
+if (!links.length) fail('index 无静态 CSS link');
+for (const href of links) if (!existsSync(join('src', href))) fail(`CSS link 指向不存在文件: ${href}`);
+const order = ['styles/tokens.css', 'styles/base.css', 'styles/motion.css',
+  'components/primitives.css', 'components/states.css', 'components/app-shell.css'];
+let last = -1;
+for (const href of order) {
+  const at = links.indexOf(href);
+  if (at === -1) fail(`CSS link 缺 ${href}`);
+  if (at < last) fail(`CSS 级联顺序错: ${href}`);
+  last = at;
+}
+for (const name of components) {
+  if (!links.includes(`components/${name}.css`)) fail(`组件 CSS 未静态引用: ${name}.css`);
+}
+if (links[links.length - 1] !== 'style.css') fail('style.css 应为最后一个 link（空标记）');
+
+// app.js 瘦身线 + 生产探针（M1/M11）+ 过渡 token 已删（M2）
+const appJs = readFileSync('src/app.js', 'utf8');
+const appLines = appJs.split('\n').length;
+if (appLines >= 120) fail(`app.js ${appLines} 行，超过装配层 <120 线`);
+if (/window\.__sa\s*=/.test(appJs)) fail('window.__sa 生产探针未删');
+if (/exists\(|injectCss/.test(appJs)) fail('app.js 仍有 CSS 探活注入');
+const styleCss = readFileSync('src/style.css', 'utf8');
+if (/--[\w-]+\s*:/.test(styleCss.replace(/\/\*[\s\S]*?\*\//g, ''))) fail('style.css 仍有过渡 token 定义');
+
+// dist 存在时验产物完整（组件改名/缺失在 build 产物里也要报）
+let distChecked = 0;
+if (existsSync('dist/index.html')) {
+  for (const href of links) {
+    if (!existsSync(join('dist', href))) fail(`dist 缺 CSS: ${href}`);
+    distChecked++;
+  }
+  for (const name of components) {
+    if (!existsSync(join('dist/components', `${name}.js`))) fail(`dist 缺组件 JS: ${name}.js`);
+    distChecked++;
+  }
+  for (const f of ['dist/app.js', 'dist/app/assembly.js', 'dist/assets/xiaotao-card.jpg', 'dist/assets/nova-hero.jpg']) {
+    if (!existsSync(f)) fail(`missing ${f}`);
+    distChecked++;
+  }
+}
+console.log(`smoke PASS src ${needSrc.length} files, css links ${links.length}, app.js ${appLines} lines${distChecked ? `, dist ${distChecked} files` : ' (dist 未构建，跳过产物查)'}`);

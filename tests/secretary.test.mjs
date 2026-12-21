@@ -283,7 +283,10 @@ test('权限目录逐项：每项有用途+降级，通知监听带隐私说明�
 });
 test('requestPermission 无桥 unavailable 明说；后台位置未给前置权限 blocked', async () => {
   const s = mk(); await s.load();
-  assert.equal((await s.requestPermission('camera')).status, 'unavailable');
+  assert.equal((await s.requestPermission('camera')).status, 'not-required',
+    '系统相机委托不申请 CAMERA');
+  assert.equal((await s.requestPermission('microphone')).status, 'not-required',
+    '系统语音识别委托不申请 RECORD_AUDIO');
   assert.equal((await s.requestPermission('boot')).status, 'granted');
   const native = { permissionStatus: async () => ({ location: 'denied' }),
     requestPermission: async () => ({ status: 'granted' }) };
@@ -331,14 +334,22 @@ test('AndroidManifest 秘书组件/权限齐全且 allowBackup 仍关', () => {
   const manifest = readFileSync(join(ROOT, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
   for (const needle of [
     'POST_NOTIFICATIONS', 'SCHEDULE_EXACT_ALARM', 'RECEIVE_BOOT_COMPLETED',
-    'RECORD_AUDIO', 'CAMERA', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGROUND_LOCATION',
+    'ACCESS_FINE_LOCATION', 'ACCESS_BACKGROUND_LOCATION',
     'ShareCaptureActivity', 'SecretaryActionActivity', 'ReminderReceiver',
     'BootReceiver', 'SecretaryNotificationListener', 'SecretaryWidgetProvider',
     'BIND_NOTIFICATION_LISTENER_SERVICE', 'android.intent.action.SEND',
     'APPWIDGET_UPDATE', 'allowBackup="false"',
   ]) assert.ok(manifest.includes(needle), `manifest 缺 ${needle}`);
-  // 秘书不得偷偷加宽备份/明文
+  // 秘书不得偷偷加宽备份/明文；拍照/语音系统委托不申请多余权限（评审 P2）
   assert.ok(!manifest.includes('allowBackup="true"'));
+  assert.ok(!manifest.includes('android.permission.CAMERA'), '不申请 CAMERA');
+  assert.ok(!manifest.includes('android.permission.RECORD_AUDIO'), '不申请 RECORD_AUDIO');
+  const filePaths = readFileSync(join(ROOT, 'android/app/src/main/res/xml/file_paths.xml'), 'utf8');
+  assert.ok(!filePaths.includes('<external-path'), 'file_paths 不暴露整个外部存储');
+  assert.ok(filePaths.includes('secretary-photos/') && filePaths.includes('secretary-attachments/'));
+  const notif = readFileSync(join(ROOT,
+    'android/app/src/main/java/top/caixuf/superagent/secretary/SecretaryNotifications.java'), 'utf8');
+  assert.ok(notif.includes('VISIBILITY_PRIVATE'), '锁屏通知不显示标题/备注');
 });
 test('原生秘书源文件齐全（插件/接收器/小组件/监听/分享/围栏）', () => {
   const base = 'android/app/src/main/java/top/caixuf/superagent/secretary';
@@ -357,4 +368,98 @@ test('原生秘书源文件齐全（插件/接收器/小组件/监听/分享/围
   assert.match(plugin, /@CapacitorPlugin\(name = "Secretary"/);
   assert.match(plugin, /ocrImage/); // OCR 接口预留且明说不可用
   assert.match(plugin, /secretary\/ocr-unavailable/);
+});
+
+// ---------------------------------------------------------------- 评审 R1 对抗
+test('对抗: 未 load 先写显式拒绝，不覆盖已持久化数据', async () => {
+  const kv = memKv();
+  const s1 = createSecretary({ kv, idGen, now: () => T0 }); await s1.load();
+  s1.createReminder({ title: '旧提醒', rule: { type: 'daily', time: '09:30' } }, T0);
+  await s1.flush();
+  const s2 = createSecretary({ kv, idGen, now: () => T0 });
+  // 未 load 直接写：必须抛错且原数据完好（评审 P0-4 探针）
+  assert.throws(() => s2.createReminder({ title: '新提醒', rule: { type: 'daily', time: '10:00' } }, T0),
+    (e) => e.code === SECRETARY_ERR.INVALID);
+  assert.throws(() => s2.captureText({ text: 'x' }, T0), (e) => e.code === SECRETARY_ERR.INVALID);
+  await s2.load();
+  assert.equal(s2.listReminders().length, 1);
+  assert.equal(s2.listReminders()[0].title, '旧提醒');
+});
+
+test('对抗: load 损坏后写操作禁止覆盖原数据', async () => {
+  const kv = memKv();
+  kv.map.set(STORE_KEY, '{broken');
+  const s = createSecretary({ kv, idGen, now: () => T0 });
+  await assert.rejects(() => s.load(), (e) => e.code === SECRETARY_ERR.STORE_CORRUPT);
+  assert.throws(() => s.createTask({ title: 'x' }, T0),
+    (e) => e.code === SECRETARY_ERR.STORE_CORRUPT);
+  assert.equal(kv.map.get(STORE_KEY), '{broken', '原数据未被覆盖');
+});
+
+test('对抗: flush 落盘失败 reject 不假成功（评审 E6a）', async () => {
+  const kv = memKv();
+  kv.set = () => Promise.reject(new Error('disk full'));
+  const s = createSecretary({ kv, idGen, now: () => T0 }); await s.load();
+  s.createReminder({ title: '吃药', rule: { type: 'daily', time: '09:30' } }, T0);
+  await assert.rejects(() => s.flush(), /落盘失败/);
+  assert.match(s.stats().lastError, /persist failed/);
+});
+
+test('对抗: capturePhoto memoryLinked 以 sink 返回值判定（评审 E6b）', async () => {
+  const paused = mk({ memorySink: async () => null }); await paused.load();
+  const att = await paused.capturePhoto({ uri: 'file:///a.jpg', note: '快递单' }, T0);
+  assert.equal(att.memoryLinked, false, 'sink 返回 null（私密暂停）不得报已入记忆');
+  assert.match(att.memoryLinkNote, /未入记忆/);
+  const ok = mk({ memorySink: async () => ({ id: 'm1' }) }); await ok.load();
+  assert.equal((await ok.capturePhoto({ uri: 'file:///b.jpg' }, T0)).memoryLinked, true);
+});
+
+test('对抗: 分享图片 note 以 secretary-share-photo 入 sink，不冒充 manual', async () => {
+  const sunk = [];
+  const s = mk({ memorySink: async (e) => { sunk.push(e); return { id: 'm' }; } });
+  await s.load();
+  await s.capturePhoto({ uri: 'file:///s.jpg', source: 'share', note: '第三方写的说明' }, T0);
+  await s.capturePhoto({ uri: 'file:///c.jpg', source: 'camera', note: '我自己拍的' }, T0);
+  assert.equal(sunk[0].source, 'secretary-share-photo');
+  assert.equal(sunk[1].source, 'secretary-photo');
+});
+
+test('对抗: drain 两阶段——落盘确认后才 ack，ack 失败重读去重', async () => {
+  const payload = { captures: [
+    { kind: 'text', text: '分享文本', source: 'share', nativeId: 'sh1' },
+  ], notifications: [{ packageName: 'com.a', postedAt: T0, key: 'nn1' }], geofenceEvents: [] };
+  const ackCalls = [];
+  const native = {
+    drainCaptures: async () => structuredClone(payload),
+    ackCaptures: async (a) => { ackCalls.push(a); return { removed: 2 }; },
+  };
+  const s = mk({ native }); await s.load();
+  const r = await s.drainNative(T0);
+  assert.equal(r.ackMode, 'two-phase');
+  assert.deepEqual(ackCalls, [{ nativeIds: ['sh1'], notificationKeys: ['nn1'] }]);
+  // ack 失败：捕获已入账，下次 drain 去重不重复入账且重试 ack
+  const native2 = {
+    drainCaptures: async () => structuredClone(payload),
+    ackCaptures: async () => { throw new Error('bridge down'); },
+  };
+  const s2 = mk({ native: native2 }); await s2.load();
+  const r2 = await s2.drainNative(T0);
+  assert.equal(r2.ackMode, 'ack-failed');
+  assert.match(r2.warning, /去重/);
+  const r3 = await s2.drainNative(T0 + MIN);
+  assert.equal(r3.captures, 0, '重读去重不重复入账');
+});
+
+test('对抗: drain 落盘失败不 ack，原生捕获保留', async () => {
+  const kv = memKv();
+  const s = createSecretary({ kv, idGen, now: () => T0,
+    native: {
+      drainCaptures: async () => ({ captures: [
+        { kind: 'text', text: '别丢', source: 'share', nativeId: 'sh9' }],
+        notifications: [], geofenceEvents: [] }),
+      ackCaptures: async () => { throw new Error('不应被调用'); },
+    } });
+  await s.load();
+  kv.set = () => Promise.reject(new Error('disk full'));
+  await assert.rejects(() => s.drainNative(T0), /落盘失败/);
 });

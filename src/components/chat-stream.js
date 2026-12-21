@@ -13,6 +13,7 @@
 import { memory as defaultMemory, extractByRules as defaultExtractByRules } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
 import { mountMessageBubble } from './message-bubble.js';
+import { stripMemoryPrefix } from './memory-item.js';
 
 const CHAT_KEY = 'sa_chat_v1';
 const MAX_MESSAGES = 100;
@@ -385,8 +386,8 @@ export function mountChatStream(el, props = {}) {
       const hits = await deps.memory.recall(text, 5);
       if (!hits.length) return null;
       return {
-        text: `我记得这些：\n${hits.map((i) => `· ${i.text}`).join('\n')}`,
-        footnote: `本地记忆召回 ${hits.length} 条`,
+        text: `我记得这些：\n${hits.map((i) => `· ${stripMemoryPrefix(i.text)}`).join('\n')}`,
+        footnote: `从本地记忆里找到 ${hits.length} 条`,
       };
     } catch {
       return null;
@@ -403,7 +404,7 @@ export function mountChatStream(el, props = {}) {
       const cand = deps.memory.stats?.().candidate || 0;
       assistantReply(
         items.length
-          ? `我本地记住了 ${items.length} 条：\n${items.slice(0, 8).map((i) => `· ${i.text}`).join('\n')}${items.length > 8 ? `\n…还有 ${items.length - 8} 条，在记忆面板看全部` : ''}`
+          ? `我本地记住了 ${items.length} 条：\n${items.slice(0, 8).map((i) => `· ${stripMemoryPrefix(i.text)}`).join('\n')}${items.length > 8 ? `\n…还有 ${items.length - 8} 条，在记忆面板看全部` : ''}`
           : '我还没记住什么呢，跟我说「记住我喜欢…」试试。',
         { footnote: cand ? `另有 ${cand} 条待你确认` : '' },
       );
@@ -415,7 +416,9 @@ export function mountChatStream(el, props = {}) {
     let ruledSaved = 0;
     if (!skipRules && !QUESTION_RE.test(userText)) {
       try {
-        ruled = deps.extractByRules(userText) || [];
+        // 祈使前缀(记住/别忘了…)不进记忆本体(R1 P1): 落盘前剥掉,
+        // 否则面板展示和 prompt 注入都带着「记住我喜欢…」。
+        ruled = (deps.extractByRules(userText) || []).map(stripMemoryPrefix).filter(Boolean);
         for (const r of ruled) {
           const item = await deps.memory.add(r, { source: '聊天' });
           if (item) ruledSaved++;
@@ -441,14 +444,14 @@ export function mountChatStream(el, props = {}) {
       }
       if (ruledSaved) {
         assistantReply('记下来啦，已存进手机本地记忆。\n填好「我的 → 模型 API」我就能真聊了；现在记 / 查记忆都正常。', {
-          footnote: `已记住 ${ruledSaved} 条 · 本地落盘`,
+          footnote: `已记住 ${ruledSaved} 条 · 存在手机本地`,
         });
         return;
       }
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（本地召回回答；填好模型 API 后我能聊得更自然）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n（这是从本地记忆里找的；填好模型 API 后我能聊得更自然）`, { footnote: local.footnote });
         return;
       }
       assistantReply('我还没接模型 API 呢——点上方「去设置」填你自己的 key 就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
@@ -460,14 +463,14 @@ export function mountChatStream(el, props = {}) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（当前离线，这是本地记忆召回；联网后我能聊得更自然）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n（当前离线，这是从本地记忆里找的；联网后我能聊得更自然）`, { footnote: local.footnote });
         return;
       }
       assistantReply(
         ruled.length
           ? '记下来啦，已存进本地记忆。现在离线，聊天需要联网，联网后点重试我接着聊。'
           : '现在离线，聊天需要联网；记忆我都本地存着，查记忆随时可以。联网后点重试。',
-        { status: 'error', retryText: userText, footnote: ruled.length ? `已记住 ${ruled.length} 条 · 本地落盘` : '' },
+        { status: 'error', retryText: userText, footnote: ruled.length ? `已记住 ${ruled.length} 条 · 存在手机本地` : '' },
       );
       return;
     }
@@ -475,14 +478,17 @@ export function mountChatStream(el, props = {}) {
     // 5) 召回注入 + 流式
     let recalled = [];
     try {
-      recalled = await deps.memory.recall(userText, 5);
+      // harmful-suspect 不进 system 注入（评审 E9 纵深：recall 层已排除，
+      // 注入 deps 的实现若漏过滤，这里再挡一道）
+      recalled = (await deps.memory.recall(userText, 5))
+        .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('harmful-suspect')));
     } catch {
       recalled = [];
     }
     if (!alive()) return;
     const sys = meta().persona
       + (recalled.length
-        ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${i.text}`).join('\n')}`
+        ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
         : '');
     const history = messages
       .filter((m) => m.status === 'done' && m.text.trim())
@@ -516,6 +522,7 @@ export function mountChatStream(el, props = {}) {
       out.text = finalText;
       out.status = 'done';
       out.retryText = '';
+      if (ruledSaved) out.footnote = `已记住 ${ruledSaved} 条 · 存在手机本地`;
       syncView(out);
       save(true);
       maybeScroll();
@@ -526,8 +533,9 @@ export function mountChatStream(el, props = {}) {
         const facts = (await deps.extractByLLM(userText, finalText)) || [];
         if (!alive()) return;
         let added = 0;
-        for (const f of facts) {
-          if (ruled.includes(f)) continue;
+        for (const rawFact of facts) {
+          const f = stripMemoryPrefix(rawFact);
+          if (!f || ruled.includes(f)) continue;
           const item = await deps.memory.add(f, { source: '自动抽取', status: 'candidate' });
           if (item) added += 1;
         }
@@ -536,9 +544,14 @@ export function mountChatStream(el, props = {}) {
           added = Math.max(0, (deps.memory.stats?.().candidate ?? candBefore) - candBefore);
         }
         if (added) {
-          out.footnote = `新学到 ${added} 条 · 去确认`;
+          // 候选产生必须在聊天内明说(R1 P1: 不能只让角标悄悄变);
+          // 脚注可点跳记忆面板确认, 且贴底滚动保证它在视口内不被折叠线吞掉。
+          out.footnote = ruledSaved
+            ? `已记住 ${ruledSaved} 条 · 另学到 ${added} 条待确认`
+            : `学到 ${added} 条新记忆 · 待你确认`;
           syncView(out);
           save(true);
+          maybeScroll();
           if (onCountsChange) onCountsChange();
         }
       } catch (e) {

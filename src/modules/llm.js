@@ -15,8 +15,10 @@
 //     不做内容过滤、不改写拒答、不把拒答转成错误。限制只来自用户所选的
 //     模型提供方，App 不叠加。错误分类只描述传输/鉴权/限流等通道状态，
 //     永不评判内容。
-//   - 私密模式（llm.setPrivateMode）：可切本地模型端点（localBase 强制
-//     本机/局域网，本地端点可免 key），并置 memoryWritePaused 信号——
+//   - 私密模式（llm.setPrivateMode，状态落 llm_cfg.privateMode 为全仓单一
+//     真相源，M8 assertRemoteAllowed 同闸）：只走本地模型端点（localBase 强制
+//     本机/局域网，本地端点可免 key 或用独立 localKey，远程 key 永不发往
+//     本地端点）；未设本地端点时拒绝发送，绝不偷偷走远程。并置 memoryWritePaused 信号——
 //     门面/抽取层写入记忆前须查 llm.memoryWritePaused / isMemoryWritePaused()
 //     或订阅 onPrivateModeChange；本模块只提供信号，不越界改记忆模块。
 //
@@ -182,31 +184,35 @@ function stripEndpointSuffix(url) {
 function normalizeCfg(input, base = {}) {
   const out = { ...base };
   if (!input || typeof input !== 'object') return out;
-  for (const field of ['base', 'key', 'model', 'localBase', 'localModel']) {
+  for (const field of ['base', 'key', 'model', 'localBase', 'localModel', 'localKey']) {
     if (input[field] === undefined) continue; // 未传 = 保持原值；传 '' = 明确清空
     out[field] = typeof input[field] === 'string' ? input[field].trim() : '';
   }
   if (input.privateMode !== undefined) out.privateMode = !!input.privateMode;
   // 前端掩码回填（••••）不是真 key，保留已存 key（门面也处理，这里双保险）
   if (typeof out.key === 'string' && /^•+$/.test(out.key)) out.key = base.key || '';
+  if (typeof out.localKey === 'string' && /^•+$/.test(out.localKey)) out.localKey = base.localKey || '';
   if (out.base) out.base = stripEndpointSuffix(out.base);
   if (out.localBase) out.localBase = stripEndpointSuffix(out.localBase);
   // 只保留已知字段，未知字段不落盘（防把杂物/凭据副本带进安全区）
   return {
     base: out.base || '', key: out.key || '', model: out.model || '',
     localBase: out.localBase || '', localModel: out.localModel || '',
+    localKey: out.localKey || '',
     privateMode: !!out.privateMode,
   };
 }
 
-// 私密模式生效配置：privateMode 且设了 localBase 时切本地端点，
-// 否则仍走远程 base（endpointWarnings 会明说，记忆写入照样暂停）。
+// 私密模式生效配置：privateMode 且设了 localBase 时切本地端点，且只带
+// 独立 localKey（可空）——远程 key 永不发往本地/局域网端点（评审 E4）。
+// privateMode 无 localBase：base 置空，configured=false，runChat 显式拒绝
+// 发送（与 dataFlowManifest「无本地模型时拒绝发送」同一口径）。
 function effectiveCfg() {
   const local = !!(cache.privateMode && cache.localBase);
   return {
-    base: (local ? cache.localBase : cache.base) || '',
+    base: cache.privateMode ? (cache.localBase || '') : (cache.base || ''),
     model: (local ? (cache.localModel || cache.model) : cache.model) || '',
-    key: cache.key || '',
+    key: local ? (cache.localKey || '') : (cache.privateMode ? '' : (cache.key || '')),
     privateMode: !!cache.privateMode,
     local,
   };
@@ -253,8 +259,9 @@ function enqueuePersist(fn) {
 
 function redactText(text) {
   let s = String(text ?? '');
-  const key = cache.key;
-  if (key && key.length >= 4) s = s.split(key).join('•••'); // 精确 key 先抹，格式再怪也不漏
+  for (const key of [cache.key, cache.localKey]) {
+    if (key && key.length >= 4) s = s.split(key).join('•••'); // 精确 key 先抹，格式再怪也不漏
+  }
   try { return String(redactFn(s)); } catch { return fallbackRedact(s); }
 }
 
@@ -374,7 +381,7 @@ export const llm = {
     const eff = effectiveCfg();
     const warnings = eff.base ? validateEndpointSafe(eff.base).warnings : [];
     if (cache.privateMode && !cache.localBase) {
-      warnings.push('私密模式已开但未设置本地模型端点：聊天仍发往远程模型提供方，记忆写入已暂停');
+      warnings.push('私密模式已开但未设置本地模型端点：聊天将被拒绝发送（不走远程），记忆写入已暂停；请设置本地端点或关掉私密模式');
     }
     return warnings;
   },
@@ -824,7 +831,14 @@ function normalizeAttemptError(e, { abortKind, state, externalSignal }) {
   return networkErr;
 }
 
-async function runChat({ messages, onDelta, options, stream }) {
+async function runChat({ messages: rawMessages, onDelta, options, stream }) {
+  // harmful-suspect 不进 system 注入（评审 E9）：带标记消息整条剔除，
+  // 其余逐字透传（不做内容审查）。剔除后为空则显式报错，不发空请求。
+  const messages = Array.isArray(rawMessages)
+    ? rawMessages.filter((m) => !(Array.isArray(m?.flags)
+      && m.flags.includes('harmful-suspect')))
+      .map((m) => { const { flags: _flags, ...rest } = m; return rest; })
+    : rawMessages;
   validateMessages(messages);
   if (onDelta !== null && typeof onDelta !== 'function') {
     throw new TypeError('onDelta 必须是函数');
@@ -840,6 +854,12 @@ async function runChat({ messages, onDelta, options, stream }) {
       t.unref?.();
     });
 
+  if (cache.privateMode && !cache.localBase) {
+    const err = makeError(ERR.GOV_REJECTED,
+      '私密模式已开启但未设置本地模型端点：已拒绝发送（不走远程模型 API）；请设置本地端点或关掉私密模式');
+    lastError = err;
+    throw err;
+  }
   if (!llm.configured) {
     const err = makeError(ERR.LLM_NOT_CONFIGURED,
       '未配置模型 API：去「我的 → 模型 API」填 base / key / model');

@@ -11,6 +11,8 @@
 .chat-stream__scroll {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -102,7 +104,8 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 14vh var(--space-4, 16px) var(--space-5, 20px);
+  margin: auto 0;
+  padding: var(--space-5, 20px) var(--space-4, 16px);
 }
 .chat-stream__empty-img {
   width: 76px;
@@ -151,12 +154,17 @@
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 
-/* 消息列表与日期分隔 */
+/* 消息列表与日期分隔。margin-top:auto 把短对话锚到输入栏上方(R1 P1:
+   顶对齐时短对话下方约 40% 屏高空白); 长对话无剩余空间时 auto 归零,
+   不裁顶部(区别于 justify-content:flex-end 的溢出裁切)。引导卡仍在顶部。 */
 .chat-stream__list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3, 12px);
+  gap: var(--space-2, 8px);
+  margin-top: auto;
 }
+.chat-stream__guide { flex: none; }
+.chat-stream__empty[hidden], .chat-stream__guide[hidden] { display: none; }
 .chat-stream__day {
   display: flex;
   justify-content: center;

@@ -130,19 +130,37 @@ describe('dream 放大器回归剧本（核心验收）', () => {
     assert.equal(db.items[0].confidence, 0.6);
   });
 
-  test('每晚蒸馏同义规则 10 轮：全程只有 1 条，转正走佐证门槛 conf 0.7 不通胀', () => {
+  test('对抗：dream 同源同义跨 10 天重复蒸馏不攒佐证、永不自证转正', () => {
     const db = mkDb();
     RULES.forEach((text, i) => {
       const now = T0 + i * DAY;
       admit(db, { text, source: 'dream', confidence: 0.6 }, now);
       govern(db, now);
       assert.equal(db.items.length, 1, `night ${i + 1} 攒出副本`);
-      assert.ok(byStatus(db, 'active').length <= 1);
+      assert.equal(byStatus(db, 'active').length, 0, `night ${i + 1} 同源自证转正`);
     });
     const it = db.items[0];
-    assert.equal(it.status, 'active'); // 佐证 10 次/10 天后合法转正
-    assert.equal(it.confidence, 0.7);  // 转正固定值，后续吸收不抬 conf
-    assert.equal(it.evidence, 10);
+    assert.equal(it.status, 'candidate');
+    assert.equal(it.evidence, 1); // 同源重复只算最初 1 次独立佐证
+    assert.deepEqual(it.evidence_sources, ['dream']);
+    assert.equal(it.evidence_days.length, 1);
+    assert.equal(it.confidence, 0.6);
+  });
+
+  test('对抗：dream 同文跨 3 天 + 换未知来源名刷独立性，均不转正', () => {
+    const db = mkDb();
+    for (let i = 0; i < 3; i++) {
+      admit(db, { text: '用户偏好清晨锻炼', source: 'dream', confidence: 0.6 }, T0 + i * DAY);
+      govern(db, T0 + i * DAY);
+    }
+    assert.equal(db.items[0].status, 'candidate');
+    assert.equal(db.items[0].evidence, 1);
+    // 未知来源换名（web-a/web-b）全折叠 unknown 一类，凑不出 3 种独立来源
+    admit(db, { text: '用户偏好清晨锻炼', source: 'web-a', confidence: 0.5 }, T0 + 3 * DAY);
+    admit(db, { text: '用户偏好清晨锻炼', source: 'web-b', confidence: 0.5 }, T0 + 4 * DAY);
+    govern(db, T0 + 4 * DAY);
+    assert.equal(db.items[0].status, 'candidate');
+    assert.deepEqual([...db.items[0].evidence_sources].sort(), ['dream', 'unknown']);
   });
 
   test('dream 撞已有 active：吸收记佐证，不新建、不抬 conf、不刷新 updated', () => {
@@ -397,7 +415,8 @@ describe('自动转正门槛（五门槛逐个卡）', () => {
   function candidate(db, over) {
     return fixture(db, {
       text: '用户偏好清晨锻炼', source: 'llm-extract', status: 'candidate',
-      confidence: 0.6, evidence: 3, evidence_days: ['2026-12-20', '2026-12-21'], ...over,
+      confidence: 0.6, evidence: 3, evidence_sources: ['llm-extract', 'dream', 'import'],
+      evidence_days: ['2026-12-20', '2026-12-21'], ...over,
     });
   }
   test('全过 → active conf 0.7', () => {
@@ -410,7 +429,8 @@ describe('自动转正门槛（五门槛逐个卡）', () => {
   });
   test('佐证不足 / 天数不足 / conf 不足 / 有冲突 均不转正', () => {
     for (const over of [
-      { evidence: 2 },
+      { evidence_sources: ['llm-extract', 'dream'] }, // 独立来源不足 3 种
+      { evidence: 999, evidence_sources: ['llm-extract'] }, // 自报 evidence 不作数
       { evidence_days: ['2026-12-21'] },
       { confidence: 0.55 },
     ]) {
@@ -427,17 +447,22 @@ describe('自动转正门槛（五门槛逐个卡）', () => {
     govern(db, T0);
     assert.equal(it.status, 'candidate');
   });
-  test('佐证跨天累积且 conf 随佐证涨至 cap：0.5→0.6 后转正', () => {
+  test('独立来源跨天佐证累积且 conf 涨至 cap：dream+llm+import 三源后转正', () => {
     const db = mkDb();
     const c = admit(db, { text: '用户偏好清晨锻炼', source: 'dream', confidence: 0.5 }, T0).item;
     admit(db, { text: '他偏好清晨锻炼', source: 'dream', confidence: 0.5 }, T0 + DAY);
+    assert.equal(c.evidence, 1); // 同源跨天不增
+    assert.equal(c.confidence, 0.5);
+    admit(db, { text: '他偏好清晨锻炼', source: 'llm-extract', confidence: 0.5 }, T0 + DAY);
     assert.equal(c.evidence, 2);
     assert.equal(c.confidence, 0.55);
-    admit(db, { text: '用户喜欢清晨锻炼', source: 'dream', confidence: 0.5 }, T0 + 2 * DAY);
+    admit(db, { text: '用户喜欢清晨锻炼', source: 'import', confidence: 0.5 }, T0 + 2 * DAY);
     assert.equal(c.evidence, 3);
+    assert.deepEqual([...c.evidence_sources].sort(), ['dream', 'import', 'llm-extract']);
     assert.equal(c.confidence, 0.6);
     govern(db, T0 + 2 * DAY);
     assert.equal(c.status, 'active');
+    assert.equal(c.confidence, 0.7);
   });
 });
 
@@ -462,15 +487,41 @@ describe('govern 全量治理', () => {
     assert.ok(g.flagged >= 1);
   });
 
-  test('合法转正存量不被误降：dream active 佐证达标保留 active conf 0.7', () => {
+  test('合法转正存量不被误降：三源独立佐证达标保留 active conf 0.7', () => {
     const db = mkDb();
     const it = fixture(db, {
       text: '用户偏好清晨锻炼', source: 'dream', status: 'active', confidence: 0.7,
-      evidence: 5, evidence_days: ['2026-12-19', '2026-12-20', '2026-12-21'],
+      evidence: 3, evidence_sources: ['dream', 'llm-extract', 'import'],
+      evidence_days: ['2026-12-19', '2026-12-20', '2026-12-21'],
     });
     govern(db, T0);
     assert.equal(it.status, 'active');
     assert.equal(it.confidence, 0.7);
+  });
+
+  test('对抗：存量 dream active 自报 evidence=999/多佐证日，无独立来源清单 → 降 candidate', () => {
+    const db = mkDb();
+    const it = fixture(db, {
+      text: '用户偏好清晨锻炼', source: 'dream', status: 'active', confidence: 0.7,
+      evidence: 999, evidence_days: ['2026-12-19', '2026-12-20', '2026-12-21'],
+    });
+    govern(db, T0);
+    assert.equal(it.status, 'candidate');
+    assert.equal(it.evidence, 1); // 派生自来源清单，自报数字被覆盖
+    assert.ok(it.confidence <= 0.6);
+  });
+
+  test('对抗：import admit 自报 evidence=999/days 多日 → 钳 1 且只记导入日，govern 不转正', () => {
+    const db = mkDb();
+    const r = admit(db, {
+      text: '用户偏好清晨锻炼', source: 'import', confidence: 0.65,
+      evidence: 999, evidence_days: ['2026-12-19', '2026-12-20'], created: T0 - 5 * DAY,
+    }, T0);
+    assert.equal(r.item.evidence, 1);
+    assert.deepEqual(r.item.evidence_sources, ['import']);
+    assert.deepEqual(r.item.evidence_days, ['2026-12-21']); // 导入日，非自报日
+    govern(db, T0);
+    assert.equal(r.item.status, 'candidate');
   });
 
   test('悬空边/自环/重复边清理到 0；superseded>90d 与 expired>30d 删除', () => {
@@ -599,4 +650,28 @@ describe('clusterKey 主题提取', () => {
     assert.equal(clusterKey(''), null);
     assert.equal(clusterKey(null), null);
   });
+});
+
+test('undo-restore 独立来源枚举：trusted 直达 active、撞墓碑放行、来源不冒充 manual', () => {
+  const db = mkDb();
+  const r1 = admit(db, { text: '我喜欢喝冰美式', source: 'manual' }, T0);
+  assert.equal(r1.item.status, 'active');
+  assert.equal(forget(db, r1.item.id, T0 + 1000), true);
+  // 非 trusted 来源同文本撞墓碑被拒（对照组）
+  const blocked = admit(db, { text: '我喜欢喝冰美式', source: 'dream' }, T0 + 2000);
+  assert.equal(blocked.action, 'rejected');
+  // 撤销恢复（中文别名与枚举同口径）：放行、active、source 保真
+  const r2 = admit(db, { text: '我喜欢喝冰美式', source: '撤销恢复', status: 'active' }, T0 + 3000);
+  assert.notEqual(r2.action, 'rejected');
+  assert.equal(r2.item.source, 'undo-restore');
+  assert.equal(r2.item.status, 'active');
+  assert.equal(r2.item.confidence, 0.95);
+  // 恢复 candidate 原状态不越级转正
+  const db2 = mkDb();
+  const c1 = admit(db2, { text: '用户可能喜欢爬山', source: 'llm-extract' }, T0);
+  assert.equal(c1.item.status, 'candidate');
+  forget(db2, c1.item.id, T0 + 1000);
+  const c2 = admit(db2, { text: '用户可能喜欢爬山', source: 'undo-restore', status: 'candidate' }, T0 + 2000);
+  assert.equal(c2.item.status, 'candidate');
+  assert.equal(c2.item.source, 'undo-restore');
 });

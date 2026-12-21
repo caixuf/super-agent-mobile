@@ -5,6 +5,9 @@
 
 .connect {
   box-sizing: border-box;
+  /* 挂在定高滚动容器(#phone>main)里时，flex 列子项默认可被压缩；
+     hero 带 overflow:hidden 时 min-height 归零会被压成一条带(R1 P0)。
+     子项一律 flex:none，高度只由内容决定，溢出走容器滚动。 */
   max-width: 35rem;
   margin: 0 auto;
   padding: var(--space-4) var(--space-4) var(--space-6);
@@ -19,6 +22,10 @@
 .connect *::before,
 .connect *::after {
   box-sizing: border-box;
+}
+.connect > * {
+  flex: none;
+  min-height: 0;
 }
 .connect button {
   font: inherit;
@@ -37,6 +44,30 @@
 }
 
 /* ------------------------------------------------------------ 头部 */
+.connect__back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--tap);
+  min-width: var(--tap);
+  margin: calc(var(--space-2) * -1) 0 calc(var(--space-3) * -1) calc(var(--space-2) * -1);
+  padding: 0 var(--space-3) 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--accent-text);
+  font-size: var(--fs-s);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.connect__back:active {
+  background: var(--accent-soft);
+}
+.connect__back svg {
+  transform: rotate(180deg);
+}
 .connect__head {
   display: flex;
   align-items: flex-start;
@@ -256,6 +287,8 @@
 .connect__hero {
   position: relative;
   overflow: hidden;
+  flex: none;
+  min-height: 15rem;
   border-radius: var(--radius-xl);
   background: var(--grad-hero);
   border: 1px solid var(--border);

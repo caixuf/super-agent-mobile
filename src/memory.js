@@ -16,8 +16,13 @@
 //     聊天层据此不假报「记下来啦」）；forget 是删除用户数据，私密模式下照常；
 //   - 切后台 flush：visibilitychange(hidden)/pagehide 时 storage.flush() 强制
 //     原生 write-through 落盘（防抖窗口内杀进程丢写）；
-//   - 变更入队 M7：add/approve/correct 入 upsert、forget 入 forget 墓碑 op，
-//     未连主机时队列留存（提案端点未实现不假成功）；入队失败记 stats 不吞。
+//   - 变更入队 M7：add/approve/correct/govern/启动预热一律以变更前版本快照
+//     diff 入队（受影响条目全覆盖：冲突对手 superseded、吸收转正、govern
+//     过期/合并/转正、prune 删除转 forget op；无版本变化的 superseded-
+//     absorbed 返回不入队），forget 入墓碑 op；未连主机时队列留存（提案
+//     端点未实现不假成功）；入队失败记 stats 不吞。
+//   - syncNow 组装：flush 队列 + mergeRemote 合并远端 + 落盘，app 层在
+//     连接成功/回前台/联网恢复时触发；私密模式暂停出站（不 flush）。
 import {
   storage, loadDb, saveDb, setPruneHook, exportBackup, importBackup,
 } from './modules/storage.js';
@@ -32,13 +37,15 @@ import {
 import { extractByRules, configureExtraction } from './modules/extraction.js';
 import { chatStream, isMemoryWritePaused } from './modules/llm.js';
 import { isSecretLike } from './modules/security.js';
-import { enqueueOp } from './modules/sync.js';
+import {
+  enqueueOp, enqueueOps, syncNow as syncNowEngine, sync as syncEngine,
+} from './modules/sync.js';
 
 export { extractByRules, embedState, hashEmbed, warmupEmbed };
 
 const SOURCE_ALIASES = {
   '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
-  '撤销恢复': 'manual', // 用户主动撤销恢复 = 本人意志，trusted（墓碑保留防复活）
+  '撤销恢复': 'undo-restore', // 独立来源枚举，trusted 同 manual（墓碑保留防复活）
 };
 const mapSource = (s) => SOURCE_ALIASES[s] || normalizeSource(s);
 
@@ -47,15 +54,55 @@ setPruneHook((db, limits) => prune(db, limits));
 let db = null;
 let governReport = null;
 let lastSyncEnqueueError = null;
+let lastSyncResult = null;
+let syncInFlight = null;
+
+// 变更快照：id -> {version, hash}。变更后 diff 出全部受影响条目统一入队，
+// 杜绝逐调用点漏报（approve 对手 superseded、govern 批量变更等，评审 P0-5）。
+function snapshotVersions(store) {
+  return new Map(store.items.map((i) => [i.id, { version: i.version, hash: i.hash }]));
+}
+function enqueueChanged(store, before) {
+  const ops = [];
+  const seen = new Set();
+  for (const item of store.items) {
+    seen.add(item.id);
+    if (before.get(item.id)?.version !== item.version) {
+      ops.push({ type: 'upsert', item, version: item.version });
+    }
+  }
+  for (const [id, prev] of before) {
+    if (!seen.has(id)) {
+      // govern/prune 删除的条目以 forget op 传播（version 超过被删条目版本）
+      ops.push({
+        type: 'forget',
+        tombstone: {
+          id, hash: prev.hash || '', at: Date.now(),
+          version: (store.lamport || 0) + 1, origin: store.device_id || 'local',
+        },
+        version: (store.lamport || 0) + 1,
+      });
+    }
+  }
+  if (!ops.length) return;
+  try {
+    enqueueOps(ops);
+    lastSyncEnqueueError = null;
+  } catch (e) {
+    lastSyncEnqueueError = `${e?.code || 'sync'}: ${e?.message || e}`;
+    console.error('[memory] 同步入队失败', e);
+  }
+}
 
 function ensureDb() {
   if (db) return db;
   db = loadDb(); // 原生水合未完成时抛 STORAGE_UNAVAILABLE（retryable），不拿空库冒充
-  // 启动 govern 预热：修非法态/过期/自动转正/悬空边；有变更才落盘
+  // 启动 govern 预热：修非法态/过期/自动转正/悬空边；有变更才落盘+入队
   try {
+    const before = snapshotVersions(db);
     governReport = govern(db, Date.now());
     const changed = Object.values(governReport).some((n) => n > 0);
-    if (changed) saveDb(db);
+    if (changed) { saveDb(db); enqueueChanged(db, before); }
   } catch (e) {
     governReport = { error: String(e?.message || e) };
     console.error('[memory] govern 预热失败（记忆库照常可用）', e);
@@ -116,12 +163,15 @@ export const memory = {
     if (isMemoryWritePaused()) return null; // 私密模式：不落记忆（stats 明说）
     const store = ensureDb();
     const vec = await embedQuantized(clean);
+    const before = snapshotVersions(store);
     const { item, action } = admit(store, {
       text: clean, kind, source: mapSource(source), status, vec,
     }, Date.now());
     if (!item || action === 'rejected') return null;
     saveDb(store);
-    enqueue(item, 'upsert');
+    // diff 入队：新建/吸收转正/冲突对手 superseded 全覆盖；superseded-
+    // absorbed 等无版本变化的 deduped 不入队（不当 upsert 复活旧值）
+    enqueueChanged(store, before);
     return publicItem(item);
   },
 
@@ -173,23 +223,24 @@ export const memory = {
   async correct(id, text) {
     if (isMemoryWritePaused()) return false;
     const store = ensureDb();
+    const before = snapshotVersions(store);
     const ok = govCorrect(store, id, String(text ?? ''), Date.now());
     if (!ok) return false;
     const item = store.items.find((i) => i.id === id);
-    if (item) item.vec = await embedQuantized(item.text); // correct 已置空旧 vec
+    if (item && item.status !== 'superseded') item.vec = await embedQuantized(item.text);
     saveDb(store);
-    if (item) enqueue(item, 'upsert');
+    enqueueChanged(store, before); // 本条 + 被 supersede/合并的对手
     return true;
   },
 
   approve(id) {
     if (isMemoryWritePaused()) return false;
     const store = ensureDb();
+    const before = snapshotVersions(store);
     const ok = govApprove(store, id, Date.now());
     if (!ok) return false;
     saveDb(store);
-    const item = store.items.find((i) => i.id === id);
-    if (item) enqueue(item, 'upsert');
+    enqueueChanged(store, before); // 转正条 + 冲突对手 superseded 一并入队
     return true;
   },
 
@@ -209,6 +260,8 @@ export const memory = {
       write_paused: isMemoryWritePaused(),
       govern: governReport,
       sync_enqueue_error: lastSyncEnqueueError,
+      sync_queue: syncEngine.queueLength,
+      sync_last: lastSyncResult,
       load_error: store.meta?.load_error || null,
     };
   },
@@ -216,9 +269,34 @@ export const memory = {
   // 新增能力（前端按需接，冻结签名之外只加不改）
   governNow() {
     const store = ensureDb();
+    const before = snapshotVersions(store);
     governReport = govern(store, Date.now());
     saveDb(store);
+    enqueueChanged(store, before); // govern 全部变更（转正/过期/合并/prune）入队
     return governReport;
+  },
+  // 同步一轮：flush 离线队列 + 合并远端 payload + 落盘。私密模式暂停出站；
+  // 未配置/离线/提案端点 404 时队列留存、error 明说在返回值与 stats.sync_last。
+  async syncNow(opts = {}) {
+    if (isMemoryWritePaused()) {
+      return {
+        sent: 0, remaining: syncEngine.queueLength, error: null,
+        skipped: 'private-mode', merge: null,
+      };
+    }
+    if (syncInFlight) return syncInFlight;
+    syncInFlight = (async () => {
+      const store = ensureDb();
+      const r = await syncNowEngine(store, opts);
+      lastSyncResult = {
+        at: Date.now(), sent: r.sent, remaining: r.remaining,
+        error: r.error ? `${r.error.code || 'sync'}: ${r.error.message || r.error}` : null,
+        merge: r.merge || null,
+      };
+      if (r.merge || r.server_lamport != null) saveDb(store); // 合并/时钟推进落盘
+      return r;
+    })().finally(() => { syncInFlight = null; });
+    return syncInFlight;
   },
   exportBackup: () => exportBackup(ensureDb()),
   importBackup(str, opts) {

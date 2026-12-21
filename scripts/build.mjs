@@ -1,4 +1,11 @@
-import { cpSync, rmSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
+import { cpSync, rmSync, mkdirSync, existsSync, copyFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+// 预检（评审 M15）：index.html 静态引用的 CSS/JS 缺一即构建失败，不把缺文件打进包。
+const indexHtml = readFileSync('src/index.html', 'utf8');
+const refs = [...indexHtml.matchAll(/(?:href|src)="([^"#]+\.(?:css|js))"/g)].map(m => m[1]);
+for (const ref of refs) {
+  if (!existsSync(join('src', ref))) { console.error('build FAIL: index 引用不存在文件', ref); process.exit(1); }
+}
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 cpSync('src', 'dist', { recursive: true });

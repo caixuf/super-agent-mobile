@@ -23,6 +23,8 @@ public final class SecretaryNotifications {
         NotificationChannel ch = new NotificationChannel(CHANNEL_ID,
                 ctx.getString(R.string.secretary_channel_name), NotificationManager.IMPORTANCE_HIGH);
         ch.setDescription(ctx.getString(R.string.secretary_channel_desc));
+        // 锁屏只显示存在、不显示标题/备注内容（评审 P2）
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         nm.createNotificationChannel(ch);
     }
 
@@ -53,7 +55,14 @@ public final class SecretaryNotifications {
 
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(ctx, CHANNEL_ID) : new Notification.Builder(ctx);
-        b.setSmallIcon(android.R.drawable.ic_dialog_info)
+        Notification.Builder pub = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CHANNEL_ID) : new Notification.Builder(ctx);
+        b.setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(pub
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setContentTitle(ctx.getString(R.string.secretary_channel_name))
+                        .build())
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title)
                 .setContentText(note == null || note.isEmpty()
                         ? ctx.getString(R.string.secretary_reminder_default) : note)

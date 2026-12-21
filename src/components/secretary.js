@@ -329,6 +329,7 @@ export function normalizeSecretaryProps(props = {}) {
       }))
       .sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0)),
     onCapture,
+    onBack: fn(props.onBack),
     onItemToggle: fn(props.onItemToggle),
     onItemSnooze: fn(props.onItemSnooze),
     onNeedYou: fn(props.onNeedYou),
@@ -821,6 +822,21 @@ export function mountSecretary(root, props = {}) {
     return wrap;
   }
 
+  function backBar() {
+    // 二级屏返回钮(R1 P2): 不再只能点 tab 离开。优先 onBack, 其次 onGoto('me'),
+    // 都没有时走 hash 路由(壳层 hashchange 接管)。
+    const bar = el('div', 'sec-backbar');
+    const b = el('button', 'sec-back');
+    b.type = 'button';
+    b.dataset.action = 'back';
+    b.dataset.focusKey = 'back';
+    b.setAttribute('aria-label', '返回上一页');
+    const ic = icon('chev', 'sec-back__ic');
+    b.append(ic, el('span', '', '返回'));
+    bar.append(b);
+    return bar;
+  }
+
   function render() {
     const active = document.activeElement;
     const focusKey = active && root.contains(active) ? active.dataset?.focusKey : '';
@@ -829,6 +845,7 @@ export function mountSecretary(root, props = {}) {
     root.classList.toggle('sec--xiaotao', p.theme !== 'nova');
     root.setAttribute('aria-busy', p.state === 'loading' ? 'true' : 'false');
     root.replaceChildren();
+    root.append(backBar());
 
     if (p.state === 'loading') {
       const sr = el('p', 'sec-sr', '正在整理今天的事项…');
@@ -917,6 +934,11 @@ export function mountSecretary(root, props = {}) {
     if (!b || !root.contains(b) || b.disabled) return;
     const { action, id, key, kind, target } = b.dataset;
     switch (action) {
+      case 'back':
+        if (p.onBack) p.onBack();
+        else if (p.onGoto) p.onGoto('me');
+        else location.hash = 'me';
+        break;
       case 'goto-section': {
         const dest = root.querySelector(`#sec-${target}`);
         dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });

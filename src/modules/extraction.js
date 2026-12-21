@@ -175,6 +175,16 @@ function isSecret(text) {
   return false;
 }
 
+// 祈使前缀剥离（根治，R1 P1）：「记住我喜欢…」进记忆本体的是「我喜欢…」。
+// 规则层与 LLM 闸门共用同一口径，调用方不再各自 strip（旧条目展示层
+// stripMemoryPrefix 仅作历史数据兜底）。只剥明确祈使头，剥完为空保留原文。
+const IMPERATIVE_PREFIX_RE = /^(?:请|麻烦你?|帮我|我想让你|你要|你)?\s*(?:记住|记一下|记下来|别忘了|不要忘了|提醒我)\s*[：:，,、]?\s*/;
+export function stripImperativePrefix(text) {
+  const t = String(text ?? '').trim();
+  const stripped = t.replace(IMPERATIVE_PREFIX_RE, '').trim();
+  return stripped || t;
+}
+
 // ---------------------------------------------------------------- trivial 判据
 const CHITCHAT = /^(?:你好|您好|谢谢|感谢|哈哈+|好的?|嗯+|哦+|ok|知道了|明白了|再见|拜拜|辛苦了|晚安|早安)[。！!~～\s]*$/i;
 const QUESTION_START = /^(?:怎么|为什么|为何|什么|谁|哪里|哪儿|哪个|几|是否|能不能|可不可以|是不是|有没有|要不要|会不会)/;
@@ -231,9 +241,9 @@ export function filterCandidates(candidates, { existing = [] } = {}) {
   for (const raw of Array.isArray(candidates) ? candidates : []) {
     const c = candidateText(raw);
     if (!c) { dropped.trivial++; continue; }
-    const text = c.text
+    const text = stripImperativePrefix(c.text
       .replace(/[\u0000-\u001F\u007F]+/g, ' ') // 控制字符/换行压成空格，防污染面板与召回注入面
-      .trim().replace(/^(?:用户|助理|助手)[：:]\s*/, '').trim();
+      .trim().replace(/^(?:用户|助理|助手)[：:]\s*/, '').trim());
     if (!text) { dropped.trivial++; continue; }
     if (isSecret(text)) { dropped.secret++; continue; }
     if ([...text].length > EXTRACTION_LIMITS.maxChars) { dropped.too_long++; continue; }
@@ -311,7 +321,7 @@ export function extractByRules(text) {
   const out = [];
   for (const sentence of sentences.length ? sentences : [text.trim()]) {
     if (!RULES.some(re => re.test(sentence))) continue;
-    const clean = sentence.replace(/[。；;]+$/, '').trim();
+    const clean = stripImperativePrefix(sentence.replace(/[。；;]+$/, '').trim());
     if (isSecret(clean)) { extractionState.rules.dropped_secret++; continue; }
     if ([...clean].length > EXTRACTION_LIMITS.maxChars) { extractionState.rules.dropped_too_long++; continue; }
     if (isTrivialCandidate(clean)) { extractionState.rules.dropped_trivial++; continue; }

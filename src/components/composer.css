@@ -146,15 +146,25 @@
 /* 忙碌态：箭头换 spinner，发送钮禁用防重复发送（chatBusy 由 C04 驱动） */
 .composer__spinner {
   display: none;
-  width: 19px;
-  height: 19px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  border: 2.5px solid color-mix(in srgb, var(--accent) 25%, transparent);
-  border-top-color: var(--accent-text, var(--accent));
+  /* R1 P1: 淡粉 spinner 在浅底上几乎看不见。忙碌态保留品牌渐变底,
+     spinner 用 on-accent 高对比描边, 一眼能看出在生成。 */
+  border: 3px solid color-mix(in srgb, var(--on-accent) 38%, transparent);
+  border-top-color: var(--on-accent);
   animation: composer-spin 700ms linear infinite;
 }
-.composer__send.is-busy {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+.composer__send.is-busy,
+.composer__send.is-busy:disabled {
+  background: var(--grad-accent, linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 82%, black),
+    color-mix(in srgb, var(--accent) 94%, black)
+  ));
+  color: var(--on-accent);
+  box-shadow: var(--glow, 0 6px 16px color-mix(in srgb, var(--accent) 38%, transparent));
+  opacity: 1;
 }
 .composer__send.is-busy svg {
   display: none;

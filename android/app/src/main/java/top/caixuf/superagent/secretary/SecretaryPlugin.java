@@ -51,7 +51,9 @@ import java.util.Locale;
  *   requestPermission({id}) -> {status: granted|denied|settings-opened}   // 逐项，一次一项
  *   scheduleReminders({reminders:[{id,title,note,fireAt,rule}]}) -> {scheduled, exact}
  *   cancelReminder({id})
- *   drainCaptures() -> {captures:[], notifications:[], geofenceEvents:[]}  // 读后清空保险箱队列
+ *   drainCaptures() -> {captures:[], notifications:[], geofenceEvents:[]}  // 只 peek 不清（两阶段）
+ *   ackCaptures({nativeIds, notificationKeys}) -> {removed}  // JS 落盘确认后才清原生队列
+ *   clearAllData() -> {verified, vaultCleared, attachmentsRemoved, remaining}  // 清痕 scope=all 原生段
  *   setNotificationPrefs({contentCapture, allowlist})
  *   recognizeSpeech({lang}) -> {text, engine:'android-recognizer-intent'}
  *   speak({text,lang,rate}) / stopSpeak()
@@ -68,8 +70,7 @@ import java.util.Locale;
  */
 @CapacitorPlugin(name = "Secretary", permissions = {
         @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS}),
-        @Permission(alias = "microphone", strings = {Manifest.permission.RECORD_AUDIO}),
-        @Permission(alias = "camera", strings = {Manifest.permission.CAMERA}),
+        // 拍照/语音走系统委托，不声明 CAMERA / RECORD_AUDIO（权限最小化，评审 P2）
         @Permission(alias = "location", strings = {
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION}),
@@ -137,8 +138,8 @@ public class SecretaryPlugin extends Plugin {
         r.put("notifications", Build.VERSION.SDK_INT < 33
                 || granted(Manifest.permission.POST_NOTIFICATIONS) ? "granted" : "denied");
         r.put("exact-alarm", SecretaryScheduler.canExact(getContext()) ? "granted" : "denied");
-        r.put("microphone", granted(Manifest.permission.RECORD_AUDIO) ? "granted" : "denied");
-        r.put("camera", granted(Manifest.permission.CAMERA) ? "granted" : "denied");
+        r.put("microphone", "not-required"); // RecognizerIntent 委托，App 不申请 RECORD_AUDIO
+        r.put("camera", "not-required"); // ACTION_IMAGE_CAPTURE 委托，App 不申请 CAMERA
         boolean loc = granted(Manifest.permission.ACCESS_FINE_LOCATION)
                 || granted(Manifest.permission.ACCESS_COARSE_LOCATION);
         r.put("location", loc ? "granted" : "denied");
@@ -174,9 +175,8 @@ public class SecretaryPlugin extends Plugin {
                 requestPermissionForAlias("notifications", call, "permissionCallback");
                 return;
             case "microphone":
-                requestPermissionForAlias("microphone", call, "permissionCallback"); return;
             case "camera":
-                requestPermissionForAlias("camera", call, "permissionCallback"); return;
+                resolveStatus(call, "not-required"); return; // 系统委托，无需申请
             case "location":
                 requestPermissionForAlias("location", call, "permissionCallback"); return;
             case "location-background":
@@ -199,8 +199,6 @@ public class SecretaryPlugin extends Plugin {
         switch (id) {
             case "notifications": ok = Build.VERSION.SDK_INT < 33
                     || granted(Manifest.permission.POST_NOTIFICATIONS); break;
-            case "microphone": ok = granted(Manifest.permission.RECORD_AUDIO); break;
-            case "camera": ok = granted(Manifest.permission.CAMERA); break;
             case "location": ok = granted(Manifest.permission.ACCESS_FINE_LOCATION)
                     || granted(Manifest.permission.ACCESS_COARSE_LOCATION); break;
             case "location-background":
@@ -221,22 +219,24 @@ public class SecretaryPlugin extends Plugin {
     @PluginMethod
     public void scheduleReminders(PluginCall call) {
         try {
-            JSONArray reminders = call.getArray("reminders");
-            if (reminders == null) reminders = new JSONArray();
-            JSONObject vault = SecretaryVault.load(getContext());
-            JSONArray old = vault.getJSONArray("alarms");
-            // 取消已被 JS 删除的旧闹钟，避免幽灵提醒
-            java.util.Set<String> newIds = new java.util.HashSet<>();
-            for (int i = 0; i < reminders.length(); i++) {
-                newIds.add(reminders.getJSONObject(i).optString("id"));
-            }
-            for (int i = 0; i < old.length(); i++) {
-                JSONObject a = old.getJSONObject(i);
-                if (!newIds.contains(a.optString("id"))) SecretaryScheduler.cancel(getContext(), a);
-            }
-            JSONObject res = SecretaryScheduler.rescheduleAll(getContext(), reminders);
-            vault.put("alarms", reminders);
-            SecretaryVault.save(getContext(), vault);
+            JSONArray remindersIn = call.getArray("reminders");
+            final JSONArray reminders = remindersIn == null ? new JSONArray() : remindersIn;
+            JSONObject[] resBox = new JSONObject[1];
+            SecretaryVault.update(getContext(), vault -> {
+                JSONArray old = vault.getJSONArray("alarms");
+                // 取消已被 JS 删除的旧闹钟，避免幽灵提醒
+                java.util.Set<String> newIds = new java.util.HashSet<>();
+                for (int i = 0; i < reminders.length(); i++) {
+                    newIds.add(reminders.getJSONObject(i).optString("id"));
+                }
+                for (int i = 0; i < old.length(); i++) {
+                    JSONObject a = old.getJSONObject(i);
+                    if (!newIds.contains(a.optString("id"))) SecretaryScheduler.cancel(getContext(), a);
+                }
+                resBox[0] = SecretaryScheduler.rescheduleAll(getContext(), reminders);
+                vault.put("alarms", reminders);
+            });
+            JSONObject res = resBox[0];
             JSObject r = new JSObject();
             r.put("scheduled", res.optInt("scheduled"));
             r.put("exact", res.optBoolean("exact"));
@@ -251,16 +251,16 @@ public class SecretaryPlugin extends Plugin {
     public void cancelReminder(PluginCall call) {
         try {
             String id = call.getString("id", "");
-            JSONObject vault = SecretaryVault.load(getContext());
-            JSONArray alarms = vault.getJSONArray("alarms");
-            JSONArray kept = new JSONArray();
-            for (int i = 0; i < alarms.length(); i++) {
-                JSONObject a = alarms.getJSONObject(i);
-                if (id.equals(a.optString("id"))) SecretaryScheduler.cancel(getContext(), a);
-                else kept.put(a);
-            }
-            vault.put("alarms", kept);
-            SecretaryVault.save(getContext(), vault);
+            SecretaryVault.update(getContext(), vault -> {
+                JSONArray alarms = vault.getJSONArray("alarms");
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < alarms.length(); i++) {
+                    JSONObject a = alarms.getJSONObject(i);
+                    if (id.equals(a.optString("id"))) SecretaryScheduler.cancel(getContext(), a);
+                    else kept.put(a);
+                }
+                vault.put("alarms", kept);
+            });
             SecretaryNotifications.cancel(getContext(), id);
             call.resolve();
         } catch (Exception e) {
@@ -272,6 +272,8 @@ public class SecretaryPlugin extends Plugin {
     @PluginMethod
     public void drainCaptures(PluginCall call) {
         try {
+            // 两阶段第一阶段：只 peek 不清。JS 入账落盘确认后调 ackCaptures
+            // 才清队列；JS 崩溃/落盘失败时捕获保留，下次 drain 以 nativeId 去重。
             JSONObject vault = SecretaryVault.load(getContext());
             JSONArray captures = vault.getJSONArray("captures");
             JSArray outCaptures = new JSArray();
@@ -284,10 +286,6 @@ public class SecretaryPlugin extends Plugin {
             JSArray notifications = new JSArray();
             JSONArray stored = vault.getJSONArray("notifications");
             for (int i = 0; i < stored.length(); i++) notifications.put(stored.getJSONObject(i));
-            // 读后清空：JS ingest 后立即持久化并以 nativeId/key 去重，重复 drain 不重复入账
-            vault.put("captures", new JSONArray());
-            vault.put("notifications", new JSONArray());
-            SecretaryVault.save(getContext(), vault);
             JSObject r = new JSObject();
             r.put("captures", outCaptures);
             r.put("notifications", notifications);
@@ -298,16 +296,85 @@ public class SecretaryPlugin extends Plugin {
         }
     }
 
+    /** 两阶段第二阶段：JS 已落盘确认，按 nativeId / 通知 key 清原生队列。 */
+    @PluginMethod
+    public void ackCaptures(PluginCall call) {
+        try {
+            java.util.Set<String> ids = new java.util.HashSet<>();
+            JSONArray idArr = call.getArray("nativeIds");
+            if (idArr != null) for (int i = 0; i < idArr.length(); i++) ids.add(idArr.optString(i));
+            java.util.Set<String> keys = new java.util.HashSet<>();
+            JSONArray keyArr = call.getArray("notificationKeys");
+            if (keyArr != null) for (int i = 0; i < keyArr.length(); i++) keys.add(keyArr.optString(i));
+            int[] removed = {0};
+            SecretaryVault.update(getContext(), vault -> {
+                JSONArray captures = vault.getJSONArray("captures");
+                JSONArray keptC = new JSONArray();
+                for (int i = 0; i < captures.length(); i++) {
+                    JSONObject c = captures.getJSONObject(i);
+                    if (ids.contains(c.optString("nativeId"))) removed[0]++;
+                    else keptC.put(c);
+                }
+                vault.put("captures", keptC);
+                JSONArray notifs = vault.getJSONArray("notifications");
+                JSONArray keptN = new JSONArray();
+                for (int i = 0; i < notifs.length(); i++) {
+                    JSONObject n = notifs.getJSONObject(i);
+                    if (keys.contains(n.optString("key"))) removed[0]++;
+                    else keptN.put(n);
+                }
+                vault.put("notifications", keptN);
+            });
+            JSObject r = new JSObject();
+            r.put("removed", removed[0]);
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("ackCaptures 失败: " + e.getMessage(), "secretary/native-unavailable", e);
+        }
+    }
+
+    /**
+     * 清痕 scope=all 原生段：取消已挂闹钟/围栏，删保险箱 + 附件 + 拍照 cache，
+     * 复扫计数回 JS。verified 只在 remaining==0 时为 true，账实相符才报清净。
+     */
+    @PluginMethod
+    public void clearAllData(PluginCall call) {
+        try {
+            try {
+                JSONObject vault = SecretaryVault.load(getContext());
+                JSONArray alarms = vault.getJSONArray("alarms");
+                for (int i = 0; i < alarms.length(); i++) {
+                    SecretaryScheduler.cancel(getContext(), alarms.getJSONObject(i));
+                }
+                JSONArray fences = vault.getJSONArray("geofences");
+                for (int i = 0; i < fences.length(); i++) {
+                    GeofenceReceiver.disarm(getContext(), fences.getJSONObject(i).optString("id"));
+                }
+            } catch (Exception ignored) {
+                // 保险箱读不出也要继续删文件本体；闹钟残留由 JS 侧状态清空后不再续排
+            }
+            int[] res = SecretaryVault.clearAll(getContext());
+            JSObject r = new JSObject();
+            r.put("attachmentsRemoved", res[0]);
+            r.put("remaining", res[1]);
+            r.put("vaultCleared", res[1] == 0);
+            r.put("verified", res[1] == 0);
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("clearAllData 失败: " + e.getMessage(), "secretary/native-unavailable", e);
+        }
+    }
+
     @PluginMethod
     public void setNotificationPrefs(PluginCall call) {
         try {
-            JSONObject vault = SecretaryVault.load(getContext());
-            JSONObject prefs = new JSONObject();
-            prefs.put("contentCapture", Boolean.TRUE.equals(call.getBoolean("contentCapture", false)));
-            JSONArray allow = call.getArray("allowlist");
-            prefs.put("allowlist", allow == null ? new JSONArray() : allow);
-            vault.put("prefs", prefs);
-            SecretaryVault.save(getContext(), vault);
+            SecretaryVault.update(getContext(), vault -> {
+                JSONObject prefs = new JSONObject();
+                prefs.put("contentCapture", Boolean.TRUE.equals(call.getBoolean("contentCapture", false)));
+                JSONArray allow = call.getArray("allowlist");
+                prefs.put("allowlist", allow == null ? new JSONArray() : allow);
+                vault.put("prefs", prefs);
+            });
             call.resolve();
         } catch (Exception e) {
             call.reject("setNotificationPrefs 失败: " + e.getMessage(), "secretary/native-unavailable", e);
@@ -449,16 +516,16 @@ public class SecretaryPlugin extends Plugin {
             fence.put("radiusM", call.getDouble("radiusM", 200.0));
             fence.put("trigger", call.getString("trigger", "enter"));
             fence.put("title", call.getString("title", ""));
-            JSONObject vault = SecretaryVault.load(getContext());
-            JSONArray fences = vault.getJSONArray("geofences");
-            JSONArray kept = new JSONArray();
-            for (int i = 0; i < fences.length(); i++) {
-                JSONObject f = fences.getJSONObject(i);
-                if (!fence.getString("id").equals(f.optString("id"))) kept.put(f);
-            }
-            kept.put(fence);
-            vault.put("geofences", kept);
-            SecretaryVault.save(getContext(), vault);
+            SecretaryVault.update(getContext(), vault -> {
+                JSONArray fences = vault.getJSONArray("geofences");
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < fences.length(); i++) {
+                    JSONObject f = fences.getJSONObject(i);
+                    if (!fence.getString("id").equals(f.optString("id"))) kept.put(f);
+                }
+                kept.put(fence);
+                vault.put("geofences", kept);
+            });
             JSObject r = new JSObject();
             r.put("status", GeofenceReceiver.arm(getContext(), fence));
             call.resolve(r);
@@ -472,15 +539,15 @@ public class SecretaryPlugin extends Plugin {
         try {
             String id = call.getString("id", "");
             GeofenceReceiver.disarm(getContext(), id);
-            JSONObject vault = SecretaryVault.load(getContext());
-            JSONArray fences = vault.getJSONArray("geofences");
-            JSONArray kept = new JSONArray();
-            for (int i = 0; i < fences.length(); i++) {
-                JSONObject f = fences.getJSONObject(i);
-                if (!id.equals(f.optString("id"))) kept.put(f);
-            }
-            vault.put("geofences", kept);
-            SecretaryVault.save(getContext(), vault);
+            SecretaryVault.update(getContext(), vault -> {
+                JSONArray fences = vault.getJSONArray("geofences");
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < fences.length(); i++) {
+                    JSONObject f = fences.getJSONObject(i);
+                    if (!id.equals(f.optString("id"))) kept.put(f);
+                }
+                vault.put("geofences", kept);
+            });
             call.resolve();
         } catch (Exception e) {
             call.reject("removeGeofence 失败: " + e.getMessage(), "secretary/native-unavailable", e);
@@ -492,9 +559,7 @@ public class SecretaryPlugin extends Plugin {
     public void updateWidget(PluginCall call) {
         try {
             String text = call.getString("text", "");
-            JSONObject vault = SecretaryVault.load(getContext());
-            vault.put("widgetText", text);
-            SecretaryVault.save(getContext(), vault);
+            SecretaryVault.update(getContext(), vault -> vault.put("widgetText", text));
             SecretaryWidgetProvider.refreshAll(getContext(), text);
             call.resolve();
         } catch (Exception e) {

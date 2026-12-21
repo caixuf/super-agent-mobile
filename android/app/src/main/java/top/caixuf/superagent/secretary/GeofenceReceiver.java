@@ -28,18 +28,22 @@ public class GeofenceReceiver extends BroadcastReceiver {
         boolean entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true);
         if (id == null) return;
         try {
-            JSONObject vault = SecretaryVault.load(ctx);
-            JSONArray captures = vault.getJSONArray("captures");
-            JSONObject ev = new JSONObject();
-            ev.put("nativeId", SecretaryVault.newId("geoev"));
-            ev.put("kind", "geofence-event");
-            ev.put("geofenceId", id);
-            ev.put("transition", entering ? "enter" : "exit");
-            ev.put("created", System.currentTimeMillis());
-            captures.put(ev);
-            SecretaryVault.save(ctx, vault);
+            JSONObject[] box = new JSONObject[1];
+            SecretaryVault.update(ctx, vault -> {
+                JSONArray captures = vault.getJSONArray("captures");
+                if (captures.length() < SecretaryVault.MAX_CAPTURES) {
+                    JSONObject ev = new JSONObject();
+                    ev.put("nativeId", SecretaryVault.newId("geoev"));
+                    ev.put("kind", "geofence-event");
+                    ev.put("geofenceId", id);
+                    ev.put("transition", entering ? "enter" : "exit");
+                    ev.put("created", System.currentTimeMillis());
+                    captures.put(ev);
+                }
+                box[0] = vault;
+            });
             // 同时弹一条通知：位置提醒的意义就是当下叫人，不能只等 JS drain
-            JSONArray fences = vault.getJSONArray("geofences");
+            JSONArray fences = box[0].getJSONArray("geofences");
             for (int i = 0; i < fences.length(); i++) {
                 JSONObject f = fences.getJSONObject(i);
                 if (id.equals(f.optString("id"))) {

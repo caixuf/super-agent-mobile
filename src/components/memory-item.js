@@ -7,17 +7,30 @@
 const SOURCE_LABEL = {
   '手动': '手动添加',
   manual: '手动添加',
+  '聊天': '对话记住',
   chat: '对话记住',
   'chat-rule': '对话记住',
-  '模型抽取': '模型抽取',
-  'llm-extract': '模型抽取',
-  dream: '梦境推断',
+  '自动抽取': '对话里学到的',
+  '模型抽取': '对话里学到的',
+  'llm-extract': '对话里学到的',
+  dream: '自动整理',
   doc: '文档参考',
   '文档': '文档参考',
   import: '导入',
   sync: '主机同步',
   '撤销恢复': '撤销恢复',
+  'undo-restore': '撤销恢复',
 };
+
+// 祈使前缀剥离(R1 P1): 「记住我喜欢喝冰美式」进记忆本体的是「我喜欢喝冰美式」。
+// 落盘入口(聊天规则/候选/手动添加)与旧条目展示共用同一口径, 只剥明确祈使头,
+// 剥完为空则保留原文, 不改事实内容。
+const MEMORY_PREFIX_RE = /^(?:请|麻烦你?|帮我|我想让你|你要|你)?\s*(?:记住|记一下|记下来|别忘了|不要忘了|提醒我)\s*[：:，,、]?\s*/;
+export function stripMemoryPrefix(text) {
+  const t = String(text ?? '').trim();
+  const stripped = t.replace(MEMORY_PREFIX_RE, '').trim();
+  return stripped || t;
+}
 const KIND_LABEL = {
   fact: '事实', preference: '偏好', doc: '文档', task: '任务碎片',
   person: '人物', event: '事件', place: '地点', routine: '习惯', other: '其他',
@@ -102,7 +115,7 @@ export function mountMemoryItem(root, props) {
   root.dataset.id = item.id;
 
   function excerpt() {
-    const t = String(item.text || '');
+    const t = stripMemoryPrefix(item.text || '');
     return t.length > 18 ? t.slice(0, 18) + '…' : t;
   }
 
@@ -138,7 +151,7 @@ export function mountMemoryItem(root, props) {
       head.append(el('span', 'mem-item__badge mem-item__badge--kind', KIND_LABEL[item.kind]));
     }
     if (mode === 'candidate') {
-      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认 · 未参与召回'));
+      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认 · 还没生效'));
     }
     if (typeof item.score === 'number') {
       const pct = Math.max(0, Math.min(100, Math.round(item.score * 100)));
@@ -152,9 +165,9 @@ export function mountMemoryItem(root, props) {
       const label = el('label', 'mem-item__sr', '纠正这条记忆');
       const ta = document.createElement('textarea');
       ta.className = 'mem-item__textarea';
-      ta.value = item.text;
+      ta.value = stripMemoryPrefix(item.text);
       ta.maxLength = 300;
-      ta.rows = Math.min(5, Math.max(2, Math.ceil(item.text.length / 24)));
+      ta.rows = Math.min(5, Math.max(2, Math.ceil(ta.value.length / 24)));
       ta.id = `mem-edit-${item.id}`;
       label.htmlFor = ta.id;
       const foot = el('div', 'mem-item__edit-foot');
@@ -166,7 +179,7 @@ export function mountMemoryItem(root, props) {
       const syncSave = () => {
         const v = ta.value.trim();
         count.textContent = `${v.length} / 300`;
-        save.disabled = busy || !v || v === item.text.trim();
+        save.disabled = busy || !v || v === stripMemoryPrefix(item.text);
       };
       ta.addEventListener('input', syncSave, { signal });
       ta.addEventListener('keydown', e => {
@@ -176,7 +189,7 @@ export function mountMemoryItem(root, props) {
       cancel.addEventListener('click', () => { editing = false; render(); focusBtn('correct'); }, { signal });
       save.addEventListener('click', () => {
         const v = ta.value.trim();
-        if (!v || v === item.text.trim()) return;
+        if (!v || v === stripMemoryPrefix(item.text)) return;
         run(() => cb.onCorrect && cb.onCorrect(item.id, v), '纠正没保存上，再试一次');
       }, { signal });
       syncSave();
@@ -186,7 +199,7 @@ export function mountMemoryItem(root, props) {
       requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
     } else {
       const p = el('p', 'mem-item__text' + (expanded ? ' mem-item__text--open' : ''));
-      appendHighlighted(p, String(item.text || ''), highlight);
+      appendHighlighted(p, stripMemoryPrefix(item.text || ''), highlight);
       root.append(p);
       // 长文展开：渲染后量测是否被截断
       requestAnimationFrame(() => {
@@ -233,8 +246,8 @@ export function mountMemoryItem(root, props) {
       strip.setAttribute('aria-label', confirming === 'forget' ? '确认忘掉' : '确认拒绝');
       strip.append(el('p', 'mem-item__confirm-text',
         confirming === 'forget'
-          ? '忘掉后会写墓碑，旧版本和同步都不能把它复活；点完 6 秒内可撤销。'
-          : '拒绝后写墓碑，不会再重复提出；点完 6 秒内可撤销。'));
+          ? '忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 6 秒内可撤销。'
+          : '拒绝后会留下已拒绝记录，不会再重复提出；点完 6 秒内可撤销。'));
       const row = el('div', 'mem-item__ops');
       const cancel = el('button', 'mem-item__btn mem-item__btn--ghost', '先不');
       cancel.type = 'button'; cancel.disabled = busy;

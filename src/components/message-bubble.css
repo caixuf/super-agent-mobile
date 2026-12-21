@@ -96,7 +96,7 @@
 /* 流式光标 */
 .message-bubble__cursor {
   display: inline-block;
-  width: 2px;
+  width: 3px;
   height: 1em;
   margin-left: 2px;
   vertical-align: -0.12em;
@@ -134,9 +134,12 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px var(--space-2, 8px);
-  padding: 0 4px;
-  min-height: 22px;
+  gap: 2px var(--space-1, 4px);
+  padding: 0 2px;
+  /* 操作钮热区实高 44px(R1 P1: 复制钮 25px/脚注 29px 不达标,
+     ::after 扩区量测不到也容易被相邻元素盖住, 改为真实布局高度) */
+  min-height: var(--tap, 44px);
+  margin-top: -6px;
 }
 .message-bubble--user .message-bubble__meta {
   flex-direction: row-reverse;
@@ -147,26 +150,24 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 操作钮：视觉小、热区经 ::after 扩到 ≥44px（契约 C14 约束） */
+/* 操作钮：热区实高 ≥44px（契约 C14 约束，R1 量测口径按元素盒） */
 .message-bubble__op {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  justify-content: center;
   border: 0;
   background: transparent;
-  padding: 3px 6px;
+  padding: 3px 8px;
   border-radius: 99px;
   font: inherit;
   font-size: var(--fs-xs, 0.75rem);
   color: var(--muted);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-}
-.message-bubble__op::after {
-  content: "";
-  position: absolute;
-  inset: -11px -4px;
 }
 .message-bubble__op svg {
   width: 14px;
@@ -202,22 +203,18 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  min-height: var(--tap, 44px);
   gap: 4px;
   border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
   background: color-mix(in srgb, var(--accent) 9%, var(--surface));
   color: var(--text);
-  padding: 4px 10px;
+  padding: 4px 12px;
   border-radius: 99px;
   font: inherit;
   font-size: var(--fs-xs, 0.75rem);
   font-weight: 600;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-}
-.message-bubble__footnote::after {
-  content: "";
-  position: absolute;
-  inset: -10px -2px;
 }
 .message-bubble__footnote svg {
   width: 14px;

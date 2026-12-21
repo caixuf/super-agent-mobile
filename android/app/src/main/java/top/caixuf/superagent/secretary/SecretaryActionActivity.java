@@ -28,17 +28,20 @@ public class SecretaryActionActivity extends Activity {
             action = getIntent().getAction().substring(ACTION_PREFIX.length());
         }
         if (action != null && action.matches("[a-z-]{1,30}")) {
+            final String act = action; // lambda 捕获须 effectively final
             try {
-                JSONObject vault = SecretaryVault.load(this);
-                JSONArray captures = vault.getJSONArray("captures");
-                JSONObject c = new JSONObject();
-                c.put("nativeId", SecretaryVault.newId("act"));
-                c.put("kind", "action");
-                c.put("action", action);
-                c.put("source", "shortcut-widget");
-                c.put("created", System.currentTimeMillis());
-                captures.put(c);
-                SecretaryVault.save(this, vault);
+                // 总量上限：任意 App 可直发此 Intent，captures 满则丢弃动作不灌爆
+                SecretaryVault.update(this, vault -> {
+                    JSONArray captures = vault.getJSONArray("captures");
+                    if (captures.length() >= SecretaryVault.MAX_CAPTURES) return;
+                    JSONObject c = new JSONObject();
+                    c.put("nativeId", SecretaryVault.newId("act"));
+                    c.put("kind", "action");
+                    c.put("action", act);
+                    c.put("source", "shortcut-widget");
+                    c.put("created", System.currentTimeMillis());
+                    captures.put(c);
+                });
             } catch (Exception ignored) {
                 // 动作丢了也照常打开 App，用户手动点两下即可，不崩
             }

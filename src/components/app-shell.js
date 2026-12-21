@@ -1,21 +1,22 @@
 // C02 AppShell / 导航 / 路由 / store / 错误边界（契约 §3 C02）。
-// 职责：顶栏、底部 tabbar（中央记忆钮+角标）、五屏 hash 路由、modeBar 真状态条、
-// 错误边界（window.onerror/unhandledrejection -> errBar 可恢复）、键盘顶起
-// （visualViewport -> --app-h）、安全区（CSS token）、组件未到齐时的优雅占位、
-// C06 未到齐时的兜底输入栏、C12 未到齐时的 toast/confirm 兜底。
-// 边界：不 import 其它组件、不碰后端；数据只来自 props.store（C02 定义字段，§2.4），
-// 动作经回调上抛给 app.js 装配层。所有动态文本走 textContent。
-// 旧 bug 守约：hash 路由在此统一实现（旧版误粘进保存处理器三份，已清除）。
+// 职责：顶栏、底部 tabbar（中央记忆钮+角标）、hash 路由、modeBar 真状态条、
+// 错误边界（window.onerror/unhandledrejection -> C12 errBar 可恢复）、键盘顶起
+// （visualViewport -> --app-h）、安全区（CSS token）、组件未到齐占位（C12）。
+// 共享层单份（评审 M4）：图标走 C14 primitives icon()，toast/confirm/占位/
+// errBar 走 C12 states，输入栏走 C06 composer——壳内不再私造第二份。
+// 边界：不碰后端；数据只来自 props.store，动作经回调上抛装配层。
+import { icon as primIcon } from './primitives.js';
+import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
 
 export const ROUTES = [
-  { key: 'home', label: '首页', icon: 'i-home' },
-  { key: 'chat', label: '对话', icon: 'i-chat' },
-  { key: 'memory', label: '记忆', icon: 'i-heart', bow: true },
-  { key: 'tasks', label: '日程', icon: 'i-cal' },
-  { key: 'me', label: '我的', icon: 'i-user' },
+  { key: 'home', label: '首页', icon: 'home' },
+  { key: 'chat', label: '对话', icon: 'chat' },
+  { key: 'memory', label: '记忆', icon: 'heart-fill', bow: true },
+  { key: 'tasks', label: '日程', icon: 'calendar' },
+  { key: 'me', label: '我的', icon: 'user' },
   // 二级屏（集成扩屏）：不进 tabbar，入口在「我的」菜单 + hash 深链
-  { key: 'secretary', label: '贴身秘书', icon: 'i-bell', secondary: true },
-  { key: 'connect', label: '连接主机', icon: 'i-spark', secondary: true },
+  { key: 'secretary', label: '贴身秘书', icon: 'bell', secondary: true },
+  { key: 'connect', label: '连接主机', icon: 'sparkles', secondary: true },
 ];
 const ROUTE_KEYS = ROUTES.map(r => r.key);
 const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
@@ -26,25 +27,30 @@ export function themeMeta(theme) {
     ? {
         name: 'Nova', sub: '超级智能体 · 在线', avatarSrc: 'assets/nova-avatar.jpg',
         themeColor: '#070d22', composerPh: '输入你的想法，与 Nova 对话…',
-        toggleIcon: 'i-sun', toggleLabel: '切换到小桃粉白主题',
+        toggleIcon: 'sun', toggleLabel: '切换到小桃粉白主题',
       }
     : {
         name: '小桃', sub: '在线 · 随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
         themeColor: '#fff5f7', composerPh: '和 小桃 说点什么…',
-        toggleIcon: 'i-moon', toggleLabel: '切换到深空 Nova 主题',
+        toggleIcon: 'moon', toggleLabel: '切换到深空 Nova 主题',
       };
 }
 
 // ---- store：单一真相源（字段见契约 §2.4），set 浅合并 + 变更才通知 ----
+// state 与嵌套计数冻结（评审 M16）：get() 返回的引用外部改不动，防计数被篡改。
+const freezeState = s => {
+  for (const v of Object.values(s)) if (v && typeof v === 'object') Object.freeze(v);
+  return Object.freeze(s);
+};
 export function createStore(initial) {
-  let state = { ...initial };
+  let state = freezeState({ ...initial });
   const subs = new Set();
   return {
     get: () => state,
     set(patch) {
       const changed = Object.keys(patch).filter(k => !Object.is(state[k], patch[k]));
       if (!changed.length) return state;
-      state = { ...state, ...patch };
+      state = freezeState({ ...state, ...patch });
       for (const fn of [...subs]) {
         try { fn(state, changed); } catch (e) { console.error('[store] subscriber failed', e); }
       }
@@ -54,15 +60,11 @@ export function createStore(initial) {
   };
 }
 
+// C14 图标字符串 -> DOM 节点（单份图标系统，评审 M4）。
 function icon(name, cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  if (cls) svg.setAttribute('class', cls);
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', `#${name}`);
-  svg.append(use);
-  return svg;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = primIcon(name, { className: cls || '' });
+  return tpl.content.firstElementChild;
 }
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -73,28 +75,27 @@ function el(tag, cls, text) {
 const capBadge = n => (n > 99 ? '99+' : String(n));
 
 const PLACEHOLDER = {
-  home: { icon: 'i-home', title: '首页正在装配中', body: '首页组件还没到齐，先不拿假卡片糊弄你。下方输入栏可以直接跟我说话，记忆和待办都照常可用。' },
-  chat: { icon: 'i-chat', title: '对话正在装配中', body: '对话组件还没到齐。下方输入栏说「记住我喜欢…」仍会真存进本地记忆；真聊等组件装配完成。' },
-  memory: { icon: 'i-brain', title: '记忆面板正在装配中', body: '记忆面板组件还没到齐，你的记忆都安全存在这台手机里，没有丢。' },
-  tasks: { icon: 'i-cal', title: '日程正在装配中', body: '日程组件还没到齐，本地待办都还在手机里，没有丢。' },
-  me: { icon: 'i-user', title: '设置正在装配中', body: '设置组件还没到齐。主题可以先用右上角按钮切换，模型配置等组件装配完成。' },
-  secretary: { icon: 'i-bell', title: '秘书正在装配中', body: '贴身秘书组件还没到齐，提醒与捕获都还在手机里。' },
-  connect: { icon: 'i-spark', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
+  home: { icon: 'home', title: '首页正在装配中', body: '首页组件还没到齐，先不拿假卡片糊弄你。下方输入栏可以直接跟我说话，记忆和待办都照常可用。' },
+  chat: { icon: 'chat', title: '对话正在装配中', body: '对话组件还没到齐。下方输入栏说「记住我喜欢…」仍会真存进本地记忆；真聊等组件装配完成。' },
+  memory: { icon: 'brain', title: '记忆面板正在装配中', body: '记忆面板组件还没到齐，你的记忆都安全存在这台手机里，没有丢。' },
+  tasks: { icon: 'calendar', title: '日程正在装配中', body: '日程组件还没到齐，本地待办都还在手机里，没有丢。' },
+  me: { icon: 'user', title: '设置正在装配中', body: '设置组件还没到齐。主题可以先用右上角按钮切换，模型配置等组件装配完成。' },
+  secretary: { icon: 'bell', title: '秘书正在装配中', body: '贴身秘书组件还没到齐，提醒与捕获都还在手机里。' },
+  connect: { icon: 'sparkles', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
 };
 
 export function mountAppShell(root, props) {
   const store = props.store;
   const onThemeToggle = props.onThemeToggle || (() => {});
   const onMenuAction = props.onMenuAction || (() => {});
-  const onSend = props.onSend || (() => {});
   const $ = sel => root.querySelector(sel);
   const screens = {};
   for (const r of ROUTES) screens[r.key] = $(`#screen-${r.key}`);
   const scrollSaved = {};
   const screenState = {}; // route -> {status:'loading'|'missing'|'error'|'ready', error, onRetry}
-  let composerReady = false; // C06 装配成功后 app.js 置 true，兜底输入栏让位
   let menuOpen = false;
   let destroyed = false;
+  let lastTabRoute = TAB_ROUTES.some(r => r.key === store.get().route) ? store.get().route : 'home';
 
   // ---------- 顶栏 ----------
   const topbar = el('div', 'app-shell__topbar');
@@ -105,7 +106,7 @@ export function mountAppShell(root, props) {
   const nameTx = el('span');
   const vbadge = el('span', 'app-shell__vbadge');
   vbadge.setAttribute('role', 'img'); vbadge.setAttribute('aria-label', '本地独立运行');
-  vbadge.append(icon('i-check'));
+  vbadge.append(icon('check'));
   nameRow.append(nameTx, vbadge);
   const subRow = el('div', 'app-shell__sub');
   const dot = el('i', 'app-shell__dot'); dot.setAttribute('aria-hidden', 'true');
@@ -117,12 +118,12 @@ export function mountAppShell(root, props) {
   moreBtn.setAttribute('aria-label', '更多操作');
   moreBtn.setAttribute('aria-haspopup', 'menu');
   moreBtn.setAttribute('aria-expanded', 'false');
-  moreBtn.append(icon('i-more'));
-  const menu = el('div', 'app-shell__menu'); menu.setAttribute('role', 'menu'); menu.hidden = true;
+  moreBtn.append(icon('more'));
+  const menu = el('div', 'app-shell__menu m-pop'); menu.setAttribute('role', 'menu'); menu.hidden = true;
   const menuItems = [
-    ['clear-chat', 'i-trash', '清空对话记录'],
-    ['settings', 'i-gear', '模型与同步设置'],
-    ['about', 'i-info', '关于本地记忆'],
+    ['clear-chat', 'trash', '清空对话记录'],
+    ['settings', 'sliders', '模型与同步设置'],
+    ['about', 'info', '关于本地记忆'],
   ].map(([action, ic, label]) => {
     const b = el('button'); b.type = 'button'; b.setAttribute('role', 'menuitem');
     b.append(icon(ic), el('span', '', label));
@@ -133,12 +134,23 @@ export function mountAppShell(root, props) {
   topbar.append(avatar, who, themeBtn, moreBtn, menu);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
-  moreBtn.addEventListener('click', e => setMenu(!menuOpen, e.detail === 0)); // 键盘触发才移焦，触摸不亮焦点环
+  moreBtn.addEventListener('click', e => setMenu(!menuOpen, e.detail === 0)); // 键盘触发才移焦
   function setMenu(open, focusFirst = false) {
     menuOpen = open; menu.hidden = !open;
     moreBtn.setAttribute('aria-expanded', String(open));
     if (open && focusFirst) menuItems[0].focus();
   }
+  // 菜单方向键导航（评审 M9）：上下/Home/End 在菜单项间移动，Tab 关闭。
+  menu.addEventListener('keydown', e => {
+    const idx = menuItems.indexOf(document.activeElement);
+    let next = null;
+    if (e.key === 'ArrowDown') next = menuItems[(idx + 1) % menuItems.length];
+    else if (e.key === 'ArrowUp') next = menuItems[(idx - 1 + menuItems.length) % menuItems.length];
+    else if (e.key === 'Home') next = menuItems[0];
+    else if (e.key === 'End') next = menuItems[menuItems.length - 1];
+    else if (e.key === 'Tab') { setMenu(false); return; }
+    if (next) { e.preventDefault(); next.focus(); }
+  });
   const onDocPointer = e => { if (menuOpen && !topbar.contains(e.target)) setMenu(false); };
   const onDocKey = e => {
     if (e.key === 'Escape' && menuOpen) { setMenu(false); moreBtn.focus(); }
@@ -146,20 +158,20 @@ export function mountAppShell(root, props) {
   document.addEventListener('pointerdown', onDocPointer);
   document.addEventListener('keydown', onDocKey);
 
-  // ---------- 状态条 / 错误条 ----------
+  // ---------- 状态条 modeBar ----------
   const modebar = el('div', 'app-shell__modebar');
   modebar.setAttribute('role', 'status'); modebar.setAttribute('aria-live', 'polite');
   $('#modeBarMount').replaceChildren(modebar);
   let modeSig = '';
   function renderModebar(s) {
     const segs = [];
-    if (s.llmConfigured) segs.push({ ic: 'i-spark', tx: `已接模型 ${s.modelName || ''}`.trim(), cls: 'is-ok' });
-    else segs.push({ ic: 'i-spark', tx: '未填模型 API · 点这里去配置', action: 'me' });
-    if (!s.online) segs.push({ ic: 'i-wifi-off', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
-    if (s.embed?.ready) segs.push({ ic: 'i-brain', tx: '本地语义记忆就绪', cls: 'is-ok' });
-    else if (s.embed?.error) segs.push({ ic: 'i-brain', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
-    else segs.push({ ic: 'i-brain', tx: '语义模型加载中…' });
-    if (s.syncConfigured) segs.push({ ic: 'i-db', tx: '主机同步已配置（可选增强）' });
+    if (s.llmConfigured) segs.push({ ic: 'sparkles', tx: `已接模型 ${s.modelName || ''}`.trim(), cls: 'is-ok' });
+    else segs.push({ ic: 'sparkles', tx: '未填模型 API · 点这里去配置', action: 'me' });
+    if (!s.online) segs.push({ ic: 'wifi-off', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
+    if (s.embed?.ready) segs.push({ ic: 'brain', tx: '本地语义记忆就绪', cls: 'is-ok' });
+    else if (s.embed?.error) segs.push({ ic: 'brain', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
+    else segs.push({ ic: 'brain', tx: '语义模型加载中…' });
+    if (s.syncConfigured) segs.push({ ic: 'database', tx: '主机同步已配置（可选增强）' });
     const sig = JSON.stringify(segs);
     if (sig === modeSig) return; // 签名不变不重建，保住焦点与滚动位置
     modeSig = sig;
@@ -171,36 +183,23 @@ export function mountAppShell(root, props) {
     }));
   }
 
-  const errbar = el('div', 'app-shell__errbar');
-  errbar.setAttribute('role', 'alert'); errbar.hidden = true;
-  const errTx = el('p');
-  const errRetry = el('button', '', '重试'); errRetry.type = 'button';
-  const errClose = el('button', '', '关闭'); errClose.type = 'button';
-  errbar.append(icon('i-alert'), errTx, errRetry, errClose);
-  $('#errBarMount').replaceChildren(errbar);
-  let errRetryFn = null, lastErr = '', lastErrAt = 0;
+  // ---------- 错误边界：C12 errBar 单份出口 ----------
+  let lastErr = '', lastErrAt = 0;
   function showError(message, opts = {}) {
     const msg = String(message || '出了点问题，本地数据都还在。').slice(0, 220);
     const now = Date.now();
-    if (msg === lastErr && now - lastErrAt < 3000 && !errbar.hidden) return; // 同错去重，不刷屏
+    if (msg === lastErr && now - lastErrAt < 3000) return; // 同错去重，不刷屏
     lastErr = msg; lastErrAt = now;
-    errTx.textContent = msg;
-    errRetryFn = typeof opts.onRetry === 'function' ? opts.onRetry : null;
-    errRetry.textContent = errRetryFn ? '重试' : '重新加载';
-    errbar.hidden = false;
+    showErrBar(msg, {
+      retryLabel: typeof opts.onRetry === 'function' ? '重试' : '重新加载',
+      onRetry: typeof opts.onRetry === 'function' ? opts.onRetry : () => location.reload(),
+    });
   }
-  function clearError() { errbar.hidden = true; lastErr = ''; }
-  errClose.addEventListener('click', clearError);
-  errRetry.addEventListener('click', () => {
-    const fn = errRetryFn; clearError();
-    if (fn) fn(); else location.reload();
-  });
-
-  // 错误边界：脚本异常/未处理 Promise 一律显式上屏可恢复，禁止静默白屏。
+  function clearError() { lastErr = ''; hideErrBar(); }
   const onWindowError = e => {
-    if (e.target && e.target !== window) return; // 图片等资源失败不打扰（头像有底色兜底）
+    if (e.target && e.target !== window) return; // 图片等资源失败不打扰
     const msg = e.message || '';
-    if (/ResizeObserver loop/.test(msg)) return; // 已知无害噪音
+    if (/ResizeObserver loop/.test(msg)) return;
     console.warn('[app-shell] window error (errBar shown)', e.error || msg);
     showError(`页面出了点问题：${msg || '未知错误'}。本地记忆和待办都还在，可以重试或继续用其它页面。`);
   };
@@ -234,9 +233,12 @@ export function mountAppShell(root, props) {
     tabbar.append(b);
   }
   $('#tabbarMount').replaceChildren(tabbar);
-  // tablist 键盘模式：左右/Home/End 移动并激活
+  // tablist 键盘模式：左右/Home/End 移动并激活；焦点在哪个 tab 上以它为起点，
+  // 二级屏时当前路由无 tab，以 lastTabRoute 为起点（评审 M9 键盘死区）。
   tabbar.addEventListener('keydown', e => {
-    const idx = Math.max(0, TAB_ROUTES.findIndex(r => r.key === store.get().route));
+    const focused = TAB_ROUTES.findIndex(r => tabBtns[r.key].btn === document.activeElement);
+    const idx = focused >= 0 ? focused
+      : Math.max(0, TAB_ROUTES.findIndex(r => r.key === (tabBtns[store.get().route] ? store.get().route : lastTabRoute)));
     let next = null;
     if (e.key === 'ArrowRight') next = TAB_ROUTES[(idx + 1) % TAB_ROUTES.length].key;
     else if (e.key === 'ArrowLeft') next = TAB_ROUTES[(idx + TAB_ROUTES.length - 1) % TAB_ROUTES.length].key;
@@ -245,144 +247,40 @@ export function mountAppShell(root, props) {
     if (next) { e.preventDefault(); navigate(next); tabBtns[next].btn.focus(); }
   });
 
-  // ---------- 兜底输入栏（C06 未到齐时；真发送走 onSend，含 composition 守卫） ----------
-  const composerMount = $('#composerMount');
-  const composerForm = el('form', 'app-shell__composer');
-  const composerBox = el('div', 'app-shell__composer-box');
-  const composerLabel = el('label', 'app-shell__sr', '输入消息');
-  composerLabel.htmlFor = 'shellComposerInput';
-  const textarea = el('textarea');
-  textarea.id = 'shellComposerInput'; textarea.rows = 1; textarea.maxLength = 2000;
-  textarea.autocomplete = 'off'; textarea.enterKeyHint = 'send';
-  const sendBtn = el('button', 'app-shell__send'); sendBtn.type = 'submit';
-  sendBtn.setAttribute('aria-label', '发送'); sendBtn.append(icon('i-send'));
-  composerBox.append(textarea);
-  composerForm.append(composerLabel, composerBox, sendBtn);
-  let composing = false;
-  const autogrow = () => {
-    textarea.style.height = 'auto';
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 132)}px`;
-    sendBtn.disabled = !textarea.value.trim() || store.get().chatBusy;
-  };
-  textarea.addEventListener('input', autogrow);
-  textarea.addEventListener('compositionstart', () => { composing = true; });
-  textarea.addEventListener('compositionend', () => { composing = false; });
-  textarea.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey && !composing && !e.isComposing) {
-      e.preventDefault(); composerForm.requestSubmit();
-    }
-  });
-  composerForm.addEventListener('submit', e => {
-    e.preventDefault();
-    const text = textarea.value.trim();
-    if (!text || store.get().chatBusy) return;
-    textarea.value = ''; autogrow();
-    onSend(text);
-  });
-
-  // ---------- toast / confirm 兜底（C12 落地后 app.js 优先用 C12） ----------
-  const toastMount = $('#toastMount');
-  function toast(message, opts = {}) {
-    while (toastMount.children.length >= 3) toastMount.firstChild.remove(); // 队列不叠爆
-    const node = el('div', 'app-shell__toast');
-    node.append(el('span', '', String(message)));
-    let timer = null;
-    const dismiss = () => {
-      clearTimeout(timer);
-      node.classList.add('is-out');
-      setTimeout(() => node.remove(), 190);
-    };
-    if (opts.actionLabel && typeof opts.onAction === 'function') {
-      const b = el('button', '', opts.actionLabel); b.type = 'button';
-      b.addEventListener('click', () => { dismiss(); opts.onAction(); });
-      node.append(b);
-    }
-    toastMount.append(node);
-    timer = setTimeout(dismiss, opts.timeout ?? (opts.actionLabel ? 6000 : 3200));
-    return dismiss;
-  }
-  function confirmDialog({ title, body, okLabel = '确认', danger = false } = {}) {
-    return new Promise(resolve => {
-      const dlg = el('dialog', 'app-shell__dialog');
-      dlg.setAttribute('aria-labelledby', 'shellDlgTitle');
-      const h = el('h3', '', title || '确认'); h.id = 'shellDlgTitle';
-      const p = el('p', '', body || '');
-      const row = el('div', 'app-shell__dialog-actions');
-      const cancel = el('button', 'app-shell__btn is-ghost', '取消'); cancel.type = 'button';
-      const ok = el('button', `app-shell__btn${danger ? ' is-danger' : ''}`, okLabel); ok.type = 'button';
-      row.append(cancel, ok);
-      dlg.append(h, p, row);
-      root.append(dlg);
-      let done = false;
-      const finish = v => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
-      cancel.addEventListener('click', () => finish(false));
-      ok.addEventListener('click', () => finish(true));
-      dlg.addEventListener('cancel', e => { e.preventDefault(); finish(false); }); // Esc
-      dlg.addEventListener('click', e => { if (e.target === dlg) finish(false); }); // 点遮罩
-      dlg.showModal();
-      cancel.focus();
-    });
-  }
-
-  // ---------- 占位渲染（组件 loading/missing/error） ----------
+  // ---------- 占位渲染（C12 skeleton/empty 单份） ----------
   function placeholderStats(route, s) {
     const c = s.counts || {};
-    const stat = (label, n) => {
-      const node = el('span', 'app-shell__stat');
-      node.append(document.createTextNode(`${label} `), el('b', '', String(n ?? 0)));
-      return node;
-    };
-    if (route === 'memory') return [stat('已记住', c.memoryActive), stat('待确认', c.memoryCandidate)];
-    if (route === 'tasks' || route === 'secretary') return [stat('待办', c.tasksOpen), stat('已逾期', c.tasksOverdue), stat('需要你', c.needYou)];
-    if (route === 'connect') return [stat('主机', s.syncConfigured ? '已配置' : '未配置')];
-    if (route === 'me') return [
-      el('span', 'app-shell__stat', s.llmConfigured ? `模型 ${s.modelName || '已配置'}` : '模型未配置'),
-      el('span', 'app-shell__stat', s.syncConfigured ? '主机同步已配置' : '主机同步未配置'),
-    ];
-    return [stat('记忆', c.memoryActive), stat('待确认', c.memoryCandidate), stat('待办', c.tasksOpen), stat('需要你', c.needYou)];
+    if (route === 'memory') return `已记住 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0}`;
+    if (route === 'tasks' || route === 'secretary') return `待办 ${c.tasksOpen ?? 0} · 已逾期 ${c.tasksOverdue ?? 0} · 需要你 ${c.needYou ?? 0}`;
+    if (route === 'connect') return `主机${s.syncConfigured ? '已配置' : '未配置'}`;
+    if (route === 'me') return `${s.llmConfigured ? `模型 ${s.modelName || '已配置'}` : '模型未配置'} · 主机同步${s.syncConfigured ? '已配置' : '未配置'}`;
+    return `记忆 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0} · 待办 ${c.tasksOpen ?? 0} · 需要你 ${c.needYou ?? 0}`;
   }
   function renderPlaceholder(route) {
     const st = screenState[route];
     const screen = screens[route];
     if (!st || st.status === 'ready') return;
-    const s = store.get();
-    screen.replaceChildren();
-    if (st.status === 'loading') {
-      const wrap = el('div', 'app-shell__skeleton');
-      wrap.setAttribute('role', 'status');
-      wrap.append(el('span', 'app-shell__sr', '正在装配这一页…'), el('i'), el('i'), el('i'));
-      screen.append(wrap);
+    if (st.status === 'loading') { renderSkeleton(screen, { rows: 3, variant: 'card' }); return; }
+    const meta = PLACEHOLDER[route];
+    if (st.status === 'error') {
+      renderError(screen, {
+        title: '这一页没装配成功',
+        msg: `${st.error || '组件加载失败'}。本地记忆和待办都还在手机里，没有丢，可以重试装配，或先用其它页面。（${placeholderStats(route, store.get())}）`,
+        retryLabel: '重试装配',
+        onRetry: typeof st.onRetry === 'function' ? () => st.onRetry() : null,
+      });
       return;
     }
-    const meta = PLACEHOLDER[route];
-    const card = el('section', 'app-shell__placeholder');
-    const ic = el('div', 'app-shell__placeholder-ic');
-    ic.append(icon(st.status === 'error' ? 'i-alert' : meta.icon));
-    card.append(ic);
-    card.append(el('h2', '', st.status === 'error' ? '这一页没装配成功' : meta.title));
-    card.append(el('p', '', st.status === 'error'
-      ? `${st.error || '组件加载失败'}。本地记忆和待办都还在手机里，没有丢，可以重试装配，或先用其它页面。`
-      : meta.body));
-    const stats = el('div', 'app-shell__placeholder-stats');
-    stats.append(...placeholderStats(route, s));
-    card.append(stats);
-    const actions = el('div', 'app-shell__placeholder-actions');
-    if (st.status === 'error' && typeof st.onRetry === 'function') {
-      const retry = el('button', 'app-shell__btn', '重试装配'); retry.type = 'button';
-      retry.addEventListener('click', () => st.onRetry());
-      actions.append(retry);
-    }
     const goto = route === 'chat' ? ['memory', '去看记忆'] : ['chat', '去对话'];
-    const goBtn = el('button', 'app-shell__btn is-ghost', goto[1]); goBtn.type = 'button';
-    goBtn.addEventListener('click', () => navigate(goto[0]));
-    actions.append(goBtn);
-    if (route !== 'home') {
-      const homeBtn = el('button', 'app-shell__btn is-ghost', '回首页'); homeBtn.type = 'button';
-      homeBtn.addEventListener('click', () => navigate('home'));
-      actions.append(homeBtn);
-    }
-    card.append(actions);
-    screen.append(card);
+    renderEmpty(screen, {
+      icon: meta.icon,
+      title: meta.title,
+      body: `${meta.body}（${placeholderStats(route, store.get())}）`,
+      ctaLabel: goto[1],
+      onCta: () => navigate(goto[0]),
+      secondaryLabel: route !== 'home' ? '回首页' : '',
+      onSecondary: () => navigate('home'),
+    });
   }
   function setScreenState(route, status, opts = {}) {
     screenState[route] = { status, error: opts.error, onRetry: opts.onRetry };
@@ -402,23 +300,24 @@ export function mountAppShell(root, props) {
       return;
     }
     scrollSaved[cur] = screens[cur].scrollTop;
-    if (!opts.fromHash) {
-      // pushState 写 hash 不触发 hashchange，返回键可逐屏退回
-      history.pushState(null, '', `#/${route}`);
-    }
+    if (!opts.fromHash) history.pushState(null, '', `#/${route}`);
     store.set({ route });
     if (typeof props.onRouteChange === 'function') props.onRouteChange(route);
   }
   const onHashChange = () => navigate(routeFromHash() || 'home', { fromHash: true });
   window.addEventListener('hashchange', onHashChange);
 
-  // ---------- 键盘顶起：visualViewport -> --app-h + 收起 tabbar ----------
+  // ---------- 键盘顶起：visualViewport -> --app-h（rAF 合并，评审 M16） ----------
   const vv = window.visualViewport;
+  let viewportFrame = null;
   function applyViewport() {
-    const h = vv ? vv.height : window.innerHeight;
-    root.style.setProperty('--app-h', `${Math.round(h)}px`);
-    const kb = window.innerHeight - h > 120;
-    root.classList.toggle('is-kb-open', kb);
+    if (viewportFrame !== null) return;
+    viewportFrame = requestAnimationFrame(() => {
+      viewportFrame = null;
+      const h = vv ? vv.height : window.innerHeight;
+      root.style.setProperty('--app-h', `${Math.round(h)}px`);
+      root.classList.toggle('is-kb-open', window.innerHeight - h > 120);
+    });
   }
   if (vv) {
     vv.addEventListener('resize', applyViewport);
@@ -444,17 +343,17 @@ export function mountAppShell(root, props) {
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
       themeBtn.setAttribute('aria-label', meta.toggleLabel);
-      textarea.placeholder = meta.composerPh;
     }
     if (!changed || changed.includes('route')) {
+      if (tabBtns[s.route]) lastTabRoute = s.route;
       for (const r of ROUTES) {
         const on = r.key === s.route;
         const screen = screens[r.key];
         if (on && screen.hidden) {
           screen.hidden = false;
-          screen.classList.remove('is-enter');
-          void screen.offsetWidth; // 重启动画
-          screen.classList.add('is-enter');
+          screen.classList.remove('m-screen-enter');
+          void screen.offsetWidth; // 重启动画（C13 m-* 单份）
+          screen.classList.add('m-screen-enter');
           screen.scrollTop = scrollSaved[r.key] || 0;
         } else if (!on) {
           screen.hidden = true;
@@ -463,11 +362,12 @@ export function mountAppShell(root, props) {
         if (tab) {
           tab.btn.classList.toggle('is-on', on);
           tab.btn.setAttribute('aria-selected', String(on));
-          tab.btn.tabIndex = on ? 0 : -1;
+          // 二级屏时保留 lastTabRoute 可 Tab 到达，导航不进键盘死区（M9）。
+          tab.btn.tabIndex = (on || (!tabBtns[s.route] && r.key === lastTabRoute)) ? 0 : -1;
         }
       }
       // 输入栏只在首页/对话出现，其余屏给内容让位
-      composerMount.hidden = !(s.route === 'home' || s.route === 'chat');
+      $('#composerMount').hidden = !(s.route === 'home' || s.route === 'chat');
     }
     if (!changed || changed.includes('counts')) {
       const c = s.counts || {};
@@ -476,23 +376,20 @@ export function mountAppShell(root, props) {
       memBadge.textContent = capBadge(c.memoryCandidate || 0);
       tabBtns.memory.btn.setAttribute('aria-label',
         c.memoryCandidate > 0 ? `记忆，${c.memoryCandidate} 条待确认` : '记忆');
+      // 日程角标只数逾期待办：候选记忆已在记忆 tab 角标计数，needYou
+      // （候选+逾期）整包挂日程会让同一候选双角标重复计数（评审体验#12）。
+      // needYou 总口径不变，首页/任务页仍报候选+逾期总数。
       const taskBadge = tabBtns.tasks.badge;
-      taskBadge.hidden = !(c.needYou > 0);
-      taskBadge.textContent = capBadge(c.needYou || 0);
+      taskBadge.hidden = !(c.tasksOverdue > 0);
+      taskBadge.textContent = capBadge(c.tasksOverdue || 0);
       tabBtns.tasks.btn.setAttribute('aria-label',
-        c.needYou > 0 ? `日程，${c.needYou} 件需要你处理` : '日程');
-      // 占位卡上的真计数跟随刷新（组件就绪后占位已移除，renderPlaceholder 自行跳过）
+        c.tasksOverdue > 0 ? `日程，${c.tasksOverdue} 件已逾期` : '日程');
       for (const r of ROUTES) {
         if (screenState[r.key] && screenState[r.key].status !== 'ready') renderPlaceholder(r.key);
       }
     }
     if (!changed || changed.some(k => ['llmConfigured', 'modelName', 'online', 'embed', 'syncConfigured'].includes(k))) {
       renderModebar(s);
-    }
-    if (!changed || changed.includes('chatBusy')) {
-      sendBtn.classList.toggle('is-busy', !!s.chatBusy);
-      sendBtn.setAttribute('aria-label', s.chatBusy ? '正在回复…' : '发送');
-      autogrow();
     }
   }
   const unsubscribe = store.subscribe(render);
@@ -502,8 +399,6 @@ export function mountAppShell(root, props) {
   if (initial && initial !== store.get().route) store.set({ route: initial });
   else if (!initial) history.replaceState(null, '', `#/${store.get().route}`);
   render(store.get(), null);
-  if (!composerReady) composerMount.replaceChildren(composerForm);
-  autogrow();
 
   return {
     update() { render(store.get(), null); },
@@ -511,17 +406,6 @@ export function mountAppShell(root, props) {
     setScreenState,
     showError,
     clearError,
-    toast,
-    confirm: confirmDialog,
-    // C06 装配成功后调用：兜底输入栏让位；失败时可切回兜底
-    setComposerReady(ready) {
-      composerReady = !!ready;
-      if (!composerReady && !composerMount.contains(composerForm)) {
-        composerMount.replaceChildren(composerForm);
-        autogrow();
-      }
-    },
-    focusComposer() { if (!composerReady) textarea.focus(); },
     destroy() {
       if (destroyed) return; destroyed = true;
       unsubscribe();
@@ -534,6 +418,7 @@ export function mountAppShell(root, props) {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('resize', applyViewport);
       if (vv) { vv.removeEventListener('resize', applyViewport); vv.removeEventListener('scroll', applyViewport); }
+      if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
     },
   };
 }

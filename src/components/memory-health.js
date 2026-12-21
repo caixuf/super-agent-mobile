@@ -45,19 +45,19 @@ export function mountMemoryHealth(root, props) {
     const err = embed && embed.error ? String(embed.error) : '';
     const status = el('span',
       'mem-health__status' + (ready ? ' mem-health__status--ok' : ' mem-health__status--warn'),
-      ready ? '语义模型就绪' : '关键词兜底');
+      ready ? '本地语义模型就绪' : '先按关键词找');
     head.append(status);
     root.append(head);
 
     // 引擎状态说明：就绪 / 加载失败 / 未就绪，三态都明说，不假装语义
     const note = el('p', 'mem-health__note');
     if (ready) {
-      note.textContent = 'bge-small-zh 在手机本地跑语义召回，记忆库不出手机，飞行模式照常查。';
+      note.textContent = '本地语义模型在手机上理解意思相近的说法，记忆库不出手机，飞行模式照常查。';
     } else if (err) {
-      note.textContent = '语义模型文件没加载上，搜索先走关键词兜底，不假装语义。';
+      note.textContent = '本地语义模型没加载上，搜索先按关键词找，不假装能懂意思相近的说法。';
       note.title = err; // 原始错误留 title 供排查，不糊用户一脸 URL
     } else {
-      note.textContent = '语义模型还没就绪，搜索先走关键词兜底；就绪后自动升级，不用你操作。';
+      note.textContent = '本地语义模型还没就绪，搜索先按关键词找；就绪后自动升级，不用你操作。';
     }
     root.append(note);
 
@@ -71,9 +71,9 @@ export function mountMemoryHealth(root, props) {
     };
     grid.append(metric('已记住', String(stats.active ?? 0)));
     grid.append(metric('待确认', String(stats.candidate ?? 0),
-      stats.candidate > 0 ? '未参与召回' : null));
-    grid.append(metric('墓碑', String(stats.tombstones ?? 0),
-      stats.tombstones > 0 ? '防复活' : null));
+      stats.candidate > 0 ? '还没生效' : null));
+    grid.append(metric('已忘掉记录', String(stats.tombstones ?? 0),
+      stats.tombstones > 0 ? '不会被带回来' : null));
     const bytes = fmtBytes(stats.bytes);
     if (bytes) grid.append(metric('本地占用', bytes));
     root.append(grid);

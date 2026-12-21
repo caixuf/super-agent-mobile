@@ -40,6 +40,68 @@ public final class SecretaryVault {
 
     public static boolean isEncrypted() { return Build.VERSION.SDK_INT >= 23; }
 
+    // 总量上限（防任意 App 直发 Intent 灌爆磁盘，评审 P1-10）
+    public static final int MAX_CAPTURES = 500;
+    public static final int MAX_NOTIFICATIONS = 500;
+    public static final long MAX_ATTACHMENT_TOTAL_BYTES = 200L * 1024 * 1024;
+    public static final long MAX_SHARE_BATCH_BYTES = 50L * 1024 * 1024;
+    public static final int MAX_SHARE_IMAGES = 10;
+
+    public interface Mutator { void mutate(JSONObject vault) throws Exception; }
+
+    /**
+     * 事务式 load-modify-save：全程持 LOCK，通知监听/分享/插件三入口并发
+     * 不丢更新（评审 P1-7）。所有 RMW 调用方必须走这里，禁止裸 load+save。
+     */
+    public static JSONObject update(Context ctx, Mutator mutator) throws Exception {
+        synchronized (LOCK) {
+            JSONObject vault = load(ctx);
+            mutator.mutate(vault);
+            save(ctx, vault);
+            return vault;
+        }
+    }
+
+    /** 附件目录当前总字节（分享灌入前查总量上限）。 */
+    public static long attachmentTotalBytes(Context ctx) {
+        File[] files = attachmentDir(ctx).listFiles();
+        long total = 0;
+        if (files != null) for (File f : files) if (f.isFile()) total += f.length();
+        return total;
+    }
+
+    /**
+     * 清痕 scope=all 原生段：删保险箱文件（含 tmp）+ 附件目录全部文件 +
+     * 拍照 cache。返回 {attachmentsRemoved, remaining}，remaining 为删后
+     * 复扫仍存在的目标数，JS 据此 verified，账实相符才报清净。
+     */
+    public static int[] clearAll(Context ctx) {
+        synchronized (LOCK) {
+            int removed = 0;
+            File vault = new File(ctx.getFilesDir(), FILE_NAME);
+            File tmp = new File(ctx.getFilesDir(), FILE_NAME + ".tmp");
+            if (vault.exists() && vault.delete()) removed++;
+            if (tmp.exists() && tmp.delete()) removed++;
+            File[] atts = attachmentDir(ctx).listFiles();
+            if (atts != null) {
+                for (File f : atts) if (f.isFile() && f.delete()) removed++;
+            }
+            File photoCache = new File(ctx.getCacheDir(), "secretary-photos");
+            File[] cached = photoCache.listFiles();
+            if (cached != null) {
+                for (File f : cached) if (f.isFile() && f.delete()) removed++;
+            }
+            int remaining = 0;
+            if (vault.exists()) remaining++;
+            if (tmp.exists()) remaining++;
+            File[] attsAfter = attachmentDir(ctx).listFiles();
+            if (attsAfter != null) for (File f : attsAfter) if (f.isFile()) remaining++;
+            File[] cachedAfter = photoCache.listFiles();
+            if (cachedAfter != null) for (File f : cachedAfter) if (f.isFile()) remaining++;
+            return new int[]{removed, remaining};
+        }
+    }
+
     public static JSONObject load(Context ctx) throws Exception {
         synchronized (LOCK) {
             File f = new File(ctx.getFilesDir(), FILE_NAME);

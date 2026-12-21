@@ -4,9 +4,11 @@
 
 .home {
   box-sizing: border-box;
-  max-width: 35rem;
+  /* flex/grid 壳层里 min-width:auto 会被 chips 横排内容撑宽整屏(气泡右缘被裁) */
+  min-width: 0;
+  max-width: min(35rem, 100%);
   margin: 0 auto;
-  padding: var(--space-4, 1rem) var(--space-4, 1rem) var(--space-6, 1.5rem);
+  padding: var(--space-3, .75rem) var(--space-4, 1rem) var(--space-6, 1.5rem);
   color: var(--text);
   font: inherit;
   -webkit-tap-highlight-color: transparent;
@@ -37,7 +39,7 @@
 .home-hero {
   position: relative;
   overflow: hidden;
-  min-height: 11.75rem;
+  min-height: 10.5rem;
   border-radius: var(--radius-xl, 1.75rem);
   border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
   background: linear-gradient(128deg,
@@ -63,16 +65,43 @@
   user-select: none; pointer-events: none;
 }
 .home--nova .home-hero__img {
-  width: 58%;
+  width: 60%;
+  right: -1.5rem;
+  top: -1rem;
+  height: calc(100% + 2rem);
   object-position: 50% 46%;
   mix-blend-mode: screen;
-  -webkit-mask-image: radial-gradient(circle at 60% 48%, black 46%, transparent 72%);
-  mask-image: radial-gradient(circle at 60% 48%, black 46%, transparent 72%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, black 36%, transparent 68%);
+  mask-image: radial-gradient(circle at 50% 50%, black 36%, transparent 68%);
+}
+/* Nova 还原债(R1 §6): 设计稿是无边界深空, 不是带卡框的深色版小桃。
+   去边框/阴影/卡面底, 只留星云光晕 + 星点, 与页面底色融为一体。 */
+.home--nova .home-hero {
+  border-color: transparent;
+  box-shadow: none;
+  overflow: visible;
+  background: transparent;
+}
+.home--nova .home-hero__glow {
+  inset: -2.5rem -1rem -1rem;
+  background:
+    radial-gradient(18rem 11rem at 86% 6%, color-mix(in srgb, var(--accent-2) 34%, transparent), transparent 70%),
+    radial-gradient(13rem 9rem at 4% 110%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
+    radial-gradient(2px 2px at 18% 22%, color-mix(in srgb, var(--text) 65%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 42% 12%, color-mix(in srgb, var(--text) 50%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 64% 84%, color-mix(in srgb, var(--text) 45%, transparent), transparent 100%),
+    radial-gradient(2px 2px at 90% 68%, color-mix(in srgb, var(--text) 55%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 30% 78%, color-mix(in srgb, var(--text) 40%, transparent), transparent 100%);
+}
+.home--nova .home-hero__name-wrap { white-space: nowrap; }
+.home-hero__heart { display: none; }
+.home--nova .home-hero__date {
+  background: color-mix(in srgb, var(--surface) 42%, transparent);
 }
 .home-hero__text {
   position: relative; z-index: 2;
   max-width: 62%;
-  padding: var(--space-5, 1.25rem) 0 var(--space-5, 1.25rem) var(--space-5, 1.25rem);
+  padding: var(--space-4, 1rem) 0 var(--space-4, 1rem) var(--space-5, 1.25rem);
 }
 .home-hero__title {
   margin: 0;
@@ -87,13 +116,15 @@
   margin: 0 .12em;
 }
 .home-hero__heart {
+  display: inline-block;
   width: 1.05rem; height: 1.05rem;
+  margin-left: .18em;
   vertical-align: -.12em;
   fill: var(--accent);
   stroke: none;
 }
 .home-hero__sub {
-  margin: var(--space-3, .75rem) 0 0;
+  margin: var(--space-2, .5rem) 0 0;
   font-size: var(--fs-s, .875rem);
   line-height: 1.6;
   color: var(--muted);
@@ -101,8 +132,8 @@
 }
 .home-hero__date {
   display: inline-flex; align-items: center; gap: .35rem;
-  margin-top: var(--space-4, 1rem);
-  padding: .38rem .7rem;
+  margin-top: var(--space-3, .75rem);
+  padding: .34rem .7rem;
   border-radius: 99px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
   background: color-mix(in srgb, var(--surface) 74%, transparent);
@@ -119,7 +150,7 @@
 /* ---------- 引导气泡 ---------- */
 .home-bubble-row {
   display: flex; align-items: flex-start; gap: var(--space-3, .75rem);
-  margin-top: var(--space-4, 1rem);
+  margin-top: var(--space-3, .75rem);
 }
 .home-bubble__avatar {
   flex: 0 0 auto;
@@ -131,8 +162,10 @@
 }
 .home-bubble {
   margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
   max-width: calc(100% - 3.25rem);
-  padding: .72rem .9rem;
+  padding: .62rem .9rem;
   border-radius: 1.125rem; border-top-left-radius: .375rem;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -155,12 +188,25 @@
 /* ---------- chips ---------- */
 .home-chips {
   display: flex; flex-wrap: wrap; gap: var(--space-2, .5rem);
-  margin-top: var(--space-4, 1rem);
+  margin-top: var(--space-3, .75rem);
 }
+/* 快捷 chips 对齐设计稿小 pill 横排(R1 P1: 2x2 大 pill 挤掉四宫格第二行):
+   单行横滑, 热区仍 44px 高, 首屏省出一整行。 */
+.home-chips:not(.home-chips--guess) {
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+  /* 不用负 margin 出血: 会把 .home 撑宽导致整屏横向溢出(实测气泡右缘被裁) */
+}
+.home-chips:not(.home-chips--guess)::-webkit-scrollbar { display: none; }
+.home-chips:not(.home-chips--guess) .home-chip { flex: 0 0 auto; }
 .home-chip {
   display: inline-flex; align-items: center; gap: .42rem;
   min-height: var(--tap, 2.75rem);
-  padding: .45rem .95rem;
+  padding: .4rem .85rem;
+  white-space: nowrap;
   border-radius: 99px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -179,7 +225,6 @@
   fill: none; stroke: var(--accent); stroke-width: 1.9;
   stroke-linecap: round; stroke-linejoin: round;
 }
-.home-chips:not(.home-chips--guess) .home-chip { flex: 1 1 40%; justify-content: center; }
 .home-chips--guess { margin-top: 0; }
 .home-chips--guess .home-chip { font-weight: 500; color: var(--muted); box-shadow: none; }
 
@@ -187,13 +232,13 @@
 .home-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--space-3, .75rem);
-  margin-top: var(--space-4, 1rem);
+  gap: var(--space-2, .5rem);
+  margin-top: var(--space-3, .75rem);
 }
 .home-card {
   display: flex; flex-direction: column; align-items: stretch; gap: .3rem;
-  min-height: 6.9rem;
-  padding: .95rem 1rem;
+  min-height: 6.15rem;
+  padding: .8rem .9rem;
   text-align: left;
   border-radius: var(--radius-l, 1.375rem);
   border: 1px solid var(--border);
@@ -207,7 +252,7 @@
 .home-card__ic {
   position: relative;
   display: inline-flex; align-items: center; justify-content: center;
-  width: 2.5rem; height: 2.5rem; flex: 0 0 auto;
+  width: 2.25rem; height: 2.25rem; flex: 0 0 auto;
   border-radius: .8rem;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--accent);
@@ -244,7 +289,7 @@
 }
 .home-card__value { display: flex; align-items: baseline; margin-top: .15rem; }
 .home-card__value strong {
-  font-size: 1.72rem; line-height: 1.15; font-weight: 800;
+  font-size: 1.55rem; line-height: 1.15; font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 .home-card--warn .home-card__value strong { color: color-mix(in srgb, var(--warn) 80%, var(--text)); }
@@ -315,15 +360,15 @@
   position: relative; overflow: hidden;
   background: var(--surface-2);
 }
-.home-skel__hero { min-height: 11.75rem; border-radius: var(--radius-xl, 1.75rem); }
+.home-skel__hero { min-height: 10.5rem; border-radius: var(--radius-xl, 1.75rem); }
 .home-skel__bubble { height: 3.6rem; margin: var(--space-4, 1rem) 0 0 3.25rem; border-radius: 1.125rem; }
-.home-skel__chips { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2, .5rem); margin-top: var(--space-4, 1rem); }
-.home-skel__chip { height: var(--tap, 2.75rem); border-radius: 99px; }
+.home-skel__chips { display: flex; gap: var(--space-2, .5rem); margin-top: var(--space-3, .75rem); overflow: hidden; }
+.home-skel__chip { flex: 0 0 6.5rem; height: var(--tap, 2.75rem); border-radius: 99px; }
 .home-skel__grid {
   display: grid; grid-template-columns: 1fr 1fr;
   gap: var(--space-3, .75rem); margin-top: var(--space-4, 1rem);
 }
-.home-skel__card { min-height: 6.9rem; border-radius: var(--radius-l, 1.375rem); }
+.home-skel__card { min-height: 6.15rem; border-radius: var(--radius-l, 1.375rem); }
 @keyframes home-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .home-skel__hero::after, .home-skel__bubble::after, .home-skel__chip::after, .home-skel__card::after {
   content: ""; position: absolute; inset: 0;
@@ -340,7 +385,7 @@
   .home-hero__title { font-size: 1.5rem; }
   .home-hero__img { width: 44%; }
   .home--nova .home-hero__img { width: 54%; }
-  .home-card { padding: .8rem .85rem; min-height: 6.9rem; }
+  .home-card { padding: .75rem .8rem; min-height: 6.15rem; }
   .home-card__value strong { font-size: 1.5rem; }
   .home-skel__hero { min-height: 11rem; }
 }

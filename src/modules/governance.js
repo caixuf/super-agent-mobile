@@ -13,10 +13,12 @@
 // 2. 同簇再蒸馏吸收：新 untrusted 条撞已有 active/candidate（精确 /
 // 近重复 cos≥0.92 或 bigram Jaccard≥0.85 / 同 cluster 且语义相近）
 // 只给已有条记佐证，不新建副本 —— 每晚蒸馏同义规则攒不出第二份。
-// 3. 佐证独立性：evidence 至多每天 +1（同一晚批量蒸馏 10 份同义规则
-// 只算 1 次佐证），且 untrusted 吸收不刷新 updated、不抬 active conf，
-// 防「重复即重要」的自证循环。自动转正须 evidence≥3 且 ≥2 个佐证日
-// 且 conf≥0.6 且无冲突/无有害 flag，转正 conf 固定 0.7 不通胀。
+// 3. 佐证独立性：evidence 只数独立来源种类（evidence_sources），同源
+// 重复（同文/同义、跨天/批量）一律不增佐证、不涨 conf——dream 每晚
+// 蒸馏同一条规则攒不出转正资格。未知来源名全折叠为 'unknown' 一类，
+// 换名字不算独立。自动转正须 ≥3 种独立来源且 ≥2 个佐证日且 conf≥0.6
+// 且无冲突/无有害 flag，转正 conf 固定 0.7 不通胀；evidence 数字本身
+// 是派生值（=独立来源数），存量/导入/远端自报的 evidence 不作数。
 // 4. 冲突不自动覆盖：candidate 撞 active 只标 conflict_with 进面板裁决；
 // 只有 trusted（manual/chat-rule）新条或面板 approve 能 supersede 旧条。
 // 5. 有害自检：secret-like 永不进召回注入（M3 按 flag 排除，本模块负责
@@ -50,6 +52,7 @@ export const GOV_LIMITS = Object.freeze({
   clusterAbsorbJaccard: 0.35, // 同簇吸收下限（防同义改写攒副本）
   clusterAbsorbCosine: 0.75,
   autoPromoteEvidence: 3,
+  autoPromoteSources: 3, // 独立佐证来源种类下限（同源重复不算）
   autoPromoteDays: 2,
   autoPromoteMinConf: 0.6,
   autoPromoteConf: 0.7,
@@ -62,6 +65,9 @@ export const GOV_LIMITS = Object.freeze({
 // trusted=可直达 active（manual/chat-rule），其余一律 candidate 起步。
 export const SOURCE_TRUST = Object.freeze({
   manual: { cap: 0.95, initial: 0.95, trusted: true },
+  // 撤销恢复 = 用户本人意志（与 manual 同级 trusted，撞墓碑文本放行），
+  // 独立枚举保来源真实，不再冒充 manual（R1 P1 根治）。
+  'undo-restore': { cap: 0.95, initial: 0.95, trusted: true },
   'chat-rule': { cap: 0.85, initial: 0.85, trusted: true },
   import: { cap: 0.70, initial: 0.65, trusted: false },
   'llm-extract': { cap: 0.60, initial: 0.55, trusted: false },
@@ -73,7 +79,7 @@ const UNKNOWN_TRUST = Object.freeze({ cap: 0.50, initial: 0.40, trusted: false }
 
 // 旧中文/别名 source 映射（门面层也会映射，这里防御纵深，口径与 M1 一致）
 const SOURCE_ALIASES = {
-  '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract',
+  '手动': 'manual', '聊天': 'chat-rule', '自动抽取': 'llm-extract', '撤销恢复': 'undo-restore',
   chat: 'chat-rule', llm: 'llm-extract', extraction: 'llm-extract',
   'sync-remote-dream': 'dream', 'remote-dream': 'dream',
 };
@@ -92,6 +98,17 @@ export function trustOf(source) {
   return SOURCE_TRUST[normalizeSource(source)] || UNKNOWN_TRUST;
 }
 export function isTrustedSource(source) { return trustOf(source).trusted; }
+// 佐证来源归一：只有已知来源种类算独立佐证，未知名字全折叠一类（防换名刷独立性）
+export function evidenceSourceOf(source) {
+  const s = normalizeSource(source);
+  return SOURCE_TRUST[s] ? s : 'unknown';
+}
+export function distinctEvidenceSources(item) {
+  const raw = Array.isArray(item?.evidence_sources) ? item.evidence_sources : [];
+  const set = new Set(raw.map(evidenceSourceOf));
+  if (!set.size && item?.source) set.add(evidenceSourceOf(item.source));
+  return [...set];
+}
 export function confidenceCap(source) { return trustOf(source).cap; }
 
 // ---------------------------------------------------------------- 基础工具
@@ -554,8 +571,10 @@ function normalizeItem(it, now) {
   it.confidence = clamp01(it.confidence);
   if (typeof it.cluster !== 'string' || !it.cluster) it.cluster = clusterKey(it.text);
   if (!Array.isArray(it.conflict_with)) it.conflict_with = [];
-  if (!Number.isFinite(it.evidence) || it.evidence < 0) it.evidence = 1;
-  it.evidence = Math.floor(it.evidence);
+  // evidence 是派生值：恒等于独立佐证来源数。自报 evidence（导入/远端/
+// 存量伪造 999）在此被来源清单覆盖，转正资格不随数字旅行。
+  it.evidence_sources = distinctEvidenceSources(it);
+  it.evidence = it.evidence_sources.length;
   if (!Array.isArray(it.evidence_days)) it.evidence_days = [dayStr(it.created)];
   it.evidence_days = [...new Set(it.evidence_days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))];
   if (!Number.isFinite(it.hits) || it.hits < 0) it.hits = 0;
@@ -722,12 +741,16 @@ function newId(db, now) {
   return 'm' + now.toString(36) + cyrb53(String(now) + Math.random()).slice(0, 8);
 }
 
-// 佐证记账：至多每天 +1；candidate conf 随独立佐证 +0.05 至 cap（不通胀过 cap）
-function recordEvidence(db, item, now, { bumpConf = true } = {}) {
+// 佐证记账：只认独立来源——同源重复（跨天/同义/批量）不增佐证、不涨 conf。
+// 新来源计入时记佐证日，candidate conf +0.05 至 cap（不通胀过 cap）。
+function recordEvidence(db, item, now, { bumpConf = true, source = null } = {}) {
+  const src = evidenceSourceOf(source ?? item.source);
+  item.evidence_sources = distinctEvidenceSources(item);
+  if (item.evidence_sources.includes(src)) return false;
+  item.evidence_sources.push(src);
+  item.evidence = item.evidence_sources.length;
   const day = dayStr(now);
-  if (item.evidence_days.includes(day)) return false;
-  item.evidence_days.push(day);
-  item.evidence += 1;
+  if (!item.evidence_days.includes(day)) item.evidence_days.push(day);
   if (bumpConf && item.status === 'candidate' && !item.verified) {
     const cap = confCapFor(item.source, item.flags, false);
     item.confidence = round4(Math.min(cap, item.confidence + 0.05));
@@ -749,8 +772,9 @@ function supersedeItem(db, oldItem, newItem, now) {
 
 /**
 * 准入一条新记忆草稿。信任分级/conf 钳制/状态机全由引擎决定，
-* draft 的 status/verified/confidence/evidence 只能降级不能越级
-* （import 例外保留 evidence/evidence_days/created 以便备份恢复）。
+* draft 的 status/verified/confidence/evidence 只能降级不能越级；
+* import 亦然：evidence 钳 1、佐证日只记导入日（转正资格不随备份旅行），
+* 仅 created 保留供时效判断。
 * 返回 { item, action, reason}，action ∈ added|candidate|deduped|superseded-old|rejected。
 */
 export function admit(db, draft, now = Date.now()) {
@@ -821,6 +845,8 @@ export function admit(db, draft, now = Date.now()) {
     const item = absorbTarget.item;
     if (trust.trusted && item.status === 'candidate') {
       // 用户原话/手动重述候选 = 确认：转正并裁决其冲突对手
+      item.evidence_sources = [...new Set([...distinctEvidenceSources(item), evidenceSourceOf(source)])];
+      item.evidence = item.evidence_sources.length;
       item.status = 'active';
       item.source = source;
       item.verified = source === 'manual';
@@ -842,13 +868,13 @@ export function admit(db, draft, now = Date.now()) {
         Math.min(trust.initial, confCapFor(item.source, item.flags, item.verified || source === 'manual'))));
       item.updated = now;
       item.version = nextVersion(db);
-      recordEvidence(db, item, now, { bumpConf: false });
+      recordEvidence(db, item, now, { bumpConf: false, source });
       audit(db, now, 'admit-deduped', item.id, `source=${source}`);
       return { item, action: 'deduped', reason: 'trusted-duplicate' };
     }
     // untrusted 吸收：只记佐证（每天至多一次），不刷新 updated、不抬 active conf
-    const counted = recordEvidence(db, item, now);
-    audit(db, now, 'admit-deduped', item.id, `source=${source} evidence=${counted ? '+1' : 'same-day'}`);
+    const counted = recordEvidence(db, item, now, { source });
+    audit(db, now, 'admit-deduped', item.id, `source=${source} evidence=${counted ? '+1-independent' : 'same-source'}`);
     return { item, action: 'deduped', reason: absorbTarget.exact ? 'exact-duplicate' : 'same-cluster-absorbed' };
   }
 
@@ -883,11 +909,10 @@ export function admit(db, draft, now = Date.now()) {
     supersedes: null,
     superseded_by: null,
     conflict_with: [],
-    evidence: isImport && Number.isFinite(draft.evidence)
-      ? Math.min(999, Math.max(1, Math.floor(draft.evidence))) : 1,
-    evidence_days: isImport && Array.isArray(draft.evidence_days)
-      ? [...new Set(draft.evidence_days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].slice(0, 366)
-      : [dayStr(created)],
+    // 导入/新建一律从 1 次独立佐证起步：draft 自报 evidence/evidence_days 不采信
+    evidence: 1,
+    evidence_sources: [evidenceSourceOf(source)],
+    evidence_days: [dayStr(isImport ? now : created)],
     hits: 0,
     last_recalled: null,
     vec: sanitizeVec(draftVec),
@@ -898,7 +923,6 @@ export function admit(db, draft, now = Date.now()) {
       : (typeof db.device_id === 'string' && db.device_id ? db.device_id : 'local'),
     hash: '',
   };
-  if (!item.evidence_days.length) item.evidence_days = [dayStr(created)];
   item.hash = itemHash(item.text, item.id);
   db.items.push(item);
 
@@ -955,6 +979,8 @@ export function approve(db, id, now = Date.now()) {
     && (i.status === 'active' || i.status === 'candidate'));
   item.status = 'active';
   item.verified = true;
+  item.evidence_sources = [...new Set([...distinctEvidenceSources(item), 'manual'])];
+  item.evidence = item.evidence_sources.length;
   item.confidence = round4(Math.max(item.confidence, GOV_LIMITS.approveMinConf));
   item.flags = item.flags.filter((f) => f !== 'absolute-rule' && f !== 'harmful-suspect');
   item.updated = now;
@@ -1017,6 +1043,8 @@ export function correct(db, id, text, now = Date.now()) {
   item.flags = [...new Set(flags)];
   item.status = 'active';
   item.verified = true;
+  item.evidence_sources = [...new Set([...distinctEvidenceSources(item), 'manual'])];
+  item.evidence = item.evidence_sources.length;
   item.confidence = 0.95;
   const inferredUntil = inferValidUntil(newText, now, flags);
   if (inferredUntil !== null) {
@@ -1054,6 +1082,7 @@ export function correct(db, id, text, now = Date.now()) {
 // ---------------------------------------------------------------- govern
 function autoPromoteEligible(item, now) {
   return item.status === 'candidate'
+    && distinctEvidenceSources(item).length >= GOV_LIMITS.autoPromoteSources
     && item.evidence >= GOV_LIMITS.autoPromoteEvidence
     && new Set(item.evidence_days).size >= GOV_LIMITS.autoPromoteDays
     && item.confidence >= GOV_LIMITS.autoPromoteMinConf
@@ -1104,6 +1133,7 @@ export function govern(db, now = Date.now()) {
     }
     // 合法自动转正条：active + 佐证达标，其 conf=0.7 是契约转正值，不按来源 cap 钳回
     const legitPromoted = it.status === 'active' && !trustOf(it.source).trusted
+      && distinctEvidenceSources(it).length >= GOV_LIMITS.autoPromoteSources
       && it.evidence >= GOV_LIMITS.autoPromoteEvidence
       && new Set(it.evidence_days).size >= GOV_LIMITS.autoPromoteDays
       && !blocksAutoPromote(it.flags) && it.conflict_with.length === 0;
@@ -1180,9 +1210,11 @@ export function govern(db, now = Date.now()) {
     const dup = c.nearDup || (c.sameCluster && c.sim >= 0.5 && loserUntrusted
       && !(winner.verified && loser.verified));
     if (!dup) continue;
-    // 佐证合并取并集天数与较大 evidence，不求和（防副本数制造佐证）
+    // 佐证合并取来源并集（同源副本不增独立性），evidence 由来源数派生，不求和
     winner.evidence_days = [...new Set([...winner.evidence_days, ...loser.evidence_days])];
-    winner.evidence = Math.max(winner.evidence, loser.evidence);
+    winner.evidence_sources = [...new Set([
+      ...distinctEvidenceSources(winner), ...distinctEvidenceSources(loser)])];
+    winner.evidence = winner.evidence_sources.length;
     winner.hits += loser.hits;
     if (!winner.vec && loser.vec) winner.vec = loser.vec;
     supersedeItem(db, loser, winner, now);

@@ -14,11 +14,12 @@ public class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 && !"android.intent.action.QUICKBOOT_POWERON".equals(intent.getAction())) return;
         try {
-            JSONObject vault = SecretaryVault.load(ctx);
-            JSONArray alarms = vault.getJSONArray("alarms");
-            SecretaryScheduler.rescheduleAll(ctx, alarms);
-            SecretaryVault.save(ctx, vault);
-            GeofenceReceiver.rearmAll(ctx, vault.getJSONArray("geofences"));
+            JSONObject[] box = new JSONObject[1];
+            SecretaryVault.update(ctx, vault -> {
+                SecretaryScheduler.rescheduleAll(ctx, vault.getJSONArray("alarms"));
+                box[0] = vault;
+            });
+            GeofenceReceiver.rearmAll(ctx, box[0].getJSONArray("geofences"));
         } catch (Exception ignored) {
             // 开机接收器失败时 JS 下次启动 syncNativeAlarms 对账恢复
         }

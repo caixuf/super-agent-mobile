@@ -3,9 +3,12 @@
 //   memory 默认用后端单例（../memory.js），可注入同签名实现便于联调；
 //   toast 可注入 C12 的 toast(msg,{actionLabel,onAction})，缺省用面板内撤销条。
 // 后端接口（契约 §4 冻结）：list / recall / add / stats / approve / forget / correct。
-// 撤销忘掉 = add(原文本,{source:'撤销恢复'}) 生成新条目，墓碑语义不破坏（契约 C08）。
+// 撤销忘掉 = add(原文本,{source:'撤销恢复'}) 生成新条目，已忘掉记录不破坏（契约 C08）。
+// 来源落盘为独立枚举 undo-restore（trusted 同 manual，撞墓碑放行），
+// 面板不再需要本机标注表兜底（R1 P1 已根治）。
 import { memory as defaultMemory, embedState } from '../memory.js';
-import { mountMemoryItem } from './memory-item.js';
+import { mountMemoryItem, stripMemoryPrefix } from './memory-item.js';
+
 import { mountMemoryHealth } from './memory-health.js';
 
 const PAGE = 20;
@@ -112,8 +115,9 @@ export function mountMemoryPanel(root, props = {}) {
 
   // 搜索
   const searchForm = el('form', 'mem-panel__field-row');
-  const searchLabel = el('label', 'mem-panel__sr', '搜索记忆（本地召回）');
+  const searchLabel = el('label', 'mem-panel__sr', '搜索记忆');
   searchLabel.htmlFor = 'mem-panel-query';
+  // 标签文案与按钮一致说人话（召回是内部黑话，不上屏）
   const searchField = el('span', 'mem-panel__field');
   searchField.append(icon('search'));
   const queryInput = document.createElement('input');
@@ -128,7 +132,7 @@ export function mountMemoryPanel(root, props = {}) {
   clearBtn.append(icon('x'));
   clearBtn.hidden = true;
   searchField.append(queryInput, clearBtn);
-  const searchBtn = el('button', 'mem-panel__pill', '召回');
+  const searchBtn = el('button', 'mem-panel__pill', '搜索');
   searchBtn.type = 'submit';
   searchForm.append(searchLabel, searchField, searchBtn);
 
@@ -243,9 +247,9 @@ export function mountMemoryPanel(root, props = {}) {
     box.append(icon('brain'));
     const conf = {
       'no-memory': ['还没有记住什么', '在上面手动记一条，或去聊天里说「记住我喜欢…」。', '去记一条', () => addInput.focus()],
-      'no-candidate': ['没有待确认的候选', '模型抽取和 dream 推断会先到这里，你确认后才参与召回。', null, null],
+      'no-candidate': ['没有待确认的候选', '对话里学到和自动整理出的新记忆会先到这里，你确认后才生效。', null, null],
       'no-doc': ['没有文档参考', '导入的文档会单独放在这里，不和个人事实混排。', null, null],
-      'no-result': [`没召回「${state.query}」相关的记忆`, '换个说法试试，或清空搜索看全部。', '清空搜索', () => clearSearch()],
+      'no-result': [`没找到和「${state.query}」相关的记忆`, '换个说法试试，或清空搜索看全部。', '清空搜索', () => clearSearch()],
     }[kind];
     box.append(el('h4', 'mem-panel__empty-title', conf[0]));
     box.append(el('p', 'mem-panel__empty-sub', conf[1]));
@@ -274,14 +278,14 @@ export function mountMemoryPanel(root, props = {}) {
     addForm.hidden = state.tab === 'candidate';
     chips.hidden = state.docCount === 0 || state.tab === 'candidate';
     searchBtn.disabled = state.searching;
-    searchBtn.textContent = state.searching ? '召回中…' : '召回';
+    searchBtn.textContent = state.searching ? '搜索中…' : '搜索';
 
     destroyItems();
     listEl.replaceChildren();
     listEl.setAttribute('aria-busy', state.searching ? 'true' : 'false');
 
     if (state.searching) {
-      meta.textContent = `正在本地召回「${state.query}」…`;
+      meta.textContent = `正在手机本地找「${state.query}」…`;
       for (let i = 0; i < 3; i++) {
         const sk = el('div', 'mem-panel__skeleton');
         sk.setAttribute('aria-hidden', 'true');
@@ -294,7 +298,7 @@ export function mountMemoryPanel(root, props = {}) {
     if (state.searchError) {
       meta.textContent = '';
       const box = el('div', 'mem-panel__empty mem-panel__empty--error');
-      box.append(el('h4', 'mem-panel__empty-title', '召回失败'));
+      box.append(el('h4', 'mem-panel__empty-title', '搜索失败'));
       box.append(el('p', 'mem-panel__empty-sub', state.searchError));
       const retry = el('button', 'mem-panel__pill mem-panel__pill--ghost', '重试');
       retry.type = 'button';
@@ -309,10 +313,10 @@ export function mountMemoryPanel(root, props = {}) {
     const shown = Math.min(state.visible, items.length);
     if (state.searchResults) {
       meta.textContent = items.length
-        ? `「${state.query}」召回 ${items.length} 条（相关度排序）· 显示 ${shown} 条`
+        ? `「${state.query}」找到 ${items.length} 条（按相关程度排）· 显示 ${shown} 条`
         : '';
     } else if (state.tab === 'candidate') {
-      meta.textContent = items.length ? `${items.length} 条待确认，确认后才参与召回` : '';
+      meta.textContent = items.length ? `${items.length} 条待确认，确认后才生效` : '';
     } else {
       const scope = state.source === 'doc' ? '文档参考' : state.source === 'all' ? '全部记忆' : '个人事实';
       meta.textContent = items.length ? `${scope}共 ${items.length} 条 · 显示 ${shown} 条` : '';
@@ -369,7 +373,7 @@ export function mountMemoryPanel(root, props = {}) {
   async function runSearch(q) {
     const query = q.trim();
     if (!query) { clearSearch(); return; }
-    state.tab = 'active'; // 召回只查已记住（候选未确认不参与召回）
+    state.tab = 'active'; // 搜索只查已记住（候选未确认不生效）
     state.query = query;
     state.searching = true;
     state.searchError = '';
@@ -388,7 +392,7 @@ export function mountMemoryPanel(root, props = {}) {
     } catch (e) {
       if (seq !== searchSeq) return;
       state.searchResults = null;
-      state.searchError = `本地召回出错：${e && e.message ? e.message : e}。记忆本身没丢，点重试。`;
+      state.searchError = `本地搜索出错：${e && e.message ? e.message : e}。记忆本身没丢，点重试。`;
     }
     state.searching = false;
     renderList();
@@ -411,7 +415,7 @@ export function mountMemoryPanel(root, props = {}) {
 
   addForm.addEventListener('submit', async e => {
     e.preventDefault();
-    const text = addInput.value.trim();
+    const text = stripMemoryPrefix(addInput.value);
     state.addError = '';
     if (!text) state.addError = '先写点内容再记住，比如「妈妈生日是3月5号」。';
     else if (text.length > MAX_LEN) state.addError = `太长了，控制在 ${MAX_LEN} 字以内。`;
@@ -458,7 +462,7 @@ export function mountMemoryPanel(root, props = {}) {
     const item = [...state.activeItems, ...state.candidateItems].find(i => i.id === id)
       || (state.searchResults || []).find(i => i.id === id);
     if (!item) return false;
-    const ok = memory.forget(id); // 写墓碑
+    const ok = memory.forget(id); // 留已忘掉记录
     if (!ok) return false;
     if (state.searchResults) state.searchResults = state.searchResults.filter(i => i.id !== id);
     refresh({ keepVisible: true });
@@ -471,9 +475,9 @@ export function mountMemoryPanel(root, props = {}) {
         });
         if (restored) {
           refresh({ keepVisible: true });
-          showToast('已恢复（新条目，墓碑保留防复活）');
+          showToast('已恢复，来源标为「撤销恢复」');
         } else {
-          showToast('恢复失败，原文还在墓碑里');
+          showToast('恢复失败，这条还没回来，再试一次');
         }
       },
     });

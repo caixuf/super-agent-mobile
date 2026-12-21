@@ -19,8 +19,11 @@ const mockChat = (reply) => {
 };
 
 // ------------------------------------------------------------ 规则层
-test('规则层原用例不回归：记住我喜欢喝冰美式', () => {
-  assert.deepEqual(extractByRules('记住我喜欢喝冰美式'), ['记住我喜欢喝冰美式']);
+test('规则层：祈使前缀根治剥离，记住我喜欢喝冰美式 -> 我喜欢喝冰美式', () => {
+  assert.deepEqual(extractByRules('记住我喜欢喝冰美式'), ['我喜欢喝冰美式']);
+  assert.deepEqual(extractByRules('请记住：我住在上海安亭'), ['我住在上海安亭']);
+  assert.deepEqual(extractByRules('别忘了我对花生过敏'), ['我对花生过敏']);
+  assert.deepEqual(extractByRules('我喜欢喝冰美式'), ['我喜欢喝冰美式']); // 无前缀不误剥
 });
 
 test('规则层：多句只抽命中句，闲聊句不整段进记忆', () => {

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 只暴露秘书拍照 cache 与附件目录（评审 P2 收窄，
+     原 external-path "." 等于整个外部存储可被 URI 授权触达）。 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <cache-path name="secretary_photos" path="secretary-photos/" />
+    <files-path name="secretary_attachments" path="secretary-attachments/" />
 </paths>

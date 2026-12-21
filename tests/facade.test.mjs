@@ -44,24 +44,39 @@ const emptyDb = () => ({
   items: [], tombstones: [], edges: [], audit: [], meta: {},
 });
 
-test('sync 已转正态保留：面板确认 verified/conf0.85 不打回 candidate', () => {
+test('对抗 E1: remote llm 自报 verified/conf0.85 转正形状不豁免，一律 candidate', () => {
   const d = emptyDb();
-  mergeRemote(d, { items: [item()] }, 1_700_000_000_000);
-  assert.equal(d.items[0].status, 'active');
-  assert.equal(d.items[0].verified, true);
-  assert.equal(d.items[0].confidence, 0.85);
+  mergeRemote(d, { items: [item()] }, 1_700_000_000_000); // llm-extract active verified conf0.85
+  assert.equal(d.items[0].status, 'candidate');
+  assert.equal(d.items[0].verified, false);
+  assert.ok(d.items[0].confidence <= 0.6);
+  assert.equal(d.items[0].evidence, 1);
 });
 
-test('sync 自动转正保留：evidence>=3 且>=2 天 conf0.7', () => {
+test('对抗 E1: remote llm 自报 evidence>=3/多佐证日/conf0.7 不豁免', () => {
   const d = emptyDb();
   mergeRemote(d, {
     items: [item({
       verified: false, confidence: 0.7, evidence: 3,
       evidence_days: ['2026-12-19', '2026-12-20'],
+      evidence_sources: ['dream', 'llm-extract', 'import'],
     })],
   }, 1_700_000_000_000);
+  assert.equal(d.items[0].status, 'candidate');
+  assert.ok(d.items[0].confidence <= 0.6);
+  assert.equal(d.items[0].evidence, 1);
+  assert.equal(d.items[0].evidence_days.length, 1);
+  assert.deepEqual(d.items[0].evidence_sources, ['llm-extract']);
+});
+
+test('sync 跨设备保真只靠 source：manual active/verified 保留', () => {
+  const d = emptyDb();
+  mergeRemote(d, {
+    items: [item({ source: 'manual', confidence: 0.95, verified: true })],
+  }, 1_700_000_000_000);
   assert.equal(d.items[0].status, 'active');
-  assert.equal(d.items[0].confidence, 0.7);
+  assert.equal(d.items[0].verified, true);
+  assert.equal(d.items[0].confidence, 0.95);
 });
 
 test('sync 放大器防线不变：dream conf1.0 伪 verified 仍打回 candidate', () => {
@@ -169,4 +184,50 @@ test('secretary 门面：kv 走 M1 后端 + memorySink 入记忆', async () => {
   assert.ok(memory.list('active').some(i => i.text.includes('包裹在前台')));
   const cap = secretary.captureText({ text: '明天下午3点提醒我交材料', source: 'manual' });
   assert.ok(cap.capture.id);
+});
+
+test('组装 P0-5: approve 冲突对手 superseded 一并入队；superseded-absorbed 不当 upsert', async () => {
+  await memory.ready;
+  const old = await memory.add('我住在上海安亭', { source: '手动' });
+  const cand = await memory.add('我住在北京朝阳', { source: '自动抽取' });
+  assert.equal(cand.status, 'candidate');
+  assert.ok(cand.conflict_with.includes(old.id), JSON.stringify(cand));
+  await sync.clear({ dropQueue: true });
+  assert.equal(sync.queueLength, 0);
+  assert.equal(memory.approve(cand.id), true);
+  assert.equal(memory._db().items.find(i => i.id === old.id).status, 'superseded');
+  assert.equal(sync.queueLength, 2, '转正条 + superseded 对手都入队');
+  // 被取代旧值被 dream 再蒸馏：吸收丢弃，无版本变化，不入队不当 upsert
+  await sync.clear({ dropQueue: true });
+  const again = await memory.add('用户住在上海安亭', { source: '自动抽取' });
+  assert.equal(again.status, 'superseded');
+  assert.equal(sync.queueLength, 0);
+});
+
+test('组装 P0-5: governNow 变更入队；syncNow 未连接停队留存、私密模式暂停出站', async () => {
+  await memory.ready;
+  const cand = await memory.add('用户周末喜欢去露营', { source: '自动抽取' });
+  const item = memory._db().items.find(i => i.id === cand.id);
+  item.valid_until = Date.now() - 1000; // 构造到期，govern 应转 expired 并入队
+  await sync.clear({ dropQueue: true });
+  const report = memory.governNow();
+  assert.ok(report.expired >= 1);
+  assert.equal(item.status, 'expired');
+  assert.ok(sync.queueLength >= 1, 'govern 变更已入队');
+  // 未配对连接：syncNow 不假成功，队列留存，stats 明说
+  const r = await memory.syncNow();
+  assert.ok(r.error, '未连接应明说 error');
+  assert.equal(r.remaining, sync.queueLength);
+  assert.ok(r.remaining >= 1);
+  assert.ok(memory.stats().sync_last.error);
+  assert.equal(memory.stats().sync_queue, sync.queueLength);
+  // 私密模式：暂停出站，不 flush
+  await llm.setPrivateMode(true);
+  try {
+    const paused = await memory.syncNow();
+    assert.equal(paused.skipped, 'private-mode');
+    assert.equal(paused.sent, 0);
+  } finally {
+    await llm.setPrivateMode(false);
+  }
 });

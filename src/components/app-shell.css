@@ -1,6 +1,7 @@
-/* C02 AppShell — 顶栏 / 状态条 / 错误条 / 五屏容器 / 占位 / 兜底输入栏 / 底部导航 / toast / dialog。
-   只引用 token 变量（C01 冻结，style.css 过渡兜底），无硬编码色值、无主题分支；
-   图片与文案差异由 props 传入。动画只动 transform/opacity，reduced-motion 全关。 */
+/* C02 AppShell — 顶栏 / 状态条 / 屏容器 / 底部导航。
+   只引用 C01 token，无硬编码色值、无主题分支；占位/toast/dialog/errBar 样式
+   归 C12 states.css，输入栏归 C06 composer.css（共享层单份，评审 M4）。
+   入场动画引用 C13 m-* 类，本文件不自写 keyframes。 */
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -30,7 +31,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
   display: flex; flex-direction: column;
   position: relative; overflow: hidden;
   background: var(--bg);
-  transition: background var(--dur) var(--ease);
+  transition: background var(--dur-2) var(--ease-out);
 }
 @media (min-width: 560px) {
   .phone { box-shadow: var(--shadow); }
@@ -68,7 +69,7 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--accent-text); background: var(--surface); border: 1px solid var(--border);
   box-shadow: var(--shadow);
-  transition: transform var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: transform var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out);
 }
 .app-shell__iconbtn:active { transform: scale(0.92); }
 .app-shell__iconbtn svg { width: 21px; height: 21px; }
@@ -80,7 +81,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-l);
   box-shadow: var(--shadow);
   transform-origin: top right;
-  animation: app-shell-pop 180ms var(--ease);
 }
 .app-shell__menu[hidden] { display: none; }
 .app-shell__menu button {
@@ -90,11 +90,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
 }
 .app-shell__menu button:active, .app-shell__menu button:hover { background: var(--surface-2); }
 .app-shell__menu svg { width: 19px; height: 19px; color: var(--accent-text); flex: none; }
-@keyframes app-shell-pop {
-  from { opacity: 0; transform: scale(0.94) translateY(-4px); }
-  to { opacity: 1; transform: none; }
-}
-
 /* ---------- 状态条 modeBar：真状态分段，可点段去设置 ---------- */
 .app-shell__modebar {
   flex: none; display: flex; gap: var(--space-2); align-items: stretch;
@@ -104,8 +99,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
 .app-shell__modebar::-webkit-scrollbar { display: none; }
 .app-shell__mode-seg {
   flex: none; display: inline-flex; align-items: center; gap: 6px;
-  min-height: 32px; padding: 5px 11px; border-radius: 99px;
-  background: var(--mode-bg); color: var(--muted);
+  min-height: var(--tap); padding: 5px 11px; border-radius: 99px;
+  background: var(--surface-2); color: var(--muted);
   font-size: var(--fs-xs); line-height: 1.3; white-space: nowrap;
 }
 .app-shell__mode-seg svg { width: 14px; height: 14px; flex: none; }
@@ -113,24 +108,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, [tabindex]:focus-
 .app-shell__mode-seg.is-warn { color: var(--warn); }
 button.app-shell__mode-seg { color: var(--accent-text); font-weight: 600; }
 button.app-shell__mode-seg:active { transform: scale(0.96); }
-
-/* ---------- 错误条 errBar（错误边界出口） ---------- */
-.app-shell__errbar {
-  flex: none; margin: 0 var(--space-4) var(--space-2);
-  display: flex; align-items: center; gap: var(--space-2);
-  padding: 10px 12px; border-radius: var(--radius-m);
-  background: var(--err-bg); color: var(--err-text);
-  font-size: var(--fs-s); line-height: 1.45;
-  animation: app-shell-pop 180ms var(--ease);
-}
-.app-shell__errbar[hidden] { display: none; }
-.app-shell__errbar svg { width: 18px; height: 18px; flex: none; }
-.app-shell__errbar p { flex: 1; margin: 0; overflow-wrap: anywhere; }
-.app-shell__errbar button {
-  flex: none; min-height: 36px; padding: 6px 12px; border-radius: 99px;
-  font-size: var(--fs-s); font-weight: 600; color: var(--err-text);
-  border: 1px solid currentColor;
-}
 
 /* ---------- 五屏容器（ID 选择器防御：组件 render 抹掉挂载点 class 也不破版） ---------- */
 #phone > main {
@@ -141,58 +118,6 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
 }
 #phone > main::-webkit-scrollbar { display: none; }
 #phone > main[hidden] { display: none; }
-#phone > main.is-enter { animation: app-shell-screen-in 240ms var(--ease); }
-@keyframes app-shell-screen-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* ---------- 组件未到齐 / 加载中 / 装配失败 占位（优雅缺席，不假装功能已上线） ---------- */
-.app-shell__placeholder {
-  margin-top: var(--space-5);
-  padding: var(--space-6) var(--space-5);
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl);
-  box-shadow: var(--shadow); text-align: center;
-}
-.app-shell__placeholder-ic {
-  width: 64px; height: 64px; margin: 0 auto var(--space-4);
-  display: flex; align-items: center; justify-content: center;
-  border-radius: 50%; background: var(--grad-hero); color: var(--accent-text);
-}
-.app-shell__placeholder-ic svg { width: 30px; height: 30px; }
-.app-shell__placeholder h2 { margin: 0 0 var(--space-2); font-size: var(--fs-xl); }
-.app-shell__placeholder p { margin: 0 auto; max-width: 30ch; font-size: var(--fs-s); line-height: 1.65; color: var(--muted); }
-.app-shell__placeholder-stats {
-  display: flex; justify-content: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-4);
-}
-.app-shell__stat {
-  padding: 6px 12px; border-radius: 99px; background: var(--surface-2);
-  font-size: var(--fs-xs); color: var(--muted);
-}
-.app-shell__stat b { color: var(--accent-text); font-size: var(--fs-s); }
-.app-shell__placeholder-actions {
-  display: flex; justify-content: center; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-5);
-}
-.app-shell__btn {
-  min-height: var(--tap); padding: 10px 18px; border-radius: 99px;
-  font-size: var(--fs-m); font-weight: 600;
-  background: var(--grad-accent); color: var(--on-accent); box-shadow: var(--shadow-accent);
-  transition: transform var(--dur) var(--ease);
-}
-.app-shell__btn:active { transform: scale(0.96); }
-.app-shell__btn.is-ghost {
-  background: var(--surface); color: var(--accent-text);
-  border: 1px solid var(--border); box-shadow: none;
-}
-.app-shell__skeleton { display: grid; gap: var(--space-3); margin-top: var(--space-4); }
-.app-shell__skeleton i {
-  display: block; height: 76px; border-radius: var(--radius-l);
-  background: var(--surface-2);
-  animation: app-shell-shimmer 1.2s ease-in-out infinite alternate;
-}
-.app-shell__skeleton i:first-child { height: 168px; border-radius: var(--radius-xl); }
-@keyframes app-shell-shimmer { from { opacity: 0.45; } to { opacity: 1; } }
-
 /* ---------- footer：输入栏挂载点 + tabbar ---------- */
 #footerMount {
   flex: none; position: relative; z-index: 30;
@@ -203,34 +128,6 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
 }
 #composerMount[hidden] { display: none; }
 
-/* C06 未到齐时的兜底输入栏（真发送链路走 app.js onSend，C06 落地后整段让位） */
-.app-shell__composer {
-  display: flex; align-items: flex-end; gap: var(--space-2);
-  margin-bottom: var(--space-2);
-}
-.app-shell__composer-box {
-  flex: 1; min-width: 0; display: flex; align-items: flex-end;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
-  padding: 4px 6px 4px 16px; box-shadow: var(--shadow);
-}
-.app-shell__composer textarea {
-  flex: 1; min-width: 0; border: 0; outline: 0; resize: none; background: none;
-  color: var(--text); font: inherit; font-size: 1rem; line-height: 1.45;
-  padding: 8px 0; max-height: calc(1.45em * 4 + 16px);
-}
-.app-shell__composer textarea::placeholder { color: var(--muted); }
-.app-shell__send {
-  width: var(--tap); height: var(--tap); flex: none; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--grad-accent); color: var(--on-accent); box-shadow: var(--shadow-accent);
-  transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease);
-}
-.app-shell__send:active { transform: scale(0.92); }
-.app-shell__send:disabled { opacity: 0.45; box-shadow: none; cursor: default; }
-.app-shell__send svg { width: 20px; height: 20px; }
-.app-shell__send.is-busy svg { animation: app-shell-spin 0.9s linear infinite; }
-@keyframes app-shell-spin { to { transform: rotate(360deg); } }
-
 /* ---------- 底部导航：中央记忆钮 + 角标 ---------- */
 .app-shell__tabbar {
   display: flex; align-items: flex-end; justify-content: space-around;
@@ -240,7 +137,7 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   min-height: 52px; padding: 6px 2px 2px;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px;
   color: var(--muted); border-radius: var(--radius-m);
-  transition: color var(--dur) var(--ease), transform var(--dur) var(--ease);
+  transition: color var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
 }
 .app-shell__tab svg { width: 23px; height: 23px; }
 .app-shell__tab small { font-size: 0.6875rem; line-height: 1.2; }
@@ -255,8 +152,8 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   width: 56px; height: 56px; margin-top: -22px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   background: var(--grad-accent); color: var(--on-accent);
-  border: 3px solid var(--bg); box-shadow: var(--shadow-accent);
-  transition: transform var(--dur) var(--ease);
+  border: 3px solid var(--bg); box-shadow: var(--glow);
+  transition: transform var(--dur-2) var(--ease-out);
 }
 .app-shell__bow svg { width: 26px; height: 26px; }
 .app-shell__tab--bow.is-on .app-shell__bow { transform: translateY(-2px) scale(1.05); }
@@ -275,40 +172,6 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
 /* 键盘弹起：收起 tabbar 给对话让位，输入栏贴键盘上沿（--app-h 由 visualViewport 驱动） */
 .phone.is-kb-open .app-shell__tabbar { display: none; }
 .phone.is-kb-open #footerMount { padding-bottom: var(--space-2); }
-
-/* ---------- toast / dialog 兜底（C12 落地后由其接管，壳只保留挂载点） ---------- */
-#toastMount {
-  position: absolute; left: 0; right: 0; z-index: 60;
-  bottom: calc(var(--safe-b) + 132px);
-  display: flex; flex-direction: column; align-items: center; gap: var(--space-2);
-  pointer-events: none; padding: 0 var(--space-4);
-}
-.app-shell__toast {
-  pointer-events: auto; max-width: 100%;
-  display: flex; align-items: center; gap: var(--space-3);
-  padding: 11px 16px; border-radius: 99px;
-  background: var(--surface); color: var(--text);
-  border: 1px solid var(--border); box-shadow: var(--shadow);
-  font-size: var(--fs-s); line-height: 1.45;
-  animation: app-shell-toast-in 220ms var(--ease);
-}
-.app-shell__toast.is-out { opacity: 0; transform: translateY(6px); transition: opacity 180ms var(--ease), transform 180ms var(--ease); }
-.app-shell__toast button { color: var(--accent-text); font-weight: 700; min-height: 32px; padding: 4px 6px; flex: none; }
-@keyframes app-shell-toast-in {
-  from { opacity: 0; transform: translateY(10px) scale(0.97); }
-  to { opacity: 1; transform: none; }
-}
-.app-shell__dialog {
-  width: min(340px, calc(100vw - 48px)); padding: var(--space-5);
-  border: 1px solid var(--border); border-radius: var(--radius-xl);
-  background: var(--surface); color: var(--text); box-shadow: var(--shadow);
-}
-.app-shell__dialog::backdrop { background: rgb(0 0 0 / 0.42); backdrop-filter: blur(2px); }
-.app-shell__dialog h3 { margin: 0 0 var(--space-2); font-size: var(--fs-l); }
-.app-shell__dialog p { margin: 0; font-size: var(--fs-s); line-height: 1.65; color: var(--muted); white-space: pre-line; }
-.app-shell__dialog-actions { display: flex; gap: var(--space-2); margin-top: var(--space-5); }
-.app-shell__dialog-actions .app-shell__btn { flex: 1; }
-.app-shell__btn.is-danger { background: var(--danger); box-shadow: none; }
 
 /* 启动看门狗兜底（index.html 内联脚本触发） */
 .boot-fallback {
@@ -330,7 +193,6 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   .app-shell__name { font-size: var(--fs-m); }
   .app-shell__tab--bow { width: 64px; }
   .app-shell__bow { width: 50px; height: 50px; margin-top: -18px; }
-  .app-shell__placeholder { padding: var(--space-5) var(--space-4); }
 }
 
 /* ---------- 横屏矮屏：顶栏/导航收紧，对话区优先 ---------- */
@@ -342,13 +204,8 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   .app-shell__tab { min-height: 44px; padding-top: 2px; }
   .app-shell__tab svg { width: 20px; height: 20px; }
   .app-shell__bow { width: 44px; height: 44px; margin-top: -12px; }
-  .app-shell__placeholder { margin-top: var(--space-3); padding: var(--space-4); }
-  .app-shell__placeholder-ic { width: 48px; height: 48px; margin-bottom: var(--space-3); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #phone > main.is-enter, .app-shell__menu, .app-shell__errbar, .app-shell__toast { animation: none; }
-  .app-shell__skeleton i, .app-shell__send.is-busy svg { animation: none; }
-  .phone, .app-shell__iconbtn, .app-shell__btn, .app-shell__send,
-  .app-shell__tab, .app-shell__bow { transition: none; }
+  .phone, .app-shell__iconbtn, .app-shell__tab, .app-shell__bow { transition: none; }
 }
