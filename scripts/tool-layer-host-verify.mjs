@@ -1,0 +1,66 @@
+// 工具层真主机联调（在主机本机跑，token 经环境变量注入、不打印不落盘）：
+//   set -a; . ~/.config/superagent/workbench/workbench.env; set +a
+//   node scripts/tool-layer-host-verify.mjs
+// 派单任务为无害只回复型，不动文件不跑命令。输出 JSON 摘要。
+import { createConnect } from '../src/modules/connect.js';
+import { createToolLayer } from '../src/modules/tool-layer.js';
+
+const token = process.env.SUPER_AGENT_WORKBENCH_TOKEN;
+if (!token) {
+  console.log(JSON.stringify({ ok: false, error: 'SUPER_AGENT_WORKBENCH_TOKEN 未注入' }));
+  process.exit(2);
+}
+const base = process.env.SAM_HOST_BASE || 'http://127.0.0.1:8765';
+const map = new Map();
+const connect = createConnect({
+  secureStore: {
+    backend: 'memory-test', ready: Promise.resolve(),
+    get: (k) => map.get(k) ?? null,
+    getAsync: async (k) => map.get(k) ?? null,
+    set: async (k, v) => { map.set(k, String(v)); },
+    remove: async (k) => { map.delete(k); },
+  },
+  isPrivateMode: () => false,
+  autoProbe: false, autoReconnect: false,
+});
+const receipts = [];
+const layer = createToolLayer({
+  connect,
+  storage: { get: () => null, set: () => {} },
+  onReceipt: (r) => receipts.push({
+    type: r.type, phase: r.capsule?.phase, line: r.capsule?.line,
+    rawHead: r.rawText ? String(r.rawText).slice(0, 200) : undefined,
+  }),
+});
+
+const out = { base, steps: {} };
+await connect.ready;
+await connect.configureManual({ base, token });
+const health = await connect.probe();
+out.steps.probe = { state: health.state, latency_ms: health.latency_ms, transport: health.transport };
+
+out.steps.needs_you = await layer.execute({ name: 'needs_you', args: {} })
+  .then((r) => ({ ok: r.ok, count: r.capsules?.length, error: r.error }));
+out.steps.task_status = await layer.execute({ name: 'task_status', args: {} })
+  .then((r) => ({ ok: r.ok, count: r.capsules?.length, error: r.error }));
+out.steps.host_recall = await layer.execute({ name: 'host_recall', args: { query: 'super-agent', limit: 3 } })
+  .then((r) => ({ ok: r.ok, count: r.items?.length, error: r.error }));
+
+const del = await layer.execute({
+  name: 'delegate_task',
+  args: {
+    task: '工具层联调探针：只回复一句话「工具层联调成功」，不要执行任何文件、命令或外部操作。',
+    title: '工具层联调探针',
+  },
+});
+out.steps.delegate = { ok: del.ok, accepted: !!del.accepted, queued: !!del.queued, error: del.error };
+const deadline = Date.now() + 240_000;
+while (Date.now() < deadline
+  && !receipts.some((r) => ['done', 'failed', 'unknown'].includes(r.type))) {
+  await new Promise((r) => setTimeout(r, 2000));
+  console.log(`...等待派单回执 ${receipts.map((r) => r.type).join(',') || '无'}`);
+}
+out.receipts = receipts;
+out.ok = health.state === 'connected' && receipts.some((r) => r.type === 'done');
+console.log(JSON.stringify(out, null, 2));
+process.exit(out.ok ? 0 : 1);

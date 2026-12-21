@@ -3,7 +3,7 @@
 // / extractByLLM(user,assistant)。configureExtraction 的注入组装在 memory.js
 // 门面统一完成（chat/isSecretLike/existingTexts 三件套），此处只转出。
 export {
-  llm, chatStream, chatComplete, isMemoryWritePaused,
+  llm, chatStream, chatComplete, chatWithTools, isMemoryWritePaused,
   MODEL_PRESETS, DEFAULT_PRESET_ID,
   PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError,
 } from './modules/llm.js';

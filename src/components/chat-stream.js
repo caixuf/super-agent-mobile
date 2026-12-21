@@ -12,7 +12,10 @@
 
 import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRulesDetailed } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
-import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
+import { memoryWritePauseInfo, isMemoryAutoRemember, llm as llmModule } from '../modules/llm.js';
+import {
+  toolsForProtocol, parseJsonIntent, toolPromptSection,
+} from '../modules/tool-layer.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
@@ -75,6 +78,10 @@ export function mountChatStream(el, props = {}) {
         : defaultExtractByRulesDetailed),
     chatStream: props.deps?.chatStream || defaultChatStream,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
+    // 工具层（A 方案）：装配层注入；未注入则纯聊天（测试/降级不假装有后台）。
+    toolLayer: props.deps?.toolLayer || null,
+    chatWithTools: props.deps?.chatWithTools || null,
+    connect: props.deps?.connect || null,
   };
   // 取消能力探测：冻结契约 chatStream(messages,onDelta,{signal}) 支持
   // AbortSignal；默认实现因默认参数 length 为 1，不能只看 arity——
@@ -158,7 +165,7 @@ export function mountChatStream(el, props = {}) {
           footnote: m.footnote || '',
           footnoteBase: m.footnoteBase || '',
           memRefs: Array.isArray(m.memRefs) ? m.memRefs.filter((x) => typeof x === 'string') : [],
-          retryText: m.retryText || '',
+          retryText: m.retryText || '', capsuleId: m.capsuleId || '', capsulePhase: m.capsulePhase || '',
         }));
     } catch {
       return [];
@@ -286,7 +293,9 @@ export function mountChatStream(el, props = {}) {
       avatarSrc: state.avatarSrc,
       avatarAlt: meta().initial,
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
-      onFootnote: m.footnote && onGotoMemory ? () => onGotoMemory() : undefined,
+      onFootnote: m.capsulePhase === 'queued' && deps.toolLayer
+        ? () => { deps.toolLayer.cancelQueued(m.capsuleId); }
+        : (m.footnote && onGotoMemory && !m.capsuleId ? () => onGotoMemory() : undefined),
     };
   }
 
@@ -464,6 +473,110 @@ export function mountChatStream(el, props = {}) {
     } catch {
       return null;
     }
+  }
+
+  // 工具循环（A 方案）：原生工具调用优先，供应商不支持（400 且提及
+  // tool）降级普通聊天+JSON 意图兜底；最多 3 轮防模型打转。
+  // JSON 意图流式闸：回复以 { 或 ``` 开头时先缓冲，确认不是意图再放行，
+  // 免得把 {"tool":...} 刷到用户脸上。
+  async function runToolLoop(sys, history, onDelta, getAcc, setAcc, out) {
+    const protocol = (() => {
+      try { return llmModule.effectiveCfg?.protocol || 'openai'; } catch { return 'openai'; }
+    })();
+    const tools = toolsForProtocol(protocol);
+    let msgs = [{ role: 'system', content: sys }, ...history];
+    let lastText = '';
+    for (let round = 0; round < 3; round += 1) {
+      let held = '';
+      let gateOpen = round > 0; // 后续轮是转述，不再是意图 JSON
+      const gatedDelta = (d) => {
+        if (gateOpen) { onDelta(d); return; }
+        held += d;
+        const t = held.trimStart();
+        if (t.length < 3) return;
+        if (t.startsWith('{') || t.startsWith('```')) return; // 疑似意图，继续缓冲
+        gateOpen = true;
+        onDelta(held);
+        held = '';
+      };
+      let res;
+      try {
+        res = await deps.chatWithTools(msgs, gatedDelta, {
+          signal: abortCtl?.signal, tools,
+        });
+      } catch (e) {
+        const toolUnsupported = round === 0 && !getAcc()
+          && (e?.code === 'llm/bad-response' || e?.status === 400)
+          && /tool/i.test(String(e?.message || ''));
+        if (!toolUnsupported) throw e;
+        // 降级：普通聊天，回复走 JSON 意图解析（提示词已注入约定）。
+        const plain = await deps.chatStream(msgs, gatedDelta, { signal: abortCtl?.signal });
+        res = { text: plain, toolCalls: [] };
+      }
+      lastText = String(res?.text || '');
+      let calls = Array.isArray(res?.toolCalls) ? res.toolCalls : [];
+      let intent = null;
+      if (!calls.length) {
+        intent = parseJsonIntent(lastText);
+        if (intent) {
+          calls = [intent];
+          // 意图 JSON 不进展示：回滚本轮缓冲（gate 未放行时 acc 未污染）
+          if (gateOpen && held) { /* 已放行则保留，极少见 */ }
+          lastText = '';
+        } else if (held) {
+          onDelta(held);
+          held = '';
+        }
+      } else if (held) {
+        onDelta(held);
+        held = '';
+      }
+      if (!calls.length) return getAcc() || lastText;
+      // 执行工具（串行，权限闸在 tool-layer 内），结果喂回模型转述。
+      const results = [];
+      for (const call of calls) {
+        const r = await deps.toolLayer.execute(call);
+        results.push({ call, r });
+      }
+      const resultText = results.map(({ call, r }) =>
+        `[${call.name}] ${r.forModel || r.error || (r.ok ? '已完成' : '失败')}`).join('\n');
+      if (intent) {
+        msgs = [...msgs,
+          { role: 'assistant', content: '（我去后台办一下）' },
+          { role: 'user', content: `后台工具结果：\n${resultText}\n用你的口吻告诉用户结果，不要提工具名和后台术语。` }];
+      } else if (protocol === 'anthropic') {
+        msgs = [...msgs,
+          {
+            role: 'assistant',
+            content: calls.map((c) => ({
+              type: 'tool_use', id: c.id || `tu_${c.name}`, name: c.name, input: c.args || {},
+            })),
+          },
+          {
+            role: 'user',
+            content: results.map(({ call, r }) => ({
+              type: 'tool_result', tool_use_id: call.id || `tu_${call.name}`,
+              content: r.forModel || r.error || '已完成',
+            })),
+          }];
+      } else {
+        msgs = [...msgs,
+          {
+            role: 'assistant', content: lastText || '',
+            tool_calls: calls.map((c) => ({
+              id: c.id || `call_${c.name}`, type: 'function',
+              function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
+            })),
+          },
+          ...results.map(({ call, r }) => ({
+            role: 'tool', tool_call_id: call.id || `call_${call.name}`,
+            content: r.forModel || r.error || '已完成',
+          }))];
+      }
+      // 下一轮转述与已展示文本之间补换行，避免粘连
+      if (getAcc() && !getAcc().endsWith('\n')) onDelta('\n');
+    }
+    return getAcc() || lastText || '后台的事我已经处理了，详情看上面的胶囊。';
   }
 
   async function runAssistant(userText, { skipRules = false } = {}) {
@@ -664,6 +777,12 @@ export function mountChatStream(el, props = {}) {
         : '')
       + (autoRemember && !writePaused
         ? '\n记忆是自动记住模式：用户顺带提到的事实系统会自动存好，你不要让用户重复说「记住…」，不要说「待你确认/去确认一下」这类话。'
+        : '')
+      + (deps.toolLayer
+        ? `\n${toolPromptSection({
+          connected: deps.connect?.state === 'connected',
+          configured: !!deps.connect?.configured,
+        })}`
         : '');
     const history = messages
       .filter((m) => m.status === 'done' && m.text.trim())
@@ -688,9 +807,14 @@ export function mountChatStream(el, props = {}) {
         save();
         maybeScroll();
       };
-      const full = abortSupported
-        ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
-        : await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta);
+      let full;
+      if (deps.toolLayer && deps.chatWithTools) {
+        full = await runToolLoop(sys, history, onDelta, () => acc, (v) => { acc = v; }, out);
+      } else {
+        full = abortSupported
+          ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
+          : await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta);
+      }
       if (!alive()) return;
       const finalText = String(full || acc || '').trim();
       if (!finalText) throw new Error('模型返回了空内容');
@@ -827,6 +951,34 @@ export function mountChatStream(el, props = {}) {
     return true;
   }
 
+  // 工具层回执 → 任务胶囊消息（小桃口吻、原文可展开、排队可取消）。
+  // 同 capsuleId 原地更新不刷屏；终态带原文（转述不篡改）。
+  let unsubTools = null;
+  if (deps.toolLayer) {
+    unsubTools = deps.toolLayer.subscribe((r) => {
+      if (destroyed || !r.capsule) return;
+      const cap = r.capsule;
+      const cid = cap.localId || cap.id;
+      let m = messages.find((x) => x.capsuleId === cid);
+      const raw = r.rawText ? `\n\n原文：\n${String(r.rawText).slice(0, 3000)}` : '';
+      const text = cap.line + (['done', 'failed', 'unknown'].includes(r.type) ? raw : '');
+      const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
+        : r.type === 'done' ? '后台办完 · 原文在上'
+          : r.type === 'unknown' ? '状态未明 · 不重复派' : '';
+      if (!m) {
+        m = addMessage({
+          id: uid(), role: 'assistant', text, at: Date.now(), status: 'done',
+          footnote, retryText: '', capsuleId: cid, capsulePhase: cap.phase,
+        });
+      } else {
+        m.text = text; m.footnote = footnote; m.capsulePhase = cap.phase;
+        syncView(m);
+      }
+      maybeScroll();
+      save(true);
+    });
+  }
+
   renderAll();
   reconcileFootnotes();
   // 恢复历史直接贴底（无动画），长对话打开即见最新一条。
@@ -891,6 +1043,7 @@ export function mountChatStream(el, props = {}) {
     isBusy: () => busy,
     destroy() {
       destroyed = true;
+      if (unsubTools) unsubTools();
       generation += 1;
       if (abortCtl) abortCtl.abort();
       clearTimeout(saveTimer);

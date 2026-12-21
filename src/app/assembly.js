@@ -8,6 +8,7 @@ import { createUpdateRouter, editingInScreen } from './update-router.js';
 import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
 import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
+import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
 
 const REGISTRY = {
   home: { file: 'components/home.js', mounts: ['mountHome'] },
@@ -21,7 +22,7 @@ const REGISTRY = {
 
 export function createAssembly(ctx) {
   const {
-    store, getShell, memory, embedState, llm, chatStreamRaw,
+    store, getShell, memory, embedState, llm, chatStreamRaw, chatWithToolsRaw = null,
     // 规则抽取按档 admit（R3 收口）：detailed 带 source 档位；旧签名
     // extractByRules 注入仅作测试缝兼容（包装为 chat-rule 档），生产走 detailed。
     extractByRulesDetailed = ctx.extractByRules
@@ -64,6 +65,32 @@ export function createAssembly(ctx) {
     if (log) log.setAttribute('aria-live', streaming ? 'off' : 'polite');
   };
   const chatStream = coalesceChatStream(chatStreamRaw, { onStreamingChange: setStreamingLive });
+  // 工具层（A 方案）：小桃前台+后端纯能力层。回执推形象状态到壳层；
+  // 连上自动冲断连队列。私密闸与 connect 同源（llm.memoryWritePaused
+  // 含私密+闸未知 fail-closed）。
+  const toolLayer = createToolLayer({
+    connect,
+    isPrivatePaused: () => llm.memoryWritePaused === true,
+    onReceipt: (r) => {
+      const st = r.avatar || toolLayer.avatarState();
+      if (store.get().avatarState !== st) store.set({ avatarState: st });
+      if (r.type === 'done') {
+        setTimeout(() => {
+          if (store.get().avatarState === 'happy') {
+            store.set({ avatarState: toolLayer.avatarState() });
+          }
+        }, 4000);
+      }
+    },
+  });
+  connect.subscribe?.(() => {
+    if (connect.state === 'connected') void toolLayer.flushQueue();
+    const st = toolLayer.avatarState();
+    if (store.get().avatarState !== st
+      && !['happy', 'sorry'].includes(store.get().avatarState)) {
+      store.set({ avatarState: st });
+    }
+  });
 
   const propsFor = createProps({
     store,
@@ -71,6 +98,7 @@ export function createAssembly(ctx) {
     refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg: confirmDialog, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent, chatStream,
+    chatWithTools: chatWithToolsRaw, toolLayer,
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,

@@ -1,0 +1,304 @@
+// 工具层验收（A 方案，2026-12-22）：注册表校验/权限闸、双通道
+// （原生规格+流式累积 / JSON 意图兜底）、回执翻译+胶囊、断连队列
+// （排队明示/非幂等不重发）、形象状态推导。零真 key、零真主机。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => store.get(k) ?? null,
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+
+const {
+  TOOL_REGISTRY, availableTools, validateToolCall, toOpenAITools,
+  toAnthropicTools, extractNativeToolCalls, parseJsonIntent,
+  toolPromptSection, capsuleFromTask, translateDispatchEvent,
+  deriveAvatarState, createToolLayer,
+} = await import('../src/modules/tool-layer.js');
+const { llm, chatWithTools } = await import('../src/modules/llm.js');
+
+function fakeConnect(over = {}) {
+  const calls = [];
+  return {
+    calls,
+    configured: true,
+    state: 'connected',
+    async dispatch({ text, onEvent }) {
+      calls.push(['dispatch', text]);
+      onEvent?.({ kind: 'card', card: { id: 't1', title: '修 CI', status: 'running', progress: 0.5 } });
+      return { text: 'CI 已修复，3 个失败用例全绿', cards: [{ id: 't1', status: 'done' }] };
+    },
+    async listTasks() {
+      calls.push(['listTasks']);
+      return { tasks: [{ id: 't1', title: '修 CI', status: 'running', progress: 0.5, needs_you: false }], count: 1 };
+    },
+    async pendingTasks() {
+      return { tasks: [{ id: 't2', title: '删旧分支', status: 'waiting', needs_you: true }], count: 1 };
+    },
+    async recallHost(q) {
+      calls.push(['recallHost', q]);
+      return { items: [{ id: 'm1', text: '项目用 pnpm', score: 0.9 }], count: 1 };
+    },
+    ...over,
+  };
+}
+const memStorage = () => {
+  const m = new Map();
+  return { get: (k) => m.get(k) ?? null, set: (k, v) => m.set(k, v), _m: m };
+};
+
+test('注册表：提案工具不可见不可调用，可用四件齐', () => {
+  assert.deepEqual(availableTools().map((t) => t.name),
+    ['delegate_task', 'task_status', 'needs_you', 'host_recall']);
+  assert.equal(TOOL_REGISTRY.find((t) => t.name === 'memory_sync').available, false);
+  const v = validateToolCall('memory_sync', {});
+  assert.equal(v.ok, false);
+  assert.match(v.error, /提案/);
+});
+
+test('参数校验：未知工具/未知字段/缺必填/超长/类型错一律拒绝', () => {
+  assert.equal(validateToolCall('nope', {}).ok, false);
+  assert.equal(validateToolCall('delegate_task', { task: 'x', evil: 1 }).ok, false);
+  assert.equal(validateToolCall('delegate_task', {}).ok, false);
+  assert.equal(validateToolCall('delegate_task', { task: 'x'.repeat(4001) }).ok, false);
+  assert.equal(validateToolCall('host_recall', { query: 'q', limit: 99 }).ok, false);
+  assert.equal(validateToolCall('host_recall', { query: 123 }).ok, false);
+  const ok = validateToolCall('delegate_task', { task: ' 修 CI ', title: 'CI' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.args.task, '修 CI');
+});
+
+test('双协议规格同源：字段与必填一致', () => {
+  const o = toOpenAITools();
+  const a = toAnthropicTools();
+  assert.equal(o.length, 4);
+  assert.equal(a.length, 4);
+  assert.equal(o[0].function.name, 'delegate_task');
+  assert.deepEqual(o[0].function.parameters.required, ['task']);
+  assert.deepEqual(a[0].input_schema.required, ['task']);
+  assert.equal(a[0].input_schema.additionalProperties, false);
+});
+
+test('原生响应解析：OpenAI tool_calls + Anthropic tool_use', () => {
+  const o = extractNativeToolCalls({
+    choices: [{ message: { tool_calls: [{ id: 'c1', function: { name: 'task_status', arguments: '{"id":"t1"}' } }] } }],
+  });
+  assert.deepEqual(o, [{ id: 'c1', name: 'task_status', args: { id: 't1' } }]);
+  const a = extractNativeToolCalls({
+    content: [{ type: 'tool_use', id: 'u1', name: 'needs_you', input: {} }],
+  });
+  assert.deepEqual(a, [{ id: 'u1', name: 'needs_you', args: {} }]);
+  const bad = extractNativeToolCalls({
+    choices: [{ message: { tool_calls: [{ id: 'c2', function: { name: 'task_status', arguments: '{bad' } }] } }],
+  });
+  assert.ok(bad[0].args.__unparsed, '坏 JSON 保留标记交校验拒绝');
+  assert.equal(validateToolCall(bad[0].name, bad[0].args).ok, false);
+});
+
+test('JSON 意图兜底：围栏/裸 JSON 可解析，闲聊不误判', () => {
+  assert.equal(parseJsonIntent('想你啦'), null);
+  assert.equal(parseJsonIntent('{"tool":"delegate_task","args":{"task":"修CI"}}').name, 'delegate_task');
+  assert.equal(
+    parseJsonIntent('```json\n{"tool":"needs_you","args":{}}\n```').name, 'needs_you');
+  assert.equal(parseJsonIntent('{"tool":"unknown_tool","args":{}}'), null);
+  assert.equal(parseJsonIntent('{"tool": broken'), null);
+});
+
+test('提示词段：连接态三档明说，不假装', () => {
+  assert.match(toolPromptSection({ connected: true, configured: true }), /已连接/);
+  assert.match(toolPromptSection({ connected: false, configured: true }), /排队/);
+  assert.match(toolPromptSection({ connected: false, configured: false }), /还没连接/);
+});
+
+test('胶囊与回执翻译：小桃口吻、阶段映射', () => {
+  const run = capsuleFromTask({ id: 't1', title: '修 CI', status: 'running', progress: 0.5 });
+  assert.equal(run.phase, 'running');
+  assert.match(run.line, /小桃在处理：修 CI 50%/);
+  assert.equal(capsuleFromTask({ title: 'x', status: 'waiting' }).phase, 'needs-you');
+  assert.equal(capsuleFromTask({ title: 'x', status: 'done' }).phase, 'done');
+  assert.equal(capsuleFromTask({ title: 'x', status: 'failed' }).phase, 'failed');
+  const r = translateDispatchEvent({ kind: 'card', card: { id: 't1', title: '修 CI', status: 'done' } });
+  assert.equal(r.avatar, 'happy');
+  assert.equal(translateDispatchEvent({ kind: 'delta', text: 'hi' }), null);
+});
+
+test('形象状态优先级：需要确认>忙>思考>开心>失联>待机', () => {
+  assert.equal(deriveAvatarState({ capsules: [{ phase: 'needs-you' }, { phase: 'running' }] }), 'attention');
+  assert.equal(deriveAvatarState({ capsules: [{ phase: 'queued' }], chatStreaming: true }), 'busy');
+  assert.equal(deriveAvatarState({ chatStreaming: true, justDone: true }), 'thinking');
+  assert.equal(deriveAvatarState({ justDone: true, offline: true }), 'happy');
+  assert.equal(deriveAvatarState({ offline: true }), 'offline');
+  assert.equal(deriveAvatarState({}), 'idle');
+});
+
+test('派单全链：受理→进度→完成回执带原文', async () => {
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect(), storage: memStorage(),
+    onReceipt: (r) => receipts.push(r),
+  });
+  const r = await layer.execute({ name: 'delegate_task', args: { task: '修 CI', title: '修 CI' } });
+  assert.equal(r.ok, true);
+  assert.equal(r.accepted, true);
+  await new Promise((res) => setTimeout(res, 20));
+  assert.deepEqual(receipts.map((x) => x.type), ['accepted', 'progress', 'done']);
+  assert.match(receipts[2].rawText, /CI 已修复/);
+  assert.equal(receipts[2].avatar, 'happy');
+});
+
+test('未连接诚实降级；auth-failed 不派；私密闸暂停', async () => {
+  const off = createToolLayer({
+    connect: fakeConnect({ configured: false, state: 'unpaired' }), storage: memStorage(),
+  });
+  const r1 = await off.execute({ name: 'delegate_task', args: { task: 'x' } });
+  assert.equal(r1.ok, false);
+  assert.match(r1.forModel, /还没连上/);
+
+  const auth = createToolLayer({
+    connect: fakeConnect({ state: 'auth-failed' }), storage: memStorage(),
+  });
+  assert.equal((await auth.execute({ name: 'delegate_task', args: { task: 'x' } })).ok, false);
+
+  const priv = createToolLayer({
+    connect: fakeConnect(), storage: memStorage(), isPrivatePaused: () => true,
+  });
+  const r3 = await priv.execute({ name: 'host_recall', args: { query: 'q' } });
+  assert.equal(r3.ok, false);
+  assert.match(r3.forModel, /私密模式/);
+  // 判定抛错 fail-closed
+  const priv2 = createToolLayer({
+    connect: fakeConnect(), storage: memStorage(),
+    isPrivatePaused: () => { throw new Error('x'); },
+  });
+  assert.equal((await priv2.execute({ name: 'delegate_task', args: { task: 'x' } })).ok, false);
+});
+
+test('断连队列：排队明示可取消，连上冲队列', async () => {
+  const conn = fakeConnect({ state: 'offline' });
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: conn, storage: memStorage(), onReceipt: (r) => receipts.push(r),
+  });
+  const r = await layer.execute({ name: 'delegate_task', args: { task: '修 CI', title: '修 CI' } });
+  assert.equal(r.queued, true);
+  assert.match(r.capsule.line, /排队中，连上就办/);
+  assert.equal(layer.queue().length, 1);
+  // 取消
+  const r2 = await layer.execute({ name: 'delegate_task', args: { task: '另一件' } });
+  assert.equal(layer.cancelQueued(r2.capsule.id), true);
+  assert.equal(layer.queue().length, 1);
+  // 未连上不冲
+  assert.equal((await layer.flushQueue()).flushed, 0);
+  conn.state = 'connected';
+  const f = await layer.flushQueue();
+  assert.equal(f.flushed, 1);
+  assert.equal(layer.queue().length, 0);
+  assert.ok(receipts.some((x) => x.type === 'done'));
+});
+
+test('非幂等不重发：发出后中断标 unknown 留账不重派', async () => {
+  let dispatches = 0;
+  const conn = fakeConnect({
+    state: 'offline',
+    async dispatch() {
+      dispatches += 1;
+      const e = new Error('流中断');
+      e.code = 'connect/stream-broken';
+      e.partial = '已生成一半';
+      throw e;
+    },
+  });
+  const layer = createToolLayer({ connect: conn, storage: memStorage() });
+  await layer.execute({ name: 'delegate_task', args: { task: '重活' } });
+  conn.state = 'connected';
+  await layer.flushQueue();
+  assert.equal(dispatches, 1);
+  const q = layer.queue();
+  assert.equal(q.length, 1);
+  assert.equal(q[0].status, 'unknown');
+  // 再冲不重发 unknown
+  await layer.flushQueue();
+  assert.equal(dispatches, 1);
+});
+
+test('只读工具：task_status/needs_you/host_recall 结果喂模型', async () => {
+  const layer = createToolLayer({ connect: fakeConnect(), storage: memStorage() });
+  const s = await layer.execute({ name: 'task_status', args: {} });
+  assert.match(s.forModel, /修 CI/);
+  const n = await layer.execute({ name: 'needs_you', args: {} });
+  assert.match(n.forModel, /删旧分支/);
+  const h = await layer.execute({ name: 'host_recall', args: { query: '包管理器' } });
+  assert.match(h.forModel, /pnpm/);
+});
+
+// ---- llm 原生工具通道（mock fetch，零真 key） ----
+async function configure(protocol) {
+  await llm.save({
+    base: protocol === 'anthropic' ? 'https://api.minimax.cn/anthropic' : 'https://api.example.com/v1',
+    key: 'test-key', model: 'mock-1', protocol,
+  });
+}
+const sseRes = (lines) => new Response(
+  lines.map((l) => `data: ${typeof l === 'string' ? l : JSON.stringify(l)}\n\n`).join(''),
+  { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+);
+
+test('chatWithTools OpenAI 流式：tool_calls 分片累积', async () => {
+  await configure('openai');
+  let body = null;
+  const fetchImpl = async (url, init) => {
+    body = JSON.parse(init.body);
+    return sseRes([
+      { choices: [{ delta: { content: '交给我' } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'delegate_task', arguments: '{"task":"修' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'CI"}' } }] } }] },
+      '[DONE]',
+    ]);
+  };
+  const res = await chatWithTools([{ role: 'user', content: '修CI' }], () => {}, {
+    fetchImpl, tools: toOpenAITools(), sleep: async () => {},
+  });
+  assert.equal(body.tools.length, 4);
+  assert.equal(res.text, '交给我');
+  assert.deepEqual(res.toolCalls, [{ id: 'c1', name: 'delegate_task', args: { task: '修CI' } }]);
+});
+
+test('chatWithTools Anthropic 流式：tool_use + input_json_delta 累积，空正文不报错', async () => {
+  await configure('anthropic');
+  let body = null;
+  const fetchImpl = async (url, init) => {
+    body = JSON.parse(init.body);
+    return sseRes([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'u1', name: 'needs_you', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } },
+      { type: 'message_stop' },
+    ]);
+  };
+  const res = await chatWithTools([{ role: 'user', content: '有事吗' }], () => {}, {
+    fetchImpl, tools: toAnthropicTools(), sleep: async () => {},
+  });
+  assert.equal(body.tools[0].input_schema.type, 'object');
+  assert.equal(res.text, '');
+  assert.deepEqual(res.toolCalls, [{ id: 'u1', name: 'needs_you', args: {} }]);
+});
+
+test('chatWithTools 工具结果回喂：anthropic tool_result 块透传', async () => {
+  await configure('anthropic');
+  let body = null;
+  const fetchImpl = async (url, init) => {
+    body = JSON.parse(init.body);
+    return sseRes([
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '有一件等你确认' } },
+      { type: 'message_stop' },
+    ]);
+  };
+  const res = await chatWithTools([
+    { role: 'user', content: '有事吗' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'u1', name: 'needs_you', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', content: '删旧分支' }] },
+  ], () => {}, { fetchImpl, tools: toAnthropicTools(), sleep: async () => {} });
+  assert.equal(res.text, '有一件等你确认');
+  assert.equal(body.messages[2].content[0].type, 'tool_result');
+});

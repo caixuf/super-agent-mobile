@@ -1,0 +1,543 @@
+// 工具层（A 方案落地，2026-12-22 用户采纳）：小桃前台 + 后端纯能力层。
+// 设计稿 report/role-arch-design/index.html。App 里只有小桃一个角色，
+// 后端能力注册成小桃可调用的工具表；模型决策调用，App 执行，结果喂回
+// 模型由小桃口吻转述。说话的永远只有手机这边的模型，后端只回事实与产物。
+//
+// 五件：①双通道调用（原生 function calling 规格生成/响应解析 + JSON 意图
+// 兜底解析）②工具注册表+参数校验+权限闸 ③回执翻译+任务胶囊模型
+// ④断连队列（排队明示、非幂等不重发）⑤形象状态联动推导。
+// 连接层复用 connect 模块（dispatch/listTasks/pendingTasks/recallHost），
+// 本模块不重写连接、不 import UI。提案端点（memory_sync/pair_device）
+// 登记为不可调用，模型看不到、校验明说未实现，不假成功。
+
+export const TOOL_LAYER_VERSION = 1;
+export const QUEUE_KEY = 'sa_tool_queue_v1';
+const QUEUE_CAP = 20;
+const TEXT_CAP = 4000;
+
+// ---------------------------------------------------------------- 注册表
+// permission: read=只读自动执行；dispatch=派单默认执行可撤（胶囊可取消排队）；
+// confirm=须确定性 UI 裁决（本期无此类工具，确认走后端 pending 机制）。
+export const TOOL_REGISTRY = Object.freeze([
+Object.freeze({
+name: 'delegate_task',
+label: '派重活给后台',
+description: '把需要主机文件/代码/长任务/联网深挖的重活派给后台执行，异步进行，办好会通知。闲聊、记忆问答、手机内能办的事不要用它。',
+permission: 'dispatch',
+endpoint: 'POST /api/chat/stream',
+available: true,
+params: Object.freeze({
+task: { type: 'string', required: true, max: TEXT_CAP, desc: '要办的事，说清目标与约束'},
+title: { type: 'string', required: false, max: 80, desc: '短标题，胶囊上显示'},
+}),
+}),
+Object.freeze({
+name: 'task_status',
+label: '查后台进度',
+description: '查后台任务进度。不带 id 返回进行中/最近任务概览，带 id 查单个。',
+permission: 'read',
+endpoint: 'GET /api/tasks',
+available: true,
+params: Object.freeze({
+id: { type: 'string', required: false, max: 200, desc: '任务 id（可选）'},
+}),
+}),
+Object.freeze({
+name: 'needs_you',
+label: '查需要你确认的事',
+description: '查后台等用户确认的事项列表。',
+permission: 'read',
+endpoint: 'GET /api/tasks/pending',
+available: true,
+params: Object.freeze({}),
+}),
+Object.freeze({
+name: 'host_recall',
+label: '查主机记忆',
+description: '按需查主机上的工作记忆（项目/任务上下文），不整库搬运。贴身记忆在手机本地，不用这个。',
+permission: 'read',
+endpoint: 'GET /api/memories/recall',
+available: true,
+params: Object.freeze({
+query: { type: 'string', required: true, max: 500, desc: '查询词'},
+limit: { type: 'integer', required: false, min: 1, max: 20, desc: '条数，默认 5'},
+}),
+}),
+// 提案端点：登记明说，不下发给模型、不可调用（四缺口落地一项接入一项）。
+Object.freeze({
+name: 'memory_sync', label: '记忆增量同步', permission: 'dispatch',
+endpoint: 'POST /api/memories/sync', available: false,
+unavailableReason: '记忆增量同步端点还是提案，主机未实现',
+description: '', params: Object.freeze({}),
+}),
+Object.freeze({
+name: 'pair_device', label: '配对', permission: 'confirm',
+endpoint: 'POST /api/pair', available: false,
+unavailableReason: '设备配对端点还是提案，主机未实现；现在走手动配置',
+description: '', params: Object.freeze({}),
+}),
+]);
+
+const byName = new Map(TOOL_REGISTRY.map((t) => [t.name, t]));
+export const availableTools = () => TOOL_REGISTRY.filter((t) => t.available);
+
+// ---------------------------------------------------------------- 参数校验
+// 模型给的参数一律不可信：未知工具/未知字段/类型错/超长一律拒绝并明说，
+// 绝不把未校验参数透传给后端。返回 {ok, tool, args} 或 {ok:false, error}。
+export function validateToolCall(name, args) {
+const tool = byName.get(String(name || ''));
+if (!tool) return { ok: false, error: `未知工具「${String(name || '').slice(0, 40)}」，已拒绝`};
+if (!tool.available) {
+return { ok: false, error: `${tool.label}暂不可用：${tool.unavailableReason}`};
+}
+const input = args && typeof args === 'object' &&!Array.isArray(args)? args: null;
+if (!input) return { ok: false, error: `${tool.label}参数必须是对象，已拒绝`};
+const out = {};
+for (const key of Object.keys(input)) {
+if (!(key in tool.params)) {
+return { ok: false, error: `${tool.label}不认识参数「${key.slice(0, 40)}」，已拒绝`};
+}
+}
+for (const [key, spec] of Object.entries(tool.params)) {
+const v = input[key];
+if (v === undefined || v === null || v === '') {
+if (spec.required) return { ok: false, error: `${tool.label}缺必填参数「${key}」，已拒绝`};
+continue;
+}
+if (spec.type === 'string') {
+if (typeof v!== 'string') return { ok: false, error: `参数「${key}」必须是文本，已拒绝`};
+const s = v.trim();
+if (!s && spec.required) return { ok: false, error: `参数「${key}」不能为空，已拒绝`};
+if (s.length > spec.max) return { ok: false, error: `参数「${key}」超过 ${spec.max} 字上限，已拒绝`};
+out[key] = s;
+} else if (spec.type === 'integer') {
+const n = Number(v);
+if (!Number.isInteger(n) || n < spec.min || n > spec.max) {
+return { ok: false, error: `参数「${key}」必须是 ${spec.min}–${spec.max} 的整数，已拒绝`};
+}
+out[key] = n;
+}
+}
+return { ok: true, tool, args: out};
+}
+
+// ---------------------------------------------------------------- 双通道①
+// 原生 function calling：同一注册表生成两协议规格。
+function jsonSchemaOf(tool) {
+const properties = {};
+const required = [];
+for (const [key, spec] of Object.entries(tool.params)) {
+properties[key] = spec.type === 'integer'
+? { type: 'integer', minimum: spec.min, maximum: spec.max, description: spec.desc}
+: { type: 'string', maxLength: spec.max, description: spec.desc};
+if (spec.required) required.push(key);
+}
+return { type: 'object', properties, required, additionalProperties: false};
+}
+export function toOpenAITools() {
+return availableTools().map((t) => ({
+type: 'function',
+function: { name: t.name, description: t.description, parameters: jsonSchemaOf(t)},
+}));
+}
+export function toAnthropicTools() {
+return availableTools().map((t) => ({
+name: t.name, description: t.description, input_schema: jsonSchemaOf(t),
+}));
+}
+export function toolsForProtocol(protocol) {
+return protocol === 'anthropic'? toAnthropicTools(): toOpenAITools();
+}
+
+// 原生响应解析（非流式 JSON 形状；流式增量累积在 llm 模块，产出同形状）。
+// 返回 [{id, name, args}]，args 解析失败保留 rawArgs 由校验层拒绝明说。
+export function extractNativeToolCalls(json) {
+const calls = [];
+const msg = json?.choices?.[0]?.message;
+if (Array.isArray(msg?.tool_calls)) {
+for (const c of msg.tool_calls) {
+calls.push({
+id: String(c?.id || ''), name: String(c?.function?.name || ''),
+args: parseArgs(c?.function?.arguments),
+});
+}
+}
+if (Array.isArray(json?.content)) {
+for (const b of json.content) {
+if (b?.type === 'tool_use') {
+calls.push({ id: String(b.id || ''), name: String(b.name || ''), args: b.input?? {}});
+}
+}
+}
+return calls;
+}
+function parseArgs(raw) {
+if (raw && typeof raw === 'object') return raw;
+if (typeof raw!== 'string' ||!raw.trim()) return {};
+try { return JSON.parse(raw);} catch { return { __unparsed: raw.slice(0, 500)};}
+}
+
+// ---------------------------------------------------------------- 双通道②
+// JSON 意图兜底：不支持原生工具的模型按提示词约定输出
+// {"tool":"delegate_task","args":{...}}（可带 ```json 围栏）。
+// 解析失败/形状不对一律返回 null 当普通聊天，不假装调用。
+export function parseJsonIntent(text) {
+if (typeof text!== 'string' ||!text.includes('"tool"')) return null;
+const candidates = [];
+const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+if (fence) candidates.push(fence[1]);
+const start = text.indexOf('{');
+const end = text.lastIndexOf('}');
+if (start >= 0 && end > start) candidates.push(text.slice(start, end + 1));
+for (const c of candidates) {
+try {
+const obj = JSON.parse(c);
+if (obj && typeof obj.tool === 'string' && byName.has(obj.tool)) {
+return { id: '', name: obj.tool, args: obj.args?? {}, via: 'json-intent'};
+}
+} catch { /* 继续试下一个候选 */}
+}
+return null;
+}
+
+// 给模型的工具说明（JSON 兜底通道注入 system；原生通道模型已拿到规格，
+// 仍注入路由口径：什么自己聊、什么派后台、未连接诚实降级）。
+export function toolPromptSection({ connected = false, configured = false} = {}) {
+const lines = availableTools().map((t) => {
+const ps = Object.entries(t.params)
+.map(([k, s]) => `${k}${s.required? '': '?'}: ${s.desc}`).join('；');
+return `- ${t.name}（${t.label}）：${t.description}${ps? ` 参数：${ps}`: ''}`;
+});
+const conn = connected
+? '后台已连接，重活可以派。'
+: configured
+? '后台已配置但暂时连不上：派单会先排队，连上自动办，要跟用户明说排队中。'
+: '后台还没连接：派单类请求要诚实说还没连上电脑、现在办不了，并提示去连接，不要假装在办。';
+return [
+'你有后台能力可用（用户看不见后台，只跟你说话，结果由你转述）：',
+...lines,
+'路由：闲聊/陪伴/本地记忆问答自己答；需要主机文件、代码、长任务、联网深挖才派 delegate_task；拿不准先问一句。派单后聊天不阻塞，告诉用户交给我了、办好喊他。',
+conn,
+'若你的接口不支持原生工具调用，需要调用时只输出一行 JSON：{"tool":"工具名","args":{...}}，不要夹带其它文字。',
+].join('\n');
+}
+
+// ---------------------------------------------------------------- 回执翻译
+// 后端事件/任务状态 → 小桃状态与口吻。转述不篡改：原文保留在 rawText，
+// 胶囊可展开，数字与结论以原文为准。
+const DONE = new Set(['done', 'completed', 'complete', 'success', 'succeeded']);
+const FAILED = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled', 'aborted']);
+
+export function capsuleFromTask(task, { personaName = '小桃'} = {}) {
+const status = String(task?.status || 'unknown').toLowerCase();
+const needsYou = task?.needs_you === true
+|| ['waiting', 'pending', 'blocked', 'needs-input', 'awaiting'].includes(status);
+const phase = needsYou? 'needs-you'
+: DONE.has(status)? 'done'
+: FAILED.has(status)? 'failed': 'running';
+const title = String(task?.title || '后台任务').slice(0, 80);
+const pct = typeof task?.progress === 'number'
+? ` ${Math.round(task.progress * 100)}%`: '';
+const line = {
+running: `${personaName}在处理：${title}${pct}`,
+'needs-you': `需要你确认：${title}`,
+done: `搞定啦：${title}`,
+failed: `卡住了：${title}`,
+}[phase];
+return {
+id: String(task?.id || ''), title, status, phase,
+progress: typeof task?.progress === 'number'? task.progress: null,
+line, needsYou,
+};
+}
+
+export function translateDispatchEvent(ev, { personaName = '小桃'} = {}) {
+if (!ev || typeof ev!== 'object') return null;
+if (ev.kind === 'card' && ev.card) {
+const cap = capsuleFromTask(ev.card, { personaName});
+return { phase: cap.phase, capsule: cap, avatar: avatarForPhase(cap.phase)};
+}
+if (ev.kind === 'error') {
+return {
+phase: 'failed', avatar: 'sorry',
+line: `${personaName}这边收到后台报错了，我看看怎么回事`,
+rawText: String(ev.message || '').slice(0, 2000),
+};
+}
+return null; // delta/raw 不刷屏，胶囊进度走 card 事件
+}
+
+export function avatarForPhase(phase) {
+return {
+queued: 'busy', running: 'busy', 'needs-you': 'attention',
+done: 'happy', failed: 'sorry',
+}[phase] || 'idle';
+}
+
+// 形象状态推导（多任务只表达在忙/有事找你两档，细节进胶囊列表）。
+// 优先级：需要确认 > 后台忙 > 聊天思考 > 刚完成开心 > 失联 > 待机。
+export function deriveAvatarState({
+chatStreaming = false, capsules = [], justDone = false, offline = false,
+} = {}) {
+if (capsules.some((c) => c.phase === 'needs-you')) return 'attention';
+if (capsules.some((c) => c.phase === 'running' || c.phase === 'queued')) return 'busy';
+if (chatStreaming) return 'thinking';
+if (justDone) return 'happy';
+if (offline) return 'offline';
+return 'idle';
+}
+export const AVATAR_STATE_LABELS = Object.freeze({
+idle: '待机', thinking: '思考中', busy: '忙碌中', attention: '有事找你',
+happy: '开心', sorry: '委屈但靠谱', offline: '和电脑失联了，先陪你聊',
+});
+
+// ---------------------------------------------------------------- 执行器
+// deps: { connect, storage?{get,set}, now?, onReceipt?(receipt), personaName?,
+// isPrivatePaused?(): boolean} storage 缺省 localStorage（队列非密钥，
+// 任务描述与聊天记录同级）；测试注入内存版。
+export function createToolLayer(deps = {}) {
+const connect = deps.connect;
+if (!connect) throw new TypeError('createToolLayer 需要 connect');
+const now = deps.now || Date.now;
+const personaName = deps.personaName || '小桃';
+const storage = deps.storage || {
+get: (k) => { try { return globalThis.localStorage?.getItem(k)?? null;} catch { return null;}},
+set: (k, v) => { try { globalThis.localStorage?.setItem(k, v);} catch { /* 明说靠返回值 */}},
+};
+const listeners = new Set();
+const active = new Map(); // localId -> capsule（进行中派单）
+let seq = 0;
+
+function emit(receipt) {
+for (const fn of listeners) { try { fn(receipt);} catch { /* 监听器异常不打断 */}}
+if (typeof deps.onReceipt === 'function') {
+try { deps.onReceipt(receipt);} catch { /* 同上 */}
+}
+}
+function loadQueue() {
+try {
+const raw = storage.get(QUEUE_KEY);
+const arr = raw? JSON.parse(raw): [];
+return Array.isArray(arr)? arr.filter((q) => q && q.id && q.args): [];
+} catch { return [];}
+}
+function saveQueue(q) { storage.set(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_CAP)));}
+
+function privatePaused() {
+// 私密闸 fail-closed：判定抛错/非布尔一律当暂停（与 connect 同口径）。
+if (typeof deps.isPrivatePaused!== 'function') return false;
+try { return deps.isPrivatePaused()!== false;} catch { return true;}
+}
+
+// 派单执行（异步不阻塞聊天）：受理即回，进度/终态经 onReceipt 推。
+// 非幂等纪律：dispatch 已发出后失败（stream-broken/partial）标记
+// unknown 不重发；发出前就知道连不上（offline 态）才进队列。
+function startDispatch(localId, args, { fromQueue = false} = {}) {
+const title = args.title || args.task.slice(0, 40);
+const capsule = {
+id: localId, title, status: 'running', phase: 'running',
+progress: null, line: `${personaName}在处理：${title}`, needsYou: false,
+};
+active.set(localId, capsule);
+emit({ type: 'accepted', capsule, avatar: 'busy'});
+let sawCard = false;
+const run = (async () => {
+try {
+const res = await connect.dispatch({
+text: args.task,
+onEvent: (ev) => {
+const r = translateDispatchEvent(ev, { personaName});
+if (r?.capsule) {
+sawCard = true;
+const merged = {...r.capsule, id: r.capsule.id || localId, localId};
+active.set(localId, merged);
+emit({ type: 'progress', capsule: merged, avatar: r.avatar});
+} else if (r) {
+emit({ type: 'progress',...r, capsule: active.get(localId)});
+}
+},
+});
+const doneCap = {
+...active.get(localId), phase: 'done', status: 'done',
+line: `搞定啦：${title}`,
+};
+active.delete(localId);
+emit({
+type: 'done', capsule: doneCap, avatar: 'happy',
+rawText: String(res?.text || '').slice(0, 20000),
+cards: res?.cards || [],
+});
+return { ok: true, phase: 'done', text: res?.text || ''};
+} catch (e) {
+active.delete(localId);
+const code = e?.code || '';
+// 发出前失败（未配置/鉴权/私密闸）：任务没被受理，可明说重来。
+const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected']
+.includes(code);
+const phase = notAccepted? 'failed': 'unknown';
+emit({
+type: phase, avatar: 'sorry',
+capsule: {
+id: localId, title, status: phase, phase, progress: null,
+line: phase === 'unknown'
+? `和后台的连接中断了，这件可能已经在办、也可能没受理，我不重复派，免得干两遍：${title}`
+: `没派出去：${title}`,
+needsYou: false,
+},
+rawText: String(e?.partial || e?.message || e || '').slice(0, 4000),
+error: String(e?.message || e || ''),
+});
+return { ok: false, phase, error: String(e?.message || e || ''), sawCard, fromQueue};
+}
+})();
+return run;
+}
+
+async function execute(call) {
+const v = validateToolCall(call?.name, call?.args);
+if (!v.ok) return { ok: false, error: v.error, forModel: `工具调用被拒绝：${v.error}`};
+const { tool, args} = v;
+if (privatePaused() && tool.name!== 'needs_you') {
+const msg = '私密模式开着，后台工具已暂停（派单和主机召回都不走），关掉私密模式再让我办';
+return { ok: false, error: msg, forModel: msg};
+}
+try {
+if (tool.name === 'delegate_task') return await delegate(args);
+if (tool.name === 'task_status') {
+const { tasks} = await connect.listTasks();
+const caps = tasks.map((t) => capsuleFromTask(t, { personaName}));
+const picked = args.id? caps.filter((c) => c.id === args.id): caps.slice(0, 10);
+return {
+ok: true, capsules: picked,
+forModel: picked.length
+? picked.map((c) => `- ${c.line}（id=${c.id}）`).join('\n')
+: (args.id? '没找到这个任务（可能已清理）': '后台现在没有任务'),
+};
+}
+if (tool.name === 'needs_you') {
+const { tasks} = await connect.pendingTasks();
+const caps = tasks.map((t) => capsuleFromTask(t, { personaName}));
+return {
+ok: true, capsules: caps,
+forModel: caps.length
+? `有 ${caps.length} 件等用户确认：\n${caps.map((c) => `- ${c.title}`).join('\n')}`
+: '没有等确认的事',
+};
+}
+if (tool.name === 'host_recall') {
+const { items} = await connect.recallHost(args.query, { limit: args.limit || 5});
+return {
+ok: true, items,
+forModel: items.length
+? items.map((i) => `- ${i.text}`).join('\n')
+: '主机记忆里没查到相关的',
+};
+}
+return { ok: false, error: `工具 ${tool.name} 尚未接执行器`};
+} catch (e) {
+const msg = String(e?.message || e || '后台调用失败');
+return { ok: false, error: msg, forModel: `后台调用失败：${msg}。如实告诉用户，不要假装办成了。`};
+}
+}
+
+async function delegate(args) {
+const title = args.title || args.task.slice(0, 40);
+if (!connect.configured) {
+const msg = '还没连上你的电脑，这个我现在办不了。去「连接」里配对/填地址，连上我就能派后台干活。';
+return { ok: false, error: 'not-connected', forModel: msg};
+}
+const st = connect.state;
+if (st === 'auth-failed') {
+const msg = '后台鉴权失败了（token 可能失效），需要重新配对，我先不派，免得白等。';
+return { ok: false, error: 'auth-failed', forModel: msg};
+}
+if (st === 'offline' || st === 'connecting' || st === 'pairing') {
+// 断连队列：排队明示、可取消；连上由 flushQueue 顺序办。
+const q = loadQueue();
+if (q.length >= QUEUE_CAP) {
+return { ok: false, error: 'queue-full', forModel: `排队已经满了（${QUEUE_CAP} 件），先等连上办完再派新的。`};
+}
+const id = `q${now().toString(36)}${(seq += 1)}`;
+q.push({ id, args, queuedAt: now(), status: 'queued'});
+saveQueue(q);
+const capsule = {
+id, title, status: 'queued', phase: 'queued', progress: null,
+line: `排队中，连上就办：${title}`, needsYou: false,
+};
+emit({ type: 'queued', capsule, avatar: 'busy'});
+return {
+ok: true, queued: true, capsule,
+forModel: `已排队（后台暂时连不上，连上自动办）：${title}。告诉用户排队中、可以取消。`,
+};
+}
+const localId = `d${now().toString(36)}${(seq += 1)}`;
+void startDispatch(localId, args);
+return {
+ok: true, accepted: true, localId,
+capsule: active.get(localId),
+forModel: `已派给后台：${title}。告诉用户交给我了、办好喊他，聊天可以继续。`,
+};
+}
+
+// 连上后冲队列：顺序派，发出后失败的标 unknown 不重发（非幂等）。
+async function flushQueue() {
+if (!connect.configured || connect.state!== 'connected') {
+return { flushed: 0, remaining: loadQueue().length, reason: 'not-connected'};
+}
+let flushed = 0;
+for (;;) {
+const q = loadQueue();
+const item = q.find((x) => x.status === 'queued');
+if (!item) break;
+// 先落盘标记 sending：进程被杀后不把已发出的当没发重派。
+item.status = 'sending';
+saveQueue(q);
+const r = await startDispatch(item.id, item.args, { fromQueue: true});
+const q2 = loadQueue().filter((x) => x.id!== item.id);
+if (!r.ok && r.phase === 'unknown') {
+q2.push({...item, status: 'unknown', error: r.error, at: now()});
+}
+saveQueue(q2);
+flushed += 1;
+if (!r.ok && r.phase === 'failed') break; // 鉴权/私密类先停，别连环失败
+}
+return { flushed, remaining: loadQueue().filter((x) => x.status === 'queued').length};
+}
+
+function cancelQueued(id) {
+const q = loadQueue();
+const item = q.find((x) => x.id === id && x.status === 'queued');
+if (!item) return false;
+saveQueue(q.filter((x) => x.id!== id));
+emit({
+type: 'cancelled', avatar: 'idle',
+capsule: {
+id, title: item.args.title || item.args.task.slice(0, 40),
+status: 'cancelled', phase: 'failed', progress: null,
+line: '已取消排队', needsYou: false,
+},
+});
+return true;
+}
+
+return {
+execute, flushQueue, cancelQueued,
+queue: () => loadQueue(),
+activeCapsules: () => [...active.values()],
+subscribe(fn) {
+if (typeof fn!== 'function') throw new TypeError('subscribe 需要函数');
+listeners.add(fn);
+return () => listeners.delete(fn);
+},
+avatarState(extra = {}) {
+const queuedCaps = loadQueue()
+.filter((x) => x.status === 'queued')
+.map((x) => ({ phase: 'queued'}));
+return deriveAvatarState({
+capsules: [...active.values(),...queuedCaps],
+offline: connect.configured && connect.state === 'offline',
+...extra,
+});
+},
+};
+}
