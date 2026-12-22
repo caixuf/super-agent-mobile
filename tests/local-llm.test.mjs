@@ -29,7 +29,8 @@ function fakeBridge(overrides = {}) {
     calls, listeners, disk,
     loadedModelId: null,
     emit(ev) { for (const fn of [...listeners]) fn(ev); },
-    async addListener(name, fn) {
+    // 真机 Capacitor 原生桥同步返回 handle（无 .then），假桥同形态
+    addListener(name, fn) {
       assert.equal(name, 'localLlmEvent');
       listeners.add(fn);
       return { remove: () => listeners.delete(fn) };
@@ -110,10 +111,10 @@ test('双档目录：ggml-org 非 gated 源钉版（实测字节+sha256），死
     'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5');
   for (const m of LOCAL_MODELS) {
     assert.match(m.sha256, /^[0-9a-f]{64}$/); // 已钉版，下载必校验
-    assert.ok(m.url.startsWith('https://huggingface.co/ggml-org/'),
-      '非 gated 源，匿名直链可下');
+    assert.ok(m.url.startsWith('https://hf-mirror.com/ggml-org/'),
+      '镜像主源（国内实测快 6 倍），ggml-org 非 gated 匿名可下');
     assert.ok(m.url.endsWith('/' + m.file));
-    assert.ok(m.mirrorUrl.startsWith('https://hf-mirror.com/ggml-org/'));
+    assert.ok(m.mirrorUrl.startsWith('https://huggingface.co/ggml-org/'));
     assert.ok(m.mirrorUrl.endsWith('/' + m.file));
     assert.ok(m.contextTokens >= 4096);
   }

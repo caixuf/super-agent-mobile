@@ -71,11 +71,12 @@ export const LOCAL_MODELS = Object.freeze([
     quant: 'QAT Q4_0',
     approxBytes: 720425600,
     file: 'gemma-3-1b-it-qat-Q4_0.gguf',
-    url: 'https://huggingface.co/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf',
+    url: 'https://hf-mirror.com/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf',
     // 国内直连 HF 实测约 0.2MB/s、镜像约 1.2MB/s（2026-12-22
-    // 公司网实测）；原生下载主源失败自动切镜像续传，sha256
-    // 钉版校验兜底，镜像换包过不了校验。
-    mirrorUrl: 'https://hf-mirror.com/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf',
+    // 公司网实测，用户真机报「下载模型总是失败」）：镜像作主源、
+    // HF 官方作备源，主源失败自动切备源续传，sha256 钉版
+    // 校验兜底，任一源换包都过不了校验。
+    mirrorUrl: 'https://huggingface.co/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf',
     sha256: 'ef60e4e91a738c99ae9976b050657dfe68a4007a0ccca121b55ec0c413dccd58',
     contextTokens: 4096, // 端侧实际启用上限（模型本身支持更长，KV 内存不允许）
     minRamGb: 3,
@@ -90,8 +91,8 @@ export const LOCAL_MODELS = Object.freeze([
     quant: 'Q4_K_M',
     approxBytes: 1282439264,
     file: 'Qwen3-1.7B-Q4_K_M.gguf',
-    url: 'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
-    mirrorUrl: 'https://hf-mirror.com/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+    url: 'https://hf-mirror.com/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+    mirrorUrl: 'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
     sha256: 'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5',
     contextTokens: 4096,
     minRamGb: 4,
@@ -522,7 +523,10 @@ export function createLocalLlm({
   async function attachListener() {
     if (!bridge?.addListener) return;
     if (!listenerReady) {
-      listenerReady = bridge.addListener('localLlmEvent', (ev) => {
+      // Capacitor 原生桥 addListener 同步返回 handle（无 .then），
+      // registerPlugin 包装才返回 Promise——Promise.resolve 两吃，
+      // 真机实测同步形态会让生成直接抛错（2026-12-22）。
+      listenerReady = Promise.resolve(bridge.addListener('localLlmEvent', (ev) => {
         if (!ev) return;
         if (ev.kind === 'download-progress' && entries.has(ev.id)) {
           const e = entries.get(ev.id);
@@ -537,7 +541,7 @@ export function createLocalLlm({
         }
         const handler = ev.id ? tokenHandlers.get(ev.id) : null;
         if (handler) handler(ev);
-      }).then((h) => { listenerHandle = h; });
+      })).then((h) => { listenerHandle = h; });
     }
     await listenerReady;
   }
@@ -1014,17 +1018,8 @@ export function createLocalLlm({
             const done = await bridge.generate({
               id: reqId, modelId, messages: promptMessages, ...sampling,
             });
-            if (settled) return;
-            // 原生终态双通道：done 事件与 generate resolve 哪个
-            // 先到用哪个；resolve 带全文时与 token 累积对账，
-            // 取更长者（防事件丢失丢字），不编造内容。
-            if (typeof done?.text === 'string' && done.text.length > text.length) {
-              const missing = done.text.slice(text.length);
-              text = done.text;
-              try { onDelta(missing); } catch (e) {
-                console.error('[local-llm] onDelta failed', e);
-              }
-            }
+            // lastStats 先落账再看 settled：done 事件常先到并
+            // settle，若在此 return，tok/s 永远记不上（真机实测）。
             if (done && Number.isFinite(done.genTokens)) {
               lastStats = {
                 modelId,
@@ -1038,6 +1033,17 @@ export function createLocalLlm({
                   : null,
               };
               notify();
+            }
+            if (settled) return;
+            // 原生终态双通道：done 事件与 generate resolve 哪个
+            // 先到用哪个；resolve 带全文时与 token 累积对账，
+            // 取更长者（防事件丢失丢字），不编造内容。
+            if (typeof done?.text === 'string' && done.text.length > text.length) {
+              const missing = done.text.slice(text.length);
+              text = done.text;
+              try { onDelta(missing); } catch (e) {
+                console.error('[local-llm] onDelta failed', e);
+              }
             }
             settleOk(done?.finishReason || 'stop');
           } catch (err) {

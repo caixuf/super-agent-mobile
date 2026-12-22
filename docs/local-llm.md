@@ -205,30 +205,56 @@ cmake、无 ninja 需确认。接入前置动作：
 reject 透出，JS 当前包装为 download-failed 等大类并保留
 message——gated 的人话提示已写进 message，UI 不改也能说清。
 
-## 残差账（未验 / 待办，明说）
+## 引擎接入实测（2026-12-22，OnePlus 16 / PYB110 / SM8975 / Android 17）
 
-1. **引擎本体未接**：无 JNI .so，load/generate 只明说
-   未接入。下一步波次：预取 NDK → 编 llama.cpp arm64
-   CPU-only .so 集（钉 commit）→ JNI shim → 真机测
-   tok/s（prefill/decode 分开报）与内存峰值。
-2. **编译验证只到 javac stub**：`LocalLlmPlugin.java`
-   以自写 Capacitor/Android stub 类 `javac -encoding
-   UTF-8` 编过（语法/类型层）；真 gradle assembleDebug
-   未跑（原因见交付报告），`PluginCall.getLong` /
-   `JSObject.keys/opt` / `notifyListeners` 等 API 面
-   须在真构建里复核。
-3. **体积数字多为社区口径**：llama .so 增量 5~15 MB 是
-   目标估算，LiteRT-LM AAR 未量；编出第一份 .so 后
-   回填实测字节，估算作废。
-4. **真机零验证**：下载续传/校验/进度事件、CPU decode
-   速度、热降频、OOM 门控均未在真机跑；模拟器 arm64
-   镜像若有也只能验流程不验速度。
-5. **A 线目录两条 URL 须改**（见「A 线目录核查」）：
-   轻档 gated + 体积对不上、均衡档官方仓无 Q4_0 文件。
-   改完 URL 后 sha256/approxBytes 按实测钉版；轻档是否
-   背 Gemma 条款待拍板（B 线建议不背）。
-6. **minSdk 抬升未决**：22 → 24（或 GPU 门控 28）
-   是产品决策，本文只摆账。
-7. **后台下载**：骨架下载绑插件生命周期，App 切后台
-   长时间下载的存活（前台服务/WorkManager）未做；
-   首版靠续传兜底，UI 明说下载中勿杀 App。
+APK：versionCode 87 / 1.0.87，50,952,192 B，sha256
+`8c03ff15b01ba67c876be8f62da9396d9fe4a878920ea3b971b09a72107ffeb1`，
+证书固定 `1089c560…`；引擎增量压缩后约 2.76 MB
+（liblocal_llm.so 5,454,760 B + libomp.so 961,440 B）。
+装前旧包 1.2.1-dev/code37 已 pull 备份并核证书同源，
+`install -r` 保数据升级；期间并行线 1.2.3-dev/code39
+曾覆盖安装，其包已备份在公司机
+`xiaotao-backup-20261222/parallel-1.2.3-dev-code39.apk`。
+
+下载（用户报「下载模型总是失败」后复验）：根因两层——
+① 目录原为 gated/404 死 URL（已换 ggml-org 非 gated
+钉版）；② Capacitor 原生桥 `addListener` 同步返回
+handle、无 `.then`，JS 按 Promise 用会在下载/生成前
+直接抛错（假桥已改同步形态锁回归）。另国内直连 HF
+公司网实测约 0.2 MB/s、hf-mirror 约 1.2 MB/s，故
+**镜像作主源、HF 官方作备源**，主源失败自动切备源
+Range 续传，sha256 钉版兜底。真机删 Gemma 后经
+App 下载链重下：720,425,600 B / 16 s（约 45 MB/s，
+手机 Wi-Fi），进度事件单调、verifying→ready，
+sha256Verified=true。证据
+`report/local-llm-20261222/download-raw.txt`。
+
+生成（manager.chatStream 真链，三条中文暧昧 prompt
+各两轮；稳态取第二轮，首轮含模型加载约 4–9 s）：
+
+| 模型 | 首字 TTFT | decode | 样本原文（节选） |
+|---|---|---|---|
+| Gemma 3 1B QAT Q4_0 | 0.27–0.44 s | 41–48 tok/s | 「哎呀！洗完澡？是啊！感觉像刚剪了新发一样，嫩嫩的～」偶有英文乱入（gosh darn it） |
+| Qwen3 1.7B Q4_K_M | 约 0.70 s | 约 32 tok/s | 「嘛，你这话说得我好难受啊。不过嘛，我早就想你了啦！…（眨眨眼）要不我帮你吹一下？」无 think 标签泄漏 |
+
+偶发 decode 掉到 3–11 tok/s（并发使用/热/调度抖动，
+未定位单因）；电池温度 35.5→36.3 °C、Thermal
+Status 0、电量 91% USB 充电中，短测未见热降频
+定论。质量定位不变：离线兜底下限，短、飘、称呼
+偶飘，未达云端人设成品感。原始记录
+`report/local-llm-20261222/bench-*-raw.txt`，设置页
+截图同目录。
+
+## 残差账（明说）
+
+1. 后台下载存活未做：切后台/杀 App 靠 `.part` 续传，
+   UI 明说下载中勿杀；前台服务/WorkManager 后续。
+2. minSdk 22 未抬，引擎 .so 以 android-24 +
+   armv8.2-a+dotprod 单变体构建，老芯片/低版本
+   load 失败时明说 unavailable，覆盖决策待拍板。
+3. CPU-only，GPU/OpenCL/Vulkan/NPU 未接；LiteRT-LM
+   第二引擎未做。
+4. 长时间持续生成热降频、OOM 门控边界、低端机
+   速度未测；偶发 decode 抖动根因未定位。
+5. Qwen 1.19 GB 全量 App 内下载未单独复验（同链
+   Gemma 已验，Qwen 文件经 adb 落盘 + sha256 对账）。
