@@ -37,10 +37,21 @@ public class XiaotaoAccessibilityService extends AccessibilityService {
 
     @Override public void onServiceConnected() { instance = this; }
     @Override public void onInterrupt() { }
-    @Override public void onDestroy() { hideStopOverlay(); instance = null; super.onDestroy(); }
+    // 系统解绑（用户关服务/OEM 回收）不一定走 onDestroy，不清 instance
+    // 会留假「已连接」；只清自己，免得误清新实例。
+    @Override public boolean onUnbind(android.content.Intent intent) {
+        if (instance == this) instance = null;
+        return super.onUnbind(intent);
+    }
+    @Override public void onDestroy() {
+        hideStopOverlay();
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
 
-    static boolean isEnabled() { return instance != null; }
+    /** 实例是否已连上（能干活）；「用户是否开启」看 AccessibilityState。 */
+    static boolean isConnected() { return instance != null; }
 
     // ------------------------------------------------------------ 快照
     static class Node {
