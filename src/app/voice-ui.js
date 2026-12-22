@@ -195,7 +195,7 @@ export function createMockVoiceAdapter(storage = globalThis.localStorage) {
   };
   return {
     kind: 'mock',
-    mockReply: '好呀，已经记下啦。明天上午十点，我会提醒你给妈妈打电话。',
+    mockReply: '这是演示模式，我还没真听见你说话，也没记下任何事。装上带语音的包再跟我说话吧。',
     async getModelState() {
       return normalizeModelState({
         status: modelReady ? 'ready' : 'missing',

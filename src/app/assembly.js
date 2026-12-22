@@ -459,7 +459,8 @@ export function createAssembly(ctx) {
             }),
           });
         }
-        voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), {
+        // 无真桥不注入麦克风钮（禁止假入口，评审 P0）
+        if (bridge) voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), {
           assistantName: store.get().assistant?.name || '',
           isBusy: () => store.get().chatBusy,
           onTranscript: async text => sendText(text),

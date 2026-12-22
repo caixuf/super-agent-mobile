@@ -294,7 +294,7 @@ export function mountComposer(el, props = {}) {
     const text = String(raw ?? textarea.value).trim().slice(0, state.maxLength);
     const images = raw === undefined ? attachments : [];
     if ((!text && !images.length) || destroyed) return false;
-    if (state.busy && images.length) return false; // busy 只插话文本，图片等回完
+    // busy 带图也上送，装配层 toast 明说等回完（不静默吞）
     if (raw === undefined) {
       textarea.value = '';
       attachments = [];
