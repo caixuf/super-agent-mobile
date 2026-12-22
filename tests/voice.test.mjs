@@ -44,7 +44,9 @@ function fakeBridge(overrides = {}) {
     calls,
     listeners,
     emit(ev) { for (const fn of [...listeners]) fn(ev); },
-    async addListener(name, fn) {
+    // 真机形状：Capacitor 注入的 addListener 同步回 {remove}，
+    // 不是 Promise（async 假桥曾掩盖装配期 .then 抛错）。
+    addListener(name, fn) {
       assert.equal(name, 'voiceEvent');
       listeners.add(fn);
       return { remove: () => listeners.delete(fn) };

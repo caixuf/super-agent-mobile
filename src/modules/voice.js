@@ -561,6 +561,26 @@ export function voiceReadiness(statusMap = {}) {
   };
 }
 
+// 真机形状钉子（2026-12-22 真机「语音界面没装配成功」根因）：
+// Capacitor 原生注入的 Plugins.Voice.addListener 同步返回普通
+// 对象 {remove}，不是 Promise（JSExport 生成的 t.addListener 转
+// Capacitor.addListener，native-bridge 直接回 {remove}）；只有
+// @capacitor/core registerPlugin 代理才回 Promise。本仓不打包
+// core、直用 Plugins.*，对 addListener 结果直接 .then/.catch
+// 会在真机同步抛 TypeError，把整个语音装配打挂（假桥写成 async
+// 的单测掩盖了这点）。所有 voiceEvent 订阅统一经此归一：
+// 同步返回 / Promise / 同步抛错都不外抛，失败明说日志回 null，
+// 调用方据此降级，不假装已订阅。
+export function subscribeVoiceEvents(bridge, fn) {
+  try {
+    return Promise.resolve(bridge.addListener('voiceEvent', fn))
+      .catch(e => { console.error('[voice] 事件订阅失败', e); return null; });
+  } catch (e) {
+    console.error('[voice] 事件订阅失败', e);
+    return Promise.resolve(null);
+  }
+}
+
 // createModelManager：下载编排。原生桥负责真下载（HTTP Range
 // 断点续传、落盘、解包、校验），JS 负责状态机与人话：
 //   bridge.modelStatus() -> { [id]: {state, downloadedBytes, totalBytes} }
@@ -603,7 +623,7 @@ export function createModelManager({
 
   async function attachProgressListener() {
     if (!bridge?.addListener || listenerHandle) return;
-    listenerHandle = await bridge.addListener('voiceEvent', (ev) => {
+    listenerHandle = await subscribeVoiceEvents(bridge, (ev) => {
       if (!ev || ev.kind !== 'download-progress' || !entries.has(ev.id)) return;
       const e = entries.get(ev.id);
       patch(ev.id, {
@@ -747,7 +767,8 @@ export function createModelManager({
 //   stopSpeaking()                       立即停播（打断用）
 //   modelStatus() / downloadModel({id,url,archive,resume})
 //   cancelDownload({id}) / verifyModel({id,files,sha256})
-//   addListener('voiceEvent', fn) -> {remove()}
+//   addListener('voiceEvent', fn) -> {remove()}（真机同步返回普通
+//   对象、非 Promise，订阅一律走 subscribeVoiceEvents 归一）
 // 事件 voiceEvent（带 kind 字段，与 httpEvent 同构）：
 //   {kind:'vad', speech, rms}            VAD 帧
 //   {kind:'partial', text}               ASR 中间结果
@@ -801,7 +822,7 @@ export function wireVoiceEvents(bridge, session, { onFinal = () => {} } = {}) {
   }
   let handle = null;
   let disposed = false;
-  const ready = bridge.addListener('voiceEvent', (ev) => {
+  const ready = subscribeVoiceEvents(bridge, (ev) => {
     if (!ev || disposed) return;
     switch (ev.kind) {
       case 'vad':

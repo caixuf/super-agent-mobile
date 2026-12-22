@@ -21,16 +21,28 @@
 ## 集成状态（2026-12-22 收口）
 
 三件（JS 核心 / UI / 原生桥）已接线成一条链，真桥在场走
-真实现，无桥明说演示：
+真实现；模型未下载打开即下载引导（约 169 MB，建议 Wi-Fi）；
+原生无桥（旧包）入口打开明说更新 App，网页无桥不注入麦钮：
 
 | 环节 | 接线 |
 |---|---|
-| 门面挂载 | `assembly.js` 装配 composer 时 `voiceBridgeOrNull()` 探测真桥（Capacitor Voice 插件方法齐全 + 原生平台），在场才把 `createVoiceFacade`（`src/app/voice-facade.js`：`createVoiceSession` 状态机 + `createModelManager` 下载编排的 UI 形状适配）挂 `window.__saVoice`；无桥（网页/旧包）不挂，UI 自动 mock 演示且 sheet 明说「演示识别」 |
+| 门面挂载 | `assembly.js` 装配 composer 时 `voiceBridgeOrNull()` 探测真桥（Capacitor Voice 插件方法齐全 + 原生平台），在场才把 `createVoiceFacade`（`src/app/voice-facade.js`：`createVoiceSession` 状态机 + `createModelManager` 下载编排的 UI 形状适配）挂 `window.__saVoice`；无桥不挂门面（原生旧包走不可用说明页，网页不注入入口） |
 | 模型下载 | UI 一键下载 -> 门面聚合逐模型进度 -> 管理器顺序下 VAD->ASR->TTS（Range 续传、校验）；蜂窝网络大体积先弹确认（`navigator.connection.type` 粗判，读不到按 unknown 不拦不冒充 Wi-Fi），拒绝明说不下 |
 | 听 | 按住开麦前 `prepare` 加载模型（缺识别模型明说）；partial/电平实时转发 UI；松开 `stopListening` 等原生 final（1.5s 超时回 partial，不编造）；VAD 提前判停的 final 直接回 |
 | 想->说 | 识别文本走同一条 `sendText` 聊天链路；`chat.send` 返回本轮回复正文（`assistantReply`/流式落点统一记 `lastReplyText`），`sendText` 回传 `onTranscript`，UI 进「说」态朗读；无回复回 null 不编造朗读 |
 | 朗读/打断 | 门面按当前形象 `voiceForPersona` 选音色（sid/speed/pitch）调原生 `speak`，电平驱动律动，播完 onEnd 关 sheet；打断按钮/关 sheet 经门面 `stopSpeaking` 停播 + 状态机回 idle，被打断不冒充播完。thinking 态打断只关 UI 不取消聊天请求（回复回来不再朗读） |
 | 测试 | `tests/voice.test.mjs`（核心 36）+ `tests/voice-facade.test.mjs`（门面 12：下载聚合/蜂窝确认/听-停-final/音色/打断/无桥 mock 认领）假桥全链；全量单测 970（969 过 1 跳过）+ smoke PASS。`npm test` 尾部 `verify-apk --require` 门禁需真 APK，本轮未跑（明说）；e2e-gate 卡「私密 modeBar」为存量红（干净 HEAD 同样失败，与语音无关） |
+
+真机装配钉子（2026-12-22 真机「语音界面没装配成功」根因已修）：
+Capacitor 原生注入的 `Plugins.Voice.addListener` 同步返回普通
+对象 `{remove}`、不是 Promise（JSExport/native-bridge 生成；
+只有 @capacitor/core registerPlugin 代理才回 Promise，本仓
+不打包 core）。对它直接 `.then/.catch` 会在装配期同步抛
+TypeError，整个语音界面挂不上。所有 voiceEvent 订阅统一走
+`subscribeVoiceEvents` 归一（同步返回/Promise/同步抛错都不
+外抛）；假桥必须用真机形状（同步回 {remove}），async 假桥会
+掩盖此 bug。回归：`tests/voice-ui-dom.test.mjs` 真机形状桥
+全链装配 + 未下载引导 + 说明页。
 
 残差（集成层）：barge-in 语音打断需朗读期间保持开麦，
 当前 UI 是顺序流（听->想->说），只有按钮打断；连续对话

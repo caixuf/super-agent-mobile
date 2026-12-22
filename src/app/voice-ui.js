@@ -65,6 +65,33 @@ export function normalizeModelState(raw) {
   };
 }
 
+/**
+ * 错误人话化：原生拒绝回的是 {code, message} 普通对象，JS 层
+ * 还可能抛英文 TypeError。按 code 先分类；已是人话中文的原样
+ * 保留（带细节）；英文/技术串一律换成能照着做的中文，不把
+ * "is not a function" 这类话端给用户。
+ */
+export function humanVoiceError(e, fallback = '语音出了点问题，再试一次，或先打字聊天。') {
+  const code = String(e?.code || '');
+  const msg = String(e?.message || e || '').trim();
+  if (code === 'voice/mic-denied' || /permission|RECORD_AUDIO/i.test(msg)) {
+    return '麦克风权限还没给，去系统设置里允许这个 App 用麦克风，再回来试。';
+  }
+  if (code === 'voice/models-missing') {
+    return '语音模型还没下载好，先下载模型再用语音，打字不受影响。';
+  }
+  if (code === 'voice/native-unavailable') {
+    return '这个安装包还没有语音功能，更新 App 后再试，先打字聊天。';
+  }
+  if (code === 'voice/download-failed' || code === 'voice/verify-failed') {
+    return /[\u4e00-\u9fff]/.test(msg) ? msg
+      : '模型没下载下来，检查网络后再试，已下载的部分保留着会接着传。';
+  }
+  if (/[\u4e00-\u9fff]/.test(msg)
+    && !/TypeError|is not a function|undefined|\[object/i.test(msg)) return msg;
+  return fallback;
+}
+
 const pick = (obj, names) => {
   for (const n of names) if (typeof obj?.[n] === 'function') return obj[n].bind(obj);
   return null;
@@ -92,7 +119,10 @@ export function adaptVoiceCore(core) {
   function subscribe() {
     if (subscribed || !bridgeShaped) return;
     subscribed = true;
-    Promise.resolve(core.addListener('voiceEvent', (e) => {
+    // 真机 addListener 同步回 {remove} 且可能同步抛错：归一成
+    // Promise 并兜住同步异常，订阅失败只降级事件流不打挂 UI。
+    let handleOrPromise;
+    try { handleOrPromise = core.addListener('voiceEvent', (e) => {
       if (!e) return;
       if (e.kind === 'partial') evt.partial?.(String(e.text || ''));
       else if (e.kind === 'vad') evt.level?.(rmsToLevel(e.rms));
@@ -111,7 +141,8 @@ export function adaptVoiceCore(core) {
           downloadedBytes: all.reduce((s, x) => s + x.done, 0),
         }));
       }
-    })).catch(() => { subscribed = false; });
+    }); } catch { subscribed = false; return; }
+    Promise.resolve(handleOrPromise).catch(() => { subscribed = false; });
   }
   return {
     kind: 'core',
@@ -257,6 +288,30 @@ export function createMockVoiceAdapter(storage = globalThis.localStorage) {
   };
 }
 
+/**
+ * 不可用适配器：原生平台但 Voice 插件不在场/不齐（旧安装包）
+ * 或装配失败时用。入口照常打开 sheet 明说原因与下一步，
+ * 不注入假下载/假聆听，也不静默没入口让用户猜。
+ */
+export function createUnavailableVoiceAdapter(reason) {
+  const text = String(reason || '这个安装包还没有语音功能，更新 App 后再试。');
+  const fail = () => { throw new Error(text); };
+  return {
+    kind: 'unavailable',
+    reason: text,
+    async getModelState() {
+      return normalizeModelState({ status: 'missing', sizeBytes: 0 });
+    },
+    downloadModel: fail,
+    cancelDownload() {},
+    startListening: fail,
+    async stopListening() { return { text: '' }; },
+    cancelListening() {},
+    speak: fail,
+    stopSpeaking() {},
+  };
+}
+
 export function resolveVoiceAdapter(win = globalThis) {
   return adaptVoiceCore(win.__saVoice || win.SaVoice || win.voiceCore
     || win.Capacitor?.Plugins?.Voice)
@@ -278,8 +333,12 @@ const el = (tag, cls, text) => {
  * 不朗读（回复文本回传归聊天层接线，UI 不编造）；mock 时用演示回复走完三态。
  */
 export function mountVoiceUi(anchor, props = {}) {
+  // 单例挂载：重复装配（ensureComposer 重跑/失败回落重挂）先拆
+  // 旧的，不叠两个麦钮/两层 sheet。
+  try { globalThis.__saVoiceUi?.destroy?.(); } catch { /* 旧句柄已失效 */ }
   const adapter = props.adapter || resolveVoiceAdapter();
   const isMock = adapter.kind === 'mock';
+  const isUnavailable = adapter.kind === 'unavailable';
   let assistantName = props.assistantName || '';
   const name = () => assistantName
     || (document.body?.dataset?.theme === 'nova' ? '澜姐' : '小桃');
@@ -426,7 +485,7 @@ export function mountVoiceUi(anchor, props = {}) {
     show(guide, state === 'guide' || state === 'downloading');
     show(wave, ['ready', 'listening', 'speaking'].includes(state));
     show(holdBtn, state === 'ready');
-    show(downloadBtn, state === 'guide');
+    show(downloadBtn, state === 'guide' && !isUnavailable);
     show(interruptBtn, state === 'thinking' || state === 'speaking');
     show(retryBtn, state === 'error');
     show(cancelBtn, ['guide', 'downloading', 'ready', 'listening', 'error'].includes(state));
@@ -434,7 +493,16 @@ export function mountVoiceUi(anchor, props = {}) {
     orbMic.hidden = state === 'thinking' || state === 'speaking';
     orbSpeak.hidden = state !== 'speaking';
 
-    if (state === 'guide') {
+    if (state === 'guide' && isUnavailable) {
+      status.textContent = '语音还没准备好';
+      transcriptEl.textContent = '';
+      guideDesc.textContent = adapter.reason;
+      guideMeta.textContent = '打字聊天不受影响';
+      progressWrap.hidden = true;
+      progressText.hidden = true;
+      hint.textContent = '';
+      cancelBtn.textContent = '先打字';
+    } else if (state === 'guide') {
       status.textContent = '先把语音模型带回家';
       transcriptEl.textContent = '';
       guideDesc.textContent = `下载一次，之后${name()}在手机本地听你说话，不上传录音。`;
@@ -529,7 +597,7 @@ export function mountVoiceUi(anchor, props = {}) {
       status.textContent = '下载好啦，按住说话';
     } catch (e) {
       if (state !== 'downloading') return; // 用户已取消并离开
-      errorText = `模型没下载下来：${e?.message || e}。检查网络后再试，打字聊天不受影响。`;
+      errorText = humanVoiceError(e, '模型没下载下来，检查网络后再试，打字聊天不受影响。');
       setState('error');
     }
   }
@@ -552,7 +620,7 @@ export function mountVoiceUi(anchor, props = {}) {
         onLevel: (v) => { levelTarget = Math.min(1, Math.max(0, Number(v) || 0)); },
       });
     } catch (e) {
-      errorText = `没能开始听：${e?.message || e}。可以检查麦克风权限，或先打字。`;
+      errorText = humanVoiceError(e, '没能开始听，可以检查麦克风权限，或先打字。');
       setState('error');
     }
   }
@@ -571,7 +639,7 @@ export function mountVoiceUi(anchor, props = {}) {
       const r = await adapter.stopListening();
       text = String((typeof r === 'string' ? r : r?.text) || text).trim();
     } catch (e) {
-      errorText = `识别没完成：${e?.message || e}。再说一次试试。`;
+      errorText = humanVoiceError(e, '识别没完成，再说一次试试。');
       setState('error');
       return;
     }
@@ -588,7 +656,7 @@ export function mountVoiceUi(anchor, props = {}) {
       reply = await props.onTranscript?.(text);
     } catch (e) {
       if (!interrupted) {
-        errorText = `这句没发出去：${e?.message || e}。可以打字重试。`;
+        errorText = humanVoiceError(e, '这句没发出去，可以打字重试。');
         setState('error');
       }
       return;
@@ -607,7 +675,7 @@ export function mountVoiceUi(anchor, props = {}) {
       });
     } catch (e) {
       if (!interrupted) {
-        errorText = `回复没能读出来：${e?.message || e}。文字回复已经在聊天里了。`;
+        errorText = humanVoiceError(e, '回复没能读出来，文字回复已经在聊天里了。');
         setState('error');
       }
     }

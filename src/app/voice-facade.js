@@ -10,7 +10,7 @@
 // 与事件转发，不复制任何一层的逻辑。
 
 import {
-  createVoiceSession, createModelManager, wireVoiceEvents,
+  createVoiceSession, createModelManager, wireVoiceEvents, subscribeVoiceEvents,
   voiceForPersona, levelFromRms, VOICE_MODELS, totalApproxBytes,
   VAD_SILENCE_MS,
 } from '../modules/voice.js';
@@ -83,11 +83,13 @@ export function createVoiceFacade({
   });
   // 电平直通 UI（session 只在 speech 帧 notify，律动要每帧）；
   // partial 以 session 快照为准（feedPartial 已过滤非 listening 帧）。
-  bridge.addListener('voiceEvent', (ev) => {
+  // 真机 addListener 同步回 {remove} 非 Promise，必须经归一
+  // helper 订阅，直接 .catch 链式调用会在装配期同步抛错。
+  subscribeVoiceEvents(bridge, (ev) => {
     if (!ev) return;
     if (ev.kind === 'vad') levelCb?.(levelFromRms(ev.rms));
     else if (ev.kind === 'level') speakLevelCb?.(levelFromRms(ev.rms));
-  }).catch(e => console.error('[voice] 电平事件订阅失败', e));
+  });
   session.subscribe((snap) => {
     if (snap.state === 'listening') partialCb?.(snap.partialText);
   });
@@ -113,7 +115,13 @@ export function createVoiceFacade({
       // paused），会把管理器 downloading 态冲掉。
       const busy = Object.values(snap).some(
         e => e.state === 'downloading' || e.state === 'verifying');
-      if (!busy) await models.refresh();
+      // 对账失败（原生 modelStatus 拒绝等）不拖垮打开界面：
+      // 按内存态/清单约数回报 missing，UI 照常给下载引导，
+      // 真下载时再把原生错误人话摆出来，不静默假装已就绪。
+      if (!busy) {
+        try { await models.refresh(); }
+        catch (e) { console.error('[voice] 模型状态对账失败，按未下载引导', e); }
+      }
       return aggregateModelState(models.getSnapshot());
     },
 

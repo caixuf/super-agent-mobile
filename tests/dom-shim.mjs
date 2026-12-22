@@ -70,6 +70,15 @@ class Node {
     }
   }
   appendChild(node) { this.append(node); return node; }
+  insertBefore(node, ref) {
+    if (!ref) { this.append(node); return node; }
+    node.remove();
+    const at = this.childNodes.indexOf(ref);
+    if (at < 0) throw new Error('insertBefore: 参考节点不在父节点内');
+    node.parentNode = this;
+    this.childNodes.splice(at, 0, node);
+    return node;
+  }
   replaceChildren(...nodes) {
     for (const c of [...this.childNodes]) c.remove();
     this.append(...nodes);
@@ -407,9 +416,11 @@ export function buildPhone(document) {
     if (route !== 'home') main.hidden = true;
   }
   const footer = mk('footer', 'footerMount');
+  // 与 src/index.html 对齐：voiceMount 在 composerMount 之前
+  const voice = document.createElement('div'); voice.id = 'voiceMount';
   const composer = document.createElement('div'); composer.id = 'composerMount';
   const tabbar = document.createElement('nav'); tabbar.id = 'tabbarMount';
-  footer.append(composer, tabbar);
+  footer.append(voice, composer, tabbar);
   document.body.append(phone);
   return phone;
 }
