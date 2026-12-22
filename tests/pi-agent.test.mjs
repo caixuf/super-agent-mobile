@@ -573,3 +573,89 @@ test('bundle alias 瘦身：pi-schema 不进包，轻校验在产物里真拦截
   assert.equal(executed, 0, 'bundle 内轻校验拦截非法参数，不进执行器');
   assert.equal(res.text, '参数不对，我换个查法');
 });
+
+// 发图报错回归（2026-12-22 真机：发图+「这是啥」报「pi 工具循环
+// 需要以 user 消息结尾」）：带图 user 消息 content 是 canonical
+// parts 数组，run 入口只认字符串会把整条过滤掉；streamFn 转换
+// 只取 textOf 会把图片吞掉。两处都必须保图。
+const PNG_PART = { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' };
+
+test('带图发送+pi 循环：canonical parts 入 messages，识图回复通（双协议）', async () => {
+  for (const protocol of ['anthropic', 'openai']) {
+    const seen = [];
+    const loop = createPiToolLoop({
+      protocol, tools: [READ_TOOL], parseJsonIntent,
+      executeTool: async () => ({ ok: true, forModel: '工具结果' }),
+      chatWithTools: async (msgs, onDelta) => {
+        seen.push(msgs);
+        onDelta('这是只猫，圆滚滚的');
+        return { text: '这是只猫，圆滚滚的', toolCalls: [] };
+      },
+    });
+    const res = await loop.run({
+      systemPrompt: '你是小桃',
+      messages: [
+        { role: 'user', content: '在吗' },
+        { role: 'assistant', content: '在呢' },
+        { role: 'user', content: [PNG_PART, { type: 'text', text: '这是啥' }] },
+      ],
+    });
+    assert.equal(res.text, '这是只猫，圆滚滚的', protocol);
+    const last = seen[0].at(-1);
+    assert.equal(last.role, 'user', protocol);
+    assert.deepEqual(last.content, [PNG_PART, { type: 'text', text: '这是啥' }],
+      `${protocol}：图片 canonical part 必须原样到 llm 层`);
+  }
+});
+
+test('带图发送+pi 循环：纯图首条（无文字）也入 messages', async () => {
+  const seen = [];
+  const loop = createPiToolLoop({
+    protocol: 'openai', tools: [], parseJsonIntent,
+    executeTool: async () => ({ ok: true, forModel: '' }),
+    chatWithTools: async (msgs, onDelta) => {
+      seen.push(msgs);
+      onDelta('看到图啦');
+      return { text: '看到图啦', toolCalls: [] };
+    },
+  });
+  const res = await loop.run({
+    systemPrompt: '你是小桃',
+    messages: [{ role: 'user', content: [PNG_PART] }],
+  });
+  assert.equal(res.text, '看到图啦');
+  assert.deepEqual(seen[0].at(-1).content, [PNG_PART]);
+});
+
+test('带图发送+工具轮：工具转述轮历史仍带图，不丢不重', async () => {
+  const { loop, calls } = scriptedLoop({
+    responses: [
+      { text: '我看看', toolCalls: [{ id: 'c1', name: 'task_status', args: {} }] },
+      { text: '图里是猫，后台也没事' },
+    ],
+  });
+  const res = await loop.run({
+    systemPrompt: '你是小桃',
+    messages: [{ role: 'user', content: [PNG_PART, { type: 'text', text: '这是啥，顺便查进度' }] }],
+  });
+  assert.equal(res.text, '我看看\n图里是猫，后台也没事');
+  for (const call of calls) {
+    const user = call.msgs.find((m) => m.role === 'user');
+    assert.deepEqual(user.content, [PNG_PART, { type: 'text', text: '这是啥，顺便查进度' }]);
+  }
+});
+
+test('piMessagesToLlm：pi 图片块 mimeType 还原 canonical mediaType，纯文本收敛字符串', () => {
+  const out = piMessagesToLlm([
+    { role: 'user', content: '纯文本', timestamp: 1 },
+    {
+      role: 'user', timestamp: 2,
+      content: [
+        { type: 'image', data: PNG_PART.data, mimeType: 'image/png' },
+        { type: 'text', text: '这是啥' },
+      ],
+    },
+  ], 'anthropic');
+  assert.equal(out[0].content, '纯文本');
+  assert.deepEqual(out[1].content, [PNG_PART, { type: 'text', text: '这是啥' }]);
+});
