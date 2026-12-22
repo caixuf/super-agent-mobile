@@ -367,3 +367,20 @@
   .avatar-stage .avatar-stage__halo { opacity: 0.8; }
   .avatar-stage .avatar-stage__dots > i { opacity: 0.8; }
 }
+
+/* polish-home: arch 沉浸无硬边（L3）— 柔描边+软影定形，底部渐隐收窄，
+   光晕径向渐隐到透明不露矩形；七状态动作不变。 */
+.avatar-stage--shape-arch .avatar-stage__ring{
+  border:1px solid color-mix(in srgb,var(--accent) 20%,transparent);
+  box-shadow: none; }
+.avatar-stage--shape-arch .avatar-stage__fade{height:14%;
+  background:linear-gradient(to bottom,transparent,color-mix(in srgb,var(--bg) 72%,transparent))}
+.avatar-stage__halo{background:radial-gradient(circle at 50% 42%,
+  color-mix(in srgb,var(--brand-2) 48%,transparent) 0%,
+  color-mix(in srgb,var(--brand) 20%,transparent) 44%,transparent 68%)}
+.avatar-stage--shape-arch .avatar-stage__dots{top:7%;right:12%}
+.avatar-stage--shape-arch .avatar-stage__ring{
+  -webkit-mask-image:linear-gradient(to bottom,black 90%,transparent 100%);
+  mask-image:linear-gradient(to bottom,black 90%,transparent 100%)}
+.avatar-stage--shape-arch .avatar-stage__img,
+.avatar-stage--shape-arch .avatar-stage__video{object-position:44% 22%}

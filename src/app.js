@@ -102,12 +102,14 @@ secretaryReady.then(async () => {
 });
 assembly.refreshHost();
 flushMemorySync();
+// 进 App 主动问候：稍等首屏装配稳了再开口（频率闸在 greeting 内）
+setTimeout(() => { assembly.maybeGreet('boot'); }, 900);
 window.addEventListener('online', () => { assembly.refreshAll(); flushMemorySync(); });
 window.addEventListener('storage', assembly.refreshAll);
 window.addEventListener('focus', assembly.refreshAll);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { assembly.onForeground(); flushMemorySync(); }
-  else { memory.flush().catch(() => {}); flushSecretary().catch(() => {}); }
+  else { assembly.noteSeen(); memory.flush().catch(() => {}); flushSecretary().catch(() => {}); }
 });
 setInterval(() => assembly.maybeGovernNow(), 30 * 60 * 1000);
 window.addEventListener('pagehide', () => { memory.flush().catch(() => {}); flushSecretary().catch(() => {}); });

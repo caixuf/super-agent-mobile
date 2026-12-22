@@ -1,9 +1,10 @@
 // 她的朋友圈屏（2026-12-22）：封面 + 动态流（去面板化时间流行，
-// 不是卡片墙）+ 点赞/评论往来/删除 + 自动发开关 +「让她发一条」。
+// 不是卡片墙）+ 点赞/评论往来/删除。她默认主动发（自动发+场景
+// 生图默认开，费用明示可关），手动「让她发一条」按钮已移除。
 // 数据与动作全经 props.moments（装配层接 modules/moments.js），
 // 组件不直读 localStorage；动态文本全走 textContent。
 import { el, iconEl, fmtWhen } from './primitives.js';
-import { MOMENT_KIND_LABEL } from '../modules/moments.js';
+import { MOMENT_KIND_LABEL, MOMENT_SCENES } from '../modules/moments.js';
 
 function normalize(props) {
   const p = props || {};
@@ -18,6 +19,7 @@ function normalize(props) {
     privateMode: !!p.privateMode,
     moments: p.moments || null,
     personaMap: p.personaMap || {},
+    currentId: asst.presetId || '',
     toast: typeof p.toast === 'function' ? p.toast : () => {},
     confirmDlg: typeof p.confirmDlg === 'function' ? p.confirmDlg : null,
     onCountsChange: typeof p.onCountsChange === 'function' ? p.onCountsChange : () => {},
@@ -67,27 +69,36 @@ export function mountMoments(root, props = {}) {
     return sec;
   }
 
-  function autoBar(s) {
-    const bar = el('div', 'moments-bar');
-    bar.append(el('span', 'moments-bar__note',
-      p.privateMode ? '她的朋友圈 · 私密模式开着，她先不发' : '她的朋友圈 · 她每天自己发一条'));
+  function switchRow(action, text, checked, aria) {
     const label = el('label', 'moments-switch');
     const input = el('input', 'moments-switch__input');
     input.type = 'checkbox';
-    input.checked = !!s.auto;
-    input.dataset.action = 'auto-toggle';
-    input.setAttribute('aria-label', '自动发动态');
-    label.append(el('span', 'moments-switch__text', '自动发'));
+    input.checked = !!checked;
+    input.dataset.action = action;
+    input.setAttribute('aria-label', aria);
+    label.append(el('span', 'moments-switch__text', text));
     label.append(input);
     label.append(el('span', 'moments-switch__track'));
-    bar.append(label);
+    return label;
+  }
+  function autoBar(s) {
+    const bar = el('div', 'moments-bar');
+    bar.append(el('span', 'moments-bar__note',
+      p.privateMode ? '她的朋友圈 · 私密模式开着，她先不发'
+        : '她的朋友圈 · 她会自己发，场景配图自动生成（约 ¥0.143/张，可关）'));
+    bar.append(switchRow('auto-toggle', '自动发', s.auto, '自动发动态'));
+    bar.append(switchRow('scene-toggle', '场景生图', s.sceneImage !== false,
+      '场景生图，约每张 0.143 元'));
     return bar;
   }
 
   function postRow(post) {
     const who = p.personaMap[post.personaId] || {};
-    const authorName = who.name || p.name;
-    const authorSrc = who.avatarSrc || p.avatarSrc;
+    // 历史动态按 post.personaId 署名/头像/配图，不跟当前形象串人设；
+    // personaMap 缺该人设时也不借当前形象的名字头像冒充。
+    const isCurrent = post.personaId === p.currentId;
+    const authorName = who.name || (isCurrent ? p.name : '她');
+    const authorSrc = who.avatarSrc || (isCurrent ? p.avatarSrc : '');
     const art = el('article', 'moments-post');
     if (authorSrc) {
       const ava = el('img', 'moments-post__ava');
@@ -101,12 +112,18 @@ export function mountMoments(root, props = {}) {
     head.append(el('span', 'moments-post__time', fmtWhen(post.createdAt) || ''));
     body.append(head);
     body.append(el('p', 'moments-post__text', post.text));
-    const photoSrc = post.image || (post.imageRef === 'current' ? p.heroSrc : '');
+    const photoSrc = post.imageData || post.image || who.heroSrc || (isCurrent ? p.heroSrc : '');
     if (photoSrc) {
       const img = el('img', 'moments-post__photo');
       img.src = photoSrc; img.alt = `${authorName}的动态配图`;
       img.loading = 'lazy';
       body.append(img);
+      const sceneLabel = MOMENT_SCENES[post.scene]?.label || '';
+      const statusTx = post.imageStatus === 'generated' ? `${sceneLabel} · AI 生成`
+        : post.imageStatus === 'generating' ? `${sceneLabel} · 场景图生成中…`
+          : post.imageStatus === 'fallback' ? `${sceneLabel} · 生图没成，先用预设图`
+            : '';
+      if (statusTx) body.append(el('p', 'moments-post__scene', statusTx));
     }
     const acts = el('div', 'moments-post__acts');
     const like = el('button', `moments-act m-press${post.liked ? ' is-on' : ''}`);
@@ -173,8 +190,8 @@ export function mountMoments(root, props = {}) {
     box.append(el('p', 'moments-empty__sub', p.privateMode
       ? '私密模式开着，她先不发。关掉私密模式，她就会开始记录日常啦。'
       : snap().auto
-        ? '点下面「让她发一条」，或者等她明天自己发。'
-        : '自动发关着呢。点下面「让她发一条」，或打开自动发。'));
+        ? '她会自己发第一条，等等她，或者在聊天里让她发一条。'
+        : '自动发关着呢，打开上面的开关她就会自己发。'));
     return box;
   }
 
@@ -195,12 +212,6 @@ export function mountMoments(root, props = {}) {
       if (i > 0) root.append(el('div', 'moments-hr'));
       root.append(postRow(post));
     });
-    const fab = el('button', 'moments-fab m-press');
-    fab.type = 'button';
-    fab.dataset.action = 'post-now';
-    fab.append(iconEl('sparkles', { size: 18 }));
-    fab.append(el('span', '', '让她发一条'));
-    root.append(fab);
     if (wasInput && focusId) {
       const next = root.querySelector('.moments-comment-input');
       if (next) { next.focus({ preventScroll: true }); }
@@ -251,9 +262,14 @@ export function mountMoments(root, props = {}) {
   }
 
   function onChange(e) {
-    if (e.target.dataset?.action === 'auto-toggle' && p.moments) {
+    if (!p.moments) return;
+    if (e.target.dataset?.action === 'auto-toggle') {
       const on = p.moments.setAuto(e.target.checked);
-      p.toast(on ? '好，她每天自己发一条' : '关啦，她不会自己发动态了');
+      p.toast(on ? '好，她会自己发动态了' : '关啦，她不会自己发动态了');
+      render();
+    } else if (e.target.dataset?.action === 'scene-toggle') {
+      const on = p.moments.setSceneImage?.(e.target.checked);
+      p.toast(on ? '场景生图开啦，每张约 ¥0.143' : '场景生图关啦，配图用预设图不花钱');
       render();
     }
   }
@@ -279,8 +295,13 @@ export function mountMoments(root, props = {}) {
   return {
     update(nextProps) {
       if (destroyed) return;
+      const prevId = p.currentId;
       props = { ...props, ...nextProps };
       p = normalize(props);
+      // 切形象后补发当前形象的动态（闸内静默），朋友圈跟随当前形象
+      if (p.currentId && p.currentId !== prevId) {
+        try { p.moments?.maybeAuto(); } catch { /* 补发失败不挡看动态 */ }
+      }
       render();
     },
     destroy() {

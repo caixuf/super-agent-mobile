@@ -232,7 +232,7 @@ test('modeBar 写入暂停段（R3 P1 收口）：原因+恢复路径常驻明�
   // 异常短名全报、全文在 aria-label，点「展开详情」才渲染全文段。
   const stacked = bar().querySelector('.is-stacked');
   assert.ok(stacked, '叠加态合并摘要条');
-  assert.match(stacked.textContent, /记忆写入已暂停 · 未填模型 API/);
+  assert.match(stacked.textContent, /记忆写入已暂停 · 模型还没配好/);
   assert.match(stacked.textContent, /展开详情/);
   assert.equal(stacked.getAttribute('aria-expanded'), 'false');
   assert.match(stacked.getAttribute('aria-label'), /重新保存模型配置后恢复/,

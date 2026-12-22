@@ -221,7 +221,7 @@ test('抽屉开合：Esc/遮罩/关闭钮，焦点回抽屉钮', () => {
   shell.destroy();
 });
 
-test('异常细提示：正常零占屏，离线/未配置/私密/语义降级不藏', () => {
+test('异常细提示：正常零占屏，离线/未配置/私密人话细提示，语义降级收抽屉不占首屏', () => {
   const phone = freshPhone();
   const store = makeStore();
   const shell = mountAppShell(phone, { store });
@@ -230,9 +230,10 @@ test('异常细提示：正常零占屏，离线/未配置/私密/语义降级�
   assert.doesNotMatch(bar().textContent, /已接模型|语义记忆就绪/);
   store.set({ online: false });
   assert.equal(bar().hidden, false);
-  assert.match(bar().textContent, /离线 · 本地记忆可用/);
+  assert.match(bar().textContent, /现在没网 · 本地记忆照常可用/);
   store.set({ online: true, llmConfigured: false, llmSavedConfigured: false, modelName: null });
-  assert.match(bar().textContent, /未填模型 API · 点这里去配置/);
+  assert.match(bar().textContent, /模型还没配好 · 点这里陪我配好/);
+  assert.doesNotMatch(bar().textContent, /API|语义模型|关键词兜底/, '首屏无技术术语');
   store.set({
     llmSavedConfigured: true, privateMode: true, modelName: 'deepseek-chat',
   });
@@ -242,7 +243,9 @@ test('异常细提示：正常零占屏，离线/未配置/私密/语义降级�
     privateMode: false, llmConfigured: true,
     embed: { ready: false, error: 'load failed' },
   });
-  assert.match(bar().textContent, /语义模型未加载 · 关键词兜底/);
+  assert.equal(bar().hidden, true, '语义降级是内部状态，首屏不展示（L1）');
+  assert.match(phone.querySelector('.app-shell__drawer').textContent, /本地语义记忆/,
+    '完整技术状态在抽屉二级入口可查，不藏');
   store.set({ embed: { ready: true, error: null } });
   assert.equal(bar().hidden, true, '恢复正常回到零占屏');
   shell.destroy();

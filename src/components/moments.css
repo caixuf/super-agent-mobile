@@ -30,11 +30,12 @@
   display: block; color: var(--muted); font-weight: var(--fw-normal); font-size: var(--fs-xs);
 }
 .moments-bar {
-  display: flex; align-items: center; gap: var(--space-3);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
   padding: var(--space-2) var(--space-5) var(--space-1);
   color: var(--muted); font-size: var(--fs-s);
 }
-.moments-bar__note { flex: 1; min-width: 0; }
+.moments-bar__note { flex: 1 1 100%; min-width: 0; }
+.moments-post__scene { margin: 6px 0 0; color: var(--muted); font-size: var(--fs-xs); }
 .moments-switch {
   display: inline-flex; align-items: center; gap: var(--space-2);
   min-height: var(--tap); cursor: pointer; flex: none;
@@ -116,13 +117,3 @@
 .moments-empty__ic { color: var(--accent-text); }
 .moments-empty__title { color: var(--text); font-weight: var(--fw-semibold); margin: var(--space-3) 0 4px; }
 .moments-empty__sub { margin: 0; font-size: var(--fs-s); line-height: var(--lh-normal); }
-.moments-fab {
-  position: sticky; bottom: var(--space-4); float: right;
-  margin: var(--space-4) var(--space-5) 0 0;
-  display: inline-flex; align-items: center; gap: 6px;
-  min-height: var(--tap); padding: 0 var(--space-5);
-  background: var(--grad-accent); color: var(--on-accent); border: 0;
-  border-radius: var(--radius-pill); font-size: var(--fs-m); font-weight: var(--fw-bold);
-  box-shadow: 0 10px 26px rgb(0 0 0 / 0.22); cursor: pointer;
-}
-.moments-fab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

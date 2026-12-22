@@ -268,12 +268,12 @@ export function mountAppShell(root, props) {
     }
     if (!privateSaved && !s.llmConfigured) {
       if (s.llmSavedConfigured) {
-        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型未生效', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
-      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '未填模型 API', tx: '未填模型 API · 点这里去配置', action: 'me' });
+        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型没生效', tx: '模型配好了但没生效 · 点这里去看看', action: 'me' });
+      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型还没配好', tx: '模型还没配好 · 点这里陪我配好', action: 'me' });
     }
-    if (!s.online) segs.push({ ic: 'wifi-off', short: '离线', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
-    // 语义加载中是瞬态不算异常（抽屉状态组明说），只有降级才上细提示。
-    if (s.embed?.error) segs.push({ ic: 'brain', short: '语义降级', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
+    if (!s.online) segs.push({ ic: 'wifi-off', short: '现在没网', tx: '现在没网 · 本地记忆照常可用', cls: 'is-warn' });
+    // 语义降级是内部状态（L1/2026-12-22 口径）：首屏不展示，
+    // 完整技术状态在抽屉「状态」组 + 记忆健康度里可查，不藏。
     const sig = JSON.stringify(segs);
     if (sig === modeSig) return; // 签名不变不重建，保住焦点与滚动位置
     modeSig = sig;

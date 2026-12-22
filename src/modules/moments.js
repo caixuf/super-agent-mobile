@@ -6,7 +6,11 @@
 //
 // 口径：
 //   - 文案本地人设模板生成，不依赖模型：不填 key/离线也能发，
-//     不冒充模型生成；配图用当前形象图，不额外生图不花钱。
+//     不冒充模型生成。配图默认她主动发+场景生图自动（2026-12-22
+//     拍板）：场景池按情绪/类型选，装配层走用户 MiniMax H3-Image
+//     约 ¥0.143/张，设置可关+费用明示，失败回落预设形象图明说。
+//   - 触发：日常时段 + 情绪高点/任务完成/纪念日/亲密度升级/
+//     日程节点事件；重要事件绕每日自动一条但仍受总闸防刷。
 //   - 双档：普通助理档得体温暖；暧昧陪伴档（用户主动开）才撒娇想念。
 //   - 不操纵依赖：想念不索取、不贬低现实关系；自动发可关、动态可删。
 //   - 存储 localStorage `sa_moments_v1` 一键（动态+评论+点赞+配置），
@@ -154,6 +158,38 @@ export function momentText(personaId, kind, mode, seed = 0) {
   return pick(companion ? [...L.daily, ...EXTRA_LINES.daily] : [...L.dailyAssistant, ...EXTRA_LINES.dailyAssistant]);
 }
 
+/** 场景池：配图按场景自动生图，情绪配场景。 */
+export const MOMENT_SCENES = Object.freeze({
+  cafe: { label: '咖啡馆', prompt: '温馨的街角咖啡馆窗边，拿铁拉花，午后柔光透过玻璃，生活气息，浅景深' },
+  seaside: { label: '海边', prompt: '晴天海边栈道，海风轻拂，蓝天白云，笑容明亮，度假氛围' },
+  study: { label: '书房', prompt: '安静的书房，木质书架与台灯，捧着一本书，暖黄灯光，专注温柔' },
+  'night-market': { label: '夜市', prompt: '热闹的夜市灯火，糖葫芦与小吃摊，霓虹暖光，人间烟火气' },
+  window: { label: '窗边夜色', prompt: '夜晚窗边，城市灯火在远处，抱着抱枕望向窗外，思念氛围，柔和夜光' },
+  garden: { label: '花园', prompt: '清晨花园小径，花开正好，阳光斑驳，清新治愈' },
+});
+export function sceneForMoment({ kind = 'daily', mood = '', period = '', seed = 0 } = {}) {
+  const n = Math.abs(Math.floor(seed) || 0);
+  if (kind === 'celebrate') return ['cafe', 'seaside', 'garden'][n % 3];
+  if (kind === 'miss') return period === 'night' || period === 'evening' ? 'window' : 'night-market';
+  if (mood === 'happy' || mood === 'warm' || mood === '开心' || mood === '心情不错') {
+    return ['seaside', 'cafe', 'garden'][n % 3];
+  }
+  if (mood === 'low' || mood === '有点低落' || mood === 'sleepy' || mood === '困了') return 'study';
+  if (period === 'morning') return 'garden';
+  if (period === 'evening' || period === 'night') return 'night-market';
+  return ['cafe', 'study', 'seaside'][n % 3];
+}
+/** 场景生图 prompt：人设一致性（identity 单源）+ 场景 + 情绪。 */
+export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assistant' } = {}) {
+  const p = resolvePersona(personaId);
+  const scene = MOMENT_SCENES[sceneId] || MOMENT_SCENES.cafe;
+  const moodTx = kind === 'celebrate' ? '开心庆祝的神情'
+    : kind === 'miss' ? '带着想念的温柔神情'
+      : kind === 'mood' ? '心情很好的神情' : '自然放松的神情';
+  return `${p.identity}，${p.name}，${scene.prompt}，${moodTx}，`
+    + '3D 渲染质感，半身像，构图适合朋友圈配图，画面干净无文字无水印';
+}
+
 /** 评论回复文案：按评论情绪粗分夸奖/想念/日常，人设模板即时回。 */
 const REPLY_NEGATIVE = {
   companion: ['哼，那我也要黏着你，哄到你改口为止。', '不许讨厌我……好吧，先抱抱，气消了再说。'],
@@ -245,6 +281,12 @@ function sanitizePost(raw) {
     text,
     image: typeof raw.image === 'string' && !raw.image.startsWith('data:') ? raw.image.slice(0, 500) : '',
     imageRef: raw.imageRef === 'current' || (typeof raw.image === 'string' && raw.image.startsWith('data:')) ? 'current' : '',
+    imageData: typeof raw.imageData === 'string' && raw.imageData.startsWith('data:image/')
+      && raw.imageData.length <= 600_000 ? raw.imageData : '',
+    scene: MOMENT_SCENES[raw.scene] ? raw.scene : '',
+    imageStatus: ['preset', 'generating', 'generated', 'fallback'].includes(raw.imageStatus)
+      ? raw.imageStatus : 'preset',
+    trigger: typeof raw.trigger === 'string' ? raw.trigger.slice(0, 32) : '',
     createdAt,
     liked: !!raw.liked,
     likeCounted: !!raw.likeCounted,
@@ -262,10 +304,11 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
   function load() {
     if (state) return state;
     state = {
-      v: 1, posts: [], cfg: { auto: true },
+      v: 1, posts: [], cfg: { auto: true, sceneImage: true },
       lastAutoAt: 0, pendingCelebrate: null, lastSeenAt: 0,
       commentGain: { day: '', gained: 0 }, corrupted: false,
       dayCount: { day: '', total: 0, auto: 0, likeGain: 0 }, pendingCelebrates: [],
+      pendingEvents: [], eventKeys: {},
     };
     try {
       const raw = kv.get(MOMENTS_KEY);
@@ -280,7 +323,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         .map(sanitizePost).filter(Boolean)
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, MOMENTS_LIMITS.maxPosts);
-      state.cfg = { auto: parsed.cfg?.auto !== false };
+      state.cfg = { auto: parsed.cfg?.auto !== false, sceneImage: parsed.cfg?.sceneImage !== false };
       state.lastAutoAt = Number(parsed.lastAutoAt) || 0;
       state.lastSeenAt = Number(parsed.lastSeenAt) || 0;
       const pc = parsed.pendingCelebrate;
@@ -302,6 +345,17 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       } else if (state.pendingCelebrate) {
         state.pendingCelebrates = [state.pendingCelebrate];
       }
+      if (Array.isArray(parsed.pendingEvents)) {
+        state.pendingEvents = parsed.pendingEvents
+          .filter(e => e && PERSONAS[e.personaId] && typeof e.type === 'string')
+          .slice(-10)
+          .map(e => ({ personaId: e.personaId, type: e.type.slice(0, 32),
+            title: String(e.title || '').slice(0, 80), at: Number(e.at) || 0 }));
+      }
+      if (parsed.eventKeys && typeof parsed.eventKeys === 'object') {
+        state.eventKeys = Object.fromEntries(Object.entries(parsed.eventKeys)
+          .filter(([k, v]) => typeof k === 'string' && typeof v === 'string').slice(-30));
+      }
       const cg = parsed.commentGain;
       if (cg && typeof cg.day === 'string') {
         state.commentGain = { day: cg.day, gained: Math.max(0, Math.floor(cg.gained) || 0) };
@@ -322,6 +376,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         v: 1, posts: s.posts, cfg: s.cfg, lastAutoAt: s.lastAutoAt,
         pendingCelebrate: s.pendingCelebrates[0] || null,
         pendingCelebrates: s.pendingCelebrates,
+        pendingEvents: s.pendingEvents, eventKeys: s.eventKeys,
         commentGain: s.commentGain, lastSeenAt: s.lastSeenAt, dayCount: s.dayCount,
       }));
       return true;
@@ -347,20 +402,28 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     return delta;
   };
 
-  function gate(source, ts) {
+  const IMPORTANT_EVENTS = ['task-done', 'anniversary', 'intimacy-level', 'schedule', 'emotion-high'];
+  function gate(source, ts, personaId, trigger = '') {
     const s = load();
     const dc = rollDay(ts);
-    const last = Math.min(s.posts[0]?.createdAt || 0, ts);
+    // 频率闸按人设算（真机缺陷 2026-12-22）：小桃今天发过不挡
+    // 切到晴晴后晴晴的首条，否则朋友圈永远停在旧形象署名。
+    const mine = s.posts.filter(p => p.personaId === personaId);
+    const last = Math.min(mine[0]?.createdAt || 0, ts);
+    const autoToday = mine.filter(p => p.source === 'auto'
+      && dayKey(p.createdAt) === dayKey(ts)).length;
     if (source === 'auto') {
       if (!s.cfg.auto) return { ok: false, reason: 'auto-off', message: '自动发动态关着呢，打开开关她才会自己发。' };
       if (isQuiet(ts)) return { ok: false, reason: 'quiet', message: '夜深了，她睡了，明早再发。' };
-      if (dc.auto >= MOMENTS_LIMITS.autoPerDay) {
+      const important = IMPORTANT_EVENTS.includes(trigger);
+      if (!important && autoToday >= MOMENTS_LIMITS.autoPerDay) {
         return { ok: false, reason: 'daily-auto', message: '今天她已经发过一条啦，明天再发，不刷屏。' };
       }
       if (dc.total >= MOMENTS_LIMITS.totalPerDay) {
         return { ok: false, reason: 'daily-total', message: '今天动态已经够多啦，明天再发。' };
       }
-      if (last && ts - last < MOMENTS_LIMITS.autoGapMs) {
+      const gapMs = important ? 2 * 3600_000 : MOMENTS_LIMITS.autoGapMs;
+      if (last && ts - last < gapMs) {
         return { ok: false, reason: 'gap', message: '刚发过不久，让她歇会儿，晚点再发。' };
       }
       return { ok: true };
@@ -374,7 +437,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     return { ok: true };
   }
 
-  function doPost({ personaId, mode, kind, text, image, source, ts }) {
+  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', trigger = '' }) {
     const s = load();
     const p = resolvePersona(personaId);
     const post = {
@@ -383,6 +446,8 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       source, text: String(text).trim().slice(0, MOMENTS_LIMITS.textMax),
       image: typeof image === 'string' && !image.startsWith('data:') ? image : '',
       imageRef: typeof image === 'string' && image.startsWith('data:') ? 'current' : '',
+      imageData: '', scene: MOMENT_SCENES[scene] ? scene : '',
+      imageStatus: 'preset', trigger: String(trigger || '').slice(0, 32),
       createdAt: ts, liked: false, likeCounted: false, comments: [],
     };
     s.posts = [post, ...s.posts].slice(0, MOMENTS_LIMITS.maxPosts);
@@ -398,7 +463,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     snapshot() {
       const s = load();
       return {
-        posts: [...s.posts], auto: s.cfg.auto, corrupted: !!s.corrupted,
+        posts: [...s.posts], auto: s.cfg.auto, sceneImage: s.cfg.sceneImage, corrupted: !!s.corrupted,
         pendingCelebrate: s.pendingCelebrates[0] || null,
         todayCount: s.posts.filter(p => dayKey(p.createdAt) === dayKey(now())).length,
       };
@@ -417,18 +482,54 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       save();
       return load().cfg.auto;
     },
+    /** 场景生图开关（默认开，费用约 ¥0.143/张，UI 明示）。 */
+    setSceneImage(on) {
+      load().cfg.sceneImage = !!on;
+      save();
+      return load().cfg.sceneImage;
+    },
+    /** 场景图生成结果回填：成功贴图，失败明说 fallback 保预设图。 */
+    attachSceneImage(id, dataUrl, status = 'generated') {
+      const s = load();
+      const post = s.posts.find(p => p.id === id);
+      if (!post) return { ok: false, reason: 'not-found' };
+      const snap = snapshotState();
+      if (status === 'generated' && typeof dataUrl === 'string'
+        && dataUrl.startsWith('data:image/') && dataUrl.length <= 600_000) {
+        post.imageData = dataUrl;
+        post.imageStatus = 'generated';
+        // 生成图总量帽：只留最近 12 张，旧的回落预设图防配额爆
+        let kept = 0;
+        for (const p of s.posts) {
+          if (!p.imageData) continue;
+          kept += 1;
+          if (kept > 12) { p.imageData = ''; p.imageStatus = 'preset'; }
+        }
+      } else {
+        post.imageStatus = 'fallback';
+      }
+      if (!saveOrRollback(snap)) return { ok: false, reason: 'storage-full' };
+      return { ok: true, post };
+    },
+    markGenerating(id) {
+      const post = load().posts.find(p => p.id === id);
+      if (!post) return { ok: false };
+      post.imageStatus = 'generating';
+      save();
+      return { ok: true, post };
+    },
 
     /**
      * 发一条。source: auto|chat|manual；text 缺省按 kind 模板生成。
      * 返回 {ok, post?, reason?, message}，闸住/私密明说不假成功。
      */
     post({ personaId, mode = 'assistant', kind = 'daily', text = '', image = '',
-      source = 'manual', privateMode = false } = {}) {
+      source = 'manual', privateMode = false, trigger = '', mood = '' } = {}) {
       const ts = now();
       if (privateMode) {
         return { ok: false, reason: 'private', message: '私密模式开着，她不发动态。关掉私密模式再发。' };
       }
-      const g = gate(source, ts);
+      const g = gate(source, ts, resolvePersona(personaId).id, trigger);
       if (!g.ok) return g;
       const effKind = normalizeMode(mode) !== 'companion' && (kind === 'miss' || kind === 'mood')
         ? 'daily' : kind;
@@ -442,7 +543,11 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         }
       }
       const snap = snapshotState();
-      const post = doPost({ personaId, mode, kind: effKind, text: body, image, source, ts });
+      const scene = sceneForMoment({
+        kind: effKind, mood, period: periodForHour(new Date(ts).getHours()),
+        seed: Math.floor(ts / 3600_000),
+      });
+      const post = doPost({ personaId, mode, kind: effKind, text: body, image, source, ts, scene, trigger });
       if (!saveOrRollback(snap)) {
         return { ok: false, reason: 'storage-full', message: '手机存储满了，这条没存上，删几条旧动态再试。' };
       }
@@ -453,15 +558,47 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
      * 自动发检查（开 App/回前台/进朋友圈屏时调）：pending 庆祝优先，
      * 否则按时段选类型。闸住静默返回 {ok:false, reason} 不打扰。
      */
-    maybeAuto({ personaId, mode = 'assistant', image = '', privateMode = false } = {}) {
+    maybeAuto({ personaId, mode = 'assistant', image = '', privateMode = false,
+      event = null, mood = '' } = {}) {
       const ts = now();
       if (privateMode) return { ok: false, reason: 'private' };
       const s = load();
+      // 事件触发（情绪高点/任务完成/纪念日/日程节点）：同日同类去重，
+      // 闸住入队顺延不丢；重要事件绕每日自动一条（gate 内口径）。
+      const ev = event && typeof event.type === 'string' ? event : s.pendingEvents[0];
+      if (ev) {
+        const evPersona = PERSONAS[ev.personaId] ? ev.personaId : personaId;
+        const key = `${evPersona}:${ev.type}`;
+        if (s.eventKeys[key] === dayKey(ts)) {
+          if (!event) { s.pendingEvents.shift(); save(); }
+          return { ok: false, reason: 'event-deduped' };
+        }
+        const kind = ev.type === 'emotion-high' || ev.type === 'jealous' ? 'mood'
+          : ev.type === 'miss' ? 'miss' : 'celebrate';
+        const r = this.post({
+          personaId: evPersona, mode, kind, source: 'auto', privateMode,
+          image: evPersona === personaId ? image : '',
+          trigger: ev.type, mood: ev.mood || mood,
+          text: ev.type === 'jealous'
+            ? (resolvePersona(evPersona).lines.jealous?.[Math.floor(ts / 3600_000) % 3] || '')
+            : ev.title ? `${momentText(evPersona, kind, mode, Math.floor(ts / 86400_000))}（${ev.title}）` : '',
+        });
+        if (r.ok) {
+          s.eventKeys[key] = dayKey(ts);
+          if (!event) s.pendingEvents.shift();
+          save();
+        } else if (event && r.reason !== 'auto-off') {
+          this.queueEvent(evPersona, ev.type, ev.title || '');
+        }
+        return r;
+      }
       if (s.pendingCelebrates.length) {
         const pc = s.pendingCelebrates[0];
         const r = this.post({
-          personaId: pc.personaId, mode, kind: 'celebrate', image,
-          source: 'auto', privateMode,
+          // 庆祝动态署名是升级的人设，配图不得串当前形象的图
+          personaId: pc.personaId, mode, kind: 'celebrate',
+          image: pc.personaId === personaId ? image : '',
+          source: 'auto', privateMode, trigger: 'intimacy-level',
           text: pc.levelName
             ? `${momentText(pc.personaId, 'celebrate', mode, Math.floor(ts / 86400_000))}（亲密度到「${pc.levelName}」啦）`
             : '',
@@ -473,7 +610,20 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       const kind = period === 'morning' ? 'daily'
         : period === 'afternoon' ? 'mood'
         : normalizeMode(mode) === 'companion' ? 'miss' : 'daily';
-      return this.post({ personaId, mode, kind, image, source: 'auto', privateMode });
+      return this.post({ personaId, mode, kind, image, source: 'auto', privateMode, mood });
+    },
+
+    /** 重要事件入队（任务完成/纪念日等，闸内顺延补发，同日同类去重）。 */
+    queueEvent(personaId, type, title = '') {
+      const p = resolvePersona(personaId);
+      const s = load();
+      const item = { personaId: p.id, type: String(type).slice(0, 32),
+        title: String(title || '').slice(0, 80), at: now() };
+      if (!s.pendingEvents.some(e => e.personaId === item.personaId && e.type === item.type)) {
+        s.pendingEvents = [...s.pendingEvents, item].slice(-10);
+        save();
+      }
+      return item;
     },
 
     /** 亲密度升级记 pending 庆祝（闸满顺延，maybeAuto 补发不丢）。 */

@@ -438,3 +438,109 @@
 .home-hero__heart-pill{color:var(--text)}
 .home-hero__float-heart.fh0{right:52%}.home-hero__float-heart.fh1{right:8%}
 .home-hero__float-heart.fh2{right:58%}.home-hero__float-heart.fh3{right:4%}.home-hero__float-heart.fh4{right:44%}
+
+/* ---------- polish-home 第一波（L2-L11，2026-12-22）----------
+   依据: ui_ux_pro_max §5 Layout/§6 Typography（层级/低密度）、
+   apple_design layout.md/typography.md（安全区/一个大标题/渐进披露）、
+   frontend_design 本地适配（去面板化、形象唯一主角、简洁低密度）。
+   版心划分：文案列 ≤54% 与形象列右置不重叠，问候永不被形象遮挡。 */
+.home-hero__glow{inset:-3rem -2rem;opacity:.82;
+  background:
+    radial-gradient(15rem 9rem at 86% 10%,color-mix(in srgb,var(--accent-2) 30%,transparent),transparent 62%),
+    radial-gradient(11rem 7rem at 8% 104%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 62%);
+  -webkit-mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%);
+  mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%)}
+.home--nova .home-hero__glow{opacity:.9;
+  -webkit-mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%);
+  mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%)}
+.home--assistant .home-hero__glow{opacity:.5}
+.home-hero__stage{right:-.5rem;width:min(56%,19.5rem);aspect-ratio:3/4;top:48%}
+.home--companion .home-hero__stage{width:min(60%,20.5rem)}
+.home--assistant .home-hero__stage{width:min(52%,18rem)}
+.home-hero__text{max-width:54%;padding:var(--space-4,1rem) 0 var(--space-4,1rem) var(--space-2,.5rem)}
+.home-hero__date{margin-bottom:var(--space-2,.5rem);font-size:.8rem;font-weight:600}
+.home-hero__date-ic{width:.9rem;height:.9rem}
+.home-hero__title{font-size:2rem;line-height:1.28}
+.home-hero__sub{max-width:10.5rem;margin-top:var(--space-2,.5rem);line-height:1.6;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.home-hero__summary{margin-top:var(--space-4,1rem);font-size:1rem;font-weight:650;line-height:1.55;color:color-mix(in srgb,var(--text) 88%,var(--muted))}
+/* 亲密度胶囊独立锚 hero 左下（L6），与形象留间距、语义明说亲密度 */
+.home-hero__heart-pill{position:absolute;left:var(--space-2,.5rem);bottom:.35rem;z-index:3;
+  margin:0;padding:.5rem .8rem;gap:.45rem;font-size:.8rem;
+  background:color-mix(in srgb,var(--accent) 12%,var(--surface));
+  box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 16%,transparent)}
+.home-hero__heart-bar{width:2.6rem}
+.home-hero__float-heart{fill:color-mix(in srgb,var(--accent) 68%,transparent)}
+/* 今天区：0 件压缩（L8），有事才展开权重 */
+.home-today-h{margin-top:var(--space-4,1rem)}
+.home-today--quiet .home-today__row{min-height:3rem;padding:.45rem .25rem}
+.home-today--quiet .home-today__title{font-size:.95rem;font-weight:600;color:color-mix(in srgb,var(--text) 82%,var(--muted))}
+.home-today--quiet .home-today__sub{display:none}
+.home-today--quiet .home-today__ic{height:2rem}
+@media (max-width:380px){
+  .home-hero__text{max-width:56%;padding:.8rem 0 .8rem .5rem}
+  .home-hero__stage,.home--companion .home-hero__stage{width:50%;right:-.75rem}
+  .home--assistant .home-hero__stage{width:47%}
+  .home-hero__title{font-size:1.5rem}
+  .home-hero__sub{max-width:9rem;font-size:.8rem}
+  .home-hero__summary{font-size:.92rem}
+  .home-hero__heart-pill{font-size:.74rem;padding:.45rem .65rem;max-width:calc(100% - 1rem)}
+  .home-hero__heart-bar{width:1.6rem}
+}
+@media (max-width:380px) and (max-height:700px){
+  .home-hero{min-height:12.5rem}
+  .home-hero__stage{width:46%}
+  .home-today--quiet .home-today__row{min-height:2.75rem}
+  .home-today__row{min-height:3.25rem}
+}
+@media (orientation:landscape) and (max-height:500px){
+  .home-hero__stage,.home--companion .home-hero__stage{width:min(44%,15rem)}
+  .home-hero__text{max-width:58%}
+  .home-hero__heart-pill{bottom:.15rem}
+}
+/* polish-home round2: 光晕不被 hero 顶边硬切、矮屏胶囊不压总结、助理档补中段 */
+.home-hero{overflow:visible}
+.home-hero__glow{inset:-1.5rem -2rem;
+  background:
+    radial-gradient(14rem 8rem at 84% 30%,color-mix(in srgb,var(--accent-2) 26%,transparent),transparent 60%),
+    radial-gradient(11rem 7rem at 8% 96%,color-mix(in srgb,var(--accent) 18%,transparent),transparent 60%)}
+.home--assistant .home-hero__stage{width:min(55%,19rem)}
+@media (max-height:700px){
+  .home-hero{padding-bottom:3.1rem}
+  .home-hero__sub{-webkit-line-clamp:2}
+  .home-hero__summary{margin-top:.55rem}
+  .home-hero__heart-pill{bottom:.1rem}
+}
+@media (orientation:landscape) and (max-height:500px){
+  .home-hero{padding-bottom:2.6rem}
+}
+/* polish-home round3: 矮屏/横屏文案不被胶囊压、日期不裁 */
+@media (max-height:700px){
+  .home-hero{align-items:flex-start;padding-bottom:2.9rem}
+  .home-hero__text{padding-top:.15rem}
+  .home-hero__date{margin-bottom:.25rem}
+  .home-hero__title{font-size:1.38rem;line-height:1.22}
+  .home-hero__summary{font-size:.9rem;line-height:1.45}
+}
+@media (orientation:landscape) and (max-height:500px){
+  .home-hero__title{font-size:1.4rem;line-height:1.22}
+  .home-hero__sub{-webkit-line-clamp:2}
+  .home-hero__summary{font-size:.9rem;margin-top:.45rem}
+  .home-hero{padding-bottom:2.8rem}
+}
+@media (max-height:700px){
+  .home-today-h{margin-top:.5rem;font-size:.9rem}
+  .home-today--quiet .home-today__row{min-height:2.75rem;padding:.3rem .25rem}
+}
+@media (orientation:landscape) and (max-height:500px){
+  .home-hero__summary{display:none}
+  .home-hero__heart{display:none}
+  .home-hero{padding-bottom:3rem}
+}
+@media (orientation:landscape) and (max-height:500px){
+  .home-hero__stage,.home--companion .home-hero__stage,.home--assistant .home-hero__stage{width:min(38%,12.5rem)}
+}
+@media (orientation:landscape) and (max-height:500px){
+  .home-today__row{min-height:3rem}
+  .home-today-h{margin-top:.4rem}
+}

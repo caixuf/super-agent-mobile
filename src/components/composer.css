@@ -300,3 +300,10 @@
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
   font: inherit; font-size: 13px;
 }
+
+/* polish-home 输入区三态（L9/L12）: 禁用态可读、插话角标不被 footer 裁切、
+   键盘弹起时弹层贴输入框上方。 */
+.composer{padding-bottom:2px}
+.composer__send:disabled{color:color-mix(in srgb,var(--muted) 78%,var(--text))}
+.composer__steer-tag{right:0;bottom:-7px;z-index:2}
+.composer__pop{bottom:calc(100% + 6px)}
