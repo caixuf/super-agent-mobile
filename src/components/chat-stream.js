@@ -730,12 +730,23 @@ export function mountChatStream(el, props = {}) {
     // 界面经 avatar 单源订阅即变。生成类费用确认闸在装配层执行器内。
     if (!imageIds.length && deps.chatTool) {
       let receipt = null;
+      const presetBefore = state.presetId;
       try { receipt = await deps.chatTool(userText); }
       catch (e) {
         try { console.warn('[chat-stream] 本地指令失败', e); } catch { /* 同 friendlyError */ }
         receipt = '这条指令没执行成，界面没动，你再说一次试试。';
       }
-      if (!alive()) return;
+      // 换形象指令经 store->router 延一帧才 update() 换线：回执若抢先
+      // 落旧线，换线后就被藏起来（e2e 实锤）。等两帧让换线落定，
+      // 回执投递到当前（新形象）线；同形象 generation 变化（清痕）
+      // 仍丢弃，destroyed 一律丢弃。
+      if (receipt != null) {
+        await new Promise(r => (typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => requestAnimationFrame(r))
+          : setTimeout(r, 50)));
+      }
+      if (destroyed) return;
+      if (!alive() && state.presetId === presetBefore) return;
       if (receipt != null) { assistantReply(String(receipt)); return; }
     }
 

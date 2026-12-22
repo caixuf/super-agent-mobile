@@ -77,8 +77,7 @@ try { memory.promoteAutoCandidates(); } catch (e) { console.error('[app] 自动�
 assembly.refreshAll();
 for (const r of ROUTES) shell.setScreenState(r.key, 'missing');
 window.__saBooted = true; // index.html 启动看门狗信号（非数据探针，M11 已删 __sa）
-assembly.ensureComponent(store.get().route);
-assembly.ensureComposer();
+assembly.ensureComponent(store.get().route); assembly.ensureComposer();
 try { warmupEmbed(); } catch (e) { console.error('[app] warmupEmbed failed', e); }
 
 store.subscribe(assembly.onStoreChange);
@@ -100,8 +99,7 @@ secretaryReady.then(async () => {
   await assembly.drainSecretaryNow();
   assembly.refreshAll(); assembly.refreshSecretaryPerms();
 });
-assembly.refreshHost();
-flushMemorySync();
+assembly.refreshHost(); flushMemorySync();
 // 进 App 主动问候：稍等首屏装配稳了再开口（频率闸在 greeting 内）
 setTimeout(() => { assembly.maybeGreet('boot'); }, 900);
 window.addEventListener('online', () => { assembly.refreshAll(); flushMemorySync(); });

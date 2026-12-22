@@ -72,3 +72,9 @@ test('接线静态闸：切形象换线、共享记忆底座、吃醋默认关�
   assert.match(picker, /吃醋联动/);
   assert.match(picker, /独立聊天线/);
 });
+
+test('换形象指令回执跨线投递：generation 作废不吞回执（e2e 回归钉）', () => {
+  const chat = readFileSync(new URL('../src/components/chat-stream.js', import.meta.url), 'utf8');
+  assert.match(chat, /presetBefore = state\.presetId/);
+  assert.match(chat, /!alive\(\) && state\.presetId === presetBefore/);
+});
