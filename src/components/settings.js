@@ -27,6 +27,7 @@ import { el, iconEl, fmtBytes, mountField } from './primitives.js';
 import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
 import { avatarStore } from '../modules/avatar.js';
+import { emotion } from '../modules/emotion.js';
 import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
 import {
   HARD_LINES, defaultSystemPrompt, effectiveSystemPrompt,
@@ -800,6 +801,36 @@ export function mountSettings(root, props) {
     [iconSection]);
   const promptFold = foldGroup('系统提示词', '全文可见 · 可编辑 · 可重置',
     [promptSection]);
+
+  // ---------- 她的心情（情绪引擎可查可重置，P0-①） ----------
+  const emotionSection = el('section', 'settings__emotion-section');
+  const emotionHint = el('p', 'settings__hint',
+    '她有自己的心情：夸她会开心、吐槽她先共情、深夜催你睡。情绪只存手机本地，不连后端也生效；好感度会随时间慢慢淡，刷屏夸奖涨得越来越慢。');
+  const emotionLine = el('p', 'settings__hint');
+  emotionLine.setAttribute('role', 'status');
+  emotionLine.dataset.emotionLine = '1';
+  function paintEmotion() {
+    try {
+      const a = avatarStore.currentAssistant();
+      const s = emotion.snapshot(a.presetId || 'xiaotao');
+      const last = emotion.audit(a.presetId || 'xiaotao', 1)[0];
+      const why = last ? ` · 最近一次${last.delta >= 0 ? '涨' : '跌'} ${Math.abs(last.delta)}（${{ praise: '夸她', casual: '闲聊', hostile: '语气冲', frustrated: '有点急', neutral: '陪她聊' }[last.reason] || last.reason}）` : '';
+      emotionLine.textContent = `${a.name}现在心情：${s.moodLabel} · 好感度 ${s.affinity >= 0 ? '+' : ''}${s.affinity}（${s.tierName}）${why}`;
+    } catch { emotionLine.textContent = '心情暂时读不到（本地存储不可用）'; }
+  }
+  const emotionReset = el('button', 'settings__prompt-btn m-press-soft', '重置当前形象的心情');
+  emotionReset.type = 'button';
+  emotionReset.addEventListener('click', () => {
+    try {
+      const a = avatarStore.currentAssistant();
+      emotion.reset(a.presetId || 'xiaotao');
+      paintEmotion();
+      emotionLine.textContent += ' · 已重置回平静';
+    } catch (e) { emotionLine.textContent = e?.message || '没重置成'; }
+  }, { signal });
+  paintEmotion();
+  emotionSection.append(emotionHint, emotionLine, emotionReset);
+  const emotionFold = foldGroup('她的心情', '情绪 · 好感度 · 可重置', [emotionSection]);
   statusRow.addEventListener('click', () => settingsFold.setOpen(true), { signal });
 
   function paintProfile() {
@@ -816,10 +847,11 @@ export function mountSettings(root, props) {
     statusTx.textContent = [llmTx, syncTx].filter(Boolean).join(' · ')
       || '模型与连接状态';
   }
-  const unsubAvatar = avatarStore.subscribe(paintProfile);
+  const unsubAvatar = avatarStore.subscribe(() => { paintProfile(); paintEmotion(); });
 
   root.append(profile, settingsFold.wrap, moreFold.wrap, iconFold.wrap, promptFold.wrap, hero);
   root.append(hero, themeCard.card, llmCard.card, syncCard.card, privacyCard.card, phoneCard.card, menu, cta, foot);
+  root.append(profile, settingsFold.wrap, moreFold.wrap, iconFold.wrap, emotionFold.wrap, promptFold.wrap, hero);
 
   function goto(route) {
     if (typeof p.onGoto === 'function') p.onGoto(route);

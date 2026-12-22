@@ -1050,7 +1050,7 @@ export const ALL_LOCAL_KEYS = Object.freeze([
   'sa_chat_v1', 'sa_tasks_v1', 'sa_theme', 'sa_private_v1', 'sa_device_id',
   'sa_mem_v1', 'sa_mem_v1_backup', 'sa_mem_v2', 'sa_mem_v2_bak', 'sa_mem_v2_quarantine',
   'sa_secretary_v1', 'sa_secretary_v1_quarantine',
-  'sa_llm_v1', 'sa_sync_v1',
+  'sa_llm_v1', 'sa_sync_v1', 'sa_emotion_v1',
 ]);
 
 /**

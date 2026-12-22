@@ -20,6 +20,7 @@ import { createPiToolLoop } from '../modules/pi-agent.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
+import { emotion } from '../modules/emotion.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
@@ -103,6 +104,7 @@ export function mountChatStream(el, props = {}) {
     assistantName: props.assistantName || '',
     assistantInitial: props.assistantInitial || '',
     persona: props.persona || '',
+    emotionPersonaId: props.emotionPersonaId || (props.theme === 'nova' ? 'lanjie' : 'xiaotao'),
     userAvatarSrc: props.userAvatarSrc || '',
     userName: props.userName || '',
     llmConfigured: !!props.llmConfigured,
@@ -772,6 +774,15 @@ export function mountChatStream(el, props = {}) {
       }
     }
     const pause = pauseInfo();
+    // 情绪引擎（P0-①）：路径分叉前更新——未填 key/离线也算数；
+    // 私密 fail-closed（privateMode 或 pause 私密/未知一律不更新不留痕）；
+    // 重试（skipRules）不重复计情绪。guidance 拼系统提示词之后。
+    const emotionTurn = (state.privateMode || pause.kind === 'private' || skipRules) ? null : (() => {
+      try { return emotion.processTurn(state.emotionPersonaId, userText); }
+      catch (e) { console.warn('[chat-stream] 情绪引擎失败（聊天不受影响）', e); return null; }
+    })();
+    const emotionFootnote = emotionTurn && emotionTurn.tone === 'praise'
+      ? `她心情变好了 · 好感 +${emotionTurn.deltaAffinity}` : '';
     const writePaused = ruled.length > 0 && ruledSaved === 0
       && (pause.paused || deps.memory.writePaused === true
         || deps.memory.stats?.().write_paused === true);
@@ -845,6 +856,7 @@ export function mountChatStream(el, props = {}) {
     const autoRemember = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
     const justSaved = ruledSaved ? ruled : [];
     const sys = effectiveSystemPrompt(meta().persona)
+      + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
       + (recalled.length
         ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
         : '')
@@ -951,6 +963,7 @@ export function mountChatStream(el, props = {}) {
       // 脚注纠正假成功观感；成功才报已记住。
       if (writePaused) out.footnote = notSavedFootnote(pause);
       else if (ruledSaved) out.footnote = savedFootnote();
+      if (emotionFootnote) out.footnote = [out.footnote, emotionFootnote].filter(Boolean).join(' · ');
       syncView(out);
       save(true);
       maybeScroll();
@@ -1249,7 +1262,7 @@ export function mountChatStream(el, props = {}) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
       }
-      for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName']) {
+      for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName', 'emotionPersonaId']) {
         if (next[k] !== undefined && (next[k] || '') !== state[k]) {
           state[k] = next[k] || '';
           avatarDirty = true; guideDirty = true;

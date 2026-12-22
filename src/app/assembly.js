@@ -9,6 +9,7 @@ import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
 import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
+import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import {
@@ -399,6 +400,7 @@ export function createAssembly(ctx) {
       await step('llm', () => llm._invalidateAfterClear?.());
       await step('secretary', () => secretary.resetAfterClear?.());
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
+      await step('emotion', () => emotion.invalidate());
       hostCache = { tasks: [], pending: [], at: 0 };
       secretaryPerms = null;
       // ④ flush 全部队列（pending 只剩删除类写入）后后端全清+回读验证
