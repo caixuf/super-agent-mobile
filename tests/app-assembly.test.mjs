@@ -36,7 +36,7 @@ test('counts needYou 单口径 = 候选 + 逾期（与 tasks/home 一致，M6）
   const tasks = readLocalTasks(storage, now);
   const counts = computeCounts({ memoryActive: 5, memoryCandidate: 2, tasks });
   assert.deepEqual(counts, {
-    memoryActive: 5, memoryCandidate: 2, tasksOpen: 4, tasksOverdue: 2, needYou: 4,
+    memoryActive: 5, memoryCandidate: 2, tasksOpen: 4, tasksOverdue: 2, needYou: 4, momentsUnread: 0,
   });
 });
 

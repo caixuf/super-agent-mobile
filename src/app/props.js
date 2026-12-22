@@ -5,6 +5,10 @@ import { themeMeta } from '../components/app-shell.js';
 import { readLocalTasks, localTaskItems, setLocalTaskDone } from './counts.js';
 import { emotion } from '../modules/emotion.js';
 import { deriveAvatarState, avatarEvent } from '../modules/avatar-state.js';
+import { ASSISTANT_PRESETS } from '../modules/avatar.js';
+
+const momentsPersonaMap = () => Object.fromEntries(
+  ASSISTANT_PRESETS.map(p => [p.id, { name: p.name, avatarSrc: p.avatarSrc }]));
 
 const HOST_STATUS = {
   queued: 'queued', pending: 'queued', running: 'running', doing: 'running',
@@ -18,7 +22,7 @@ export function createProps(ctx) {
     store, navigate, refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
-    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool,
+    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, moments,
     chatWithTools = null, toolLayer = null,
   } = ctx;
   const goto = route => navigate(route);
@@ -348,6 +352,10 @@ export function createProps(ctx) {
       case 'avatar': return {
         ...base, mode: 'assistant', llm, onBack: () => goto('me'), onGoto: cb.goto,
       };
+      case 'moments': return {
+        ...base, moments, personaMap: momentsPersonaMap(), toast: cb.toast, confirmDlg,
+        privateMode: !!s.privateMode, onCountsChange: cb.refreshAll,
+      };
       case 'user-avatar': return {
         ...base, mode: 'user', llm, onBack: () => goto('me'), onGoto: cb.goto,
       };
@@ -367,4 +375,5 @@ export const ROUTE_DEPS = {
   connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured', 'assistant'],
   avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],
   'user-avatar': ['theme', 'user', 'llmConfigured', 'privateMode'],
+  moments: ['theme', 'assistant', 'intimacy', 'privateMode'],
 };

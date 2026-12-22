@@ -25,7 +25,7 @@ const store = createStore({
   embed: { ready: false, error: null },
   syncConfigured: false, connectState: 'unpaired', hostPending: 0,
   writePause: null, // assembly.refreshEnv 透传 llm.memoryWritePauseInfo，modeBar 渲染
-  counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
+  counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0, momentsUnread: 0 },
   chatBusy: false, avatarState: 'idle', // 工具层形象联动（A 方案）
   animationEnabled: localStorage.getItem('sa_animation_v1') !== 'off',
 });

@@ -1,0 +1,128 @@
+/* 她的朋友圈：封面 + 去面板化时间流。颜色/间距/圆角只引用 C01 token，
+   禁 hex、禁主题分支（双主题差异在 tokens.css）。 */
+.moments { padding-bottom: calc(var(--space-6) * 3); }
+.moments-cover { position: relative; height: 210px; overflow: hidden; border-radius: var(--radius-xl); margin: var(--space-2) var(--space-4) 0; }
+.moments-cover__hero {
+  width: 100%; height: 100%; object-fit: cover; object-position: top; display: block;
+}
+.moments-cover::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, transparent 45%, var(--bg) 98%);
+}
+.moments-cover__meta {
+  position: absolute; left: var(--space-5); right: var(--space-5);
+  bottom: var(--space-3); z-index: 2;
+  display: flex; align-items: flex-end; gap: var(--space-3);
+}
+.moments-cover__ava {
+  width: 64px; height: 64px; border-radius: var(--radius-l); object-fit: cover;
+  border: 3px solid var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+.moments-cover__who { min-width: 0; }
+.moments-cover__name { margin: 0; font-size: var(--fs-xl); line-height: var(--lh-tight); }
+.moments-cover__tag { margin: 2px 0 0; color: var(--muted); font-size: var(--fs-s); }
+.moments-cover__beat {
+  margin-left: auto; text-align: right; color: var(--accent-text);
+  font-weight: var(--fw-bold); font-size: var(--fs-m); flex: none;
+}
+.moments-cover__beat-top { display: inline-flex; align-items: center; gap: 4px; }
+.moments-cover__beat small {
+  display: block; color: var(--muted); font-weight: var(--fw-normal); font-size: var(--fs-xs);
+}
+.moments-bar {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-2) var(--space-5) var(--space-1);
+  color: var(--muted); font-size: var(--fs-s);
+}
+.moments-bar__note { flex: 1; min-width: 0; }
+.moments-switch {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  min-height: var(--tap); cursor: pointer; flex: none;
+}
+.moments-switch__input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.moments-switch__track {
+  width: 46px; height: 28px; border-radius: var(--radius-pill);
+  background: var(--surface-3); position: relative; transition: background var(--dur-1);
+  flex: none;
+}
+.moments-switch__track::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px;
+  border-radius: var(--radius-round); background: var(--on-accent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); transition: transform var(--dur-1);
+}
+.moments-switch__input:checked + .moments-switch__track { background: var(--accent); }
+.moments-switch__input:checked + .moments-switch__track::after { transform: translateX(18px); }
+.moments-switch__input:focus-visible + .moments-switch__track {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
+.moments-warn {
+  margin: var(--space-3) var(--space-5); padding: var(--space-3);
+  background: var(--danger-soft); color: var(--on-danger-soft);
+  border-radius: var(--radius-m); font-size: var(--fs-s);
+}
+.moments-post { display: flex; gap: var(--space-3); padding: var(--space-4) var(--space-5) var(--space-1); }
+.moments-post__ava {
+  width: 44px; height: 44px; border-radius: 14px; object-fit: cover; flex: none;
+}
+.moments-post__body { flex: 1; min-width: 0; }
+.moments-post__head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.moments-post__name { font-weight: var(--fw-bold); font-size: var(--fs-m); }
+.moments-post__badge {
+  background: var(--accent-soft); color: var(--on-accent-soft);
+  border-radius: var(--radius-pill); padding: 2px 9px; font-size: var(--fs-xs);
+}
+.moments-post__time { color: var(--muted); font-size: var(--fs-xs); }
+.moments-post__text { margin: 6px 0 10px; font-size: var(--fs-m); line-height: 1.6; }
+.moments-post__photo {
+  width: 100%; max-height: 260px; object-fit: cover; object-position: top;
+  border-radius: var(--radius-l); display: block;
+}
+.moments-post__acts {
+  display: flex; gap: var(--space-2); align-items: center;
+  padding: var(--space-1) 0;
+}
+.moments-act {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: var(--tap); padding: 0 var(--space-2);
+  background: none; border: 0; color: var(--muted);
+  font-size: var(--fs-s); cursor: pointer; border-radius: var(--radius-s);
+}
+.moments-act.is-on { color: var(--accent-text); font-weight: var(--fw-semibold); }
+.moments-act--del { margin-left: auto; }
+.moments-act:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.moments-comments {
+  margin: var(--space-2) 0 var(--space-1); background: var(--surface-2);
+  border-radius: 14px; padding: 10px 12px;
+  font-size: var(--fs-s); line-height: 1.65;
+}
+.moments-comment { margin: 0; }
+.moments-comment b { color: var(--accent-text); }
+.moments-comment-form { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.moments-comment-input {
+  flex: 1; min-width: 0; min-height: var(--tap);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-pill);
+  background: var(--surface); color: var(--text);
+  padding: 0 var(--space-4); font-size: var(--fs-m);
+}
+.moments-comment-input::placeholder { color: var(--placeholder); }
+.moments-comment-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.moments-comment-send {
+  min-height: var(--tap); padding: 0 var(--space-4); flex: none;
+  background: var(--grad-accent); color: var(--on-accent); border: 0;
+  border-radius: var(--radius-pill); font-weight: var(--fw-semibold); cursor: pointer;
+}
+.moments-hr { height: 1px; background: var(--border); margin: var(--space-3) var(--space-5) 0 76px; }
+.moments-empty { text-align: center; padding: var(--space-6) var(--space-5); color: var(--muted); }
+.moments-empty__ic { color: var(--accent-text); }
+.moments-empty__title { color: var(--text); font-weight: var(--fw-semibold); margin: var(--space-3) 0 4px; }
+.moments-empty__sub { margin: 0; font-size: var(--fs-s); line-height: var(--lh-normal); }
+.moments-fab {
+  position: sticky; bottom: var(--space-4); float: right;
+  margin: var(--space-4) var(--space-5) 0 0;
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: var(--tap); padding: 0 var(--space-5);
+  background: var(--grad-accent); color: var(--on-accent); border: 0;
+  border-radius: var(--radius-pill); font-size: var(--fs-m); font-weight: var(--fw-bold);
+  box-shadow: 0 10px 26px rgb(0 0 0 / 0.22); cursor: pointer;
+}
+.moments-fab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

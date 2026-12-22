@@ -62,6 +62,7 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'set_reminder',        // 设提醒 {title, at}（手机能力，本地秘书）
   'capture_note',        // 记事 {text}
   'read_clipboard',      // 读剪贴板 {}（用户主动说才读）
+  'post_moment',         // 发朋友圈动态 {kind, text?}（她的朋友圈）
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
 const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar']);
@@ -245,6 +246,20 @@ export function parseChatIntent(text) {
     return intent('set_intimacy_mode', { mode: 'assistant' }, 0.95);
   }
 
+  // ---- 她的朋友圈：发条朋友圈 / 发个动态（可带正文/庆祝/想念）
+  m = t.match(/^(?:帮我|给我|替我)?(?:发|发一条|发个|来一条)(?:条|个)?(?:朋友圈|动态)(?:[：:，,]\s*(.+)|((?:庆祝|想念|心情|日常)(?:一下)?))?$/u)
+    || t.match(/^(?:发|来)(?:一条|个)?(?:庆祝|想念|心情|日常)(?:的)?(?:朋友圈|动态)$/u);
+  if (m) {
+    const rest = (m[1] || m[2] || '').trim();
+    const kind = /庆祝/u.test(t) ? 'celebrate'
+      : /想念|想我/u.test(t) ? 'miss'
+      : /心情/u.test(t) ? 'mood' : 'daily';
+    const text = rest && !/^(庆祝|想念|心情|日常)(一下)?$/u.test(rest)
+      ? rest.replace(/^(庆祝|想念|心情|日常)[：:，,]?\s*/u, '').slice(0, 280) : '';
+    return intent('post_moment', { kind, ...(text ? { text } : {}) }, 0.95);
+  }
+  if (/(?:朋友圈|动态)/u.test(t) && /(?:发|来一条)/u.test(t)) return null;
+
   // ---- 手机能力：提醒 / 记事 / 剪贴板（白名单，不连后端也能用）
   if (/^(读|看看|看一下|查看)(一下)?剪贴板/.test(t) || /^剪贴板里(有)?什么/.test(t)) {
     return intent('read_clipboard', {}, 0.95);
@@ -351,6 +366,12 @@ function validateArgs(tool, args) {
     }
     case 'read_clipboard':
       return {};
+    case 'post_moment': {
+      const kind = ['daily', 'mood', 'miss', 'celebrate'].includes(a.kind) ? a.kind : 'daily';
+      const text = typeof a.text === 'string' ? a.text.trim() : '';
+      if (text.length > 280 || /[\u0000-\u001f\u007f]/u.test(text)) return null;
+      return text ? { kind, text } : { kind };
+    }
     case 'set_icon':
       return ['xiaotao', 'yujie', 'heart', 'plain'].includes(a.icon)
         ? { icon: a.icon } : null;
@@ -641,6 +662,18 @@ export function createChatToolExecutor(deps = {}) {
           catch { return fail('clipboard-denied', receipt(deps, '剪贴板没读到，系统可能没给权限；你粘贴给我也一样。')); }
           if (!text.trim()) return { ok: true, receipt: receipt(deps, '剪贴板是空的。') };
           return { ok: true, receipt: receipt(deps, `剪贴板里是：「${text.slice(0, 300)}」${text.length > 300 ? '…（后面还有）' : ''}`) };
+        }
+        case 'post_moment': {
+          const post = deps.moments?.post;
+          if (typeof post !== 'function') {
+            return fail('not-wired', receipt(deps, '朋友圈入口还没接好，这条没发出去。'));
+          }
+          const r = await post({ kind: args.kind, text: args.text || '' });
+          if (!r?.ok) {
+            return fail(r?.reason || 'post-failed',
+              receipt(deps, r?.message || '这条动态没发出去。'));
+          }
+          return { ok: true, receipt: receipt(deps, '朋友圈发好啦，去「她的朋友圈」看看，给我点个赞好不好？') };
         }
         case 'generate_avatar':
         case 'generate_user_avatar':

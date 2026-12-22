@@ -12,6 +12,8 @@ import { clearTraces as securityClearTraces, secureStore } from '../modules/secu
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
+import { createMoments } from '../modules/moments.js';
+import { createIntimacy } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
 import {
@@ -30,6 +32,7 @@ const REGISTRY = {
   connect: { file: 'components/connect.js', mounts: ['mountConnect'] },
   avatar: { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
   'user-avatar': { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
+  moments: { file: 'components/moments.js', mounts: ['mountMoments'] },
 };
 
 export function createAssembly(ctx) {
@@ -191,6 +194,37 @@ export function createAssembly(ctx) {
     }
     return imageToSquareDataUrl(dataUrl);
   };
+  // 她的朋友圈：亲密度加分单源落 persona；升级记 pending 庆祝动态
+  // （频率闸内顺延补发）；私密闸读 llm.privateMode 单一真相源。
+  const moments = createMoments({
+    onGain: (personaId, delta) => {
+      const r = createIntimacy({}).add(personaId, delta);
+      if (r.leveledUp) moments.queueCelebrate(personaId, r.levelName);
+      refreshAll();
+    },
+  });
+  const momentsCtx = () => {
+    const a = avatarStore.currentAssistant();
+    return {
+      personaId: a.presetId, mode: avatarStore.getIntimacy(),
+      image: a.heroSrc || a.src || '',
+      privateMode: !!llm.privateMode || !!llm.privateModeUnknown,
+    };
+  };
+  const momentsApi = {
+    snapshot: () => moments.snapshot(),
+    setAuto: on => moments.setAuto(on),
+    toggleLike: id => moments.toggleLike(id),
+    comment: (id, text) => clearing
+      ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再评论。' }
+      : moments.comment(id, text, momentsCtx()),
+    remove: id => moments.remove(id),
+    postNow: () => clearing
+      ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
+      : moments.post({ ...momentsCtx(), source: 'manual' }),
+    maybeAuto: () => clearing ? { ok: false, reason: 'clearing' } : moments.maybeAuto(momentsCtx()),
+    markSeen: () => moments.markSeen(),
+  };
   const chatToolExecutor = createChatToolExecutor({
     avatar: {
       setPreset: id => avatarStore.setPreset(id),
@@ -233,6 +267,11 @@ export function createAssembly(ctx) {
       },
     },
     secretary,
+    moments: {
+      post: ({ kind, text }) => clearing
+        ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
+        : moments.post({ ...momentsCtx(), kind, text, source: 'chat' }),
+    },
     readClipboard: async () => {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
       return navigator.clipboard.readText();
@@ -261,7 +300,7 @@ export function createAssembly(ctx) {
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
-    chatTool: handleChatTool,
+    chatTool: handleChatTool, moments: momentsApi,
   });
 
   function refreshCounts() {
@@ -270,6 +309,7 @@ export function createAssembly(ctx) {
     const counts = computeCounts({
       memoryActive: s.active, memoryCandidate: s.candidate,
       tasks: readLocalTasks(localStorage),
+      momentsUnread: moments.unreadCount(),
     });
     const cur = store.get().counts;
     if (Object.keys(counts).some(k => counts[k] !== cur[k])) store.set({ counts });
@@ -468,6 +508,7 @@ export function createAssembly(ctx) {
       await step('proactive', () => proactive.clearTraces());
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
       await step('emotion', () => emotion.invalidate());
+      await step('moments', () => moments.clearAll());
       hostCache = { tasks: [], pending: [], at: 0 };
       secretaryPerms = null;
       // ④ flush 全部队列（pending 只剩删除类写入）后后端全清+回读验证
@@ -539,6 +580,7 @@ export function createAssembly(ctx) {
   }
   async function onForeground() {
     refreshAll();
+    try { moments.maybeAuto(momentsCtx()); } catch { /* 自动发失败不挡回前台 */ }
     try { secretary.tick(); } catch (e) { console.warn('[app] secretary tick 失败', e); }
     await drainSecretaryNow();
     maybeGovernNow();

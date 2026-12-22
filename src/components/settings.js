@@ -586,13 +586,14 @@ export function mountSettings(root, props) {
   const menuMem = menuRow('brain', '记忆管理');
   const menuTasks = menuRow('cal', '日程与需要你');
   const menuSecretary = menuRow('bell', '贴身秘书');
+  const menuMoments = menuRow('image', '她的朋友圈');
   const menuConnect = menuRow('sync', '连接 super-agent 主机');
   const menuStorage = menuRow('storage', '本地数据');
   menuStorage.btn.setAttribute('aria-expanded', 'false');
   const storageDetail = el('div', 'settings__storage-detail');
   storageDetail.hidden = true;
   for (const [row, route] of [[menuMem, 'memory'], [menuTasks, 'tasks'],
-    [menuSecretary, 'secretary'], [menuConnect, 'connect']]) {
+    [menuSecretary, 'secretary'], [menuMoments, 'moments'], [menuConnect, 'connect']]) {
     row.btn.addEventListener('click', () => goto(route), { signal });
   }
   menuStorage.btn.addEventListener('click', () => {
@@ -602,7 +603,7 @@ export function mountSettings(root, props) {
     menuStorage.chev.dataset.open = String(open);
     if (open) renderStorage();
   }, { signal });
-  menu.append(menuMem.btn, menuTasks.btn, menuSecretary.btn, menuConnect.btn, menuStorage.btn, storageDetail);
+  menu.append(menuMem.btn, menuTasks.btn, menuSecretary.btn, menuMoments.btn, menuConnect.btn, menuStorage.btn, storageDetail);
 
 
   // ---------- 操控手机 L1+L2（无障碍代操作，安全闸见 phone-control.js） ----------
@@ -874,6 +875,7 @@ export function mountSettings(root, props) {
         : `未完成待办 ${c.tasksOpen} 条`;
     } else menuTasks.sub.textContent = '本地待办';
     menuSecretary.sub.textContent = '提醒 · 快速捕获 · 需要你确认';
+    menuMoments.sub.textContent = '她发的日常 · 点赞评论 · 只属于你们俩';
     menuConnect.sub.textContent = syncStateRef?.configured
       ? '连接主机的唯一入口 · 状态与派单'
       : '连接主机的唯一入口 · 家里部署 / 云服务器 / 只用 App';
