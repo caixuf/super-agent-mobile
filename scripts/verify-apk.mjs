@@ -23,7 +23,7 @@
 // opt-in，缺 APK 同样链红明说）；验的是仓根现存 APK 证书，不
 // 证明资产新鲜。build 可选段 SA_BUILD_VERIFY_APK=1 保留（web
 // build 不产 APK，默认关）。
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
@@ -113,6 +113,17 @@ function main() {
     console.error(`verify-apk FAIL: 证书指纹漂移 ${apk}\n  期望 ${EXPECTED_CERT_SHA256}\n  实测 ${digests.join(', ')}`);
     process.exit(1);
   }
+  // 本地小模型引擎 .so 在场提醒（2026-12-23 合入）：.so 不进 git，
+  // 打包前须跑 scripts/build-local-llm-native.sh（或已有 jniLibs）。
+  // 现存旧 APK 无 .so 属预期（合入前包），先 WARN 不 FAIL；下次
+  // 发版打包后应升为硬闸，缺 .so 的包本地兜底生成必失败。
+  try {
+    const buf = readFileSync(apk);
+    if (!buf.includes('lib/arm64-v8a/liblocal_llm.so')) {
+      console.log('verify-apk WARN: APK 内无 lib/arm64-v8a/liblocal_llm.so'
+        + '（本地小模型引擎未打包；发版包必须带，见 docs/local-llm.md）');
+    }
+  } catch { /* 读不到不掩盖验签结论 */ }
   console.log(`verify-apk PASS: ${apk} 证书 SHA-256 ${EXPECTED_CERT_SHA256}（apksigner ${apksigner}）`);
 }
 

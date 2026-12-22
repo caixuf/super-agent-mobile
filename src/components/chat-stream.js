@@ -152,6 +152,9 @@ export function mountChatStream(el, props = {}) {
     llmSavedConfigured: !!props.llmSavedConfigured,
     privateMode: !!props.privateMode,
     online: props.online !== false,
+    // 本地小模型离线兜底已开启（armed）：离线/未配云端时放行
+    // 到传输层路由走本地，不再死在离线错误气泡。私密闸不变。
+    localLlmEnabled: !!props.localLlmEnabled,
   };
   let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent } = props;
 
@@ -289,7 +292,9 @@ export function mountChatStream(el, props = {}) {
           ? `${pause.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}；已有记忆照常可查，记忆不出手机。配置没有丢，不用重新填 key。`
           : pause.paused
             ? `${String(pause.reason || '').replace(/[，；]记忆写入已暂停$/, '')}，记忆写入已暂停。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
-            : '配好就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
+            : state.localLlmEnabled
+              ? '云端还没配，不过本地小模型兜底开着，现在就能离线聊（回复短一些）；配好云端大模型会更聪明。'
+              : '配好就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
         cta: onNeedSettings ? (privateSaved ? '去处理' : '去设置') : '',
         onCta: onNeedSettings,
       });
@@ -880,7 +885,10 @@ export function mountChatStream(el, props = {}) {
         { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地，可在气泡里删除' });
       return;
     }
-    if (!state.llmConfigured) {
+    // 本地兜底已开启且非私密暂停、无图：未配云端也放行，传输层
+    // 路由走本地小模型（私密 fail-closed 不变，图本地看不了）。
+    const localFallbackArmed = state.localLlmEnabled && !imageIds.length;
+    if (!state.llmConfigured && !(localFallbackArmed && !writePaused)) {
       if (writePaused) {
         assistantReply(pause.kind === 'private'
           ? '私密模式开着，这条我没有往记忆里存。关掉私密模式（我的 → 数据与私密）再跟我说一次，我就记下来。'
@@ -916,7 +924,7 @@ export function mountChatStream(el, props = {}) {
         { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地' });
       return;
     }
-    if (!state.online) {
+    if (!state.online && !localFallbackArmed) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
@@ -1516,6 +1524,11 @@ export function mountChatStream(el, props = {}) {
       }
       if (next.online !== undefined && !!next.online !== state.online) {
         state.online = !!next.online;
+        guideDirty = true;
+      }
+      if (next.localLlmEnabled !== undefined
+        && !!next.localLlmEnabled !== state.localLlmEnabled) {
+        state.localLlmEnabled = !!next.localLlmEnabled;
         guideDirty = true;
       }
       if (next.onNeedSettings !== undefined) { onNeedSettings = next.onNeedSettings; guideDirty = true; }

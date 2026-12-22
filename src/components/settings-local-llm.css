@@ -1,0 +1,24 @@
+/* ---------- 本地模型（local-llm） ---------- */
+.settings__local-llm { display: grid; gap: var(--space-3, .75rem); }
+.settings__local-llm-row {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: var(--space-3, .75rem);
+  /* 去面板化：无卡面无边框，靠留白与发丝线组织（与二级页同口径） */
+  padding: var(--space-3, .75rem) var(--space-1, .25rem);
+  border-bottom: 1px solid var(--st-border);
+}
+.settings__local-llm-tx { display: grid; gap: .15rem; min-width: 0; }
+.settings__local-llm-tx small { color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
+.settings__local-llm-state { color: var(--st-accent-text) !important; }
+.settings__local-llm-bar {
+  height: .375rem; margin-top: .35rem; overflow: hidden;
+  border-radius: 999px; background: var(--st-accent-softer);
+}
+.settings__local-llm-bar i {
+  display: block; height: 100%; width: 0;
+  border-radius: inherit; background: var(--st-grad);
+  transition: width .3s ease;
+}
+.settings__local-llm-btns {
+  display: flex; flex-direction: column; gap: var(--space-2, .5rem); flex: none;
+}

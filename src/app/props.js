@@ -23,7 +23,7 @@ export function createProps(ctx) {
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
     getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, moments,
-    chatWithTools = null, toolLayer = null,
+    chatWithTools = null, toolLayer = null, localLlm = null,
   } = ctx;
   const goto = route => navigate(route);
 
@@ -322,9 +322,11 @@ export function createProps(ctx) {
         userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
         llmConfigured: s.llmConfigured,
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
+        localLlmEnabled: !!s.localLlmEnabled,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
         onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onTurnEnd: cb.onTurnEnd, onAvatarEvent: cb.onAvatarEvent, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
+        // 大模型优先：兜底开启也不关工具循环，路由在装配层传输内判定。
         deps: { chatStream, chatTool, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
       };
       // writePause/privateMode 必须进 props 签名（R5 体验 P1 回归根因）：
@@ -347,6 +349,7 @@ export function createProps(ctx) {
         // importBackup 经 props 注入 settings，导入成功后 refreshAll
         // 让计数/modeBar/记忆屏同源刷新，不留旧账。
         memory, onBackupImported: cb.refreshAll,
+        localLlm, confirmDlg, toast: cb.toast,
       };
       case 'secretary': return secretaryProps(base);
       case 'connect': return connectProps(base);
@@ -368,7 +371,7 @@ export function createProps(ctx) {
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
   home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'animationEnabled', 'intimacy'],
-  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy'],
+  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
   me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],

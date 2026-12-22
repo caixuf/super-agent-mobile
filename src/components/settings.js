@@ -22,6 +22,7 @@ import { llm as defaultLlm } from '../llm.js';
 import { mountProviderSection } from './settings-provider.js';
 import { createConfigState } from './settings-config.js';
 import { mountBackupSection } from './settings-backup.js';
+import { mountLocalLlmSection } from './settings-local-llm.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
@@ -784,6 +785,7 @@ export function mountSettings(root, props) {
   const setRows = [
     entryRow('sparkles', '主题装扮', () => showView('theme')),
     entryRow('key', '模型 API', () => showView('model')),
+    entryRow('wifi-off', '本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
     entryRow('sync', '连接主机', () => showView('host')),
     entryRow('shield', '数据与私密', () => showView('privacy')),
     entryRow('bell', '贴身秘书与权限', () => goto('secretary')),
@@ -793,12 +795,13 @@ export function mountSettings(root, props) {
     entryRow('pencil', '系统提示词', () => showView('prompt')),
     entryRow('storage', '本地数据', () => { renderStorage(); showView('storage'); }),
   ];
-  const setSubs = ['小桃粉白 · 澜姐御姐', '供应商 · Key · 模型名', '可选增强 · 连接中心配对',
+  const setSubs = ['小桃粉白 · 澜姐御姐', '供应商 · Key · 模型名', '离线兜底 · 下载后断网也能聊',
+    '可选增强 · 连接中心配对',
     '私密模式 · 备份 · 清痕', '提醒 · 权限 · 主动惦记', '无障碍代操作 · 审计',
     '情绪 · 好感度 · 可重置', '桌面图标四款任选', '全文可见 · 可编辑',
     '记忆与对话都在这台手机'];
   setRows.forEach((row, i) => { row.sub.textContent = setSubs[i]; settingsMenu.append(row.btn); });
-  storageSubEl = setRows[9].sub;
+  storageSubEl = setRows[setRows.length - 1].sub;
   settingsView.append(pageHead('设置', 'me', 'settings'), settingsMenu, cta);
 
   // ---------- App 图标（v1.1 可换图标） ----------
@@ -943,6 +946,13 @@ export function mountSettings(root, props) {
   paintEmotion();
   emotionSection.append(emotionHint, emotionLine, emotionReset);
   const emotionPage = subPage('emotion', '她的心情', [emotionSection]);
+  // 本地模型（local-llm）：二级页下载入口（旧折叠组设计已退场，
+  // 与集成线 subPage 架构对齐）；无原生桥时区内明说网页版不可用
+  // 并列双档目录，不放假下载钮。平时大模型优先，本地只离线兜底。
+  const localLlmSection = mountLocalLlmSection({
+    localLlm: p.localLlm || null, confirmDlg: p.confirmDlg, toast: p.toast,
+  });
+  const localLlmPage = subPage('local-llm', '本地模型', [localLlmSection.el]);
 
   function paintProfile() {
     const u = avatarStore.currentUser();
@@ -991,7 +1001,7 @@ export function mountSettings(root, props) {
 
   // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
   // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
-  root.append(meView, settingsView, themePage, modelPage, hostPage,
+  root.append(meView, settingsView, themePage, modelPage, localLlmPage, hostPage,
     privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, hero);
   root.dataset.meView = 'me';
 
@@ -1112,6 +1122,7 @@ export function mountSettings(root, props) {
       paintProfile();
     },
     destroy() {
+      localLlmSection?.destroy();
       unsubAvatar();
       llmKey.remask();
       syncToken.remask();

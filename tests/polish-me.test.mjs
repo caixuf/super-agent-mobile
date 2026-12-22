@@ -80,8 +80,15 @@ test('核心入口 goto：形象/朋友圈/记忆走路由，设置进二级页�
   assert.deepEqual(visibleViews(root), ['设置']);
   const setTitles = root.querySelectorAll('.settings__settings-page .settings__entry-title')
     .map((e) => e.textContent);
-  assert.deepEqual(setTitles, ['主题装扮', '模型 API', '连接主机', '数据与私密',
+  assert.deepEqual(setTitles, ['主题装扮', '模型 API', '本地模型', '连接主机', '数据与私密',
     '贴身秘书与权限', '操控手机', '她的心情', 'App 图标', '系统提示词', '本地数据']);
+  // 本地模型下载入口：二级页双档目录+离线兜底口径（无桥明说 App 内下载）
+  entryByTitle(root, '本地模型').click();
+  assert.deepEqual(visibleViews(root), ['本地模型']);
+  assert.match(visibleSubpage(root).textContent, /离线兜底/);
+  assert.match(visibleSubpage(root).textContent, /Gemma 3 1B/);
+  visibleSubpage(root).querySelector('.settings__page-back').click();
+  assert.deepEqual(visibleViews(root), ['设置']);
   entryByTitle(root, '模型 API').click();
   assert.deepEqual(visibleViews(root), ['模型 API']);
   assert.match(visibleSubpage(root).textContent,
