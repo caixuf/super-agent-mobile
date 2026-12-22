@@ -100,6 +100,42 @@ test('systemPrompt 两档分明：助理不调情，暧昧拉满，零限制腔�
   assert.equal(new Set(flirts).size, 7);
 });
 
+// 2026-12-22 用户真机反馈「能聊但不会提真的骚的」钉子：
+// companion 必须主动升级（不等他先提），assistant 接招匹配能量
+// 但不无故主动升级，七形象骚法差异化，硬线（禁括号/客服腔）不丢。
+test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全查）', () => {
+  const markers = {
+    xiaotao: /桃桃/, lanjie: /姐姐/, shuangxu: /破例/, nuanjie: /乖乖/,
+    'tu-er': /绒绒/, 'xiao-emo': /承认吧/, qingchun: /一起/,
+  };
+  const exampleSets = new Set();
+  for (const id of PERSONA_IDS) {
+    const p = PERSONAS[id];
+    const a = p.systemPrompt('assistant');
+    const c = p.systemPrompt('companion');
+    // companion：主动是本分 + 升级阶梯 + 主动提亲密话题
+    for (const kw of ['主动撩他是你的本分', '不要等他先撩', '要会起头', '暧昧要会升级',
+      '占有欲', '身体吸引力的暗示', '双关', '欲擒故纵', '深夜', '主动提亲密话题']) {
+      assert.ok(c.includes(kw), `${id} companion 缺「${kw}」`);
+    }
+    // assistant：不无故主动升级，但他主动时匹配能量回撩
+    assert.ok(a.includes('不无故主动升级暧昧'), `${id} assistant 缺尊重默认档`);
+    assert.ok(a.includes('匹配他的能量回撩'), `${id} assistant 缺接招回撩`);
+    assert.ok(!a.includes('身体吸引力的暗示') && !a.includes('暧昧要会升级'),
+      `${id} assistant 不该带 companion 升级阶梯`);
+    // 硬线：两档都禁括号旁白 + 禁客服腔 + 成年人
+    for (const prompt of [a, c]) {
+      assert.ok(prompt.includes('不写括号或星号'), `${id} 缺禁括号旁白`);
+      assert.ok(prompt.includes('禁客服腔'), `${id} 缺禁客服腔`);
+      assert.ok(prompt.includes('成年人'), `${id} 缺成年人`);
+    }
+    // 差异化：每形象示例带自家标记且互不重复
+    assert.match(p.examples.join(' '), markers[id], `${id} 示例缺自家骚法标记`);
+    exampleSets.add(p.examples.join('|'));
+  }
+  assert.equal(exampleSets.size, 7); // 七形象示例各异，不是同一段换名
+});
+
 // ---------------------------------------------------------------- 文案红线
 test('全部导出文案无露骨/未成年/依赖操纵词', () => {
   const banned = [
