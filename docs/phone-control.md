@@ -42,6 +42,13 @@
    验锁屏后回来打开（ColorOS 在应用管理里）；
 3. 回聊天说「替我打开时钟看看」；国产 ROM 杀后台会回收权限，
    设置页徽标显示真实状态，不假装还连着。
+4. 状态口径（2026-12-22 真机 bug 修复）：「已开启」以系统设置
+   `ENABLED_ACCESSIBILITY_SERVICES` 为真相源（全限定名/短名/大小写
+   都认，`AccessibilityState`），与「服务实例已连上」
+   （`accessibilityConnected`）分开报；已开启未连上显示
+   「已开启·待连接」，动作失败报 `accessibility-not-connected`，
+   不许叫用户重复去开。设置页徽章回前台/聚焦/进页都重查，
+   不吃挂载时旧值。
 
 ## 残差/未做
 

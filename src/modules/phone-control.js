@@ -185,6 +185,25 @@ export const PHONE_TOOLS = Object.freeze([
 ]);
 
 // ------------------------------------------------------------ 执行器
+// 原生无障碍失败原因→人话：已开启但实例没连上（not-connected）与
+// 真没开（not-enabled）必须分开说，前者不许叫用户重复去开（真机 bug）。
+export function accessibilityFailure(rawMsg) {
+  const m = String(rawMsg || '');
+  if (m.includes('accessibility-not-connected')) {
+    return {
+      error: '无障碍服务已开启，但还没连上（系统延迟绑定或进程被回收）：等几秒重试，还不行就关掉再打开一次「小桃操控」，或重启 App',
+      forModel: '无障碍已开启但服务未连接，如实告诉用户稍等重试或重开一次服务，不要说没开启、不要假装看得到屏幕。',
+    };
+  }
+  if (m.includes('accessibility-not-enabled')) {
+    return {
+      error: '无障碍服务没开：去设置「操控手机」里开「小桃操控」（侧载先允许受限设置）',
+      forModel: '无障碍服务没开，如实告诉用户去设置开启，不要假装看得到屏幕。',
+    };
+  }
+  return null;
+}
+
 // deps: native（Capacitor Plugins.PhoneControl，缺失=未授权/非安卓，明说降级）
 // confirm({title,detail,tier}) -> Promise<boolean>（UI 确认，缺失=fail-closed 拒绝写操作）
 // storage {get,set}、now()、onEvent(evt)（形象联动：busy/attention）
@@ -256,9 +275,9 @@ export function createPhoneControl(deps = {}) {
     try { raw = await native.snapshot({ maxNodes: 300 }); }
     catch (e) {
       const m = String(e?.message || e);
-      return { ok: false, error: m.includes('accessibility-not-enabled')
-        ? '无障碍服务没开：去设置「操控手机」里开「小桃操控」（侧载先允许受限设置）' : m,
-        forModel: '无障碍服务没开，如实告诉用户去设置开启，不要假装看得到屏幕。' };
+      const fail = accessibilityFailure(m);
+      return { ok: false, error: fail ? fail.error : m,
+        forModel: fail ? fail.forModel : '读屏失败，如实告诉用户，不要假装看得到屏幕。' };
     }
     const snap = pruneSnapshot(raw);
     // 硬停在裁剪前全量扫描（裁剪封顶外节点不能漏检）
@@ -406,9 +425,7 @@ const okType = await askConfirm('填入这段文字？', `往「${nodeLabel}」�
       return { ok: false, error: `未知操控工具 ${name}`, forModel: '工具不存在。' };
     } catch (e) {
       const rawMsg = String(e?.message || e || '操控失败');
-      const msg = rawMsg.includes('accessibility-not-enabled')
-        ? '无障碍服务没开：去设置「操控手机」里开「小桃操控」（侧载先允许受限设置）'
-        : rawMsg;
+      const msg = accessibilityFailure(rawMsg)?.error || rawMsg;
       audit({ action: name, result: 'error', basis: msg.slice(0, 120) });
       return { ok: false, error: msg, forModel: `操控失败：${msg}。如实告诉用户，不要假装办成了。` };
     }

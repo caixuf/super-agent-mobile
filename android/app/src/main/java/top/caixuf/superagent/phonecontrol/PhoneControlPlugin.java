@@ -28,9 +28,21 @@ public class PhoneControlPlugin extends Plugin {
     }
 
     @PluginMethod public void status(PluginCall call) {
+        // enabled=用户在系统设置已开启（真相源 Settings.Secure，见
+        // AccessibilityState）；connected=服务实例已连上能干活。旧口径
+        // 只看实例，进程被杀/延迟绑定时开了也报未开启（真机 bug）。
+        boolean connected = XiaotaoAccessibilityService.isConnected();
         JSObject r = new JSObject();
-        r.put("accessibilityEnabled", XiaotaoAccessibilityService.isEnabled());
+        r.put("accessibilityEnabled",
+            connected || AccessibilityState.isEnabledInSettings(getContext()));
+        r.put("accessibilityConnected", connected);
         call.resolve(r);
+    }
+
+    /** 实例没连上时的失败原因：已开启≠没开，不许叫用户重复去开。 */
+    private String notConnectedReason() {
+        return AccessibilityState.isEnabledInSettings(getContext())
+            ? "accessibility-not-connected" : "accessibility-not-enabled";
     }
 
     @PluginMethod public void openAccessibilitySettings(PluginCall call) {
@@ -92,7 +104,7 @@ public class PhoneControlPlugin extends Plugin {
 
     @PluginMethod public void snapshot(PluginCall call) {
         XiaotaoAccessibilityService svc = XiaotaoAccessibilityService.instance;
-        if (svc == null) { call.reject("accessibility-not-enabled"); return; }
+        if (svc == null) { call.reject(notConnectedReason()); return; }
         int max = call.getInt("maxNodes", 300);
         String[] pkg = new String[]{""};
         List<XiaotaoAccessibilityService.Node> nodes = svc.snapshotNodes(max, pkg);
@@ -175,7 +187,8 @@ public class PhoneControlPlugin extends Plugin {
     @PluginMethod public void confirmAction(PluginCall call) {
         XiaotaoAccessibilityService svc = XiaotaoAccessibilityService.instance;
         if (svc == null) {
-            call.resolve(new JSObject().put("approved", false));
+            call.resolve(new JSObject().put("approved", false)
+                .put("reason", notConnectedReason()));
             return;
         }
         String title = call.getString("title", "确认");
@@ -186,7 +199,7 @@ public class PhoneControlPlugin extends Plugin {
 
     private XiaotaoAccessibilityService require(PluginCall call) {
         XiaotaoAccessibilityService svc = XiaotaoAccessibilityService.instance;
-        if (svc == null) call.reject("accessibility-not-enabled");
+        if (svc == null) call.reject(notConnectedReason());
         return svc;
     }
 }

@@ -597,15 +597,27 @@ export function mountSettings(root, props) {
   const phoneAuditBox = el('div', 'settings__status');
   phoneAuditBox.hidden = true;
   const refreshPhoneBadge = async () => {
+    if (signal.aborted) return;
     const native = globalThis.Capacitor?.Plugins?.PhoneControl;
     if (!native?.status) { setBadge(phoneCard.badge, 'warn', '非安卓端'); return; }
     try {
       const st = await native.status();
-      setBadge(phoneCard.badge, st.accessibilityEnabled ? 'ok' : 'warn',
-        st.accessibilityEnabled ? '已开启' : '未开启');
+      // 已开启但服务实例还没连上（进程被杀/OEM 延迟绑定）：明说已开启，
+      // 不许再叫用户去开一遍（真机 bug：开了仍显示要开）。
+      const pending = st.accessibilityEnabled && st.accessibilityConnected === false;
+      setBadge(phoneCard.badge,
+        st.accessibilityEnabled && !pending ? 'ok' : 'warn',
+        pending ? '已开启·待连接' : st.accessibilityEnabled ? '已开启' : '未开启');
+      phoneOpenBtn.textContent = st.accessibilityEnabled ? '去无障碍设置' : '去开无障碍服务';
     } catch { setBadge(phoneCard.badge, 'warn', '状态未知'); }
   };
   void refreshPhoneBadge();
+  // 去系统设置开完回来 WebView 不重建：回前台/重新聚焦必须重查，
+  // 否则徽章永远停在离开前的「未开启」（真机 bug 主因）。
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshPhoneBadge();
+  }, { signal });
+  window.addEventListener('focus', () => { void refreshPhoneBadge(); }, { signal });
   phoneOpenBtn.addEventListener('click', async () => {
     const native = globalThis.Capacitor?.Plugins?.PhoneControl;
     if (!native?.openAccessibilitySettings) {
@@ -643,6 +655,8 @@ export function mountSettings(root, props) {
     if (backTo) target.backTo = backTo;
     for (const [key, v] of views) v.wrap.hidden = key !== name;
     currentView = name;
+    // 进操控手机页现查无障碍状态，不吃挂载时的旧徽章。
+    if (name === 'phone') void refreshPhoneBadge();
     root.dataset.meView = name;
     root.scrollTop = 0;
     const back = target.wrap.querySelector('.settings__page-back');

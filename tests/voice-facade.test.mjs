@@ -18,7 +18,9 @@ function fakeBridge(overrides = {}) {
   const bridge = {
     calls,
     emit(ev) { for (const fn of [...listeners]) fn(ev); },
-    async addListener(name, fn) {
+    // 真机形状：Capacitor 注入的 addListener 同步回 {remove}，
+    // 不是 Promise（async 假桥曾掩盖装配期 .then 抛错）。
+    addListener(name, fn) {
       assert.equal(name, 'voiceEvent');
       listeners.add(fn);
       return { remove: () => listeners.delete(fn) };
@@ -195,4 +197,32 @@ test('合成模型未就绪朗读明说只能看文字', async () => {
   });
   const facade = createVoiceFacade({ bridge });
   await assert.rejects(facade.speak('你好', {}), /只能看文字回复/);
+});
+
+test('真机形状回归：addListener 同步回 {remove} 非 Promise，门面装配不抛错', async () => {
+  // fakeBridge 已是真机形状（同步返回）；旧代码 wireVoiceEvents
+  // 直接 .then 链式调用在此同步抛 TypeError，整页语音装配失败。
+  const bridge = fakeBridge();
+  assert.equal(typeof bridge.addListener('voiceEvent', () => {}).then, 'undefined');
+  const facade = createVoiceFacade({ bridge });
+  assert.equal(facade.kind, 'core');
+  assert.equal((await facade.getModelState()).status, 'ready');
+});
+
+test('addListener 同步抛错只降级事件流，门面照常装配、模型状态可读', async () => {
+  const bridge = fakeBridge({
+    addListener() { throw new Error('bridge exploded'); },
+  });
+  const facade = createVoiceFacade({ bridge });
+  assert.equal((await facade.getModelState()).status, 'ready');
+});
+
+test('modelStatus 对账失败不拖垮打开界面：按未下载回报体积给下载引导', async () => {
+  const bridge = fakeBridge({
+    async modelStatus() { throw { code: 'voice/asr-failed', message: 'native boom' }; },
+  });
+  const facade = createVoiceFacade({ bridge });
+  const s = await facade.getModelState();
+  assert.equal(s.status, 'missing');
+  assert.ok(s.sizeBytes > 100 * 1024 * 1024, '引导页能报模型约数体积');
 });

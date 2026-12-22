@@ -8,9 +8,9 @@ import { createProps, ROUTE_DEPS } from './props.js';
 import { createUpdateRouter, editingInScreen } from './update-router.js';
 import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
-import { mountVoiceUi } from './voice-ui.js';
+import { mountVoiceUi, createUnavailableVoiceAdapter } from './voice-ui.js';
 import { createVoiceFacade } from './voice-facade.js';
-import { voiceBridgeOrNull } from '../modules/voice.js';
+import { voiceBridgeOrNull, validateVoicePlugin } from '../modules/voice.js';
 import { clearTraces as securityClearTraces, secureStore, privateModeGateState } from '../modules/security.js';
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
@@ -612,8 +612,9 @@ export function createAssembly(ctx) {
             : `当前模型识图未实测，可试发；图片只存手机本地，发送时发给 ${eff.model || '你配置的模型'}`; })(),
       }) || {};
       // 语音 spike 集成：真桥在场（App 内 Voice 插件齐全）才把
-      // 状态机+下载管理器门面挂 window.__saVoice，UI 走真实现；
-      // 无桥（网页/旧包）不挂，UI 自动 mock 演示并明说。
+      // 状态机+下载管理器门面挂 window.__saVoice，UI 走真实现
+      // （模型未下载打开即下载引导）；原生无桥（旧包）给说明
+      // 入口，网页无桥不注入麦钮。
       // 识别文本走同一条 sendText 链路，回复文本经 onTranscript
       // 返回值回传 UI 朗读；打断由 UI 经门面 stopSpeaking 停播。
       // 语音装配失败只降级语音、明说，不拖垮输入栏。
@@ -629,15 +630,44 @@ export function createAssembly(ctx) {
             }),
           });
         }
-        // 无真桥不注入麦克风钮（禁止假入口，评审 P0）
-        if (bridge) voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), {
+        const voiceProps = {
           assistantName: store.get().assistant?.name || '',
           isBusy: () => store.get().chatBusy,
           onTranscript: async text => sendText(text),
-        });
+        };
+        if (bridge) {
+          voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), voiceProps);
+        } else if (globalThis.Capacitor?.isNativePlatform?.()) {
+          // 原生平台却无真桥 = 旧安装包没带 Voice 插件（或方法
+          // 不齐）：入口照常给，打开明说更新 App，不注入假聆听/
+          // 假下载，也不静默没钮让用户以为语音被砍了。网页版
+          // 无桥仍不注入（禁止假入口，评审 P0）。
+          console.error('[app] 原生平台无 Voice 桥，缺方法',
+            validateVoicePlugin(globalThis.Capacitor?.Plugins?.Voice).missing);
+          voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), {
+            ...voiceProps,
+            adapter: createUnavailableVoiceAdapter(
+              '这个安装包还没有语音功能，更新 App 后就能按住说话了。'),
+          });
+        }
       } catch (e) {
         console.error('[app] voice-ui 装配失败', e);
-        toast('语音界面没装配成功，先打字聊天', { type: 'error' });
+        // 装配失败也留诚实入口：点麦钮打开说明页（重启/更新），
+        // 不只剩一句 toast 后入口消失；说明页都挂不上才 toast。
+        try {
+          // 清掉半挂载残留（overlay/麦钮），再挂说明页不叠层。
+          document.querySelectorAll('.voice-overlay, .voice-mic')
+            .forEach(n => n.remove());
+          voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), {
+            assistantName: store.get().assistant?.name || '',
+            adapter: createUnavailableVoiceAdapter(
+              '语音界面刚才没打开，重启 App 再试；还不行就更新 App。'),
+          });
+          toast('语音界面没打开，点麦克风看说明，先打字聊天也不耽误', { type: 'error' });
+        } catch (e2) {
+          console.error('[app] voice-ui 说明页也装配失败', e2);
+          toast('语音界面没打开，先打字聊天，重启 App 再试', { type: 'error' });
+        }
       }
     } catch (e) {
       // C06 是唯一输入栏（删壳兜底后）：装配失败显式报错，不静默无输入框。
