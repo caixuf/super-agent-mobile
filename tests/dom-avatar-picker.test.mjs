@@ -139,16 +139,16 @@ test('上传行触发 file input；恢复默认回主题预设', () => {
 test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI、一键彻底删除', async () => {
   const store = freshStore({});
   const root = freshRoot();
-  let calls = 0; let lastArgs = null;
+  let calls = 0; const allArgs = [];
   const handle = mountAvatarPicker(root, {
     mode: 'assistant', theme: 'xiaotao', store,
     llm: { cfg: { providerId: 'minimax-cn' }, privateMode: false },
     deps: {
       generateAvatarImages: async (args) => {
-        calls++; lastArgs = args;
+        calls++; allArgs.push(args);
         return {
           images: Array.from({ length: args.count }, () => ({ dataUrl: IMG })),
-          costCny: 0.572,
+          costCny: 0.143, // 按张计费：单次 n=1 的价
         };
       },
       estimateAvatarSetCost: n => Math.round(n * 0.143 * 1000) / 1000,
@@ -182,14 +182,36 @@ test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI
   await tick(); await tick();
   assert.equal(store.photoSource()?.src, IMG);
   assert.equal(genBtn.disabled, false);
-  // 费用确认后才生成：edits 参考图=原图，4 张多状态
+  // 费用确认后才生成：edits 参考图=原图，4 张多状态。
+  // 拼图回归钉：逐状态单独调用、每状态 n=1（旧法一次 n=4 +
+  // 「四种状态各一张」实测每张双人拼图）；总价仍 4×0.143 不变。
   genBtn.click();
   assert.equal(calls, 0, '未确认费用绝不调用');
+  assert.match(section.querySelector('.avatar-picker__confirm-tx').textContent,
+    /逐张单独调用/);
+  assert.match(section.querySelector('.avatar-picker__confirm-tx').textContent,
+    /约 ¥0\.572/);
+  assert.match(section.querySelector('.avatar-picker__confirm-tx').textContent,
+    /总费用与一次生成 4 张相同，不多收费/);
   section.querySelector('.avatar-picker__confirm-yes').click();
-  await tick(); await tick(); await tick();
-  assert.equal(calls, 1);
-  assert.deepEqual(lastArgs.referenceImages, [IMG]);
-  assert.equal(lastArgs.count, 4);
+  for (let i = 0; i < 16; i++) await tick();
+  assert.equal(calls, 4, '四种状态四次单独调用');
+  const stateWords = ['待机', '思考', '说话', '开心'];
+  allArgs.forEach((args, i) => {
+    assert.deepEqual(args.referenceImages, [IMG]);
+    assert.equal(args.count, 1, `第 ${i + 1} 次调用 n=1`);
+    assert.match(args.prompt, /画面中只有一个人，不要拼图\/分屏\/多格/);
+    assert.doesNotMatch(args.prompt, /四种状态各一张/);
+    assert.ok(args.prompt.includes(stateWords[i]),
+      `第 ${i + 1} 条提示词只讲「${stateWords[i]}」`);
+    for (const other of stateWords.filter(w => w !== stateWords[i])) {
+      assert.ok(!args.prompt.includes(other),
+        `第 ${i + 1} 条提示词不混入「${other}」状态`);
+    }
+  });
+  assert.equal(store.getState().generated.filter(g => g.origin === 'photo').length, 4);
+  assert.match(root.querySelector('.avatar-picker__status').textContent,
+    /已生成 4 张.*约 ¥0\.572/);
   assert.equal(store.currentAssistant().kind, 'generated');
   assert.equal(store.currentAssistant().photoGenerated, true);
   assert.match(root.querySelector('.avatar-picker__preview-tag').textContent, /AI 生成/);
@@ -203,6 +225,43 @@ test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI
   assert.equal(store.getState().generated.filter(g => g.origin === 'photo').length, 0);
   assert.equal(store.currentAssistant().kind, 'preset');
   assert.equal(consent.checked, false);
+  handle.destroy();
+});
+
+test('照片生成：中途状态失败停调用、已付费的图保存不丢', async () => {
+  const store = freshStore({});
+  store.setPhotoSource(IMG, { consent: true });
+  const root = freshRoot();
+  let calls = 0;
+  const handle = mountAvatarPicker(root, {
+    mode: 'assistant', theme: 'xiaotao', store,
+    llm: { cfg: { providerId: 'minimax-cn' }, privateMode: false },
+    deps: {
+      generateAvatarImages: async (args) => {
+        calls++;
+        assert.equal(args.count, 1);
+        if (calls === 2) throw new Error('被限流了（429）');
+        return { images: [{ dataUrl: IMG }], costCny: 0.143 };
+      },
+      estimateAvatarSetCost: n => Math.round(n * 0.143 * 1000) / 1000,
+      imageGenCapability: () => ({ supported: true, reason: '可生图' }),
+      fileToSquareDataUrl: async () => IMG,
+      imageToSquareDataUrl: async src => src,
+    },
+  });
+  byText(root, '.avatar-picker__row', '照片生成').click();
+  const section = root.querySelector('.avatar-picker__photo');
+  const consent = section.querySelector('.avatar-picker__consent input');
+  consent.checked = true;
+  consent.dispatchEvent({ type: 'change' });
+  section.querySelector('.avatar-picker__gen-btn').click();
+  section.querySelector('.avatar-picker__confirm-yes').click();
+  for (let i = 0; i < 16; i++) await tick();
+  assert.equal(calls, 2, '第二个状态失败后不再继续调用计费');
+  assert.equal(store.getState().generated.filter(g => g.origin === 'photo').length, 1,
+    '已生成的那张已保存');
+  assert.match(root.querySelector('.avatar-picker__status').textContent,
+    /已生成 1\/4 张并保存.*思考.*没生成成/);
   handle.destroy();
 });
 

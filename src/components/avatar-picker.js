@@ -261,7 +261,18 @@ export function mountAvatarPicker(root, props = {}) {
   // 不提供绕过入口。原图与生成图只存手机本地；生成那一刻照片作
   // 参考图发给用户自己配置的模型供应商（edits），文案明说。
   // 生成图 origin='photo' 标注 AI 生成，可一键彻底删除（原图+生成图）。
-  const PHOTO_GEN_COUNT = 4; // 多状态一套：idle/thinking/speaking/happy
+  // 多状态一套：idle/thinking/speaking/happy。逐状态单独调用、
+  // 每状态 n=1——旧法一条提示词写「四种状态各一张」+ 一次 n=4，
+  // 模型把四状态理解成同一画面内容，实测每张都是双人拼图。
+  // 拆开后每条提示词只描述一种状态，并明说单人/不拼图。
+  // 总张数仍 4、按张计费，费用不变。
+  const PHOTO_GEN_STATES = [
+    { id: 'idle', label: '待机微笑', prompt: '待机状态，神情放松，轻轻微笑' },
+    { id: 'thinking', label: '思考', prompt: '思考状态，表情若有所思' },
+    { id: 'speaking', label: '说话', prompt: '说话状态，嘴唇自然微张，像在亲切交谈' },
+    { id: 'happy', label: '开心', prompt: '开心状态，笑容灿烂，眼睛弯起' },
+  ];
+  const PHOTO_GEN_COUNT = PHOTO_GEN_STATES.length;
   let photoGenerating = false;
   let photoConfirmArmed = false;
   let photoDeleteArmed = false;
@@ -330,8 +341,10 @@ export function mountAvatarPicker(root, props = {}) {
     const cost = deps.estimate(PHOTO_GEN_COUNT);
     photoFee.textContent = !cap.supported
       ? (cap.reason || '当前供应商不支持生图，可改用上传。')
-      : `用你已配置的供应商图像模型生成 ${PHOTO_GEN_COUNT} 张多状态图，`
-        + `${Number.isFinite(cost) ? `约 ¥${cost}` : '按供应商计费'}（1K），`
+      : `用你已配置的供应商图像模型生成 ${PHOTO_GEN_COUNT} 张多状态图`
+        + '（四种状态逐张单独调用、每张只画一个状态），'
+        + `${Number.isFinite(cost) ? `约 ¥${cost}` : '按供应商计费'}（1K，`
+        + '总费用与一次生成 4 张相同，不多收费），'
         + '照片只在生成时作为参考图发给该供应商，图片只存手机本地。';
     photoGenBtn.disabled = !consented || !photo || photoGenerating || !cap.supported;
     photoGenBtn.textContent = photoGenerating ? '生成中…（可能要等一会儿）'
@@ -392,25 +405,59 @@ export function mountAvatarPicker(root, props = {}) {
     photoGenerating = true;
     photoConfirmArmed = false;
     paintPhoto();
-    say('正在按照片生成多状态形象，图片回来后自动存进图集…', 'busy');
     try {
-      const prompt = photoPrompt.value.trim()
-        + '。四种状态各一张：待机微笑、思考、说话、开心';
-      const result = await deps.generate({
-        cfg: imageGenCfg(), prompt,
-        referenceImages: [photo.src], count: PHOTO_GEN_COUNT,
-      });
-      const images = Array.isArray(result) ? result
-        : Array.isArray(result?.images) ? result.images : [];
+      const basePrompt = photoPrompt.value.trim();
       const srcs = [];
-      for (const img of images) {
-        const raw = typeof img === 'string' ? img : img?.dataUrl || img?.src || img?.url || '';
-        if (raw) srcs.push(await compressGenerated(raw));
+      let totalCost = 0;
+      let failedState = null;
+      let failure = null;
+      // 逐状态单独调用、每状态 n=1（防拼图，见 PHOTO_GEN_STATES）。
+      // 顺序调用：某个状态失败就停，不再继续扣后面的费；已生成
+      // 的是付过费的图，必须保存，不能整批丢弃。
+      for (const [i, state] of PHOTO_GEN_STATES.entries()) {
+        say(`正在按照片逐张生成多状态形象：第 ${i + 1}/${PHOTO_GEN_COUNT} 张`
+          + `（${state.label}），图片回来后自动存进图集…`, 'busy');
+        try {
+          const prompt = `${basePrompt}。本次只生成一张图，只表现这一种状态：`
+            + `${state.prompt}。画面中只有一个人，不要拼图/分屏/多格，`
+            + '不要出现第二个人，也不要出现同一人物的多个分身';
+          // eslint-disable-next-line no-await-in-loop
+          const result = await deps.generate({
+            cfg: imageGenCfg(), prompt,
+            referenceImages: [photo.src], count: 1,
+          });
+          const images = Array.isArray(result) ? result
+            : Array.isArray(result?.images) ? result.images : [];
+          const img = images[0];
+          const raw = typeof img === 'string' ? img
+            : img?.dataUrl || img?.src || img?.url || '';
+          if (!raw) throw new Error('供应商没返回图片');
+          // eslint-disable-next-line no-await-in-loop
+          const src = await compressGenerated(raw);
+          if (!src) throw new Error('生成的图片没处理成');
+          srcs.push(src);
+          totalCost += Number.isFinite(result?.costCny)
+            ? result.costCny : (deps.estimate(1) || 0);
+        } catch (e) {
+          failedState = state;
+          failure = e;
+          break;
+        }
       }
-      if (!srcs.length) throw new Error('供应商没返回图片，没存上任何图');
-      store.addGenerated(srcs, { prompt, select: true, origin: 'photo' });
-      say(`已生成 ${srcs.length} 张专属形象并启用（AI 生成，活形象动效已开）`
-        + `${result?.costCny ? `，约 ¥${result.costCny}` : ''}`, 'ok');
+      totalCost = Math.round(totalCost * 1000) / 1000;
+      if (!srcs.length) {
+        throw failure || new Error('供应商没返回图片，没存上任何图');
+      }
+      store.addGenerated(srcs, { prompt: basePrompt, select: true, origin: 'photo' });
+      if (failure) {
+        say(`已生成 ${srcs.length}/${PHOTO_GEN_COUNT} 张并保存启用（AI 生成），`
+          + `「${failedState.label}」没生成成：${failure?.message || '生成失败'}。`
+          + '已停下、后面的状态没有继续调用计费，可稍后重新生成补齐'
+          + `${totalCost ? `，本次约 ¥${totalCost}` : ''}`, 'error');
+      } else {
+        say(`已生成 ${srcs.length} 张专属形象并启用（AI 生成，活形象动效已开）`
+          + `${totalCost ? `，约 ¥${totalCost}` : ''}`, 'ok');
+      }
     } catch (e) {
       say(e?.message || '生成失败，照片原图还在本地，可重试或彻底删除', 'error');
     } finally {
