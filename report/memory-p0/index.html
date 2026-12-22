@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小桃记忆 P0 召回质变</title>
+<style>body{font-family:system-ui;background:#fff7fa;color:#33202a;margin:0;padding:20px}h1{font-size:22px}.card{background:#fff;border-radius:16px;padding:16px;margin:12px 0;box-shadow:0 2px 12px #0001}b{color:#d6336c}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #eee;text-align:left}</style>
+<h1>🌸 小桃记忆 P0 · 召回质变</h1>
+<div class="card"><b>基准量化</b>（6 查询 / 24 事实合成集，含共激活联想目标）
+<table><tr><th></th><th>recall@5</th><th>MRR</th></tr>
+<tr><td>旧加权公式</td><td>0.583</td><td>1.0</td></tr>
+<tr><td><b>P0</b></td><td><b>1.000</b></td><td>1.0</td></tr></table></div>
+<div class="card"><b>吸收</b>：hybrid_recall RRF 三通道融合 · 赫布 1-hop 扩散（强共激活邻居联想召回）· synapse ACT-R 激活 + plasticity 强化账本 · temporal 双时态降权</div>
+<div class="card"><b>治理硬线</b>：candidate 不进召回 · unverified 不 supersede · 墓碑防复活（扩散/强化均过资格闸）· secret 零召回</div>
+<div class="card"><b>测试</b>：全量 843 pass / 0 fail（844 tests）；recall 专项 43 过。模拟器截图未走（见报告残差），本页为 AB 证据页。</div>

@@ -22,6 +22,7 @@
 //   null                                       embedding 不可用 → 全员 keyword-only
 
 import { isSecretLike } from './security.js';
+import { actrNorm, plasticityWeight, coactStrength } from './synapse.js';
 
 export const SCORE_WEIGHTS = Object.freeze({ cos: 0.50, keyword: 0.30, confidence: 0.10, recency: 0.10 });
 // 阈值评估（R3 收口实测，2026-12-21；36 事实/20 相关查询既有集 +
@@ -205,6 +206,24 @@ function sanitizeNow(now) {
   return isFiniteNum(now) ? now : Date.now();
 }
 
+// 双时态：valid 窗口内按距过期远近降权（临过期 state 弱于长效事实），
+// 无 valid_until 长效=1；valid_from 未来已由资格闸挡。event_time（发生时）
+// 与 recorded（created）分离：有 event_time 按事件新近度微调。
+export function temporalScore(item, now) {
+  let t = 1;
+  if (isFiniteNum(item.valid_until)) {
+    const remainDays = (item.valid_until - now) / 86400e3;
+    t = remainDays <= 0 ? 0 : Math.min(1, 0.35 + 0.65 * Math.min(1, remainDays / 30));
+  }
+  if (isFiniteNum(item.event_time)) {
+    const ageDays = Math.max(0, (now - item.event_time) / 86400e3);
+    t *= 0.7 + 0.3 * Math.pow(0.5, ageDays / 90);
+  }
+  return clamp01(t);
+}
+export const RRF_K = 60;
+export const HEBBIAN_WEIGHT = 0.18;
+
 // ---------------------------------------------------------------- rankItems
 /**
  * 混合检索排序。纯函数：不改 items、不改 item，返回浅拷贝数组。
@@ -236,17 +255,75 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
     if (cos <= 0 && keyword <= 0) continue;                // 相关性闸门，见上
     const confidence = confidenceOf(item);
     const recency = recencyOf(item, ts);
-    const score = SCORE_WEIGHTS.cos * cos + SCORE_WEIGHTS.keyword * keyword
-      + SCORE_WEIGHTS.confidence * confidence + SCORE_WEIGHTS.recency * recency;
-    if (score <= RECALL_THRESHOLD) continue;
+    const synapse = clamp01(0.75 * actrNorm(item, ts) + 0.25 * Math.max(0, plasticityWeight(item)));
+    const temporal = temporalScore(item, ts);
     scored.push({
-      item, score: round6(score), stale: match === 'stale',
-      parts: {
-        cos: round6(cos), keyword: round6(keyword),
-        confidence: round6(confidence), recency: round6(recency),
-      },
+      item, stale: match === 'stale', cos, keyword, confidence, recency, synapse, temporal,
     });
   }
+  // RRF 倒数秩融合：cos/keyword/synapse 三通道各自排名，1/(K+rank) 融合，
+  // 通道量纲无关（bge 各向异性下比加权和稳）；confidence/recency/temporal 作乘性先验。
+  const channels = [['cos', 1.0], ['keyword', 0.9], ['synapse', 0.45]];
+  for (const [key, w] of channels) {
+    const rankedCh = scored.filter((x) => x[key] > 0)
+      .sort((a, b) => b[key] - a[key] || updatedOf(b.item) - updatedOf(a.item) || (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0));
+    rankedCh.forEach((x, i) => { x.rrf = (x.rrf || 0) + w / (RRF_K + i + 1); });
+  }
+  const rrfMax = scored.reduce((m, x) => Math.max(m, x.rrf || 0), 1e-9);
+  for (const x of scored) {
+    const base = (x.rrf || 0) / rrfMax; // [0,1]
+    // 绝对相关性锚：旧加权分保阈值语义（弱相关不因 RRF 归一被顶入），
+    // RRF 只做排序质变乘子，temporal/synapse 微调。
+    const anchor = SCORE_WEIGHTS.cos * x.cos + SCORE_WEIGHTS.keyword * x.keyword
+      + SCORE_WEIGHTS.confidence * x.confidence + SCORE_WEIGHTS.recency * x.recency;
+    x.score = round6(anchor * (0.55 + 0.45 * base) * (0.8 + 0.2 * x.temporal) * (1 + 0.12 * x.synapse));
+    x.parts = {
+      cos: round6(x.cos), keyword: round6(x.keyword),
+      confidence: round6(x.confidence), recency: round6(x.recency),
+      synapse: round6(x.synapse), temporal: round6(x.temporal), rrf: round6(base),
+    };
+  }
+  // 赫布 1-hop 扩散：top 种子沿共激活边给邻居加成（邻居须已过资格闸+
+  // 相关性闸，candidate/墓碑永不借扩散复活）；同 cluster 弱边 0.3。
+  const seeds = [...scored].sort((a, b) => b.score - a.score || updatedOf(b.item) - updatedOf(a.item) || (a.item.id < b.item.id ? -1 : 1)).slice(0, 5);
+  for (const x of scored) {
+    let spread = 0;
+    for (const seed of seeds) {
+      if (seed === x) continue;
+      const edge = Math.max(coactStrength(seed.item, x.item.id), coactStrength(x.item, seed.item.id),
+        seed.item.cluster && seed.item.cluster === x.item.cluster ? 0.3 : 0);
+      spread = Math.max(spread, edge * seed.score);
+    }
+    x.parts.hebbian = round6(spread);
+    x.score = round6(x.score + HEBBIAN_WEIGHT * spread);
+  }
+  // 赫布候选通道：与种子强共激活（边≥0.5）但本身零相关性的 eligible 条目
+  // 以扩散分入选（跨事实联想召回）；candidate/superseded/墓碑/secret 仍被
+  // isEligible 挡死，扩散不复活。分数封顶种子分一半，不喧宾夺主。
+  const inScored = new Set(scored.map((x) => x.item.id));
+  for (const item of items) {
+    if (!item || inScored.has(item.id) || !isEligible(item, ts)) continue;
+    let spread = 0;
+    for (const seed of seeds) {
+      const edge = Math.max(coactStrength(seed.item, item.id), coactStrength(item, seed.item.id));
+      if (edge >= 0.5) spread = Math.max(spread, edge * seed.score);
+    }
+    if (spread <= 0) continue;
+    const score = round6(Math.min(spread * 0.5, (seeds[0]?.score || 0) * 0.5));
+    if (score <= RECALL_THRESHOLD) continue;
+    scored.push({ item, stale: false, score, parts: {
+      cos: 0, keyword: 0, confidence: round6(confidenceOf(item)),
+      recency: round6(recencyOf(item, ts)), synapse: round6(actrNorm(item, ts)),
+      temporal: round6(temporalScore(item, ts)), rrf: 0, hebbian: round6(spread) } });
+  }
+  let kept = scored.filter((x) => x.score > RECALL_THRESHOLD);
+  // 相对闸：低于 top 分 35% 的直接项不注入（误召回治理）；赫布联想预算 ≤2
+  const topScore = kept.reduce((m, x) => Math.max(m, x.score), 0);
+  kept = kept.filter((x) => x.parts.rrf === 0 || x.score >= topScore * 0.35);
+  const hebbianOnly = kept.filter((x) => x.parts.rrf === 0).sort((a, b) => b.score - a.score);
+  if (hebbianOnly.length > 2) { const drop = new Set(hebbianOnly.slice(2)); kept = kept.filter((x) => !drop.has(x)); }
+  for (const x of kept) x.parts.via = x.parts.rrf === 0 ? 'hebbian' : 'direct';
+  scored.length = 0; scored.push(...kept);
   scored.sort((a, b) =>
     b.score - a.score
     || updatedOf(b.item) - updatedOf(a.item)
@@ -273,6 +350,7 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
       evidence_days: Array.isArray(s.item.evidence_days) ? [...s.item.evidence_days] : s.item.evidence_days,
       evidence_ledger: Array.isArray(s.item.evidence_ledger)
         ? s.item.evidence_ledger.map((e) => ({ ...e })) : s.item.evidence_ledger,
+      coact: s.item.coact && typeof s.item.coact === 'object' ? { ...s.item.coact } : s.item.coact,
       score: s.score, parts: s.parts, stale_vec: s.stale,
     });
   }

@@ -35,6 +35,7 @@ import {
 import {
   rankItems, planLazyReembed, createRecallWriteback, runLazyReembedBackground,
 } from './modules/recall.js';
+import { reinforceCoactivation } from './modules/synapse.js';
 import {
   admit, approve as govApprove, forget as govForget, correct as govCorrect,
   govern, governChanged, prune, normalizeSource, lamportHealth, promoteAutoRememberCandidates,
@@ -284,6 +285,10 @@ export const memory = {
     if (gen === generation && !cleared) {
       // hits 内存即时计数不丢，落盘按节流窗合并（不再每轮整信封 saveDb）
       const { needsPersist } = recallWriteback.record(store.items, ranked, now);
+      if (!isMemoryWritePaused() && !writeBlockedReason(store)) {
+        // 赫布-only 联想条目不反手强化（防自锁）；私密/只读降级不写关联图
+        reinforceCoactivation(store.items, ranked.filter((r) => r.parts?.rrf > 0).map((r) => r.id), { now });
+      }
       if (needsPersist && !writeBlockedReason(store)) saveDb(store);
       // 懒重嵌后台逐条升级 vec（上限 20），不阻塞召回返回；完成落盘，
       // 失败逐条记账进 stats.reembed_last 并 console 明说，不静默吞。
