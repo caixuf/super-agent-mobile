@@ -55,7 +55,7 @@ function makeStore(patch = {}) {
 test('P3-1 私密+降级叠加：合并摘要条全报异常短名，展开全文/收起回摘要', () => {
   const phone = freshPhone();
   const store = makeStore({
-    llmConfigured: false, privateMode: true, writePause: PAUSE_PRIVATE,
+    llmConfigured: false, privateMode: true, writePause: PAUSE_PRIVATE, online: false,
     embed: { ready: false, error: 'load failed' },
   });
   const shell = mountAppShell(phone, { store });
@@ -64,7 +64,7 @@ test('P3-1 私密+降级叠加：合并摘要条全报异常短名，展开全�
   assert.ok(stacked, '叠加态合并成一条摘要');
   assert.equal(bar().querySelectorAll('.app-shell__mode-seg').length, 1,
     '折叠态只占一条细提示高度');
-  assert.match(stacked.textContent, /私密暂停远程与写入 · 语义降级/);
+  assert.match(stacked.textContent, /私密暂停远程与写入 · 现在没网/);
   assert.match(stacked.textContent, /展开详情/);
   assert.equal(stacked.getAttribute('aria-expanded'), 'false');
   assert.match(stacked.getAttribute('aria-label'),
@@ -75,7 +75,8 @@ test('P3-1 私密+降级叠加：合并摘要条全报异常短名，展开全�
   dom.fire(stacked, 'click', {});
   assert.match(bar().textContent, /模型已配置 · 私密模式暂停远程与记忆写入/);
   assert.match(bar().textContent, /已有记忆照常可查，没有丢 · 点这里去处理/);
-  assert.match(bar().textContent, /语义模型未加载 · 关键词兜底/);
+  assert.match(bar().textContent, /现在没网 · 本地记忆照常可用/);
+  assert.doesNotMatch(bar().textContent, /语义模型|关键词兜底/, '语义降级收抽屉，首屏不展示');
   const collapse = bar().querySelector('.is-toggle');
   assert.ok(collapse, '展开态有收起钮');
   assert.equal(collapse.getAttribute('aria-expanded'), 'true');
@@ -98,12 +99,12 @@ test('P3-1 三叠/四叠摘要全报、异常变化重置展开、单长段与�
   const shell = mountAppShell(phone, { store });
   const bar = () => phone.querySelector('.app-shell__modebar');
   assert.match(bar().querySelector('.is-stacked').textContent,
-    /记忆写入已暂停 · 未填模型 API · 语义降级/, '三叠短名全报不藏');
+    /记忆写入已暂停 · 模型还没配好/, '叠加短名全报不藏（语义降级已收抽屉）');
   dom.fire(bar().querySelector('.is-stacked'), 'click', {});
   assert.ok(bar().querySelector('.is-toggle'), '已展开');
   store.set({ online: false }); // 四叠：异常集合变化
   assert.match(bar().querySelector('.is-stacked').textContent,
-    /记忆写入已暂停 · 未填模型 API · 离线 · 语义降级/, '四叠短名全报');
+    /记忆写入已暂停 · 模型还没配好 · 现在没网/, '叠加短名全报');
   assert.equal(bar().querySelector('.is-toggle'), null,
     '异常变化重置折叠，高度预算不被旧展开态吃掉');
   // 单长段（私密已配置、无其它异常）：全文整行口径不变
@@ -114,9 +115,9 @@ test('P3-1 三叠/四叠摘要全报、异常变化重置展开、单长段与�
   assert.equal(bar().querySelector('.is-stacked'), null, '单长段不合并');
   assert.match(bar().querySelector('.is-long').textContent,
     /模型已配置 · 私密模式暂停远程与记忆写入/);
-  // 纯短段（未配置+降级）：等分并排口径不变
+  // 纯短段（未配置+离线）：等分并排口径不变（语义降级已收抽屉）
   store.set({
-    privateMode: false, writePause: null, llmSavedConfigured: false,
+    privateMode: false, writePause: null, llmSavedConfigured: false, online: false,
     embed: { ready: false, error: 'load failed' },
   });
   assert.equal(bar().querySelector('.is-stacked'), null, '纯短段不合并');
@@ -148,7 +149,7 @@ test('P3-2 按压弹簧接线：prim 构建器/壳/首页真按钮带 m-press �
 
   const phone = freshPhone();
   const store = makeStore({
-    llmConfigured: false, privateMode: true, writePause: PAUSE_PRIVATE,
+    llmConfigured: false, privateMode: true, writePause: PAUSE_PRIVATE, online: false,
     embed: { ready: false, error: 'load failed' },
   });
   const shell = mountAppShell(phone, { store });
@@ -225,11 +226,11 @@ test('P3-3 抽屉副文案不再省略号截断、总结句不可拆词组+balan
     onGoto() {},
   });
   const summary = homeRoot.querySelector('.home-hero__summary');
-  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我会存进本地记忆哦～/);
+  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我替你存进本地记忆。/ /* v1.1 澜姐御姐口吻，不带哦～ */);
   const keeps = summary.querySelectorAll('.home-hero__summary-keep')
     .map((n) => n.textContent);
-  assert.deepEqual(keeps, ['「记住我喜欢…」，', '记忆哦～'],
-    '引语与「哦～」尾巴不可拆，不劈喜欢不留～孤行');
+  assert.deepEqual(keeps, ['「记住我喜欢…」，', '记忆。'],
+    '引语与句尾不可拆，不劈喜欢不留孤行（澜姐口吻无哦～）');
   home.destroy();
 
   const homeCss = read('src/components/home.css');

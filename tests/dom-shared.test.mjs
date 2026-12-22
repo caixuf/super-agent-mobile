@@ -319,7 +319,7 @@ test('核心链路：BYOK 保存（DOM 级）+ 主题单写权行为（M5/M7）'
   assert.deepEqual(themeChanges, ['nova']);
   assert.equal(document.body.dataset.theme, 'xiaotao',
     'settings 不直写 body[data-theme]（单写权在装配层）');
-  assert.match(root.textContent, /当前：深空 Nova/, '本屏 UI 已同步');
+  assert.match(root.textContent, /当前：澜姐御姐/, '本屏 UI 已同步');
   // update 路径同样不直写
   settings.update({ theme: 'xiaotao' });
   assert.equal(document.body.dataset.theme, 'xiaotao');

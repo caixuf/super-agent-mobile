@@ -262,3 +262,58 @@
   .message-bubble__cursor { animation: none; }
   .message-bubble__typing i { animation: none; opacity: 0.7; }
 }
+
+/* 任务胶囊视觉身份（工具层）：四态可扫读，去面板化只给气泡皮肤 */
+.message-bubble--capsule .message-bubble__body {
+  border: 1px solid var(--border, rgba(0,0,0,.08));
+  border-left: 3px solid var(--accent, #ff8fab);
+}
+.message-bubble--capsule[data-capsule-phase="running"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="queued"] .message-bubble__body {
+  border-left-color: var(--accent, #ff8fab);
+}
+.message-bubble--capsule[data-capsule-phase="needs-you"] .message-bubble__body {
+  border-left-color: #f5a623;
+  box-shadow: 0 0 0 2px rgba(245,166,35,.25);
+}
+.message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
+  border-left-color: #34c759;
+}
+.message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
+  border-left-color: #ff5a5a;
+}
+/* 胶囊底色与闲聊气泡拉开（评审：扫一眼分清系统状态 vs 小桃说话） */
+.message-bubble--capsule .message-bubble__body {
+  background: color-mix(in srgb, var(--accent, #ff8fab) 7%, var(--surface, #fff));
+  border-left-width: 4px;
+}
+.message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
+  background: color-mix(in srgb, #34c759 8%, var(--surface, #fff));
+}
+.message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
+  background: color-mix(in srgb, #ff5a5a 8%, var(--surface, #fff));
+}
+/* 多模态识图（P0-②） */
+.message-bubble__images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.message-bubble__images[hidden] { display: none; }
+.message-bubble__image { position: relative; display: inline-block; }
+.message-bubble__image img {
+  max-width: 220px; max-height: 220px; border-radius: 14px; display: block; object-fit: cover;
+}
+.message-bubble__image.is-gone {
+  font-size: 12px; opacity: .65; padding: 10px 12px; border: 1px dashed currentColor; border-radius: 12px;
+}
+.message-bubble__image-del {
+  position: absolute; right: 6px; bottom: 6px; border: 0; border-radius: 999px;
+  background: rgba(0,0,0,.55); color: #fff; font-size: 12px; padding: 3px 10px; cursor: pointer;
+  min-width: 44px; min-height: 44px;
+}
+
+.message-bubble__lightbox {
+  position: fixed; inset: 0; z-index: 999; background: rgba(0,0,0,.88);
+  display: grid; place-items: center; cursor: zoom-out;
+}
+.message-bubble__lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; }
+.message-bubble__image img { cursor: zoom-in; }

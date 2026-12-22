@@ -81,7 +81,7 @@ test('B 版首页总结句变体 + 需要你分项差额明说 + 纯候选直达
     counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 4 },
     onGoto: (r) => gotos.push(r),
   });
-  assert.match(screen.textContent, /我是 Nova/);
+  assert.match(screen.textContent, /我是澜姐/); // v1.1 御姐换牌
   assert.match(screen.querySelector('.home-today__row').textContent,
     /2 条记忆等你确认 · 2 件其它待确认/, '差额明说，总数与分项对得上');
   home.update({
@@ -165,7 +165,7 @@ test('抽屉：状态/功能/快捷提问/脚注齐全，动作真接线', () =>
   assert.match(row('memory').textContent, /128 条已记住 · 2 条待确认/);
   assert.equal(row('memory').querySelector('.app-shell__drawer-badge').textContent, '2');
   assert.match(row('secretary').textContent, /贴身秘书/);
-  assert.match(row('theme').textContent, /切换深空 Nova/);
+  assert.match(row('theme').textContent, /切换澜姐御姐/);
   assert.match(row('theme').textContent, /当前 · 小桃粉白/);
   assert.match(drawer.textContent, /记忆与待办都存在这台手机里，不出手机。/);
 
@@ -221,7 +221,7 @@ test('抽屉开合：Esc/遮罩/关闭钮，焦点回抽屉钮', () => {
   shell.destroy();
 });
 
-test('异常细提示：正常零占屏，离线/未配置/私密/语义降级不藏', () => {
+test('异常细提示：正常零占屏，离线/未配置/私密人话细提示，语义降级收抽屉不占首屏', () => {
   const phone = freshPhone();
   const store = makeStore();
   const shell = mountAppShell(phone, { store });
@@ -230,9 +230,10 @@ test('异常细提示：正常零占屏，离线/未配置/私密/语义降级�
   assert.doesNotMatch(bar().textContent, /已接模型|语义记忆就绪/);
   store.set({ online: false });
   assert.equal(bar().hidden, false);
-  assert.match(bar().textContent, /离线 · 本地记忆可用/);
+  assert.match(bar().textContent, /现在没网 · 本地记忆照常可用/);
   store.set({ online: true, llmConfigured: false, llmSavedConfigured: false, modelName: null });
-  assert.match(bar().textContent, /未填模型 API · 点这里去配置/);
+  assert.match(bar().textContent, /模型还没配好 · 点这里陪我配好/);
+  assert.doesNotMatch(bar().textContent, /API|语义模型|关键词兜底/, '首屏无技术术语');
   store.set({
     llmSavedConfigured: true, privateMode: true, modelName: 'deepseek-chat',
   });
@@ -242,7 +243,9 @@ test('异常细提示：正常零占屏，离线/未配置/私密/语义降级�
     privateMode: false, llmConfigured: true,
     embed: { ready: false, error: 'load failed' },
   });
-  assert.match(bar().textContent, /语义模型未加载 · 关键词兜底/);
+  assert.equal(bar().hidden, true, '语义降级是内部状态，首屏不展示（L1）');
+  assert.match(phone.querySelector('.app-shell__drawer').textContent, /本地语义记忆/,
+    '完整技术状态在抽屉二级入口可查，不藏');
   store.set({ embed: { ready: true, error: null } });
   assert.equal(bar().hidden, true, '恢复正常回到零占屏');
   shell.destroy();

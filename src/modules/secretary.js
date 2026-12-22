@@ -103,6 +103,19 @@ export const PERMISSION_CATALOG = Object.freeze([
     requires: 'location',
   }),
   Object.freeze({
+    id: 'calendar', kind: 'runtime', android: ['android.permission.READ_CALENDAR'],
+    title: '本地日历', purpose: '读今日日程与下一场会议，提前预告、聊天时知道你忙不忙；只读不改',
+    when: '你打开「日历情境」时单独申请', degrade: '没有日程预告，提醒与聊天照常',
+    privacy: '日程只在手机本地读、本地摘要；聊天情境只带下一场标题与时间给你的模型，不上传日历库。',
+  }),
+  Object.freeze({
+    id: 'sms', kind: 'runtime', android: ['android.permission.READ_SMS'],
+    title: '短信摘要', purpose: '本地识别快递/账单/重要短信并提醒你看；验证码只提示有、不显示内容',
+    when: '你打开「短信情境」时单独申请，这是敏感权限，不想给完全没问题',
+    degrade: '没有短信提醒，其余秘书功能不受影响',
+    privacy: '短信只在手机本地分类计数，正文与验证码永不上传、永不进模型上下文；摘要只说类别。',
+  }),
+  Object.freeze({
     id: 'notification-listener', kind: 'special', android: [],
     title: '通知读取', purpose: '把各 App 通知汇总成一份简报（快递/会议/账单），省得逐个翻',
     when: '你主动打开「通知汇总」时（跳系统设置手动开，系统会二次警告）',
@@ -1082,6 +1095,7 @@ export function createSecretary(env = {}) {
       return { ignored: true, reason: `触发方向 ${event.transition} 与设定 ${fence.trigger} 不符` };
     }
     fence.lastEventAt = now;
+    fence.lastTransition = event.transition || 'enter';
     const { confirmation } = enqueueConfirmation({
       kind: 'geofence', title: fence.title,
       detail: `${event.transition === 'exit' ? '离开' : '到达'}「${fence.label}」`,
@@ -1349,6 +1363,12 @@ export function createSecretary(env = {}) {
     recognizeOnce, speak,
     createGeofence, onGeofenceEvent,
     listGeofences: () => state.geofences.map((g) => structuredClone(g)),
+    /** 最近一次围栏事件（位置情境信号源）：无事件返回 null，不编造。 */
+    lastPlaceEvent: () => {
+      const hit = state.geofences.filter((g) => g.lastEventAt)
+        .sort((a, b) => b.lastEventAt - a.lastEventAt)[0];
+      return hit ? { geofenceId: hit.id, transition: hit.lastTransition || 'enter', at: hit.lastEventAt } : null;
+    },
     setNotificationPrefs, ingestNotifications, notificationSummary,
     drainNative, requestPermission, openPermissionSettings, permissionStatus,
     takePhoto, updateWidget, publishShortcuts, removeGeofence,

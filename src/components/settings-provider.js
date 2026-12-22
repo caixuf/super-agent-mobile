@@ -142,7 +142,7 @@ export function mountProviderSection(deps) {
     presetRow.append(btn);
   }
   const presetHint = el('p', 'settings__hint',
-    '选供应商、粘 key，约 1 秒后自动向这家拉模型列表（只带 key，不带对话），已帮你选便宜的、可改选；列表拉不到时手填模型名也能保存。');
+    '选供应商、粘 key，约 1 秒后自动向这家拉模型列表（只带 key，不带对话），已帮你选大模型档、可改选；列表拉不到时手填模型名也能保存。');
   // 上游模型列表面板：点选/刷新/缓存时间戳/过期明说
   const modelPanel = el('div', 'settings__model-panel');
   modelPanel.hidden = true;
@@ -195,8 +195,8 @@ export function mountProviderSection(deps) {
     const curOrigin = originOf(llmBase.input.value);
     return curOrigin && curOrigin === originOf(cfg.base) ? cfg.key : '';
   }
-  const DEFAULT_REASON_TEXT = { current: '已保留你当前选的模型', cheap: '已帮你选便宜的，可改选',
-    fallback: '已帮你选推荐的，可改选', first: '没有便宜档，已先选列表第一个，可改选' };
+  const DEFAULT_REASON_TEXT = { current: '已保留你当前选的模型', flagship: '已帮你选大模型档，可改选',
+    fallback: '已帮你选推荐的大模型档，可改选', 'small-only': '这家只有小模型，已先选第一个，可改选' };
   function renderModelList(models, metaText, { stale = false } = {}) {
     modelPanel.hidden = false;
     refreshScrollFade(modelListEl);

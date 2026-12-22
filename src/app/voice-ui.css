@@ -1,0 +1,328 @@
+/* 语音 spike 子任务 C：按住说话 UI —— 只引用 C01 token，无硬编码颜色、
+   无 data-theme 分支（小桃粉白 / 澜姐酒红鎏金由 token 自动切换）。
+   去面板化低密度：一颗圆钮 + 状态一行 + 波形 + 一句提示，不堆卡片。 */
+
+#voiceMount { display: none; }
+
+/* ---------- composer 内的麦克风钮（与 ＋ 同款幽灵圆钮） ---------- */
+.voice-mic {
+  flex: none;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent-text, var(--accent));
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  touch-action: none; /* 按住手势不被滚动/缩放抢走 */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-1, 160ms) var(--ease-out), background var(--dur-1, 160ms) ease, color var(--dur-1, 160ms) ease;
+}
+.voice-mic svg { width: 21px; height: 21px; pointer-events: none; }
+.voice-mic:active { transform: scale(0.92); }
+.voice-mic.is-listening {
+  background: var(--grad-accent);
+  color: var(--on-accent);
+  box-shadow: var(--glow);
+}
+.voice-mic:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+/* ---------- 底部浮层 sheet ---------- */
+.voice-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 70; /* tabbar 20 / pop 40 / toast 60 之上，dialog 80 之下 */
+  display: flex;
+  align-items: flex-end;
+}
+.voice-overlay[hidden] { display: none; }
+.voice-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  animation: voice-fade var(--dur-2, 220ms) ease both;
+}
+.voice-sheet {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  padding: var(--space-5, 20px) var(--space-5, 20px)
+    calc(var(--space-5, 20px) + var(--safe-b, 0px));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-radius: var(--radius-xl, 24px) var(--radius-xl, 24px) 0 0;
+  box-shadow: var(--shadow-l, var(--shadow));
+  color: var(--text);
+  text-align: center;
+  animation: voice-rise var(--dur-3, 320ms) var(--ease-spring) both;
+}
+.voice-sheet::before { /* 抓手条 */
+  content: "";
+  width: 40px;
+  height: 4px;
+  border-radius: var(--radius-pill, 99rem);
+  background: var(--border-strong);
+  opacity: 0.45;
+  margin-top: calc(-1 * var(--space-3, 12px));
+}
+.voice-close {
+  position: absolute;
+  top: var(--space-3, 12px);
+  right: var(--space-3, 12px);
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.voice-close:active { transform: scale(0.92); }
+
+/* ---------- 圆钮：听（呼吸光晕+律动）/ 想（点阵）/ 说（同听但更稳） ---------- */
+.voice-orb-wrap {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  display: grid;
+  place-items: center;
+  margin-top: var(--space-2, 8px);
+}
+.voice-ring {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.voice-sheet[data-state="listening"] .voice-ring {
+  animation: voice-ripple 1.8s var(--ease-out) infinite;
+}
+.voice-sheet[data-state="listening"] .voice-ring--late { animation-delay: 0.9s; }
+.voice-sheet[data-state="speaking"] .voice-ring {
+  animation: voice-ripple 2.6s var(--ease-out) infinite;
+}
+.voice-orb {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--grad-accent);
+  color: var(--on-accent);
+  box-shadow: var(--glow);
+  transform: scale(var(--orb-scale, 1));
+  transition: transform 90ms linear;
+}
+.voice-orb svg { width: 34px; height: 34px; }
+.voice-orb__icon { display: grid; place-items: center; }
+.voice-orb__icon[hidden] { display: none; }
+.voice-sheet[data-state="guide"] .voice-orb,
+.voice-sheet[data-state="downloading"] .voice-orb {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  box-shadow: none;
+}
+.voice-sheet[data-state="error"] .voice-orb {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+  box-shadow: none;
+}
+.voice-think-dots { display: inline-flex; gap: 6px; }
+.voice-think-dots[hidden] { display: none; }
+.voice-think-dots i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--on-accent);
+  animation: voice-dot 1.1s ease-in-out infinite;
+}
+.voice-think-dots i:nth-child(2) { animation-delay: 0.16s; }
+.voice-think-dots i:nth-child(3) { animation-delay: 0.32s; }
+
+/* ---------- 状态 / 识别文字 / 提示 ---------- */
+.voice-status {
+  font-size: var(--fs-l, 1.0625rem);
+  font-weight: var(--fw-semibold, 600);
+  line-height: var(--lh-tight, 1.3);
+}
+.voice-sheet[data-state="guide"] .voice-transcript,
+.voice-sheet[data-state="downloading"] .voice-transcript,
+.voice-sheet[data-state="guide"] .voice-hint,
+.voice-sheet[data-state="downloading"] .voice-hint,
+.voice-sheet[data-state="error"] .voice-hint { display: none; }
+.voice-transcript {
+  min-height: calc(var(--fs-m, 0.9375rem) * var(--lh-normal, 1.55) * 2);
+  max-width: 30em;
+  font-size: var(--fs-m, 0.9375rem);
+  line-height: var(--lh-normal, 1.55);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.voice-transcript.is-placeholder { color: var(--muted); }
+.voice-sheet[data-state="listening"] .voice-transcript {
+  font-size: var(--fs-l, 1.0625rem);
+  font-weight: var(--fw-medium, 500);
+}
+.voice-hint {
+  font-size: var(--fs-s, 0.8125rem);
+  color: var(--muted);
+  min-height: 1.2em;
+}
+.voice-demo-note {
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+/* ---------- 波形：RMS 律动，JS 写每根 --h ---------- */
+.voice-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 48px;
+}
+.voice-wave[hidden] { display: none; }
+.voice-bar {
+  width: 4px;
+  height: 46px;
+  border-radius: var(--radius-pill, 99rem);
+  background: var(--accent-text, var(--accent));
+  transform: scaleY(var(--h, 0.14));
+  transition: transform 90ms linear;
+}
+.voice-sheet[data-state="ready"] .voice-bar {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* ---------- 下载引导 ---------- */
+.voice-guide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  max-width: 30em;
+}
+.voice-guide[hidden] { display: none; }
+.voice-guide__desc {
+  font-size: var(--fs-m, 0.9375rem);
+  line-height: var(--lh-normal, 1.55);
+  color: var(--muted);
+}
+.voice-guide__meta {
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: var(--fw-semibold, 600);
+  color: var(--on-accent-soft);
+  background: var(--accent-soft);
+  border-radius: var(--radius-pill, 99rem);
+  padding: 5px 14px;
+}
+.voice-progress {
+  width: min(280px, 78vw);
+  height: 8px;
+  border-radius: var(--radius-pill, 99rem);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.voice-progress[hidden] { display: none; }
+.voice-progress__bar {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--grad-accent);
+  transition: width var(--dur-2, 220ms) ease;
+}
+.voice-progress__text {
+  font-size: var(--fs-s, 0.8125rem);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.voice-progress__text[hidden] { display: none; }
+
+/* ---------- 动作按钮 ---------- */
+.voice-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3, 12px);
+  flex-wrap: wrap;
+  margin-top: var(--space-1, 4px);
+}
+.voice-btn {
+  min-height: var(--tap, 44px);
+  padding: 12px 26px;
+  border-radius: var(--radius-pill, 99rem);
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: var(--fw-semibold, 600);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-1, 160ms) var(--ease-out), opacity var(--dur-1, 160ms) ease;
+}
+.voice-btn[hidden] { display: none; }
+.voice-btn:active { transform: scale(0.95); }
+.voice-btn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+.voice-btn--primary {
+  border: 0;
+  background: var(--grad-accent);
+  color: var(--on-accent);
+  box-shadow: var(--glow);
+}
+.voice-btn--ghost {
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  color: var(--accent-text, var(--accent));
+}
+.voice-btn--interrupt {
+  border: 1.5px solid var(--danger);
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+  padding-inline: 34px;
+}
+.voice-hold {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  padding: 14px 44px;
+  font-size: var(--fs-l, 1.0625rem);
+}
+
+@keyframes voice-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes voice-rise {
+  from { transform: translateY(28px); opacity: 0.4; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes voice-ripple {
+  0% { transform: scale(0.82); opacity: 0.75; }
+  100% { transform: scale(1.28); opacity: 0; }
+}
+@keyframes voice-dot {
+  0%, 100% { transform: translateY(0); opacity: 0.55; }
+  40% { transform: translateY(-6px); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-scrim, .voice-sheet { animation: none; }
+  .voice-ring, .voice-think-dots i { animation: none !important; }
+  .voice-bar, .voice-orb, .voice-btn, .voice-mic { transition: none; }
+}

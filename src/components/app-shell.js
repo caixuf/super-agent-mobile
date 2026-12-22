@@ -11,6 +11,8 @@
 import { iconEl as icon, el, bindScrollFade, refreshScrollFade } from './primitives.js';
 import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
 import { createAppShellDrawer } from './app-shell-drawer.js';
+import { mountAvatarStage } from './avatar-stage.js';
+import { deriveAvatarState } from '../modules/avatar-state.js';
 
 export const ROUTES = [
   { key: 'home', label: '首页', icon: 'home' },
@@ -21,6 +23,9 @@ export const ROUTES = [
   // 二级屏（集成扩屏）：不进 tabbar，入口在「我的」菜单 + hash 深链
   { key: 'secretary', label: '贴身秘书', icon: 'bell', secondary: true },
   { key: 'connect', label: '连接主机', icon: 'sparkles', secondary: true },
+  { key: 'avatar', label: '换个形象', icon: 'sparkles', secondary: true },
+  { key: 'user-avatar', label: '我的头像', icon: 'user', secondary: true },
+  { key: 'moments', label: '她的朋友圈', icon: 'image', secondary: true },
 ];
 const ROUTE_KEYS = ROUTES.map(r => r.key);
 const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
@@ -29,14 +34,14 @@ const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
 export function themeMeta(theme) {
   return theme === 'nova'
     ? {
-        name: 'Nova', sub: '超级智能体 · 在线', subOff: '超级智能体', avatarSrc: 'assets/nova-avatar.jpg',
-        themeColor: '#070d22', composerPh: '和 Nova 说点什么…',
+        name: '澜姐', sub: '在线 · 交给我', subOff: '交给我', avatarSrc: 'assets/presets/lanjie-candidate-avatar.jpg',
+        themeColor: '#160710', composerPh: '和澜姐说点什么…',
         toggleIcon: 'sun', toggleLabel: '切换到小桃粉白主题',
       }
     : {
         name: '小桃', sub: '在线 · 随时陪你', subOff: '随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
         themeColor: '#fff5f7', composerPh: '和 小桃 说点什么…',
-        toggleIcon: 'moon', toggleLabel: '切换到深空 Nova 主题',
+        toggleIcon: 'moon', toggleLabel: '切换到澜姐御姐主题',
       };
 }
 
@@ -74,6 +79,9 @@ const PLACEHOLDER = {
   me: { icon: 'user', title: '设置正在装配中', body: '设置组件还没到齐。主题可以先用右上角按钮切换，模型配置等组件装配完成。' },
   secretary: { icon: 'bell', title: '秘书正在装配中', body: '贴身秘书组件还没到齐，提醒与捕获都还在手机里。' },
   connect: { icon: 'sparkles', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
+  avatar: { icon: 'sparkles', title: '形象库正在装配中', body: '形象组件还没到齐，当前形象不受影响。' },
+  'user-avatar': { icon: 'user', title: '头像页正在装配中', body: '头像组件还没到齐，当前头像不受影响。' },
+  moments: { icon: 'image', title: '朋友圈正在装配中', body: '朋友圈组件还没到齐，她的动态都还在手机里。' },
 };
 
 export function mountAppShell(root, props) {
@@ -98,8 +106,10 @@ export function mountAppShell(root, props) {
 
   // ---------- 顶栏 ----------
   const topbar = el('div', 'app-shell__topbar');
-  const avatar = el('img', 'app-shell__avatar');
-  avatar.alt = ''; avatar.width = 46; avatar.height = 46;
+  // 顶栏迷你活脸：聊天页也能看见她思考/说话/开心（评审 P0：
+  // 状态表演必须在用户视线内），circle 形小舞台原地 update。
+  const avatar = el('div', 'app-shell__avatar');
+  let avatarStage = null;
   const who = el('div', 'app-shell__who');
   const nameRow = el('div', 'app-shell__name');
   const nameTx = el('span');
@@ -258,12 +268,12 @@ export function mountAppShell(root, props) {
     }
     if (!privateSaved && !s.llmConfigured) {
       if (s.llmSavedConfigured) {
-        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型未生效', tx: '模型已配置 · 当前未生效，点这里去检查', action: 'me' });
-      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '未填模型 API', tx: '未填模型 API · 点这里去配置', action: 'me' });
+        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型没生效', tx: '模型配好了但没生效 · 点这里去看看', action: 'me' });
+      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型还没配好', tx: '模型还没配好 · 点这里陪我配好', action: 'me' });
     }
-    if (!s.online) segs.push({ ic: 'wifi-off', short: '离线', tx: '离线 · 本地记忆可用', cls: 'is-warn' });
-    // 语义加载中是瞬态不算异常（抽屉状态组明说），只有降级才上细提示。
-    if (s.embed?.error) segs.push({ ic: 'brain', short: '语义降级', tx: '语义模型未加载 · 关键词兜底', cls: 'is-warn' });
+    if (!s.online) segs.push({ ic: 'wifi-off', short: '现在没网', tx: '现在没网 · 本地记忆照常可用', cls: 'is-warn' });
+    // 语义降级是内部状态（L1/2026-12-22 口径）：首屏不展示，
+    // 完整技术状态在抽屉「状态」组 + 记忆健康度里可查，不藏。
     const sig = JSON.stringify(segs);
     if (sig === modeSig) return; // 签名不变不重建，保住焦点与滚动位置
     modeSig = sig;
@@ -441,15 +451,46 @@ export function mountAppShell(root, props) {
 
   // ---------- store -> DOM 增量渲染（不整页重挂载） ----------
   function render(s, changed) {
-    const meta = themeMeta(s.theme);
-    if (!changed || changed.includes('theme') || changed.includes('online')) {
+    // 形象单源（modules/avatar.js 经装配层进 store.assistant）：
+    // 名字/副文案/头像以当前形象为准，themeMeta 只兜底主题默认。
+    const meta = s.assistant
+      ? { ...themeMeta(s.theme), name: s.assistant.name, sub: s.assistant.sub,
+          subOff: s.assistant.subOff, avatarSrc: s.assistant.src,
+          composerPh: `和${s.assistant.name}说点什么…` }
+      : themeMeta(s.theme);
+    if (!changed || changed.includes('theme') || changed.includes('online')
+      || changed.includes('assistant') || changed.includes('avatarState')) {
       if (avatar.getAttribute('src') !== meta.avatarSrc) avatar.src = meta.avatarSrc;
       avatar.alt = `${meta.name}头像`;
+      if (!avatarStage) {
+        try {
+          avatarStage = mountAvatarStage(avatar, {
+            src: meta.avatarSrc, state: 'idle', shape: 'circle', alt: '',
+          });
+        } catch { avatarStage = null; }
+      } else {
+        avatarStage.update({ src: meta.avatarSrc });
+      }
       nameTx.textContent = meta.name;
-      subTx.textContent = s.online ? meta.sub : meta.subOff; // 离线提示只留 modeBar 一处，且不宣称在线
+      // 形象状态联动（A 方案工具层）：忙碌/需要确认/开心/失联时副标题
+      // 说人话，待机回默认在线文案；离线仍不宣称在线。
+      const AVATAR_SUB = {
+        busy: '忙碌中 · 在帮你办后台的事', attention: '有事找你 · 等你确认',
+        happy: '刚办完一件事', sorry: '有件事卡住了',
+        offline: '和电脑失联了 · 先陪你聊', thinking: '思考中',
+      };
+      const avSub = AVATAR_SUB[s.avatarState];
+      subTx.textContent = avSub && s.online ? avSub : (s.online ? meta.sub : meta.subOff);
+      avatar.dataset.state = s.avatarState || 'idle';
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
       themeBtn.setAttribute('aria-label', meta.toggleLabel);
+    }
+    if (avatarStage && (!changed || changed.some(k =>
+      ['chatBusy', 'chatSpeaking', 'avatarEvent'].includes(k)))) {
+      avatarStage.update({ state: deriveAvatarState({
+        busy: s.chatBusy, speaking: s.chatSpeaking, event: s.avatarEvent,
+      }) });
     }
     if (!changed || changed.includes('route')) {
       if (tabBtns[s.route]) lastTabRoute = s.route;
@@ -520,7 +561,7 @@ export function mountAppShell(root, props) {
     if (!changed || changed.some(k => ['llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);
     }
-    if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState'].includes(k))) {
+    if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState', 'assistant'].includes(k))) {
       drawerCtl.render(s);
     }
   }
@@ -539,7 +580,8 @@ export function mountAppShell(root, props) {
       const s = store.get();
       const sig = JSON.stringify([s.route, s.theme, s.online, s.llmConfigured,
         s.llmSavedConfigured, s.privateMode,
-        s.modelName, s.syncConfigured, s.connectState, s.embed, s.counts, s.writePause]);
+        s.modelName, s.syncConfigured, s.connectState, s.embed, s.counts, s.writePause,
+        s.assistant?.name, s.assistant?.src]);
       if (sig === lastUpdateSig) return;
       lastUpdateSig = sig;
       render(s, null);

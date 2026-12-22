@@ -236,3 +236,16 @@
   .chat-stream__guide-cta,
   .chat-stream__chip { transition: none; }
 }
+
+/* polish-home 聊天页（L12）: 引导去面板化（无卡框/无影，细提示+人话入口）、
+   空状态形象 arch 沉浸、chips 去影、回底/停止避开输入区。 */
+.chat-stream__guide-card{background:color-mix(in srgb,var(--accent) 7%,transparent);
+  border:0;box-shadow:none;border-radius:var(--radius-l,20px);padding:10px 12px}
+.chat-stream__guide-icon{background:transparent;width:32px;height:32px;color:var(--accent-text,var(--accent))}
+.chat-stream__empty-img{width:92px;height:112px;border-radius:999px 999px 20px 20px;border:1px solid color-mix(in srgb,var(--accent) 22%,transparent)}
+.chat-stream__chip{box-shadow:none;background:color-mix(in srgb,var(--surface) 72%,transparent)}
+.chat-stream__scroll{padding-bottom:var(--space-5,20px)}
+.chat-stream__down,.chat-stream__stop{bottom:var(--space-3,12px)}
+.chat-stream__day span{background:transparent;color:var(--muted)}
+@media (max-height:700px){.chat-stream__empty{padding:var(--space-3,12px)}.chat-stream__empty-img{width:72px;height:88px}}
+.chat-stream__empty-img{object-position:62% 28%}

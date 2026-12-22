@@ -33,6 +33,7 @@
   --st-input-bg: var(--input-bg, var(--st-surface-2));
   --st-focus: var(--focus, var(--st-accent));
   display: grid;
+  align-content: start; /* 压缩版行不被拉伸均分整屏 */
   gap: var(--space-4, 1rem);
   padding: var(--space-3, .75rem) var(--space-4, 1rem)
     calc(var(--space-5, 1.25rem) + var(--safe-b, 0px));
@@ -537,3 +538,241 @@
 }
 .settings__backup-mode input { width: 1.1rem; height: 1.1rem; accent-color: var(--st-accent-2); }
 .settings__btn[hidden] { display: none; }
+
+/* ---------- 「我的」压缩版 + 去面板化（v1.1） ----------
+   首屏只留资料行/形象行/状态一行/设置入口；折叠组内卡片与
+   菜单行全部去卡面去边框，靠留白+发丝线+层级组织。 */
+.settings__hero--compact { display: none; }
+.settings__profile { display: grid; }
+.settings__profile-row {
+  display: flex; align-items: center; gap: var(--space-4, 1rem);
+  width: 100%;
+  min-height: 4.75rem;
+  padding: var(--space-3, .75rem) var(--space-1, .25rem);
+  border: 0; border-bottom: 1px solid var(--st-border);
+  background: transparent;
+  text-align: left;
+  color: var(--st-text);
+}
+.settings__profile-img {
+  width: 3.5rem; height: 3.5rem; flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid color-mix(in srgb, var(--brand-2, var(--st-accent)) 60%, transparent);
+}
+.settings__profile-row--asst .settings__profile-img {
+  box-shadow: var(--glow, none);
+}
+.settings__profile-tx { flex: 1; min-width: 0; display: grid; gap: .15rem; }
+.settings__profile-name {
+  font-size: var(--fs-l, 1.0625rem); font-weight: 700; line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.settings__profile-sub {
+  color: var(--st-muted); font-size: var(--fs-xs, .75rem);
+  overflow-wrap: anywhere;
+}
+.settings__status-line {
+  display: flex; align-items: center; gap: var(--space-3, .75rem);
+  width: 100%;
+  min-height: var(--tap, 2.75rem);
+  padding: var(--space-3, .75rem) var(--space-1, .25rem);
+  border: 0; border-bottom: 1px solid var(--st-border);
+  background: transparent;
+  text-align: left;
+  color: var(--st-accent-text);
+  font-size: var(--fs-s, .875rem);
+  font-weight: 600;
+}
+.settings__status-line-tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.settings__fold-toggle {
+  display: flex; align-items: center; gap: var(--space-3, .75rem);
+  width: 100%;
+  min-height: 4rem;
+  padding: var(--space-3, .75rem) var(--space-1, .25rem);
+  border: 0; border-bottom: 1px solid var(--st-border);
+  background: transparent;
+  text-align: left;
+  color: var(--st-text);
+}
+.settings__fold-body {
+  display: grid;
+  gap: var(--space-5, 1.25rem);
+  padding: var(--space-4, 1rem) 0 var(--space-2, .5rem);
+}
+.settings__fold-body[hidden] { display: none; }
+/* 去面板化：折叠组内的卡/菜单行无卡面无边框无阴影 */
+.settings__fold-body .settings__card,
+.settings__fold-body .settings__menu-row {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-inline: var(--space-1, .25rem);
+}
+.settings__fold-body .settings__card + .settings__card {
+  border-top: 1px solid var(--st-border);
+  padding-top: var(--space-5, 1.25rem);
+}
+.settings__fold-body .settings__menu { gap: 0; }
+.settings__fold-body .settings__menu-row {
+  min-height: 3.75rem;
+  border-bottom: 1px solid var(--st-border);
+}
+.settings__fold-body .settings__card-chip {
+  background: transparent;
+  color: var(--st-accent-text);
+  width: 1.75rem; height: 1.75rem;
+}
+
+/* App 图标选择 + 系统提示词编辑（v1.1） */
+.settings__icon-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.settings__icon-tile {
+  display: grid; justify-items: center; gap: .2rem;
+  padding: var(--space-2) .2rem;
+  border: 1px solid var(--border); border-radius: var(--radius-m);
+  background: var(--surface); color: var(--text); font: inherit;
+  font-size: var(--fs-s);
+}
+.settings__icon-tile small { color: var(--muted); font-size: var(--fs-xs, .72rem); }
+.settings__icon-tile[data-on="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.settings__icon-img { width: 3.25rem; height: 3.25rem; border-radius: 22%; object-fit: cover; }
+.settings__hard-lines { color: var(--accent-text); }
+.settings__prompt-input {
+  width: 100%; margin-top: var(--space-3);
+  border: 1px solid var(--input-border); border-radius: var(--radius-m);
+  background: var(--input-bg); color: var(--text);
+  font: inherit; font-size: var(--fs-s); line-height: var(--lh-normal);
+  padding: var(--space-3); box-sizing: border-box;
+}
+.settings__prompt-btns { display: flex; gap: var(--space-3); margin-top: var(--space-3); }
+.settings__prompt-btn {
+  min-height: var(--tap); padding: 0 var(--space-5);
+  border: 1px solid var(--border); border-radius: var(--radius-pill);
+  background: var(--surface); color: var(--text); font: inherit;
+}
+/* 操控手机开启引导三步 */
+.settings__phone-steps { margin: 8px 0; padding-left: 20px; display: grid; gap: 6px;
+  font-size: 13px; line-height: 1.55; opacity: .88; }
+
+/* ---------- 「我的」低密度首屏 + 二级页（2026-12-22 重做） ----------
+   首屏：头像昵称 / 亲密度 / 四个核心入口，其余全进二级页。
+   去面板化：入口行无卡面，靠留白+发丝线；亲密度是首屏唯一
+   带色块（情感焦点），其余安静。44px 热区（ui_ux_pro_max §2）。 */
+.settings__view { display: grid; align-content: start; }
+.settings__view[hidden] { display: none !important; }
+.settings__view:not([hidden]) { animation: m-rise-in .22s ease both; }
+.settings__me { padding-top: var(--space-2, .5rem); }
+.settings__profile-row--user { border-bottom: 0; min-height: 5.25rem; }
+.settings__profile-row--user .settings__profile-img { width: 4rem; height: 4rem; }
+.settings__profile-name--big { font-size: 1.375rem; letter-spacing: .01em; }
+.settings__intimacy {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: var(--space-3, .75rem);
+  row-gap: var(--space-3, .75rem);
+  width: 100%;
+  min-height: 4.5rem;
+  margin-top: var(--space-2, .5rem);
+  padding: var(--space-4, 1rem);
+  border: 0;
+  border-radius: var(--radius-l, 1.25rem);
+  background: var(--st-accent-softer);
+  color: var(--st-text);
+  text-align: left;
+}
+.settings__intimacy-img {
+  width: 2.75rem; height: 2.75rem; flex: none;
+  border-radius: 50%; object-fit: cover;
+  border: 2px solid color-mix(in srgb, var(--brand-2, var(--st-accent)) 55%, transparent);
+}
+.settings__intimacy-score {
+  display: inline-flex; align-items: center; gap: .35rem;
+  color: var(--st-accent-text);
+  font-size: var(--fs-s, .875rem); font-weight: 700; white-space: nowrap;
+}
+.settings__intimacy-heart { width: 1.05rem; height: 1.05rem; fill: currentColor; }
+.settings__intimacy-bar {
+  grid-column: 1 / -1;
+  height: .375rem; border-radius: 99px;
+  background: color-mix(in srgb, var(--st-accent) 16%, var(--st-surface));
+  overflow: hidden;
+}
+.settings__intimacy-fill {
+  display: block; height: 100%; width: 0;
+  border-radius: 99px; background: var(--st-grad);
+  transition: width .5s ease;
+}
+.settings__alert-line {
+  display: flex; align-items: center; gap: var(--space-3, .75rem);
+  width: 100%;
+  min-height: var(--tap, 2.75rem);
+  margin-top: var(--space-3, .75rem);
+  padding: var(--space-3, .75rem) var(--space-4, 1rem);
+  border: 0; border-radius: var(--radius-m, .875rem);
+  background: var(--st-warn-soft); color: var(--st-on-warn-soft);
+  text-align: left;
+  font-size: var(--fs-s, .875rem); font-weight: 600;
+}
+.settings__alert-line[hidden] { display: none; }
+.settings__entries { display: grid; margin-top: var(--space-6, 1.75rem); }
+.settings__entry-row {
+  display: flex; align-items: center; gap: var(--space-3, .75rem);
+  width: 100%;
+  min-height: 4rem;
+  padding: var(--space-3, .75rem) var(--space-1, .25rem);
+  border: 0; border-bottom: 1px solid var(--st-border);
+  background: transparent;
+  text-align: left; color: var(--st-text);
+}
+.settings__entry-chip {
+  display: grid; place-items: center;
+  width: 2.75rem; height: 2.75rem; flex: none;
+  margin-inline: -.375rem;
+  color: var(--st-accent-text);
+}
+.settings__entry-title { font-size: var(--fs-m, 1rem); font-weight: 650; line-height: 1.3; }
+.settings__page-head {
+  display: flex; align-items: center; gap: var(--space-3, .75rem);
+  margin-bottom: var(--space-2, .5rem);
+}
+.settings__page-back {
+  display: inline-flex; align-items: center; gap: .25rem;
+  min-height: var(--tap, 2.75rem);
+  padding: .4rem .8rem .4rem .55rem;
+  border: 1px solid var(--st-border); border-radius: 99px;
+  background: var(--st-surface); color: var(--st-text);
+  font-size: var(--fs-s, .875rem); font-weight: 600;
+}
+.settings__page-back .settings__icon { width: 1.05rem; height: 1.05rem; }
+.settings__page-title { margin: 0; font-size: 1.25rem; line-height: 1.25; }
+.settings__settings-page .settings__entries { margin-top: var(--space-2, .5rem); }
+.settings__settings-page .settings__entry-row { min-height: 3.625rem; }
+.settings__settings-page .settings__cta { margin-top: var(--space-4, 1rem); }
+.settings__page-body {
+  display: grid; gap: var(--space-5, 1.25rem);
+  padding-top: var(--space-3, .75rem);
+}
+/* 详情页去面板化：卡无卡面无边框无阴影（与旧折叠组同口径） */
+.settings__page-body .settings__card {
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  padding-inline: var(--space-1, .25rem);
+}
+.settings__page-body .settings__card-chip {
+  background: transparent; color: var(--st-accent-text);
+  width: 1.75rem; height: 1.75rem;
+}
+.settings__page-body .settings__storage-detail {
+  border: 0; background: transparent; padding-inline: var(--space-1, .25rem);
+}
+@media (max-width: 380px) {
+  .settings__intimacy { padding: var(--space-3, .75rem); column-gap: var(--space-2, .5rem); }
+  .settings__intimacy-score { font-size: var(--fs-xs, .75rem); }
+  .settings__profile-name--big { font-size: 1.25rem; }
+}
+
+.settings__me .settings__entry-row { min-height: 4.375rem; }

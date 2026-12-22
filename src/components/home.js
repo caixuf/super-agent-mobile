@@ -10,6 +10,7 @@
 // 所有动态文本走 textContent; innerHTML 仅用于静态 SVG 图标串(无用户数据)。
 
 import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
+import { mountAvatarStage, AVATAR_STATES } from './avatar-stage.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -35,9 +36,9 @@ const THEME_COPY = {
     heroSrc: 'assets/xiaotao-card-crop.jpg',
   },
   nova: {
-    name: 'Nova',
-    sub: '你的星际智能助手\n陪你探索、记住、推进',
-    heroSrc: 'assets/nova-hero-crop.jpg',
+    name: '澜姐',
+    sub: '有我在，事情一件件\n安顿好，你只管点头',
+    heroSrc: 'assets/presets/lanjie-candidate-hero.jpg',
   },
 };
 
@@ -45,6 +46,17 @@ function num(v) {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
+
+// 腮红锚点按形象脸位（评审：通用百分比在澜姐图上错位到头发）
+const FACE_ANCHORS = {
+  xiaotao: { top: 36, left: 14, right: 14, intensity: 1 },
+  lanjie: { top: 30, left: 30, right: 4, intensity: 0.45 },
+  shuangxu: { top: 32, left: 20, right: 10, intensity: 0.4 },
+  nuanjie: { top: 34, left: 16, right: 12, intensity: 0.7 },
+  'tu-er': { top: 36, left: 14, right: 14, intensity: 1 },
+  'xiao-emo': { top: 34, left: 16, right: 12, intensity: 0.8 },
+  qingchun: { top: 35, left: 15, right: 13, intensity: 0.85 },
+};
 
 function normalize(props) {
   const p = props || {};
@@ -66,17 +78,33 @@ function normalize(props) {
       : num(c.needYou),
     counts.memoryCandidate + counts.tasksOverdue);
   const now = p.now instanceof Date ? p.now : new Date();
+  // 形象单源覆盖（modules/avatar.js 经装配层 props.assistant）：
+    // 名字/副文案/形象图随当前预设或自定义图走，缺省回落主题文案。
+  const asst = p.assistant && typeof p.assistant === 'object' ? p.assistant : null;
+  const copy = asst?.name
+    ? { name: asst.name, sub: asst.homeSub || THEME_COPY[theme].sub,
+        heroSrc: asst.heroSrc || asst.src || THEME_COPY[theme].heroSrc }
+    : THEME_COPY[theme];
   return {
     theme,
-    copy: THEME_COPY[theme],
+    copy,
+    stageSrc: copy.heroSrc, // arch 沉浸大图用 hero 图，头像方裁图会怼脸
+    stageVideo: asst?.liveSrc || '',
+    animate: p.animate !== false,
+    stageState: AVATAR_STATES.includes(p.stageState) ? p.stageState : 'idle',
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
+    intimacyMode: p.intimacy === 'companion' ? 'companion' : 'assistant',
+    personaGreeting: asst?.greeting || '',
+    intimacyView: asst?.intimacyView || null,
     dateLabel: typeof p.dateLabel === 'string' && p.dateLabel ? p.dateLabel : dateLabelFor(now),
     counts,
     state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
     error: typeof p.error === 'string' && p.error ? p.error : '首页数据没读出来，本地记忆和待办都还在。',
-    heroSrc: p.heroSrc || THEME_COPY[theme].heroSrc,
+    heroSrc: p.heroSrc || copy.heroSrc,
     onGoto: typeof p.onGoto === 'function' ? p.onGoto : () => {},
     onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
+    onAvatarTap: typeof p.onAvatarTap === 'function' ? p.onAvatarTap : null,
+    assistantId: asst?.presetId || '',
   };
 }
 
@@ -94,6 +122,10 @@ function summaryParts(p) {
   if (counts.tasksOpen > 0) {
     return ['需要你的事都处理完了，', { br: true }, '今天还剩 ', { num: String(counts.tasksOpen) }, ' 件待办，慢慢来。'];
   }
+  if (counts.memoryActive === 0 && p.copy.name !== '小桃') {
+    return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
+      '我替你存进本地', { keep: '记忆。' }];
+  }
   if (counts.memoryActive === 0) {
     // 折行防劈词/孤行（R16 体验 P3-3）：旧句大字号下把「喜欢」
     // 劈开、「～」单独成行（双主题+模拟器 412 宽同现）。改短句
@@ -102,7 +134,9 @@ function summaryParts(p) {
     return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
       '我会存进本地', { keep: '记忆哦～' }];
   }
-  return ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
+  return p.intimacyMode === 'companion'
+    ? ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想怎么逗我？']
+    : ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
 }
 
 // 「今天」两行：唯一需要用户行动的信息。需要你分项与总数必须对得上
@@ -141,6 +175,7 @@ export function mountHome(root, props) {
   if (!root) throw new Error('mountHome: 挂载点不存在');
   let p = normalize(props);
   let destroyed = false;
+  let stageHandle = null;
 
   root.classList.add('home');
 
@@ -151,14 +186,36 @@ export function mountHome(root, props) {
     glow.setAttribute('aria-hidden', 'true');
     sec.append(glow);
 
-    const img = el('img', 'home-hero__img');
-    img.src = p.heroSrc;
-    img.alt = '';
-    img.decoding = 'async';
-    img.fetchPriority = 'high';
-    // 图片加载失败优雅缺席: 只留渐变光晕, 不出现破图图标。
-    img.addEventListener('error', () => img.remove(), { once: true });
-    sec.append(img);
+    // 活形象舞台（线 C avatar-stage）：呼吸/光影/状态联动，
+    // 去面板化后 hero 的唯一视觉主角，不再是卡框里的静态图。
+    const stageWrap = el('div', 'home-hero__stage');
+    if (p.onAvatarTap) {
+      stageWrap.setAttribute('role', 'button');
+      stageWrap.setAttribute('tabindex', '0');
+      stageWrap.setAttribute('aria-label', `摸摸${p.copy.name}`);
+      stageWrap.addEventListener('click', () => p.onAvatarTap());
+      stageWrap.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onAvatarTap(); }
+      });
+    } else {
+      stageWrap.setAttribute('aria-hidden', 'true');
+    }
+    sec.append(stageWrap);
+    try {
+      stageHandle = mountAvatarStage(stageWrap, {
+        src: p.stageSrc, state: p.stageState, shape: 'arch', animate: p.animate, alt: '', face: FACE_ANCHORS[p.assistantId] || null,
+        videoSrc: p.stageVideo,
+      });
+    } catch (e) {
+      // 舞台装配失败优雅缺席：回落静态图，不白屏不破图。
+      console.error('[home] avatar-stage 装配失败，回落静态图', e);
+      const img = el('img', 'home-hero__img');
+      img.src = p.heroSrc;
+      img.alt = '';
+      img.decoding = 'async';
+      img.addEventListener('error', () => img.remove(), { once: true });
+      stageWrap.replaceChildren(img);
+    }
 
     const text = el('div', 'home-hero__text');
     const date = el('span', 'home-hero__date');
@@ -178,7 +235,8 @@ export function mountHome(root, props) {
     nameWrap.append(icon('heart', 'home-hero__heart'));
     h.append(nameWrap);
     text.append(h);
-    text.append(el('p', 'home-hero__sub', p.copy.sub));
+    text.append(el('p', 'home-hero__sub',
+      p.intimacyMode === 'companion' && p.personaGreeting ? p.personaGreeting : p.copy.sub));
     const summary = el('p', 'home-hero__summary');
     for (const tok of summaryParts(p)) {
       if (typeof tok === 'string') summary.append(document.createTextNode(tok));
@@ -187,6 +245,23 @@ export function mountHome(root, props) {
       else summary.append(el('strong', 'home-hero__summary-num', tok.num));
     }
     text.append(summary);
+    if (p.intimacyMode === 'companion' && p.intimacyView) {
+      const v = p.intimacyView;
+      const pill = el('div', 'home-hero__heart-pill');
+      pill.setAttribute('aria-label', `亲密度 ${v.levelName} ${v.score}`);
+      pill.append(icon('heart', 'home-hero__heart-beat'));
+      pill.append(el('span', 'home-hero__heart-label', `亲密度 ${v.levelName} · ${v.score}`));
+      const bar = el('span', 'home-hero__heart-bar');
+      const fill = el('span', 'home-hero__heart-fill');
+      fill.style.width = `${Math.round((v.progress || 0) * 100)}%`;
+      bar.append(fill); pill.append(bar);
+      if (v.title && v.title !== '你') pill.append(el('span', 'home-hero__heart-title', `称呼「${v.title}」`));
+      sec.append(pill); // 独立锚 hero 左下，不压形象下沿（L6）
+      const hearts = el('div', 'home-hero__float-hearts');
+      hearts.setAttribute('aria-hidden', 'true');
+      for (let i = 0; i < 5; i++) hearts.append(icon('heart', `home-hero__float-heart fh${i}`));
+      sec.append(hearts);
+    }
     sec.append(text);
     return sec;
   }
@@ -195,7 +270,8 @@ export function mountHome(root, props) {
     const wrap = el('section', 'home-today-wrap');
     wrap.setAttribute('aria-label', '今天');
     wrap.append(el('h2', 'home-today-h', '今天'));
-    const face = el('div', 'home-today');
+    const quiet = p.counts.needYou === 0 && p.counts.tasksOpen === 0;
+    const face = el('div', `home-today${quiet ? ' home-today--quiet' : ''}`);
     for (const r of todayRows(p)) {
       const b = el('button', `home-today__row m-press-soft${r.tone ? ` home-today__row--${r.tone}` : ''}`);
       b.type = 'button';
@@ -259,7 +335,11 @@ export function mountHome(root, props) {
     root.classList.add('home');
     root.classList.toggle('home--nova', p.theme === 'nova');
     root.classList.toggle('home--xiaotao', p.theme !== 'nova');
+    root.classList.toggle('home--companion', p.intimacyMode === 'companion');
+    root.classList.toggle('home--assistant', p.intimacyMode !== 'companion');
     root.setAttribute('aria-busy', p.state === 'loading' ? 'true' : 'false');
+    stageHandle?.destroy?.();
+    stageHandle = null;
     root.replaceChildren();
 
     if (p.state === 'loading') {
@@ -301,16 +381,28 @@ export function mountHome(root, props) {
       const sig = (x) => JSON.stringify({
         theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
         counts: x.counts, state: x.state, error: x.error, heroSrc: x.heroSrc,
+        name: x.copy.name, sub: x.copy.sub, stageSrc: x.stageSrc,
+        stageState: x.stageState, stageVideo: x.stageVideo, animate: x.animate,
+        intimacyMode: x.intimacyMode, personaGreeting: x.personaGreeting,
+        intimacyView: x.intimacyView, assistantId: x.assistantId,
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
+      // 只变形象状态：原地 update 舞台，动画不重启、视频不重载
+      const sigNoState = (x) => sig({ ...x, stageState: '' });
+      if (stageHandle && sigNoState(next) === sigNoState(prev)) {
+        stageHandle.update({ state: next.stageState });
+        return;
+      }
       render();
     },
     destroy() {
       destroyed = true;
+      stageHandle?.destroy?.();
+      stageHandle = null;
       root.removeEventListener('click', onClick);
       root.replaceChildren();
-      root.classList.remove('home', 'home--xiaotao', 'home--nova');
+      root.classList.remove('home', 'home--xiaotao', 'home--nova', 'home--companion', 'home--assistant');
     },
   };
 }

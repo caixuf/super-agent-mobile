@@ -84,14 +84,16 @@ test('打分公式与契约一致，parts 四分量可解释且能复算 score',
   const [r] = rankItems([it], '冰美式', { model: 'bge-small-zh-v1.5-quantized', vec: [1, 0, 0] },
     { limit: 5, now: NOW });
   assert.ok(r);
-  assert.deepEqual(Object.keys(r.parts).sort(), ['confidence', 'cos', 'keyword', 'recency']);
+  assert.deepEqual(Object.keys(r.parts).sort(), ['confidence','cos','hebbian','keyword','recency','rrf','synapse','temporal','via']);
   assert.equal(r.parts.cos, 1);
   assert.equal(r.parts.keyword, 1);
   assert.equal(r.parts.confidence, 0.9);
   assert.ok(Math.abs(r.parts.recency - 0.5) < 1e-6);
-  const recomputed = SCORE_WEIGHTS.cos * r.parts.cos + SCORE_WEIGHTS.keyword * r.parts.keyword
+  const anchor = SCORE_WEIGHTS.cos * r.parts.cos + SCORE_WEIGHTS.keyword * r.parts.keyword
     + SCORE_WEIGHTS.confidence * r.parts.confidence + SCORE_WEIGHTS.recency * r.parts.recency;
-  assert.ok(Math.abs(r.score - recomputed) < 1e-6);
+  const recomputed = anchor * (0.55 + 0.45 * r.parts.rrf) * (0.8 + 0.2 * r.parts.temporal)
+    * (1 + 0.12 * r.parts.synapse) + 0.18 * r.parts.hebbian;
+  assert.ok(Math.abs(r.score - recomputed) < 2e-6);
   assert.equal(r.stale_vec, false);
 });
 test('confidence 排序效应：相关性相同，高 conf 在前；越界 conf 被钳 [0,1]', () => {

@@ -495,3 +495,31 @@ button.app-shell__mode-seg:active { transform: scale(0.96); }
   .phone, .app-shell__iconbtn, .app-shell__tab, .app-shell__bow,
   .app-shell__drawer, .app-shell__scrim, .app-shell__drawer-chip { transition: none; }
 }
+
+/* 形象状态联动（工具层 A 方案）：状态不只换副标题，形象本体有动作 */
+.app-shell__avatar[data-state="thinking"],
+.app-shell__avatar[data-state="busy"] { animation: avatar-breathe 1.6s ease-in-out infinite; }
+.app-shell__avatar[data-state="attention"] { animation: avatar-attention 1.1s ease-in-out infinite; box-shadow: 0 0 0 3px var(--accent-soft, rgba(255,150,180,.45)); }
+.app-shell__avatar[data-state="happy"] { animation: avatar-happy .7s ease-in-out 2; }
+.app-shell__avatar[data-state="sorry"] { filter: saturate(.55); }
+.app-shell__avatar[data-state="offline"] { filter: grayscale(.5); opacity: .75; }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell__avatar[data-state] { animation: none; }
+}
+
+/* polish-home L1/L9: 异常细提示人话低权重（无警告胶囊底色，正常零占屏不变，
+   技术状态在抽屉二级入口）；输入框与中央爱心拉开间距不粘连。 */
+.app-shell__modebar{padding-top:0;padding-bottom:2px}
+.app-shell__mode-seg{background:transparent;color:var(--muted);font-weight:500;padding:5px 6px}
+.app-shell__mode-seg.is-warn{color:color-mix(in srgb,var(--warn) 72%,var(--text))}
+button.app-shell__mode-seg{color:color-mix(in srgb,var(--accent-text) 88%,var(--text))}
+.app-shell__mode-seg.is-long,.app-shell__mode-seg.is-stacked{background:var(--surface-2)}
+#footerMount{padding-top:var(--space-3)}
+.app-shell__tabbar{margin-top:6px}
+.app-shell__bow{width:52px;height:52px;margin-top:-13px}
+@media (max-width:380px){.app-shell__bow{width:48px;height:48px;margin-top:-11px}}
+@media (max-height:500px){.app-shell__bow{width:44px;height:44px;margin-top:-8px}}
+.phone.is-kb-open #footerMount{padding-top:var(--space-2);padding-bottom:calc(var(--safe-b) + var(--space-2))}
+.app-shell__modebar:has(> .app-shell__mode-seg:only-child){justify-content:flex-start}
+.app-shell__modebar:has(> .app-shell__mode-seg:only-child) .app-shell__mode-seg{flex:none;justify-content:flex-start;text-align:left}
+.app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):has(> .app-shell__mode-seg:only-child) .app-shell__mode-seg{flex:none;justify-content:flex-start;text-align:left}

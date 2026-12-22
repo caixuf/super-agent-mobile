@@ -50,16 +50,16 @@ const LEGACY_KEY = 'sa_llm_v1'; // 旧版明文配置（迁移源，迁移后抹
 // 预设只预填厂商/base/model，用户只需填自己的 key（不内置任何 key）。
 export const MODEL_PRESETS = [
   {
-    id: 'minimax-flash', label: 'MiniMax 秘书（推荐）', vendor: 'MiniMax',
+    id: 'minimax-flash', label: 'MiniMax Flash（小模型档）', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M3.1-Flash',
-    note: '便宜的秘书档，默认选它；填 MiniMax 国内站的 key。',
+    note: '小模型档，只在你主动选时用；填 MiniMax 国内站的 key。',
   },
   {
-    id: 'minimax-m4', label: 'MiniMax-M4 旗舰', vendor: 'MiniMax',
+    id: 'minimax-m4', label: 'MiniMax-M4 旗舰（推荐）', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M4',
-    note: '旗舰档，强但贵；填 MiniMax 国内站的 key。',
+    note: '旗舰大模型档，默认选它；填 MiniMax 国内站的 key。',
   },
   {
     id: 'minimax-deepseek-flash', label: 'MiniMax 通道 · DeepSeek Flash', vendor: 'MiniMax',
@@ -79,7 +79,7 @@ export const MODEL_PRESETS = [
     note: '其它 OpenAI 兼容服务，自己填地址与模型名。',
   },
 ];
-export const DEFAULT_PRESET_ID = 'minimax-flash';
+export const DEFAULT_PRESET_ID = 'minimax-m4';
 
 import { SaError, ERR } from './errors.js';
 // 线 L：供应商目录+上游模型自动发现（纯逻辑在 providers.js，此处只接线：
@@ -1197,6 +1197,70 @@ function contentToText(content) {
   return '';
 }
 
+// 多模态图片块（P0-②）：内部 canonical part {type:'image', mediaType, data}
+// （data 为 base64 本体）；Anthropic 转 image/source 块，OpenAI 转
+// image_url data URL。MiniMax Anthropic 端点已真 key 探活通（2026-12-22）。
+export const MAX_IMAGES_PER_MESSAGE = 4;
+export const MAX_IMAGE_BASE64_CHARS = 4_000_000;
+const IMAGE_MEDIA_RE = /^image\/(jpeg|png|webp|gif)$/;
+function imagePartOf(part) {
+  if (!part || part.type !== 'image') return null;
+  let mediaType = part.mediaType || '';
+  let data = part.data || '';
+  if (!data && typeof part.dataUrl === 'string') {
+    const m = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(part.dataUrl);
+    if (m) { mediaType = m[1]; data = m[2]; }
+  }
+  if (mediaType === 'image/jpg') mediaType = 'image/jpeg';
+  if (!IMAGE_MEDIA_RE.test(mediaType) || !data || !/^[A-Za-z0-9+/=]+$/.test(data)) {
+    throw new TypeError('图片块不合法：只支持 jpeg/png/webp/gif 的 base64 图片');
+  }
+  if (data.length > MAX_IMAGE_BASE64_CHARS) {
+    throw new TypeError('图片太大了（压缩后仍超限），换张小点的图');
+  }
+  return { mediaType, data };
+}
+function anthropicContent(content) {
+  if (typeof content === 'string') return content;
+  const parts = [];
+  let images = 0;
+  for (const part of content) {
+    const img = imagePartOf(part);
+    if (img) {
+      images += 1;
+      if (images > MAX_IMAGES_PER_MESSAGE) throw new TypeError(`一条消息最多发 ${MAX_IMAGES_PER_MESSAGE} 张图`);
+      parts.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
+    } else if (typeof part?.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    } else if (part?.type === 'tool_use' || part?.type === 'tool_result') {
+      parts.push(part); // 工具块透传（与 pi 工具层合并口径一致）
+    } else if (part) {
+      throw new TypeError(`不支持的消息内容块类型：${part.type || '未知'}`);
+    }
+  }
+  return parts.length ? parts : '';
+}
+function openaiContent(content) {
+  if (typeof content === 'string') return content;
+  const parts = [];
+  let images = 0;
+  for (const part of content) {
+    const img = imagePartOf(part);
+    if (img) {
+      images += 1;
+      if (images > MAX_IMAGES_PER_MESSAGE) throw new TypeError(`一条消息最多发 ${MAX_IMAGES_PER_MESSAGE} 张图`);
+      parts.push({ type: 'image_url', image_url: { url: `data:${img.mediaType};base64,${img.data}` } });
+    } else if (typeof part?.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    } else if (part?.type === 'tool_calls' || part?.type === 'tool') {
+      parts.push(part);
+    } else if (part) {
+      throw new TypeError(`不支持的消息内容块类型：${part.type || '未知'}`);
+    }
+  }
+  return parts.length ? parts : '';
+}
+
 function deltaTextOf(json) {
   // Anthropic 流式：content_block_delta 的 text_delta 是正文，
   // thinking_delta 是思考链不混入；message_start/delta/stop 无正文。
@@ -1214,6 +1278,82 @@ function deltaTextOf(json) {
   return contentToText(choice.delta?.content)
     || contentToText(choice.message?.content)
     || (typeof choice.text === 'string' ? choice.text : '');
+}
+
+// ---------------------------------------------------------------- 工具调用
+// A 方案工具层（2026-12-22）：原生 function calling 双协议累积。
+// OpenAI: choices[].delta.tool_calls[] 按 index 分片（id/name 首片、
+// arguments 逐片拼）；Anthropic: content_block_start(tool_use) +
+// content_block_delta(input_json_delta.partial_json 逐片拼)。
+// 产出统一 [{id,name,args}]，args 解析失败保留 __unparsed 交校验层拒绝。
+function collectToolDelta(state, json) {
+  const tc = json?.choices?.[0]?.delta?.tool_calls;
+  if (Array.isArray(tc)) {
+    for (const frag of tc) {
+      const key = `o${frag?.index ?? state.toolCalls.size}`;
+      let cur = state.toolCalls.get(key);
+      if (!cur) { cur = { id: '', name: '', argsRaw: '' }; state.toolCalls.set(key, cur); }
+      if (frag?.id) cur.id = String(frag.id);
+      if (frag?.function?.name) cur.name += String(frag.function.name);
+      if (typeof frag?.function?.arguments === 'string') cur.argsRaw += frag.function.arguments;
+      state.sawToolCall = true;
+    }
+  }
+  if (json?.type === 'content_block_start' && json.content_block?.type === 'tool_use') {
+    const key = `a${json.index ?? state.toolCalls.size}`;
+    state.toolCalls.set(key, {
+      id: String(json.content_block.id || ''),
+      name: String(json.content_block.name || ''),
+      argsRaw: '',
+      argsObj: json.content_block.input && typeof json.content_block.input === 'object'
+        && Object.keys(json.content_block.input).length ? json.content_block.input : null,
+    });
+    state.sawToolCall = true;
+  }
+  if (json?.type === 'content_block_delta' && json.delta?.type === 'input_json_delta') {
+    const key = `a${json.index ?? 0}`;
+    let cur = state.toolCalls.get(key);
+    if (!cur) { cur = { id: '', name: '', argsRaw: '' }; state.toolCalls.set(key, cur); }
+    if (typeof json.delta.partial_json === 'string') cur.argsRaw += json.delta.partial_json;
+    state.sawToolCall = true;
+  }
+}
+function finalizeToolCalls(state) {
+  return [...state.toolCalls.values()]
+    .filter((c) => c.name)
+    .map((c) => {
+      let args = c.argsObj || {};
+      if (!c.argsObj && c.argsRaw) {
+        try { args = JSON.parse(c.argsRaw); }
+        catch { args = { __unparsed: c.argsRaw.slice(0, 500) }; }
+      }
+      return { id: c.id, name: c.name, args };
+    });
+}
+function collectToolJson(state, json) {
+  const msg = json?.choices?.[0]?.message;
+  if (Array.isArray(msg?.tool_calls)) {
+    msg.tool_calls.forEach((c, i) => {
+      state.toolCalls.set(`o${i}`, {
+        id: String(c?.id || ''), name: String(c?.function?.name || ''),
+        argsRaw: typeof c?.function?.arguments === 'string' ? c.function.arguments : '',
+        argsObj: c?.function?.arguments && typeof c.function.arguments === 'object'
+          ? c.function.arguments : null,
+      });
+      state.sawToolCall = true;
+    });
+  }
+  if (Array.isArray(json?.content)) {
+    json.content.forEach((b, i) => {
+      if (b?.type === 'tool_use') {
+        state.toolCalls.set(`a${i}`, {
+          id: String(b.id || ''), name: String(b.name || ''),
+          argsRaw: '', argsObj: b.input ?? {},
+        });
+        state.sawToolCall = true;
+      }
+    });
+  }
 }
 
 // ---------------------------------------------------------------- 请求引擎
@@ -1294,6 +1434,7 @@ async function consumeStream(res, state, emit, resetIdle, limits = {}) {
       });
     }
     if (json?.error) throw classifyProviderError(json.error);
+    collectToolDelta(state, json);
     const text = deltaTextOf(json);
     if (text) emit(text);
   });
@@ -1352,14 +1493,14 @@ async function consumeStream(res, state, emit, resetIdle, limits = {}) {
   const tail = decoder.decode();
   if (tail) parser.push(tail);
   parser.flush();
-  if (!state.full) {
+  if (!state.full && !state.sawToolCall) {
     throw makeError(ERR.LLM_BAD_RESPONSE,
       sawDone ? '模型返回了空回复' : '模型流式响应提前结束且无内容', { retryable: true });
   }
   return state.full;
 }
 
-async function consumeJson(res, resetIdle, limits = {}) {
+async function consumeJson(res, resetIdle, limits = {}, state = null) {
   // 逐块读帽（R9-1）：旧口径 res.text() 全量后判 8MiB，判定前内存
   // 无界。reader 逐块按 UTF-8 字节计数（arch P2-6 同族），超帽
   // cancel 断流并明说拒绝；content-length 预检超帽零读直接断。
@@ -1382,6 +1523,7 @@ async function consumeJson(res, resetIdle, limits = {}) {
     throw makeError(ERR.LLM_BAD_RESPONSE, '模型响应不是合法 JSON', { retryable: true, cause: e });
   }
   if (json?.error) throw classifyProviderError(json.error);
+  if (state) collectToolJson(state, json);
   // Anthropic 非流式：content 是 [{type:'text',text}] 块数组，thinking 块不混入
   const anthropicText = Array.isArray(json?.content)
     ? json.content.filter((b) => b?.type === 'text').map((b) => b.text || '').join('')
@@ -1389,7 +1531,7 @@ async function consumeJson(res, resetIdle, limits = {}) {
   const content = anthropicText
     || contentToText(json?.choices?.[0]?.message?.content)
     || deltaTextOf(json);
-  if (!content) {
+  if (!content && !state?.sawToolCall) {
     throw makeError(ERR.LLM_BAD_RESPONSE, '模型返回了空回复', { retryable: true });
   }
   if (content.length > (limits.maxResponseChars ?? Infinity)) {
@@ -1536,6 +1678,7 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
   const extras = { ...(opts.requestExtras || {}) };
   delete extras.model; delete extras.messages; delete extras.stream; // 核心字段不可被覆盖
   delete extras.system; delete extras.max_tokens;
+  delete extras.tools; delete extras.tool_choice; // 工具规格只走 opts.tools 单源
   // messages 逐字透传：App 不做内容审查/改写（隐私原则），限制只来自提供方。
   // Anthropic 协议差异只做格式转换：system 抽到顶层、max_tokens 必填、
   // 只留 user/assistant 轮次，文本内容一字不改。
@@ -1544,19 +1687,27 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
     const system = messages.filter((m) => m.role === 'system')
       .map((m) => contentToText(m.content)).filter(Boolean).join('\n\n');
     const turns = messages.filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role, content: contentToText(m.content) }));
+      .map((m) => ({ role: m.role, content: anthropicContent(m.content) }));
     if (!turns.length) throw new TypeError('Anthropic 协议至少需要一条 user/assistant 消息');
     body = JSON.stringify({
       model: eff.model,
       max_tokens: Number(opts.maxTokens) > 0 ? Number(opts.maxTokens) : 4096,
       ...(system ? { system } : {}),
-      messages: turns, stream, ...extras,
+      messages: turns, stream,
+      ...(Array.isArray(opts.tools) && opts.tools.length ? { tools: opts.tools } : {}),
+      ...extras,
     });
   } else {
-    body = JSON.stringify({ model: eff.model, messages, stream, ...extras });
+    body = JSON.stringify({
+      model: eff.model,
+      messages: messages.map((m) => ({ role: m.role, content: openaiContent(m.content) })),
+      stream,
+      ...(Array.isArray(opts.tools) && opts.tools.length ? { tools: opts.tools } : {}),
+      ...extras,
+    });
   }
 
-  const state = { full: '', deltaCount: 0 };
+  const state = { full: '', deltaCount: 0, toolCalls: new Map(), sawToolCall: false };
   const emit = (text) => {
     if (state.full.length + text.length > opts.maxResponseChars) {
       throw makeError(ERR.LLM_BAD_RESPONSE,
@@ -1664,9 +1815,11 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
         }
         const full = stream
           ? await consumeStream(res, state, emit, resetIdle, opts)
-          : await consumeJson(res, resetIdle, opts);
+          : await consumeJson(res, resetIdle, opts, state);
         lastError = null;
-        return full;
+        return opts.wantToolCalls
+          ? { text: full, toolCalls: finalizeToolCalls(state) }
+          : full;
       } catch (e) {
         const err = normalizeAttemptError(e, {
           abortKind, state, externalSignal: opts.signal,
@@ -1676,7 +1829,7 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
           err.transport = transport;
         }
         // 重试铁律：首 delta 前 + 可重试 + 有余量 + 非用户取消/总超时
-        const canRetry = state.deltaCount === 0
+        const canRetry = state.deltaCount === 0 && !state.sawToolCall
           && err?.retryable === true
           && attempt <= opts.retries
           && abortKind !== 'external'
@@ -1715,4 +1868,15 @@ export async function chatStream(messages, onDelta = () => {}, options = {}) {
 // 失败可重试不产生用户可见 partial。契约外附加导出，不影响冻结签名。
 export async function chatComplete(messages, options = {}) {
   return runChat({ messages, onDelta: null, options, stream: false });
+}
+
+// 工具调用通道（A 方案工具层）：options.tools 为协议规格（tool-layer
+// toolsForProtocol 生成），返回 {text, toolCalls:[{id,name,args}]}。
+// 供应商不支持 tools 时多半回 400——调用方据此降级 JSON 意图兜底，
+// 本模块不静默吞掉改走无工具（不假装模型看过工具表）。
+export async function chatWithTools(messages, onDelta = () => {}, options = {}) {
+  return runChat({
+    messages, onDelta, stream: true,
+    options: { ...options, wantToolCalls: true },
+  });
 }

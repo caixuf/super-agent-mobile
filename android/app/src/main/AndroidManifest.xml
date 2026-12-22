@@ -23,13 +23,62 @@
             android:theme="@style/AppTheme.NoActionBarLaunch"
             android:launchMode="singleTask"
             android:exported="true">
+        </activity>
 
+        <!-- 桌面图标可换（v1.1）：四 activity-alias，小桃粉白默认启用，
+             其余禁用；AppIcon 插件 setComponentEnabledSetting 切换。 -->
+        <activity-alias
+            android:name=".MainActivityXiaotao"
+            android:targetActivity=".MainActivity"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:enabled="true"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityYujie"
+            android:targetActivity=".MainActivity"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_yujie"
+            android:roundIcon="@mipmap/ic_launcher_yujie_round"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityHeart"
+            android:targetActivity=".MainActivity"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_heart"
+            android:roundIcon="@mipmap/ic_launcher_heart_round"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityPlain"
+            android:targetActivity=".MainActivity"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_plain"
+            android:roundIcon="@mipmap/ic_launcher_plain_round"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -84,6 +133,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".secretary.CareReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".secretary.BootReceiver"
             android:exported="true">
             <intent-filter>
@@ -115,6 +168,20 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- 操控手机 L2：无障碍代操作，用户手动开启；安全闸在 JS 层
+             （硬停名单/确认分级/会话预算/审计），见 docs/phone-control.md。 -->
+        <service
+            android:name=".phonecontrol.XiaotaoAccessibilityService"
+            android:label="@string/phone_control_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
     </application>
 
     <!-- Permissions -->
@@ -137,8 +204,11 @@
          2026-12-21 真机反馈委托路线按钮无反馈，改运行时权限真申请）；
          ACCESS_*_LOCATION=位置提醒，BACKGROUND 单独申请。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- voice-spike: VOICE_COMMUNICATION 录音 + AEC/通话音频模式切换（普通权限） -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -146,6 +216,10 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- 本地情境信号源：日历/短信只读、本地分类，逐项申请可关；
+         READ_SMS 为敏感权限，用户打开短信情境时才申请。 -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_SMS" />
 
     <!-- M10 包可见性：探测系统语音识别/TTS/相机服务是否存在（Android 11+） -->
     <queries>
@@ -158,5 +232,7 @@
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
+            <package android:name="com.tencent.mm" />
+        <package android:name="com.eg.android.AlipayGphone" />
     </queries>
 </manifest>

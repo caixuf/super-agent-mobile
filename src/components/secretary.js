@@ -306,7 +306,7 @@ export function normalizeSecretaryProps(props = {}) {
     online: props.online !== false,
     state: ['loading', 'error'].includes(props.state) ? props.state : 'ready',
     error: str(props.error) || '秘书数据没读出来，本地事项都还在，稍后重试。',
-    assistantName: str(props.assistantName) || (props.theme === 'nova' ? 'Nova' : '小桃'),
+    assistantName: str(props.assistantName) || (props.theme === 'nova' ? '澜姐' : '小桃'),
     avatarSrc: str(props.avatarSrc),
     items: normItems(get('items'), now),
     needYou: normNeedYou(get('needYou')),

@@ -683,7 +683,8 @@ export function createConnect(deps = {}) {
     if (depth !== undefined) params.set('depth', String(depth));
     if (scope !== undefined) params.set('scope', String(scope));
     const body = await getJson(`/api/memories/recall?${params.toString()}`, opts);
-    const list = extractList(body, ['items', 'results', 'memories', 'data']);
+    // 真主机形状（2026-12-22 联调实证）：图谱式 {seeds:[id],nodes:[{statement,...}],edges}
+    const list = extractList(body, ['items', 'results', 'memories', 'data', 'nodes']);
     if (!list) {
       const e = makeError(CONNECT_ERR.BAD_RESPONSE, '主机召回结果形状无法识别', { detail: 'bad-recall-shape' });
       noteFailure(generation, e);
@@ -691,6 +692,41 @@ export function createConnect(deps = {}) {
     }
     const items = list.map(normalizeRecallItem);
     return { items, count: items.length };
+  }
+
+  /**
+   * 任务插话（v1.1 连接补强）：POST /api/tasks/{id}/message 提案
+   * 端点。后端未就绪（404/405/501）明说「插话接口待后端接入」，
+   * 不假装已送达；其余错误按连接分类回写状态。
+   */
+  async function interject(taskId, text, { timeoutMs = 10_000, signal } = {}) {
+    gateConfigured();
+    gatePrivate('任务插话');
+    const id = String(taskId ?? '').trim();
+    const msg = String(text ?? '').trim();
+    if (!id) throw makeError(CONNECT_ERR.BAD_RESPONSE, '插话需要任务 id', { detail: 'invalid-task-id' });
+    if (!msg) throw makeError(CONNECT_ERR.BAD_RESPONSE, '插话内容不能为空', { detail: 'invalid-message' });
+    if (msg.length > 2000) throw makeError(CONNECT_ERR.BAD_RESPONSE, '插话内容过长（>2000 字）', { detail: 'invalid-message' });
+    const gen = generation;
+    try {
+      const { res, latencyMs: lat, guard } = await rawRequest(
+        `/api/tasks/${encodeURIComponent(id)}/message`,
+        { method: 'POST', body: { text: msg }, timeoutMs, signal, context: 'interject' });
+      let body = null;
+      try { body = await readJson(res, guard); } catch { body = null; }
+      finally { guard.dispose(); }
+      noteSuccess(gen, { latency: lat, version: versionOf(res, body) });
+      return { ok: true, taskId: id, text: msg };
+    } catch (e) {
+      if (e?.status === 404 || e?.status === 405 || e?.status === 501
+        || /404|405|501/.test(String(e?.message || ''))) {
+        throw makeError(CONNECT_ERR.BAD_RESPONSE,
+          '插话接口待后端接入（主机还没提供 /api/tasks/{id}/message），这句没有送达主机',
+          { detail: 'interject-not-ready', cause: e });
+      }
+      if (e.code !== CONNECT_ERR.ABORTED) noteFailure(gen, e);
+      throw e;
+    }
   }
 
   /**
@@ -865,6 +901,7 @@ export function createConnect(deps = {}) {
     disconnect,
     unpair,
     dispatch,
+    interject,
     listTasks,
     pendingTasks,
     recallHost,

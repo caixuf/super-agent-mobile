@@ -26,11 +26,11 @@ const run = (args, env = {}) => spawnSync(process.execPath, args, {
 const build = run(['scripts/build.mjs']);
 if (build.status !== 0) { console.error('e2e-gate FAIL：build 失败'); process.exit(1); }
 const e2e = run(['tests/integration-e2e.mjs'], {
-  CHROME: chrome, SA_E2E_OUT: '/tmp/sa-e2e-shots',
+  CHROME: chrome, SA_E2E_OUT: process.env.SA_E2E_OUT || '/tmp/sa-e2e-shots',
 });
 if (e2e.status !== 0) { console.error('e2e-gate FAIL：E2E 未过'); process.exit(1); }
 // 真渲染热区量测兜底（R6 条件 4）：静态审计判不了的级联/收缩叠加
 // 最终尺寸，七屏逐个量 getBoundingClientRect，<44 即门禁红。
 const tap = run(['scripts/tap-render-check.mjs'], { CHROME: chrome });
 if (tap.status !== 0) { console.error('e2e-gate FAIL：真渲染热区量测未过'); process.exit(1); }
-console.log('e2e-gate PASS（截图 /tmp/sa-e2e-shots，含真渲染热区量测）');
+console.log(`e2e-gate PASS（截图 ${process.env.SA_E2E_OUT || '/tmp/sa-e2e-shots'}，含真渲染热区量测）`);

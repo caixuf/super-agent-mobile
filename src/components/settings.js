@@ -1,4 +1,6 @@
-// C11 设置 / 用自己的模型 API / 主机同步 / 主题选择（只装配：
+// C11 「我的」低密度首屏（头像昵称/亲密度/形象·朋友圈·记忆·设置）
+// + 设置二级页（菜单→详情页：主题/模型 API/连接/私密/权限/心情/
+// 图标/提示词/本地数据），技术内容不摊首屏（只装配：
 // 供应商区 settings-provider.js、配置卡状态机 settings-config.js、
 // 备份区 settings-backup.js）。契约 docs/frontend-components-contract.md §3 C11。
 // 安全硬线：已存 key/token 永不回填 DOM（留空+「已保存，留空不改」
@@ -26,12 +28,20 @@ import { sync as defaultSync } from '../api.js';
 import { el, iconEl, fmtBytes, mountField } from './primitives.js';
 import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
+import { avatarStore } from '../modules/avatar.js';
+import { emotion } from '../modules/emotion.js';
+import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
+import {
+  HARD_LINES, defaultSystemPrompt,
+  getSystemPromptOverride, setSystemPromptOverride, resetSystemPrompt,
+  systemPromptOverrideStatus,
+} from '../modules/system-prompt.js';
 
 const THEMES = {
   xiaotao: { name: '小桃', label: '小桃粉白', desc: '甜美柔和', sub: '你的甜美专属助理 ♡',
     hero: 'xiaotao-hero-crop.jpg', thumb: 'xiaotao-card-crop.jpg', cta: '和 小 桃 说 晚 安' },
-  nova: { name: 'Nova', label: '深空 Nova', desc: '星云靛蓝', sub: '你的星际智能助手',
-    hero: 'nova-hero-crop.jpg', thumb: 'nova-hero-crop.jpg', cta: '和 Nova 说晚安' },
+  nova: { name: '澜姐', label: '澜姐御姐', desc: '酒红墨黑鎏金', sub: '你的御姐助理，交给我',
+    hero: 'presets/lanjie-candidate-hero.jpg', thumb: 'presets/lanjie-candidate-avatar.jpg', cta: '和澜姐说晚安' },
 };
 
 let uidSeq = 0;
@@ -82,6 +92,11 @@ export function mountSettings(root, props) {
   heroPills.append(pillLlm, pillSync, pillPrivate);
   heroText.append(heroName, heroSub, heroPills);
   hero.append(heroText, heroImg);
+  // 「我的」压缩版（v1.1）：大 hero 面板退场，资料行+状态一行
+  // 承接身份与状态；hero DOM 只留作 pill 状态载体（配置状态机
+  // setPill 单源不变），视觉隐藏不占屏。
+  hero.classList.add('settings__hero--compact');
+  hero.setAttribute('aria-hidden', 'true');
 
   function setPill(pill, kind, text) {
     pill.dataset.kind = kind;
@@ -499,6 +514,7 @@ export function mountSettings(root, props) {
       llmStateRef?.abortInflight(); syncStateRef?.abortInflight();
     }
     renderPrivacy();
+    paintProfile(); // 首屏异常细提示随私密开关即时收放
     llmStateRef?.refresh(); // pill 同步「已配置 · 私密暂停远程」，不报未配置
     showPrivateStatus();
     if (typeof p.onPrivateModeChange === 'function') p.onPrivateModeChange(privateMode);
@@ -557,69 +573,426 @@ export function mountSettings(root, props) {
     }
   }, { signal });
 
-  // ---------- 菜单 ----------
-  const menu = el('nav', 'settings__menu');
-  menu.setAttribute('aria-label', '设置菜单');
-  function menuRow(iconName, title) {
-    const btn = el('button', 'settings__menu-row');
-    btn.type = 'button';
-    const chip = chipOf(iconName);
-    const tx = el('span', 'settings__menu-tx');
-    const sub = el('small');
-    tx.append(el('b', null, title), sub);
-    const chev = iconEl('chev', { className: 'settings__icon settings__chev' });
-    btn.append(chip, tx, chev);
-    return { btn, sub, chev };
-  }
-  const menuMem = menuRow('brain', '记忆管理');
-  const menuTasks = menuRow('cal', '日程与需要你');
-  const menuSecretary = menuRow('bell', '贴身秘书');
-  const menuConnect = menuRow('sync', '连接 super-agent 主机');
-  const menuStorage = menuRow('storage', '本地数据');
-  menuStorage.btn.setAttribute('aria-expanded', 'false');
+  // 本地数据详情（设置 → 本地数据二级页内容；旧「更多」菜单已退场，
+  // 入口收敛为首屏四入口 + 设置菜单，见下方 meView/settingsView）。
   const storageDetail = el('div', 'settings__storage-detail');
-  storageDetail.hidden = true;
-  for (const [row, route] of [[menuMem, 'memory'], [menuTasks, 'tasks'],
-    [menuSecretary, 'secretary'], [menuConnect, 'connect']]) {
-    row.btn.addEventListener('click', () => goto(route), { signal });
-  }
-  menuStorage.btn.addEventListener('click', () => {
-    const open = storageDetail.hidden;
-    storageDetail.hidden = !open;
-    menuStorage.btn.setAttribute('aria-expanded', String(open));
-    menuStorage.chev.dataset.open = String(open);
-    if (open) renderStorage();
-  }, { signal });
-  menu.append(menuMem.btn, menuTasks.btn, menuSecretary.btn, menuConnect.btn, menuStorage.btn, storageDetail);
+  let storageSubEl = null; // 设置菜单「本地数据」行副文案（真占用数字）
 
-  const foot = el('p', 'settings__foot', '天气 / 穿搭暂未接入真实数据源，所以这里不放假卡片。');
-  root.append(hero, themeCard.card, llmCard.card, syncCard.card, privacyCard.card, menu, cta, foot);
+  // ---------- 操控手机 L1+L2（无障碍代操作，安全闸见 phone-control.js） ----------
+  const phoneCard = makeCard({
+    iconName: 'shield', title: '操控手机',
+    desc: '经你同意，她能替你点按、滑动、填表；全程可见、悬浮钮可急停，支付/密码/验证码页自动停手交还你。',
+  });
+  const phoneSteps = el('ol', 'settings__phone-steps');
+  for (const step of [
+    '点下面按钮去无障碍设置，找到「小桃操控」打开；',
+    '若提示「受限设置」：先到 设置→应用→小桃→右上角三点→允许受限设置，验锁屏后再回来打开（ColorOS 在应用管理里）；',
+    '回到聊天说「替我定个明早7点闹钟」或「替我打开设置看看」，她会先弹确认卡开会话（步数有上限、每步本地审计可查）；屏幕文字会发给你配置的模型 API 理解，支付/密码页她自动停手。',
+  ]) phoneSteps.append(el('li', null, step));
+  const phoneBtnRow = el('div', 'settings__btn-row');
+  const phoneOpenBtn = el('button', 'settings__btn settings__btn--primary', '去开无障碍服务');
+  phoneOpenBtn.type = 'button';
+  const phoneAuditBtn = el('button', 'settings__btn settings__btn--ghost', '查看操控审计');
+  phoneAuditBtn.type = 'button';
+  phoneBtnRow.append(phoneOpenBtn, phoneAuditBtn);
+  const phoneAuditBox = el('div', 'settings__status');
+  phoneAuditBox.hidden = true;
+  const refreshPhoneBadge = async () => {
+    if (signal.aborted) return;
+    const native = globalThis.Capacitor?.Plugins?.PhoneControl;
+    if (!native?.status) { setBadge(phoneCard.badge, 'warn', '非安卓端'); return; }
+    try {
+      const st = await native.status();
+      // 已开启但服务实例还没连上（进程被杀/OEM 延迟绑定）：明说已开启，
+      // 不许再叫用户去开一遍（真机 bug：开了仍显示要开）。
+      const pending = st.accessibilityEnabled && st.accessibilityConnected === false;
+      setBadge(phoneCard.badge,
+        st.accessibilityEnabled && !pending ? 'ok' : 'warn',
+        pending ? '已开启·待连接' : st.accessibilityEnabled ? '已开启' : '未开启');
+      phoneOpenBtn.textContent = st.accessibilityEnabled ? '去无障碍设置' : '去开无障碍服务';
+    } catch { setBadge(phoneCard.badge, 'warn', '状态未知'); }
+  };
+  void refreshPhoneBadge();
+  // 去系统设置开完回来 WebView 不重建：回前台/重新聚焦必须重查，
+  // 否则徽章永远停在离开前的「未开启」（真机 bug 主因）。
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshPhoneBadge();
+  }, { signal });
+  window.addEventListener('focus', () => { void refreshPhoneBadge(); }, { signal });
+  phoneOpenBtn.addEventListener('click', async () => {
+    const native = globalThis.Capacitor?.Plugins?.PhoneControl;
+    if (!native?.openAccessibilitySettings) {
+      setStatus(phoneCard.status, { kind: 'warn', title: '当前不是安卓端',
+        detail: '操控手机只在安卓 App 里可用。' });
+      return;
+    }
+    await native.openAccessibilitySettings();
+  }, { signal });
+  phoneAuditBtn.addEventListener('click', () => {
+    const rows = globalThis.__xiaotaoPhoneControl?.audit?.() || [];
+    phoneAuditBox.hidden = false;
+    phoneAuditBox.dataset.kind = 'info';
+    phoneAuditBox.replaceChildren(el('span', null, rows.length
+      ? rows.slice(-10).map((r) => `${new Date(r.at).toLocaleTimeString()} ${r.action} ${r.basis || ''} → ${r.result}`).join('\n')
+      : '还没有操控记录。'));
+  }, { signal });
+  phoneCard.card.append(phoneSteps, phoneBtnRow, phoneAuditBox, phoneCard.status);
+
+
+  // ---------- 「我的」低密度首屏 + 二级页（2026-12-22 重做） ----------
+  // 用户反馈「这个我的界面也太长了」：根因是三行 root.append 互相
+  // 搬节点（append 移动而非复制），折叠组被掏空、五张技术卡全摊
+  // 首屏、资料行沉底，整页 4513px≈5.8 屏。重做口径（apple_design
+  // 渐进披露 + frontend_design 去面板化低密度）：
+  // 首屏只留头像昵称 / 亲密度 / 核心入口（形象·朋友圈·记忆·设置）；
+  // 技术状态/供应商/连接/权限/主动惦记开关全收二级页（设置菜单 →
+  // 详情页，每页只装一件事），正常态首屏零技术提醒；只有模型未配/
+  // 私密暂停这类异常才在首屏留一条人话细提示直达处理页。
+  const views = new Map(); // name -> { wrap, backTo, title }
+  let currentView = 'me';
+  function showView(name, backTo) {
+    const target = views.get(name);
+    if (!target) return;
+    if (backTo) target.backTo = backTo;
+    for (const [key, v] of views) v.wrap.hidden = key !== name;
+    currentView = name;
+    // 进操控手机页现查无障碍状态，不吃挂载时的旧徽章。
+    if (name === 'phone') void refreshPhoneBadge();
+    root.dataset.meView = name;
+    root.scrollTop = 0;
+    const back = target.wrap.querySelector('.settings__page-back');
+    if (back) {
+      const backTitle = views.get(target.backTo)?.title || '我的';
+      back.setAttribute('aria-label', `返回${backTitle}`);
+    }
+  }
+  function pageHead(title, backTo, viewName) {
+    const head = el('div', 'settings__page-head');
+    const back = el('button', 'settings__page-back m-press-soft');
+    back.type = 'button';
+    back.append(iconEl('arrow-left', { className: 'settings__icon' }),
+      el('span', null, '返回'));
+    // 返回目标动态读 views 表：异常提示直达详情页时回首屏，
+    // 从设置菜单进则回设置（showView(name, backTo) 写入）。
+    back.addEventListener('click',
+      () => showView(views.get(viewName)?.backTo || backTo), { signal });
+    head.append(back, el('h2', 'settings__page-title', title));
+    return head;
+  }
+  // 二级详情页：返回头 + 单一内容（去面板化靠 CSS .settings__page-body）
+  function subPage(name, title, children) {
+    const wrap = el('section', 'settings__view settings__subpage');
+    wrap.setAttribute('aria-label', title);
+    wrap.hidden = true;
+    const body = el('div', 'settings__page-body');
+    body.append(...children);
+    wrap.append(pageHead(title, 'settings', name), body);
+    views.set(name, { wrap, backTo: 'settings', title });
+    return wrap;
+  }
+  // 入口行（首屏核心入口 / 设置菜单共用一份）：图标+标题+副文案+chev，
+  // 无卡面无边框，靠留白与发丝线组织（去面板化）。
+  function entryRow(iconName, title, onClick, ariaLabel) {
+    const btn = el('button', 'settings__entry-row m-press-soft');
+    btn.type = 'button';
+    if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+    const chip = chipOf(iconName, 'settings__entry-chip');
+    const tx = el('span', 'settings__profile-tx');
+    const sub = el('small', 'settings__profile-sub');
+    tx.append(el('b', 'settings__entry-title', title), sub);
+    btn.append(chip, tx, iconEl('chev', { className: 'settings__icon settings__chev' }));
+    btn.addEventListener('click', onClick, { signal });
+    return { btn, sub };
+  }
+
+  // ---- 首屏 ----
+  const meView = el('section', 'settings__view settings__me');
+  meView.setAttribute('aria-label', '我的');
+  views.set('me', { wrap: meView, backTo: 'me', title: '我的' });
+
+  const profile = el('section', 'settings__profile');
+  profile.setAttribute('aria-label', '我的资料');
+  const userRowBtn = el('button', 'settings__profile-row settings__profile-row--user m-press-soft');
+  userRowBtn.type = 'button';
+  userRowBtn.setAttribute('aria-label', '我的头像与昵称');
+  const userImg = el('img', 'settings__profile-img');
+  userImg.alt = '';
+  const userTx = el('span', 'settings__profile-tx');
+  const userName = el('b', 'settings__profile-name settings__profile-name--big');
+  const userSub = el('small', 'settings__profile-sub');
+  userTx.append(userName, userSub);
+  userRowBtn.append(userImg, userTx,
+    iconEl('chev', { className: 'settings__icon settings__chev' }));
+  userRowBtn.addEventListener('click', () => goto('user-avatar'), { signal });
+  profile.append(userRowBtn);
+
+  // 亲密度：助理头像+名字一行，亲密度等级/分数+进度条；点按进
+  // 「她的心情」二级页（情绪/好感度/重置），首屏不堆开关。
+  const intimacyBtn = el('button', 'settings__intimacy m-press-soft');
+  intimacyBtn.type = 'button';
+  intimacyBtn.setAttribute('aria-label', '她的心情与亲密度');
+  const asstImg = el('img', 'settings__intimacy-img');
+  asstImg.alt = '';
+  const intimacyTx = el('span', 'settings__profile-tx');
+  const asstName = el('b', 'settings__entry-title');
+  const asstSub = el('small', 'settings__profile-sub');
+  intimacyTx.append(asstName, asstSub);
+  const intimacyScore = el('span', 'settings__intimacy-score');
+  intimacyScore.append(iconEl('heart', { className: 'settings__icon settings__intimacy-heart' }),
+    el('span', 'settings__intimacy-score-tx'));
+  const intimacyBar = el('span', 'settings__intimacy-bar');
+  const intimacyFill = el('span', 'settings__intimacy-fill');
+  intimacyBar.append(intimacyFill);
+  intimacyBtn.append(asstImg, intimacyTx, intimacyScore, intimacyBar);
+  intimacyBtn.addEventListener('click', () => showView('emotion', 'me'), { signal });
+
+  // 异常细提示：正常态 hidden 零占屏；未配模型/私密暂停才出现，
+  // 一句人话直达处理页，不报技术状态。
+  const alertLine = el('button', 'settings__alert-line m-press-soft');
+  alertLine.type = 'button';
+  alertLine.hidden = true;
+  const alertTx = el('span', 'settings__status-line-tx');
+  alertLine.append(iconEl('sparkles', { className: 'settings__icon' }), alertTx,
+    iconEl('chev', { className: 'settings__icon settings__chev' }));
+  let alertTarget = 'model';
+  alertLine.addEventListener('click', () => showView(alertTarget, 'me'), { signal });
+
+  const entries = el('nav', 'settings__entries');
+  entries.setAttribute('aria-label', '核心入口');
+  const entryAvatar = entryRow('sparkles', '形象', () => goto('avatar'));
+  const entryMoments = entryRow('image', '朋友圈', () => goto('moments'));
+  entryMoments.sub.textContent = '她发的日常，只属于你们俩';
+  const entryMemory = entryRow('brain', '记忆', () => goto('memory'));
+  const entrySettings = entryRow('sliders', '设置', () => showView('settings', 'me'));
+  entrySettings.sub.textContent = '主题 · 模型 · 连接 · 私密';
+  entries.append(entryAvatar.btn, entryMoments.btn, entryMemory.btn, entrySettings.btn);
+
+  meView.append(profile, intimacyBtn, alertLine, entries);
+
+  // ---- 设置二级页：菜单列表，每项再进详情页 ----
+  const settingsView = el('section', 'settings__view settings__settings-page');
+  settingsView.setAttribute('aria-label', '设置');
+  settingsView.hidden = true;
+  views.set('settings', { wrap: settingsView, backTo: 'me', title: '设置' });
+  const settingsMenu = el('nav', 'settings__entries');
+  settingsMenu.setAttribute('aria-label', '设置菜单');
+  const setRows = [
+    entryRow('sparkles', '主题装扮', () => showView('theme')),
+    entryRow('key', '模型 API', () => showView('model')),
+    entryRow('sync', '连接主机', () => showView('host')),
+    entryRow('shield', '数据与私密', () => showView('privacy')),
+    entryRow('bell', '贴身秘书与权限', () => goto('secretary')),
+    entryRow('smartphone', '操控手机', () => showView('phone')),
+    entryRow('heart', '她的心情', () => showView('emotion', 'settings')),
+    entryRow('image', 'App 图标', () => showView('app-icon')),
+    entryRow('pencil', '系统提示词', () => showView('prompt')),
+    entryRow('storage', '本地数据', () => { renderStorage(); showView('storage'); }),
+  ];
+  const setSubs = ['小桃粉白 · 澜姐御姐', '供应商 · Key · 模型名', '可选增强 · 连接中心配对',
+    '私密模式 · 备份 · 清痕', '提醒 · 权限 · 主动惦记', '无障碍代操作 · 审计',
+    '情绪 · 好感度 · 可重置', '桌面图标四款任选', '全文可见 · 可编辑',
+    '记忆与对话都在这台手机'];
+  setRows.forEach((row, i) => { row.sub.textContent = setSubs[i]; settingsMenu.append(row.btn); });
+  storageSubEl = setRows[9].sub;
+  settingsView.append(pageHead('设置', 'me', 'settings'), settingsMenu, cta);
+
+  // ---------- App 图标（v1.1 可换图标） ----------
+  const iconSection = el('section', 'settings__icon-section');
+  const iconHint = el('p', 'settings__hint',
+    '桌面图标四款任选，点选即换。桌面刷新可能慢几秒，个别桌面会重启一下 App，数据都在。');
+  const iconGrid = el('div', 'settings__icon-grid');
+  iconGrid.setAttribute('role', 'radiogroup');
+  iconGrid.setAttribute('aria-label', '选择桌面图标');
+  const iconStatus = el('p', 'settings__hint');
+  iconStatus.setAttribute('role', 'status');
+  const iconBtns = new Map();
+  function paintIcons(current) {
+    for (const [id, b] of iconBtns) {
+      const on = id === current;
+      b.setAttribute('aria-checked', String(on));
+      b.dataset.on = String(on);
+    }
+  }
+  for (const icon of APP_ICONS) {
+    const b = el('button', 'settings__icon-tile m-press-soft');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.dataset.appIcon = icon.id;
+    const img = el('img', 'settings__icon-img');
+    img.src = `${assetsBase}icons/${icon.id}.png`;
+    img.alt = '';
+    b.append(img, el('b', '', icon.name), el('small', '', icon.sub));
+    b.addEventListener('click', async () => {
+      try {
+        await setAppIcon(icon.id);
+        paintIcons(icon.id);
+        iconStatus.textContent = `桌面图标已换成「${icon.name}」，回桌面看看（刷新慢几秒也正常）。`;
+      } catch (e) {
+        iconStatus.textContent = e?.message || '图标没换成，桌面没动';
+      }
+    }, { signal });
+    iconBtns.set(icon.id, b);
+    iconGrid.append(b);
+  }
+  paintIcons(savedAppIcon());
+  currentAppIcon().then(paintIcons).catch(() => {});
+  iconSection.append(iconHint, iconGrid, iconStatus);
+
+  // ---------- 系统提示词（全文可见可编辑可重置） ----------
+  const promptSection = el('section', 'settings__prompt-section');
+  const promptHint = el('p', 'settings__hint',
+    '这是发给模型的系统提示词全文，只写人设、记忆使用和工具规则。'
+    + '改了按你的来并存手机本地；恢复默认回到出厂版（人设随当前形象）。'
+    + '每轮召回的记忆片段另行附在提示词之后，不在这段文本里；'
+    + '自定义版若缺新版说话规则（不写括号旁白那条），生效时会自动补在末尾，不改你存的文本。');
+  const hardLines = el('p', 'settings__hint settings__hard-lines',
+    `硬线仅三条：${HARD_LINES.join('；')}。`);
+  const promptInput = el('textarea', 'settings__prompt-input');
+  promptInput.rows = 10;
+  promptInput.setAttribute('aria-label', '系统提示词全文');
+  const promptStatus = el('p', 'settings__hint');
+  promptStatus.setAttribute('role', 'status');
+  function paintPrompt() {
+    // bot 为中心：提示词覆盖按形象分账，这里编的是当前形象那份
+    const botId = avatarStore.currentAssistant().presetId;
+    const botName = avatarStore.currentAssistant().name;
+    const override = getSystemPromptOverride(undefined, botId);
+    // 编辑框显示存的原文（自定义版不带自动补的尾巴）；无覆盖
+    // 显示默认全文，没改点保存按恢复默认处理，不冻结快照。
+    promptInput.value = override.trim()
+      ? override
+      : defaultSystemPrompt(avatarStore.personaPrompt());
+    const st = systemPromptOverrideStatus(undefined, botId);
+    promptStatus.textContent = !st.hasOverride
+      ? `当前是出厂默认版（人设随${botName}与相处模式；改了只对她生效）。`
+      : `当前是${botName}的自定义版（只对她生效，其他形象不受影响）。`
+        + (st.missingStyleRule
+          ? '这份缺新版说话规则（不写括号旁白），生效时已自动补在末尾；想跟随人设更新点恢复默认。'
+          : '')
+        + (st.frozenDefaultLike
+          ? '这份看起来是旧版默认的整段快照，人设和规则更新不会跟随，建议恢复默认。'
+          : '');
+  }
+  const promptSave = el('button', 'settings__prompt-btn m-press', '保存提示词');
+  promptSave.type = 'button';
+  promptSave.addEventListener('click', () => {
+    try {
+      const saved = setSystemPromptOverride(promptInput.value, undefined,
+        avatarStore.currentAssistant().presetId,
+        defaultSystemPrompt(avatarStore.personaPrompt()));
+      paintPrompt();
+      promptStatus.textContent = saved.trim()
+        ? '已保存，之后聊天按你的提示词来。' : '已恢复默认提示词。';
+    } catch (e) { promptStatus.textContent = e?.message || '没存上'; }
+  }, { signal });
+  const promptReset = el('button', 'settings__prompt-btn m-press-soft', '恢复默认');
+  promptReset.type = 'button';
+  promptReset.addEventListener('click', () => {
+    resetSystemPrompt(undefined, avatarStore.currentAssistant().presetId);
+    promptInput.value = defaultSystemPrompt(avatarStore.personaPrompt());
+    paintPrompt();
+    promptStatus.textContent = '已恢复出厂默认提示词。';
+  }, { signal });
+  const promptBtnRow = el('div', 'settings__prompt-btns');
+  promptBtnRow.append(promptSave, promptReset);
+  paintPrompt();
+  promptSection.append(promptHint, hardLines, promptInput, promptBtnRow, promptStatus);
+
+  // 详情页：一页一件事，技术内容全在这里，首屏不摊开。
+  const themePage = subPage('theme', '主题装扮', [themeCard.card]);
+  const modelPage = subPage('model', '模型 API', [llmCard.card]);
+  const hostPage = subPage('host', '连接主机', [syncCard.card]);
+  const privacyPage = subPage('privacy', '数据与私密', [privacyCard.card]);
+  const phonePage = subPage('phone', '操控手机', [phoneCard.card]);
+  const iconPage = subPage('app-icon', 'App 图标', [iconSection]);
+  const promptPage = subPage('prompt', '系统提示词', [promptSection]);
+  storageDetail.hidden = false; // 本地数据详情页常显（旧菜单内折叠退场）
+  const storagePage = subPage('storage', '本地数据', [storageDetail]);
+
+  // ---------- 她的心情（情绪引擎可查可重置，P0-①） ----------
+  const emotionSection = el('section', 'settings__emotion-section');
+  const emotionHint = el('p', 'settings__hint',
+    '她有自己的心情：夸她会开心、吐槽她先共情、深夜催你睡。情绪只存手机本地，不连后端也生效；好感度会随时间慢慢淡，刷屏夸奖涨得越来越慢。');
+  const emotionLine = el('p', 'settings__hint');
+  emotionLine.setAttribute('role', 'status');
+  emotionLine.dataset.emotionLine = '1';
+  function paintEmotion() {
+    try {
+      const a = avatarStore.currentAssistant();
+      const s = emotion.snapshot(a.presetId || 'xiaotao');
+      const last = emotion.audit(a.presetId || 'xiaotao', 1)[0];
+      const why = last ? ` · 最近一次${last.delta >= 0 ? '涨' : '跌'} ${Math.abs(last.delta)}（${{ praise: '夸她', casual: '闲聊', hostile: '语气冲', frustrated: '有点急', neutral: '陪她聊' }[last.reason] || last.reason}）` : '';
+      emotionLine.textContent = `${a.name}现在心情：${s.moodLabel} · 好感度 ${s.affinity >= 0 ? '+' : ''}${s.affinity}（${s.tierName}）${why}`;
+    } catch { emotionLine.textContent = '心情暂时读不到（本地存储不可用）'; }
+  }
+  const emotionReset = el('button', 'settings__prompt-btn m-press-soft', '重置当前形象的心情');
+  emotionReset.type = 'button';
+  emotionReset.addEventListener('click', () => {
+    try {
+      const a = avatarStore.currentAssistant();
+      emotion.reset(a.presetId || 'xiaotao');
+      paintEmotion();
+      emotionLine.textContent += ' · 已重置回平静';
+    } catch (e) { emotionLine.textContent = e?.message || '没重置成'; }
+  }, { signal });
+  paintEmotion();
+  emotionSection.append(emotionHint, emotionLine, emotionReset);
+  const emotionPage = subPage('emotion', '她的心情', [emotionSection]);
+
+  function paintProfile() {
+    const u = avatarStore.currentUser();
+    const a = avatarStore.currentAssistant();
+    if (userImg.getAttribute('src') !== u.src) userImg.src = u.src;
+    userName.textContent = u.name;
+    userSub.textContent = u.hasName ? '点按换头像 / 昵称' : '点按设置头像与昵称';
+    if (asstImg.getAttribute('src') !== a.src) asstImg.src = a.src;
+    asstName.textContent = a.name;
+    const companion = avatarStore.getIntimacy() === 'companion';
+    const v = a.intimacyView;
+    asstSub.textContent = companion
+      ? `暧昧陪伴${v?.title && v.title !== '你' ? ` · 她叫你「${v.title}」` : ''}`
+      : `${a.tag} · 普通助理`;
+    const scoreTx = intimacyScore.querySelector('.settings__intimacy-score-tx');
+    if (v && Number.isFinite(v.score)) {
+      scoreTx.textContent = `${companion ? '亲密度' : '好感度'} ${v.levelName} · ${v.score}`;
+      intimacyFill.style.width = `${Math.round((v.progress || 0) * 100)}%`;
+    } else {
+      scoreTx.textContent = companion ? '亲密度 —' : '好感度 —';
+      intimacyFill.style.width = '0%';
+    }
+    entryAvatar.sub.textContent = `${a.name} · ${a.tag}`;
+    const c = p.counts;
+    entryMemory.sub.textContent = c && Number.isFinite(c.memoryActive)
+      ? `已记住 ${c.memoryActive} 条` + (c.memoryCandidate ? ` · 待确认 ${c.memoryCandidate} 条` : '')
+      : '她记住的都在这里';
+    // 正常态零技术提醒：只有异常才留一条人话细提示直达处理页。
+    if (privateMode) {
+      alertTarget = 'privacy';
+      alertTx.textContent = '私密模式开着，聊天和记忆写入暂停中 · 点这里处理';
+      alertLine.hidden = false;
+    } else if (isPrivateModeUnknown()) {
+      alertTarget = 'privacy';
+      alertTx.textContent = '私密状态还没确认 · 点这里看看';
+      alertLine.hidden = false;
+    } else if (llmStateRef && !llmStateRef.configured) {
+      alertTarget = 'model';
+      alertTx.textContent = '模型还没配好 · 点这里陪我配好';
+      alertLine.hidden = false;
+    } else {
+      alertLine.hidden = true;
+    }
+  }
+  const unsubAvatar = avatarStore.subscribe(() => { paintProfile(); paintEmotion(); });
+
+  // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
+  // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
+  root.append(meView, settingsView, themePage, modelPage, hostPage,
+    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, hero);
+  root.dataset.meView = 'me';
 
   function goto(route) {
     if (typeof p.onGoto === 'function') p.onGoto(route);
     else location.hash = route;
-  }
-
-  let lastMenuSig = '';
-  function renderMenu() {
-    const sig = JSON.stringify([p.counts, p.storage, syncStateRef?.configured, storageTotal()]);
-    if (sig === lastMenuSig) return; // 浅比较早退：计数/占用不变不重画菜单
-    lastMenuSig = sig;
-    const c = p.counts;
-    if (c && Number.isFinite(c.memoryActive)) {
-      menuMem.sub.textContent = `已记住 ${c.memoryActive} 条`
-        + (c.memoryCandidate ? ` · 待确认 ${c.memoryCandidate} 条` : ' · 纠正 / 忘掉 / 溯源');
-    } else menuMem.sub.textContent = '纠正 · 忘掉 · 溯源';
-    if (c && Number.isFinite(c.tasksOpen)) {
-      menuTasks.sub.textContent = c.needYou
-        ? `需要你 ${c.needYou} 件 · 未完成待办 ${c.tasksOpen} 条`
-        : `未完成待办 ${c.tasksOpen} 条`;
-    } else menuTasks.sub.textContent = '本地待办';
-    menuSecretary.sub.textContent = '提醒 · 快速捕获 · 需要你确认';
-    menuConnect.sub.textContent = syncStateRef?.configured
-      ? '连接主机的唯一入口 · 状态与派单'
-      : '连接主机的唯一入口 · 家里部署 / 云服务器 / 只用 App';
-    renderStorageSub();
   }
 
   // 本地占用真数字: 只读各键长度估算(UTF-16 约 2 字节/字), 不读内容进文案。
@@ -642,7 +1015,7 @@ export function mountSettings(root, props) {
     return storageParts().reduce((s, x) => s + x.bytes, 0);
   }
   function renderStorageSub() {
-    menuStorage.sub.textContent = `约 ${fmtBytes(storageTotal()) ?? '—'} · 记忆与对话都存在这台手机`;
+    if (storageSubEl) storageSubEl.textContent = `约 ${fmtBytes(storageTotal()) ?? '—'} · 记忆与对话都存在这台手机`;
   }
   function renderStorage() {
     const rows = storageParts().map(({ label, bytes }) => {
@@ -671,6 +1044,7 @@ export function mountSettings(root, props) {
       renderStorageSub();
       if (typeof llmStoreRef.privateMode === 'boolean') privateMode = llmStoreRef.privateMode;
       renderPrivacy();
+      paintProfile(); // 首屏异常细提示随配置状态即时收放
     },
   };
   const llmState = createConfigState('llm', configDeps);
@@ -698,7 +1072,11 @@ export function mountSettings(root, props) {
   }, { signal });
 
   applyTheme(theme, false);
-  renderMenu();
+  renderStorageSub();
+  paintProfile();
+  // 进「我的」永远先落低密度首屏；未配模型/私密暂停靠首屏异常
+  // 细提示直达处理页，不再默认摊开技术卡（用户反馈太长）。
+  showView('me');
 
   return {
     update(nextProps) {
@@ -723,9 +1101,11 @@ export function mountSettings(root, props) {
       // 内含同引用/dirty 闸）, 不冲掉正在填的内容。
       llmState.adoptStore(next.llm);
       syncState.adoptStore(next.sync);
-      renderMenu();
+      renderStorageSub();
+      paintProfile();
     },
     destroy() {
+      unsubAvatar();
       llmKey.remask();
       syncToken.remask();
       llmState.abortInflight();

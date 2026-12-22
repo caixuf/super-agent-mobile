@@ -407,6 +407,8 @@ export const sync = {
   },
   get ready() { return readyPromise; },
   get queueLength() { return queue.length + preQueue.length; },
+  // 同步状态可查（v1.1）：待同步数/上次同步/端点就绪态，UI 只读呈现
+  get state() { return syncState; },
 
   // 同步更新缓存（前端不 await 也能立刻读到），异步落盘；返回 Promise 供需要确认者 await。
   save(cfg = {}) {

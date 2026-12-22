@@ -74,7 +74,10 @@ export function createAppShellDrawer({
 
   let drawerSig = '';
   function renderDrawer(s) {
-    const meta = themeMeta(s.theme);
+    const meta = s.assistant
+      ? { ...themeMeta(s.theme), name: s.assistant.name, sub: s.assistant.sub,
+          subOff: s.assistant.subOff, avatarSrc: s.assistant.src }
+      : themeMeta(s.theme);
     const c = s.counts || {};
     const privateSaved = !!s.llmSavedConfigured && !!s.privateMode;
     // 副文案与 pill 去重（R16 体验 P3-3）：pill 说状态，副文案只说
@@ -109,12 +112,14 @@ export function createAppShellDrawer({
         },
       ]],
       ['功能', [
+        { key: 'avatar', icon: 'sparkles', title: '换个形象', sub: `当前 · ${meta.name}`, goto: 'avatar' },
+        { key: 'moments', icon: 'image', title: '她的朋友圈', sub: c.momentsUnread > 0 ? `她发了 ${c.momentsUnread} 条新动态` : '她发的日常 · 只属于你们俩', goto: 'moments', badge: c.momentsUnread || 0 },
         { key: 'secretary', icon: 'bell', title: '贴身秘书', sub: '提醒与捕获', goto: 'secretary' },
         { key: 'settings', icon: 'sliders', title: '模型与同步设置', sub: 'API · 私密模式 · 备份', action: 'settings' },
         {
           key: 'theme', icon: meta.toggleIcon,
-          title: s.theme === 'nova' ? '切换小桃粉白' : '切换深空 Nova',
-          sub: `当前 · ${s.theme === 'nova' ? '深空 Nova' : '小桃粉白'}`,
+          title: s.theme === 'nova' ? '切换小桃粉白' : '切换澜姐御姐',
+          sub: `当前 · ${s.theme === 'nova' ? '澜姐御姐' : '小桃粉白'}`,
           action: 'theme',
         },
         { key: 'about', icon: 'info', title: '关于本地记忆', sub: '数据存在哪里、怎么删', action: 'about' },
@@ -122,7 +127,7 @@ export function createAppShellDrawer({
         { key: 'clear-chat', icon: 'trash', title: '清空对话记录', sub: '只清对话，不动记忆与待办', action: 'clear-chat' },
       ]],
     ];
-    const sig = JSON.stringify([s.theme, s.online, groups]);
+    const sig = JSON.stringify([s.theme, s.online, meta.name, meta.avatarSrc, groups]);
     if (sig === drawerSig) return; // 签名不变不重建，保住焦点与滚动位置
     drawerSig = sig;
     if (drawerAvatar.getAttribute('src') !== meta.avatarSrc) drawerAvatar.src = meta.avatarSrc;

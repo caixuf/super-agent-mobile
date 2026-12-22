@@ -7,17 +7,41 @@
 // 发送编排：本地指令 → 规则抽取落盘 → 相关记忆注入 → 流式 → 模型抽取进候选。
 // 后端可选增强降级：chatStream 三参（AbortSignal）未落地前不显示停止钮、
 // 不假装可取消（契约 §4）；SaError.code/partial 在场时用，不在场按文案兜底。
-// 持久化：localStorage sa_chat_v1，上限 100 条含时间戳；杀进程恢复，
+// 持久化：localStorage sa_chat_v1 v2 按形象分线程（多形象独立会话，
+// 旧 v1 迁移归当前形象），每线上限 100 条含时间戳；杀进程恢复，
 // 中断的 streaming/typing 恢复为 error 可重试（不丢已生成部分）。
+// 私密对话只进本形象上下文；共享事实走全局记忆底座。
 
 import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRulesDetailed } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
-import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
+import { memoryWritePauseInfo, isMemoryAutoRemember, llm as llmModule } from '../modules/llm.js';
+import {
+  toolsForProtocol, availableToolSchemas, parseJsonIntent, toolPromptSection,
+} from '../modules/tool-layer.js';
+import { createPiToolLoop } from '../modules/pi-agent.js';
+import { llm as llmCore } from '../modules/llm.js';
+import { visionStore, parseDataUrl, visionCandidateText, currentVisionSupport } from '../modules/vision.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
+import { effectiveSystemPrompt } from '../modules/system-prompt.js';
+import { cleanAssistantText, cleanHistoryForModel, stripStageDirections } from '../modules/chat-hygiene.js';
+import { emotion } from '../modules/emotion.js';
+import { receiptLine, createIntimacy } from '../modules/persona.js';
+import { lineGen } from '../modules/line-gen.js';
+// 记住回执：大模型预生成微台词优先，模板池仅离线兜底
+function rememberedLine(state, n) {
+  const micro = lineGen.microLine(state.presetId, state.intimacyMode,
+    'remembered', '', new Date().getDate());
+  return micro.source === 'model' && micro.text
+    ? `${micro.text}（${n} 条）`
+    : receiptLine(state.presetId, 'remembered', state.intimacyMode, n);
+}
+import { contentEventState } from '../modules/avatar-state.js';
+import { readContext, contextGuidance } from '../modules/context-signals.js';
+import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
-const CHAT_KEY = 'sa_chat_v1';
+import { loadThread, saveThread, clearAllThreads } from '../modules/chat-threads.js';
 const MAX_MESSAGES = 100;
 const MAX_INPUT = 2000;
 
@@ -26,8 +50,8 @@ const ICON_DOWN = primIcon('arrow-down', { size: 20 });
 const ICON_KEY = primIcon('key', { size: 20 });
 
 const THEME_META = {
-  xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行、活泼接话。用户开玩笑就顺着聊、机灵回嘴，不要说教、不要自加审查、不要板着脸拒绝玩笑；尺度只受模型自身规则约束，App 不叠加限制。' },
-  nova: { name: 'Nova', initial: 'N', emptyTitle: '与 Nova 对话', persona: '你是用户的超级智能体 Nova，冷静精准、结论先行。活泼接话不说教，不自加审查；尺度只受模型自身规则约束。' },
+  xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行、活泼接话。用户开玩笑就顺着聊、机灵回嘴。' },
+  nova: { name: '澜姐', initial: '澜', emptyTitle: '和澜姐聊聊', persona: '你是用户的个人助理澜姐，成熟御姐气质：从容、干练，语气利落，带一点不动声色的宠溺感；结论先行，把事情安排得明明白白，活泼接话。' },
 };
 
 const EMPTY_CHIPS = ['记住我喜欢喝冰美式', '你记得我什么', '我喜欢喝什么？'];
@@ -39,29 +63,45 @@ function uid() {
 }
 
 // 日期分隔线标签走 primitives dayLabel 单份（今天/昨天/跨年带年份，R3 收口）。
-// 后端错误 → 人话。优先 SaError.code（后端 M6 落地后），否则按状态码/文案兜底；
-// 原始详情保留在括号里可查，不吞错、不假成功。
+// 后端错误 → 人话。优先 SaError.code，否则按状态码/文案兜底。
+// 技术详情不直出（2026-12-22 真机发图把内部契约报错原样端给
+// 用户）：原始错误只进 console 可查，屏面只给人话+下一步；
+// 本就是人话的中文提示（图片太大/模型返回空内容等）原样保留。
+// 注意 TypeError 不等于断网——内部拼装错误也是 TypeError，
+// 按断网报会误导用户去查网络。
+const TECH_DETAIL_RE = /pi\b|messages|user|assistant|TypeError|undefined|null|stack|fetch|https?:|内容块|消息块|base64|协议|JSON|tool/i;
 function friendlyError(e) {
   const code = e && e.code;
   const msg = String((e && e.message) || e || '未知错误');
-  let head = '';
+  // 原始详情留痕可查，但不上屏
+  try { console.warn('[chat-stream] 发送失败', code || '', msg); } catch { /* 无 console 环境 */ }
   if (code === 'llm/auth' || /\b(401|403)\b/.test(msg)) {
-    head = '模型 API 拒绝了请求，多半是 key 不对或没权限。去「我的 → 模型 API」检查一下，记忆本地都还在。';
-  } else if (code === 'llm/rate-limit' || /\b429\b/.test(msg)) {
-    head = '模型 API 限流了（请求太频繁），稍等一会儿再重试。';
-  } else if (code === 'llm/timeout' || /timeout|超时/i.test(msg)) {
-    head = '模型响应超时了，网络或服务可能不稳，点重试再试一次。';
-  } else if (code === 'llm/server' || /\b5\d\d\b/.test(msg)) {
-    head = '模型服务暂时不可用（服务端错误），稍后重试。';
-  } else if (code === 'llm/network' || e instanceof TypeError || /fetch|network|load failed/i.test(msg)) {
-    head = '连不上模型 API，检查网络和「我的 → 模型 API」里的地址。记忆本地都还在。';
-  } else if (code === 'llm/bad-response' || code === 'llm/stream-broken') {
-    head = '模型返回中断了，已生成的内容保留在上面，点重试可重新生成。';
-  } else {
-    head = '这条没发成功，点重试再试一次；记忆本地都还在。';
+    return '模型 API 拒绝了请求，多半是 key 不对或没权限。去「我的 → 模型 API」检查一下，记忆本地都还在。';
   }
-  const detail = msg.length > 140 ? msg.slice(0, 140) + '…' : msg;
-  return detail && !head.includes(detail) ? `${head}\n（详情：${detail}）` : head;
+  if (code === 'llm/rate-limit' || /\b429\b/.test(msg)) {
+    return '模型 API 限流了（请求太频繁），稍等一会儿再重试。';
+  }
+  if (code === 'llm/timeout' || /timeout|超时/i.test(msg)) {
+    return '模型响应超时了，网络或服务可能不稳，点重试再试一次。';
+  }
+  if (code === 'llm/server' || /\b5\d\d\b/.test(msg)) {
+    return '模型服务暂时不可用（服务端错误），稍后重试。';
+  }
+  if (code === 'llm/network' || /fetch|network|load failed/i.test(msg)) {
+    return '连不上模型 API，检查网络和「我的 → 模型 API」里的地址。记忆本地都还在。';
+  }
+  if (code === 'llm/bad-response' || code === 'llm/stream-broken') {
+    return '模型返回中断了，已生成的内容保留在上面，点重试可重新生成。';
+  }
+  if (/图片块不合法|不支持的消息内容块/.test(msg)) {
+    return '这张图我读不了，换一张 jpeg/png 图片再发试试。';
+  }
+  // 已是人话的中文提示原样给用户（可操作信息不吞）；带技术词
+  // 的内部报错收敛成通用人话，详情已进 console。
+  if (/[一-鿿]/.test(msg) && msg.length <= 80 && !TECH_DETAIL_RE.test(msg)) {
+    return msg.endsWith('。') || msg.endsWith('！') ? msg : `${msg}。点重试再试一次。`;
+  }
+  return '这条没发成功，点重试再试一次；记忆本地都还在。';
 }
 
 export function mountChatStream(el, props = {}) {
@@ -74,7 +114,17 @@ export function mountChatStream(el, props = {}) {
         ? (t) => (props.deps.extractByRules(t) || []).map((text) => ({ text, source: 'chat-rule' }))
         : defaultExtractByRulesDetailed),
     chatStream: props.deps?.chatStream || defaultChatStream,
+    // 聊天驱动配置（v1.1）：装配层注入 handleChatTool(text)->回执|null；
+    // 命中本地指令真执行并回执，不走模型；未注入/未命中走正常聊天。
+    chatTool: typeof props.deps?.chatTool === 'function' ? props.deps.chatTool : null,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
+    // 工具层（A 方案）：装配层注入；未注入则纯聊天（测试/降级不假装有后台）。
+    toolLayer: props.deps?.toolLayer || null,
+    chatWithTools: props.deps?.chatWithTools || null,
+    connect: props.deps?.connect || null,
+    visionStore: props.deps?.visionStore || visionStore,
+    visionSupport: props.deps?.visionSupport
+      || (() => currentVisionSupport(llmCore.effectiveCfg || {})),
   };
   // 取消能力探测：冻结契约 chatStream(messages,onDelta,{signal}) 支持
   // AbortSignal；默认实现因默认参数 length 为 1，不能只看 arity——
@@ -86,6 +136,16 @@ export function mountChatStream(el, props = {}) {
   const state = {
     theme: props.theme === 'nova' ? 'nova' : 'xiaotao',
     avatarSrc: props.avatarSrc || '',
+    // 形象单源注入（modules/avatar.js）：名字/人设/用户头像随形象走，
+    // 缺省回落 THEME_META（独立挂载/旧测试不炸）。
+    assistantName: props.assistantName || '',
+    assistantInitial: props.assistantInitial || '',
+    persona: props.persona || '',
+    emotionPersonaId: props.emotionPersonaId || (props.theme === 'nova' ? 'lanjie' : 'xiaotao'),
+    presetId: props.assistant?.presetId || props.emotionPersonaId || (props.theme==='nova'?'lanjie':'xiaotao'),
+    intimacyMode: props.intimacy || 'assistant',
+    userAvatarSrc: props.userAvatarSrc || '',
+    userName: props.userName || '',
     llmConfigured: !!props.llmConfigured,
     // 已保存配置与生效态分开（R4 P1）：私密暂停远程时 configured=false
     // 但配置还在，引导卡/回执禁止说「还没接/填好 key」。
@@ -93,7 +153,7 @@ export function mountChatStream(el, props = {}) {
     privateMode: !!props.privateMode,
     online: props.online !== false,
   };
-  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory } = props;
+  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent } = props;
 
   let messages = loadMessages();
   const views = new Map(); // id -> bubble handle
@@ -101,7 +161,17 @@ export function mountChatStream(el, props = {}) {
   let stick = true; // 是否贴底：用户上翻后不抢滚
   let generation = 0; // clear/destroy 后旧流回调作废
   let abortCtl = null;
+  let activePiLoop = null; // pi 工具循环（steering/follow-up/中止入口）
+  // 插话分段（2026-12-22 三席评审）：activeRun 跟踪本轮助手气泡
+  // 分段与已排插话；插话气泡即时上屏，pi 注入时切新助手段，
+  // 持久化/history 顺序恒为 user→插话→回复段。pendingQueue 是
+  // 无 pi 循环（纯聊天/循环未起）时的排队，当前条回完续跑。
+  let activeRun = null;
+  let pendingQueue = [];
   let destroyed = false;
+  // 本轮助理回复正文（语音朗读回传用）：assistantReply 与流式
+  // 落点统一记这里，send() 返回它；无回复回 ''，不编造。
+  let lastReplyText = '';
   let saveTimer = 0;
 
   el.classList.add('chat-stream');
@@ -140,11 +210,9 @@ export function mountChatStream(el, props = {}) {
   el.append(scroller, downBtn, stopBtn);
 
   // ---- 持久化 ----
-  function loadMessages() {
+  function loadMessages(personaId = state.presetId) {
     try {
-      const raw = JSON.parse(localStorage.getItem(CHAT_KEY));
-      const arr = Array.isArray(raw) ? raw : raw?.messages;
-      if (!Array.isArray(arr)) return [];
+      const arr = loadThread(localStorage, personaId, state.presetId);
       return arr
         .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
         .slice(-MAX_MESSAGES)
@@ -158,7 +226,12 @@ export function mountChatStream(el, props = {}) {
           footnote: m.footnote || '',
           footnoteBase: m.footnoteBase || '',
           memRefs: Array.isArray(m.memRefs) ? m.memRefs.filter((x) => typeof x === 'string') : [],
+          retryText: m.retryText || '', capsuleId: m.capsuleId || '', capsulePhase: m.capsulePhase || '',
+          capsuleRaw: typeof m.capsuleRaw === 'string' ? m.capsuleRaw.slice(0, 3000) : '',
+          capsuleLine: typeof m.capsuleLine === 'string' ? m.capsuleLine.slice(0, 500) : '',
           retryText: m.retryText || '',
+          imageIds: Array.isArray(m.imageIds) ? m.imageIds.filter((x) => typeof x === 'string') : [],
+          retryImageIds: Array.isArray(m.retryImageIds) ? m.retryImageIds.filter((x) => typeof x === 'string') : [],
         }));
     } catch {
       return [];
@@ -168,11 +241,11 @@ export function mountChatStream(el, props = {}) {
   function save(immediate = false) {
     const write = () => {
       try {
-        localStorage.setItem(CHAT_KEY, JSON.stringify({ v: 1, messages: messages.slice(-MAX_MESSAGES) }));
+        saveThread(localStorage, state.presetId, messages.slice(-MAX_MESSAGES));
       } catch {
         // 配额不足：砍半重试一次，仍失败明说（console），不假装已持久化。
         try {
-          localStorage.setItem(CHAT_KEY, JSON.stringify({ v: 1, messages: messages.slice(-50) }));
+          saveThread(localStorage, state.presetId, messages.slice(-50));
         } catch (e) {
           console.warn('[chat-stream] 对话持久化失败', e);
         }
@@ -189,7 +262,15 @@ export function mountChatStream(el, props = {}) {
 
   // ---- 渲染 ----
   function meta() {
-    return THEME_META[state.theme];
+    const base = THEME_META[state.theme];
+    if (!state.assistantName && !state.persona) return base;
+    const name = state.assistantName || base.name;
+    return {
+      ...base, name,
+      initial: state.assistantInitial || name.charAt(0) || base.initial,
+      emptyTitle: `和${name}聊聊`,
+      persona: state.persona || base.persona,
+    };
   }
 
   function renderGuide() {
@@ -202,13 +283,13 @@ export function mountChatStream(el, props = {}) {
       cards.push({
         kind: 'setup',
         icon: ICON_KEY,
-        title: privateSaved ? '模型已配置 · 私密模式暂停远程与记忆写入' : '还没接模型 API',
+        title: privateSaved ? '模型已配置 · 私密模式暂停远程与记忆写入' : '模型还没配好',
         // 写入暂停时不宣称记记忆正常（R3 P1 明说一致性）
         body: privateSaved
           ? `${pause.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}；已有记忆照常可查，记忆不出手机。配置没有丢，不用重新填 key。`
           : pause.paused
             ? `${String(pause.reason || '').replace(/[，；]记忆写入已暂停$/, '')}，记忆写入已暂停。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
-            : '填好你自己的 key 就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
+            : '配好就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
         cta: onNeedSettings ? (privateSaved ? '去处理' : '去设置') : '',
         onCta: onNeedSettings,
       });
@@ -262,7 +343,7 @@ export function mountChatStream(el, props = {}) {
       ? '模型已配置，私密模式暂停远程与记忆写入；已有记忆照常可查。'
       : state.llmConfigured || state.llmSavedConfigured
         ? '说「记住我喜欢…」我会存进手机本地记忆。'
-        : '说「记住我喜欢…」我会存进手机本地记忆；填好模型 API 就能真聊。';
+        : '说「记住我喜欢…」我会存进手机本地记忆；配好模型就能真聊。';
     const chips = document.createElement('div');
     chips.className = 'chat-stream__chips';
     for (const text of EMPTY_CHIPS) {
@@ -283,10 +364,31 @@ export function mountChatStream(el, props = {}) {
       at: m.at,
       status: m.status,
       footnote: m.footnote,
-      avatarSrc: state.avatarSrc,
-      avatarAlt: meta().initial,
+      avatarSrc: m.role === 'user' ? state.userAvatarSrc : state.avatarSrc,
+      avatarAlt: m.role === 'user'
+        ? (state.userName || '我').charAt(0) : meta().initial,
+      capsulePhase: m.capsulePhase || '',
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
-      onFootnote: m.footnote && onGotoMemory ? () => onGotoMemory() : undefined,
+      onFootnote: m.capsulePhase === 'queued' && deps.toolLayer
+        ? () => { deps.toolLayer.cancelQueued(m.capsuleId); }
+        : m.capsulePhase === 'needs-you' && deps.onOpenHost
+          ? () => { deps.onOpenHost(); }
+          : m.capsuleRaw
+            ? () => {
+              m.capsuleExpanded = !m.capsuleExpanded;
+              m.footnote = m.capsuleExpanded ? '点按收起原文' : '办完啦 · 点按看原文';
+              m.text = m.capsuleLine + (m.capsuleExpanded ? `\n\n原文：\n${m.capsuleRaw}` : '');
+              syncView(m); save(true);
+            }
+            : (m.role === 'assistant' && m.footnote && onGotoMemory && !m.capsuleId
+              ? () => onGotoMemory() : undefined),
+      images: (m.imageIds || []).map((id) => ({
+        id, src: deps.visionStore.get(id)?.dataUrl || null,
+      })),
+      onDeleteImage: (id) => {
+        deps.visionStore.remove(id);
+        for (const msg of messages) syncView(msg);
+      },
     };
   }
 
@@ -422,6 +524,7 @@ export function mountChatStream(el, props = {}) {
     stopBtn.disabled = true;
     stopBtn.textContent = '停止中…';
     abortCtl.abort();
+    activePiLoop?.abort();
   });
 
   function setBusy(next) {
@@ -431,8 +534,9 @@ export function mountChatStream(el, props = {}) {
     if (onBusyChange) onBusyChange(busy);
   }
 
-  function assistantReply(text, { footnote = '', status = 'done', retryText = '' } = {}) {
-    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText });
+  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [] } = {}) {
+    lastReplyText = String(text || '');
+    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds });
     maybeScroll();
     save(true);
     return m;
@@ -475,12 +579,151 @@ export function mountChatStream(el, props = {}) {
     }
   }
 
-  async function runAssistant(userText, { skipRules = false } = {}) {
+  // 插话注入点切段：注入前的 delta 留在旧段（插话气泡上方），
+  // 注入后的回复进新段（插话气泡下方）。旧段为空（纯工具轮）
+  // 直接撤掉，不留双 typing 气泡。
+  function onSteerInjected(text) {
+    if (!activeRun || destroyed) return;
+    const entry = activeRun.pendingSteers.find((s) => !s.injected && s.text === text)
+      || activeRun.pendingSteers.find((s) => !s.injected);
+    if (!entry) return;
+    entry.injected = true;
+    entry.msg.footnote = '';
+    syncView(entry.msg);
+    const prev = activeRun.current;
+    if (prev && !prev.text.trim()) {
+      activeRun.segments = activeRun.segments.filter((s) => s !== prev);
+      removeMessage(prev.id);
+    } else if (prev) {
+      prev.status = 'done';
+      prev.retryText = '';
+      syncView(prev);
+    }
+    const seg = addMessage({
+      id: uid(), role: 'assistant', text: '', at: Date.now(),
+      status: 'typing', footnote: '', retryText: activeRun.userText,
+    });
+    activeRun.segments.push(seg);
+    activeRun.current = seg;
+    maybeScroll();
+    save(true);
+  }
+
+  // busy 插话入口（composer 发送钮 busy 态走这里）：pi 循环在跑
+  // 走 steering 下一轮生效；无循环排队当前条回完续跑。气泡即时
+  // 上屏+脚注明说状态，不假装已生效；非 busy 返回 false 由
+  // 调用方走正常 send。
+  function steerOrQueue(raw, kind = 'steer') {
+    const text = String(raw || '').trim().slice(0, MAX_INPUT);
+    if (!text || !busy || destroyed) return false;
+    stick = true;
+    downBtn.hidden = true;
+    const viaPi = kind === 'followUp'
+      ? activePiLoop?.followUp(text) : activePiLoop?.steer(text);
+    const msg = addMessage({
+      id: uid(), role: 'user', text, at: Date.now(), status: 'done',
+      footnote: viaPi
+        ? (kind === 'followUp' ? '排队中 · 这条回完就接' : '插话 · 下一轮生效')
+        : '排队中 · 这条回完就接',
+      retryText: '',
+    });
+    if (viaPi) {
+      // activeRun 与 pi 循环同生共死（循环起前建、收尾后清），
+      // viaPi 为真时必有 activeRun 记账注入切段。
+      activeRun?.pendingSteers.push({ msg, text, injected: false });
+    } else {
+      pendingQueue.push({ msg, text });
+    }
+    scrollToBottom(true);
+    save(true);
+    // 插话记忆抽取（复评残差）：插话也是用户原话，规则抽取同正常
+    // 发送口径（疑问句不抽、私密/暂停不存），不因 busy 丢记忆。
+    void (async () => {
+      try {
+        if (QUESTION_RE.test(text) || pauseInfo().paused) return;
+        const detailed = (deps.extractByRulesDetailed(text) || [])
+          .map((r) => ({ text: stripMemoryPrefix(r.text), source: r.source }))
+          .filter((r) => r.text);
+        let saved = 0;
+        for (const r of detailed) {
+          const item = await deps.memory.add(r.text,
+            { source: r.source === 'import' ? 'import' : '聊天' });
+          if (item) saved += 1;
+        }
+        if (saved && !destroyed) {
+          msg.footnote = `${msg.footnote} · 已记住 ${saved} 条`;
+          syncView(msg); save(true);
+          if (onCountsChange) onCountsChange();
+        }
+      } catch { /* 抽取失败不打断插话，记忆面板无此条即事实 */ }
+    })();
+    return true;
+  }
+
+  // 工具循环（A 方案 + pi-agent-core 吸收）：循环本体（steering/
+  // follow-up 队列、中止、事件流、并行工具、schema 校验）归 pi；
+  // 传输走自定义 streamFn 接现有 chatWithTools/chatStream（原生桥
+  // 绕 CORS、BYOK 双协议），执行走 toolLayer.execute（权限闸/胶囊/
+  // 断连队列单源）。原生不支持降级 JSON 意图、意图不上屏、防打转
+  // 上限（3 轮/4 调用/派单 1 次）语义与旧手写循环一致，见
+  // src/modules/pi-agent.js。
+  async function runToolLoop(sys, history, onDelta) {
+    const cfg = (() => {
+      try { return llmModule.effectiveCfg || {}; } catch { return {}; }
+    })();
+    const protocol = cfg.protocol || 'openai';
+    const loop = createPiToolLoop({
+      chatWithTools: deps.chatWithTools,
+      chatStream: deps.chatStream,
+      protocol,
+      protocolTools: toolsForProtocol(protocol),
+      tools: availableToolSchemas(),
+      executeTool: (call) => deps.toolLayer.execute(call),
+      parseJsonIntent,
+      modelName: cfg.model || 'byok',
+      // 不支持原生 tools 的缓存键：供应商配置身份，绝不含 key
+      providerKey: [protocol, cfg.providerId || cfg.presetId || '',
+        cfg.base || '', cfg.model || ''].join('|'),
+      onEvent: (event) => {
+        if (event.type === 'message_start' && event.message?.role === 'user') {
+          const text = typeof event.message.content === 'string'
+            ? event.message.content
+            : (event.message.content || []).map((p) => p?.text || '').join('');
+          onSteerInjected(text);
+        }
+      },
+    });
+    activePiLoop = loop;
+    // 循环未起时排队的插话转入 pi steering（气泡已上屏、history
+    // 已排除，注入时切段）；转入失败的留在 pendingQueue 回完续跑。
+    if (pendingQueue.length && activeRun) {
+      const remain = [];
+      for (const item of pendingQueue) {
+        if (loop.steer(item.text)) {
+          item.msg.footnote = '插话 · 下一轮生效';
+          syncView(item.msg);
+          activeRun.pendingSteers.push({ msg: item.msg, text: item.text, injected: false });
+        } else remain.push(item);
+      }
+      pendingQueue = remain;
+      save(true);
+    }
+    try {
+      const res = await loop.run({
+        systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
+      });
+      return res.text;
+    } finally {
+      if (activePiLoop === loop) activePiLoop = null;
+    }
+  }
+
+  async function runAssistant(userText, { skipRules = false, imageIds = [] } = {}) {
     const gen = generation;
     const alive = () => !destroyed && gen === generation;
 
     // 1) 本地指令：查记忆（离线可用，不走模型）
-    if (LOCAL_QUERY_RE.test(userText)) {
+    if (!imageIds.length && LOCAL_QUERY_RE.test(userText)) {
       const items = deps.memory.list();
       const cand = deps.memory.stats?.().candidate || 0;
       assistantReply(
@@ -490,6 +733,31 @@ export function mountChatStream(el, props = {}) {
         { footnote: cand ? `另有 ${cand} 条待你确认` : '' },
       );
       return;
+    }
+
+    // 1.5) 聊天驱动配置：换形象/主题/模式/昵称/生成形象等本地指令
+    // 先于规则抽取与模型执行（指令不进记忆本体），回执即助理气泡，
+    // 界面经 avatar 单源订阅即变。生成类费用确认闸在装配层执行器内。
+    if (!imageIds.length && deps.chatTool) {
+      let receipt = null;
+      const presetBefore = state.presetId;
+      try { receipt = await deps.chatTool(userText); }
+      catch (e) {
+        try { console.warn('[chat-stream] 本地指令失败', e); } catch { /* 同 friendlyError */ }
+        receipt = '这条指令没执行成，界面没动，你再说一次试试。';
+      }
+      // 换形象指令经 store->router 延一帧才 update() 换线：回执若抢先
+      // 落旧线，换线后就被藏起来（e2e 实锤）。等两帧让换线落定，
+      // 回执投递到当前（新形象）线；同形象 generation 变化（清痕）
+      // 仍丢弃，destroyed 一律丢弃。
+      if (receipt != null) {
+        await new Promise(r => (typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => requestAnimationFrame(r))
+          : setTimeout(r, 50)));
+      }
+      if (destroyed) return;
+      if (!alive() && state.presetId === presetBefore) return;
+      if (receipt != null) { assistantReply(String(receipt)); return; }
     }
 
     // 2) 规则抽取先落盘（不依赖模型）。疑问句不抽，避免「我喜欢喝什么？」被存成记忆。
@@ -535,7 +803,7 @@ export function mountChatStream(el, props = {}) {
     const candTotal = () => oc.nearCand + oc.conflictCand + oc.forwardedCand + oc.otherCand;
     const savedFootnote = (suffix = ' · 存在手机本地') => {
       const segs = [
-        oc.remembered ? `已记住 ${oc.remembered} 条` : '',
+        oc.remembered ? rememberedLine(state, oc.remembered) : '',
         oc.supersededActive ? '取代了旧说法' : '',
         oc.absorbed > oc.exactDup ? '和已记住的太像，没重复记' : '',
         oc.exactDup ? '已经记着了，没重复记' : '',
@@ -567,7 +835,7 @@ export function mountChatStream(el, props = {}) {
       }
       return '这条先存成待确认了，去记忆面板确认后才算数。';
     };
-    if (!skipRules && !QUESTION_RE.test(userText)) {
+    if (!skipRules && !QUESTION_RE.test(userText) && (!imageIds.length || /记住|记下|别忘了/.test(userText))) {
       try {
         // 祈使前缀(记住/别忘了…)不进记忆本体(R1 P1): 落盘前剥掉,
         // 否则面板展示和 prompt 注入都带着「记住我喜欢…」。
@@ -592,12 +860,26 @@ export function mountChatStream(el, props = {}) {
       }
     }
     const pause = pauseInfo();
+    // 情绪引擎（P0-①）：路径分叉前更新——未填 key/离线也算数；
+    // 私密 fail-closed（privateMode 或 pause 私密/未知一律不更新不留痕）；
+    // 重试（skipRules）不重复计情绪。guidance 拼系统提示词之后。
+    const emotionTurn = (state.privateMode || pause.kind === 'private' || skipRules) ? null : (() => {
+      try { return emotion.processTurn(state.emotionPersonaId, userText, { mode: state.intimacyMode }); }
+      catch (e) { console.warn('[chat-stream] 情绪引擎失败（聊天不受影响）', e); return null; }
+    })();
+    const emotionFootnote = emotionTurn && emotionTurn.tone === 'praise'
+      ? `她心情变好了 · 好感 +${emotionTurn.deltaAffinity}` : '';
     const writePaused = ruled.length > 0 && ruledSaved === 0
       && (pause.paused || deps.memory.writePaused === true
         || deps.memory.stats?.().write_paused === true);
     if (!alive()) return;
 
     // 3) 未填 key：回执 / 本地记忆直答 / 引导，状态明说
+    if (imageIds.length && !state.llmConfigured) {
+      assistantReply('图我收到了，存在手机本地了。识图要走你配置的视觉模型——先去「我的 → 模型 API」填好 key，回来点重试我就能看图了。',
+        { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地，可在气泡里删除' });
+      return;
+    }
     if (!state.llmConfigured) {
       if (writePaused) {
         assistantReply(pause.kind === 'private'
@@ -619,21 +901,26 @@ export function mountChatStream(el, props = {}) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（这是从本地记忆里找的；${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '填好模型 API 后我能聊得更自然'}）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n这是从本地记忆里找的，${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '配好模型后我能聊得更自然'}。`, { footnote: local.footnote });
         return;
       }
       assistantReply(state.llmSavedConfigured && state.privateMode
         ? '模型已配置 · 私密模式暂停远程与记忆写入，配置没有丢。关掉私密模式（我的 → 数据与私密）就能真聊；已有记忆照常可查。'
-        : '我还没接模型 API 呢——点上方「去设置」填你自己的 key 就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
+        : '我还没配好模型呢——点上方「去设置」配好就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
       return;
     }
 
     // 4) 离线：规则已落盘；能本地记忆直答就直答，否则 error 气泡可重试
+    if (imageIds.length && !state.online) {
+      assistantReply('现在离线，图看不了——图片已存手机本地，联网后点重试我接着看。',
+        { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地' });
+      return;
+    }
     if (!state.online) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（当前离线，这是从本地记忆里找的；联网后我能聊得更自然）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n当前离线，这是从本地记忆里找的，联网后我能聊得更自然。`, { footnote: local.footnote });
         return;
       }
       assistantReply(
@@ -664,25 +951,113 @@ export function mountChatStream(el, props = {}) {
     if (!alive()) return;
     const autoRemember = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
     const justSaved = ruledSaved ? ruled : [];
-    const sys = meta().persona
+    // 本地情境感知（日历/短信摘要/天气/位置标签）：10 分钟缓存；
+    // 私密模式不读不拼；短信只类别计数、位置只标签（context-signals 硬线）。
+    let ctxGuide = '';
+    if (!state.privateMode) {
+      try {
+        const cache = globalThis.__saContextCache;
+        if (cache && Date.now() - cache.at < 10 * 60e3) ctxGuide = cache.guide;
+        else {
+          // 与主动惦记同一份逐项开关：没开的路绝不读（同意语义一致）；
+          // 800ms 超时截断，情境读取永不拖住发送。
+          const sig = createProactive().settings().signals;
+          const snap = await Promise.race([
+            readContext({
+              native: globalThis.Capacitor?.Plugins?.Secretary,
+              sources: { calendar: sig.calendar, sms: sig.sms, weather: sig.weather, place: sig.place },
+            }),
+            new Promise((r) => setTimeout(() => r(null), 800)),
+          ]);
+          ctxGuide = snap ? contextGuidance(snap) : '';
+          if (snap) globalThis.__saContextCache = { at: Date.now(), guide: ctxGuide };
+        }
+      } catch { ctxGuide = ''; }
+    }
+    const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId) + ctxGuide
+      + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
       + (recalled.length
-        ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
+        // 召回片段进注入前剥舞台指示并去重：记忆里若混进旧回复的
+        // 括号旁白/复读段，不许原样回喂教模型继续演（真机缺陷）。
+        ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${[...new Set(recalled
+          .map((i) => stripStageDirections(stripMemoryPrefix(i.text)))
+          .filter(Boolean))].map((t) => `- ${t}`).join('\n')}`
         : '')
       + (justSaved.length && !writePaused
         ? `\n用户刚告诉你的这些已经存进本地记忆了：${justSaved.map((t) => `「${t}」`).join('、')}。自然接话确认已记住即可，绝不要让用户再说一遍「记住…」，也不要索要确认。`
         : '')
       + (autoRemember && !writePaused
         ? '\n记忆是自动记住模式：用户顺带提到的事实系统会自动存好，你不要让用户重复说「记住…」，不要说「待你确认/去确认一下」这类话。'
+        : '')
+      + (deps.toolLayer
+        ? `\n${toolPromptSection({
+          connected: deps.connect?.state === 'connected',
+          configured: !!deps.connect?.configured,
+        })}`
+        : '')
+      + (imageIds.length
+        ? '\n用户刚发了图片给你看：先以你的人设身份给真实反应（惊讶、馋、调侃、关心），不要罗列画面元素写说明文；结合你记住的他的事自然接话，最后可自然追问一句。但若是截图/票据/报错，立刻切专业模式：结构化提取关键信息、给解法，不嬉皮。'
         : '');
-    const history = messages
-      .filter((m) => m.status === 'done' && m.text.trim())
+    const queuedIds = new Set(pendingQueue.map((q) => q.msg.id));
+    if (imageIds.length) {
+      const vs = deps.visionSupport();
+      if (vs.supported === false) {
+        assistantReply(`这张图我看不了：${vs.note}图片已存手机本地，换个视觉模型后点重试就能看。`,
+          { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '当前模型不支持识图' });
+        return;
+      }
+    }
+    const history = cleanHistoryForModel(messages
+      // 胶囊原文不进模型历史：后台产物不污染人格上下文（评审 P1）；
+      // 排队插话气泡也不进本轮 history（pi 注入/回完续跑时才算
+      // 数，进了会与注入消息重复、顺序也错）。
+      // 助理历史再过卫生清洗：旧括号舞台指示与整段复读不回喂
+      // 模型（显示原文不动），断自我复制回路（2026-12-22 真机）。
+      .filter((m) => m.status === 'done' && m.text.trim() && !m.capsuleId
+        && !queuedIds.has(m.id))
       .slice(-12)
-      .map((m) => ({ role: m.role, content: m.text }));
+      .map((m) => ({ role: m.role, content: m.text })));
+    // 追问带图：本轮没发图但最近用户消息带图时继续挂最近一张，连聊不断片
+    let carryIds = imageIds;
+    if (!carryIds.length) {
+      const recent = [...messages].reverse()
+        .filter((m) => m.role === 'user').slice(0, 2)
+        .find((m) => m.imageIds?.length);
+      if (recent && messages.indexOf(recent) < messages.length - 1) {
+        carryIds = recent.imageIds.slice(-1);
+      }
+    }
+    if (carryIds.length && history.length) {
+      const parts = [];
+      for (const id of carryIds) {
+        const parsed = parseDataUrl(deps.visionStore.get(id)?.dataUrl || '');
+        if (parsed) parts.push({ type: 'image', mediaType: parsed.mediaType, data: parsed.data });
+      }
+      if (!parts.length && imageIds.length) {
+        assistantReply('图片已经不在手机本地了（可能被删除或淘汰），重新发一张吧。',
+          { status: 'error', retryText: userText });
+        return;
+      }
+      if (parts.length) {
+        const last = history[history.length - 1];
+        history[history.length - 1] = {
+          role: last.role,
+          content: [...parts, { type: 'text', text: last.content }],
+        };
+      }
+    }
 
-    const out = addMessage({
+    let out = addMessage({
       id: uid(), role: 'assistant', text: '', at: Date.now(),
-      status: 'typing', footnote: '', retryText: userText,
+      status: 'typing', footnote: '', retryText: userText, retryImageIds: imageIds,
     });
+    activeRun = {
+      userText,
+      segments: [out],
+      current: out,
+      pendingSteers: [],
+      capsuleIdsBefore: new Set(messages.filter((m) => m.capsuleId).map((m) => m.capsuleId)),
+    };
     maybeScroll();
     let acc = '';
     abortCtl = abortSupported ? new AbortController() : null;
@@ -690,26 +1065,77 @@ export function mountChatStream(el, props = {}) {
     try {
       const onDelta = (d) => {
         if (!alive()) return;
+        if (!acc && onPhaseChange) onPhaseChange('speaking'); // 首字到达=她开口了
         acc += d;
-        out.text = acc;
-        out.status = 'streaming';
-        syncView(out);
+        const seg = activeRun?.current || out;
+        // pi 轮间分隔换行只对单气泡有意义，新段开头不留空行
+        seg.text += seg.text ? d : d.replace(/^\n+/, '');
+        seg.status = 'streaming';
+        syncView(seg);
         save();
         maybeScroll();
       };
-      const full = abortSupported
-        ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
-        : await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta);
+      let full;
+      if (deps.toolLayer && deps.chatWithTools) {
+        full = await runToolLoop(sys, history, onDelta);
+      } else {
+        full = abortSupported
+          ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
+          : await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta);
+      }
       if (!alive()) return;
-      const finalText = String(full || acc || '').trim();
-      if (!finalText) throw new Error('模型返回了空内容');
-      out.text = finalText;
+      const rawFinal = String(full || acc || '').trim();
+      if (!rawFinal) throw new Error('模型返回了空内容');
+      // 定稿卫生：括号舞台指示与段内复读不落盘、不进下一轮历史
+      // （流式过程已上屏，定稿替换为干净版）。剥到只剩旁白时
+      // 给一句人话，不把舞台指示端给用户。
+      const finalText = cleanAssistantText(rawFinal) || '嗯，我在听，你继续说。';
+      // 分段定稿：单段保持旧口径整段 finalText；多段（插话切段）
+      // 逐段 trim、空段撤掉，脚注/抽取落末段，顺序不回填合并。
+      const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
+      if (segments.length === 1) {
+        out.text = finalText;
+      } else {
+        for (const seg of segments) seg.text = cleanAssistantText(seg.text);
+        const kept = segments.filter((s) => s.text);
+        for (const seg of segments) {
+          if (!seg.text) removeMessage(seg.id);
+        }
+        out = kept[kept.length - 1] || out;
+        if (!kept.length) {
+          out = addMessage({
+            id: uid(), role: 'assistant', text: finalText, at: Date.now(),
+            status: 'done', footnote: '', retryText: '',
+          });
+        }
+        if (activeRun) {
+          activeRun.segments = kept.length ? kept : [out];
+          activeRun.current = out;
+        }
+      }
+      lastReplyText = finalText;
       out.status = 'done';
+      if (onTurnEnd) onTurnEnd(true); // 真成功才开心，失败/中止不假阳性
       out.retryText = '';
+      for (const seg of activeRun?.segments || [out]) {
+        seg.status = 'done';
+        seg.retryText = '';
+        syncView(seg);
+      }
+      // 成功收尾仍未注入的插话（极窄竞态）转排队续跑，不静默丢
+      for (const s of activeRun?.pendingSteers || []) {
+        if (!s.injected) {
+          s.msg.footnote = '排队中 · 这条回完就接';
+          syncView(s.msg);
+          pendingQueue.push({ msg: s.msg, text: s.text });
+        }
+      }
+      if (activeRun) activeRun.pendingSteers = [];
       // 记住失败必须脚注明说（R3 P1）：模型口头说「记下了」不算数，
       // 脚注纠正假成功观感；成功才报已记住。
       if (writePaused) out.footnote = notSavedFootnote(pause);
       else if (ruledSaved) out.footnote = savedFootnote();
+      if (emotionFootnote) out.footnote = [out.footnote, emotionFootnote].filter(Boolean).join(' · ');
       syncView(out);
       save(true);
       maybeScroll();
@@ -719,7 +1145,15 @@ export function mountChatStream(el, props = {}) {
         const autoMode = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
         const candBefore = deps.memory.stats?.().candidate ?? null;
         const activeBefore = deps.memory.stats?.().active ?? null;
-        const facts = (await deps.extractByLLM(userText, finalText)) || [];
+        let facts = (await deps.extractByLLM(userText, finalText)) || [];
+        // 识图结果进记忆候选（P0-②）：图片内容是模型转述可能看错，
+        // 不走自动记住，用户确认后才生效。
+        if (imageIds.length) {
+          const cand = visionCandidateText(finalText, imageIds.length);
+          if (cand && !facts.some((f) => String(f).includes(cand.slice(12, 32)))) {
+            facts = [...facts, cand];
+          }
+        }
         if (!alive()) return;
         let added = 0;
         // 规则记住与抽取候选同内容去重（R4 P2）：「我喜欢喝冰美式」
@@ -734,8 +1168,10 @@ export function mountChatStream(el, props = {}) {
           if (!f || seenFacts.has(normFact(f))) continue;
           seenFacts.add(normFact(f));
           const item = await deps.memory.add(f, {
-            source: '自动抽取',
-            ...(autoMode ? { autoRemember: true } : { status: 'candidate', autoRemember: false }),
+            source: imageIds.length ? '识图' : '自动抽取',
+            ...(autoMode && !imageIds.length
+              ? { autoRemember: true }
+              : { status: 'candidate', autoRemember: false }),
           });
           if (item) { added += 1; if (item.id) (out.memRefs ||= []).push(item.id); }
         }
@@ -769,6 +1205,7 @@ export function mountChatStream(el, props = {}) {
           const seg = [
             activeTotal ? `已记住 ${activeTotal} 条` : '',
             candAdded ? (activeTotal ? `另有 ${candAdded} 条待你确认` : `学到 ${candAdded} 条新记忆 · 待你确认`) : '',
+
           ].filter(Boolean).join(' · ');
           out.footnoteBase = base;
           out.footnote = added
@@ -787,43 +1224,145 @@ export function mountChatStream(el, props = {}) {
       if (!alive()) return;
       const aborted = e?.code === 'llm/aborted' || e?.name === 'AbortError';
       const partial = String(e?.partial || acc || '').trim();
+      const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
+      // 已派单事实（三席 P1）：胶囊已推/派单已受理时，停止文案
+      // 必须明说后台已派出或已排队，不装没派。判据双源：适配层
+      // 错误账 delegateDispatched + 本轮新出现的胶囊气泡。
+      const newCapsules = messages.filter((m) => m.capsuleId
+        && !activeRun?.capsuleIdsBefore?.has(m.capsuleId));
+      const dispatched = !!(e?.delegateDispatched || newCapsules.length);
+      const dispatchedNote = !dispatched ? ''
+        : newCapsules.some((m) => m.capsulePhase === 'queued')
+          ? '后台任务已排队，连上就办（看任务胶囊，可点按取消）'
+          : '后台任务已经派出去了，停止只是不再等转述（看任务胶囊）';
+      if (segments.length > 1) {
+        for (const seg of segments) seg.text = seg.text.trim();
+        const kept = segments.filter((s) => s.text);
+        for (const seg of segments) if (!seg.text) removeMessage(seg.id);
+        out = kept[kept.length - 1] || addMessage({
+          id: uid(), role: 'assistant', text: '', at: Date.now(),
+          status: 'typing', footnote: '', retryText: userText,
+        });
+        if (activeRun) {
+          activeRun.segments = kept.length ? kept : [out];
+          activeRun.current = out;
+        }
+        for (const seg of activeRun?.segments || [out]) {
+          if (seg !== out) { seg.status = 'done'; seg.retryText = ''; syncView(seg); }
+        }
+      }
       if (aborted) {
-        out.text = partial || '已停止生成。';
+        if (segments.length === 1) {
+          out.text = partial
+            ? (dispatchedNote ? `${partial}\n\n（${dispatchedNote}）` : partial)
+            : (dispatchedNote ? `已停止生成。${dispatchedNote}。` : '已停止生成。');
+        } else if (!out.text) {
+          out.text = dispatchedNote ? `已停止生成。${dispatchedNote}。` : '已停止生成。';
+        } else if (dispatchedNote) {
+          out.text = `${out.text}\n\n（${dispatchedNote}）`;
+        }
         out.status = 'done';
         out.footnote = [partial ? '已停止生成 · 以上为已生成部分' : '',
           writePaused ? notSavedFootnote(pause) : ''].filter(Boolean).join(' · ');
         out.retryText = '';
+        // 停止后插话/排队不偷偷续跑，脚注明说没赶上
+        for (const s of activeRun?.pendingSteers || []) {
+          if (!s.injected) {
+            s.msg.footnote = '插话没赶上 · 你已停止，这条没发';
+            syncView(s.msg);
+          }
+        }
+        for (const q of pendingQueue) {
+          q.msg.footnote = '排队没赶上 · 你已停止，这条没发';
+          syncView(q.msg);
+        }
+        pendingQueue = [];
       } else {
         if (writePaused) out.footnote = notSavedFootnote(pause);
-        out.text = partial
-          ? `${partial}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
-          : friendlyError(e);
+        if (segments.length === 1) {
+          out.text = partial
+            ? `${partial}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
+            : friendlyError(e);
+        } else {
+          out.text = out.text
+            ? `${out.text}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
+            : friendlyError(e);
+        }
+        if (dispatchedNote) out.text = `${out.text}\n\n（${dispatchedNote}）`;
         out.status = 'error';
         out.retryText = userText;
+        // 失败后未注入插话转排队续跑，不静默丢
+        for (const s of activeRun?.pendingSteers || []) {
+          if (!s.injected) {
+            s.msg.footnote = '排队中 · 这条回完就接';
+            syncView(s.msg);
+            pendingQueue.push({ msg: s.msg, text: s.text });
+          }
+        }
       }
+      if (activeRun) activeRun.pendingSteers = [];
+      lastReplyText = out.text;
       syncView(out);
       save(true);
       maybeScroll();
+      if (onTurnEnd) onTurnEnd(false);
     } finally {
       abortCtl = null;
+      activeRun = null;
     }
   }
 
-  async function send(raw) {
+  // 排队插话续跑：气泡已在流里，只跑回复段不重复加用户气泡；
+  // busy 全程保持，composer 插话态不断档。
+  async function drainPendingQueue() {
+    while (pendingQueue.length && !destroyed) {
+      const item = pendingQueue.shift();
+      item.msg.footnote = '';
+      syncView(item.msg);
+      save(true);
+      await runAssistant(item.text);
+    }
+  }
+
+  async function send(raw, images = []) {
     const text = String(raw || '').trim().slice(0, MAX_INPUT);
-    if (!text || busy || destroyed) return false;
+    const dataUrls = (Array.isArray(images) ? images : []).filter((d) => parseDataUrl(d));
+    if ((!text && !dataUrls.length) || busy || destroyed) return false;
     stick = true;
     downBtn.hidden = true;
-    addMessage({ id: uid(), role: 'user', text, at: Date.now(), status: 'done', footnote: '', retryText: '' });
+    const imageIds = [];
+    for (const d of dataUrls.slice(0, 4)) {
+      try { imageIds.push(deps.visionStore.put(d).id); }
+      catch (e) {
+        // 存不上明说并阻止发送，不静默丢图发纯文本（P0 假成功）
+        try { console.warn('[chat-stream] 图片存本地失败', e); } catch { /* 同 friendlyError */ }
+        assistantReply('图片没存上手机本地，这条没发。删掉几张旧图再试。',
+          { status: 'error', retryText: text });
+        return false;
+      }
+    }
+    addMessage({
+      id: uid(), role: 'user', text: text || '看看这张图', at: Date.now(),
+      status: 'done', footnote: '', retryText: '', imageIds,
+    });
+    const evState = contentEventState(text);
+    if (evState && onAvatarEvent && state.intimacyMode === 'companion') onAvatarEvent(evState); // 暧昧档才害羞/吃醋
+    // 亲密度真增长：每轮聊天 +2（私密模式不记，防清痕后残留）
+    if (!state.privateMode) {
+      try { createIntimacy({}).recordTurn(state.presetId); } catch { /* 记账失败不挡聊天 */ }
+    }
     scrollToBottom(true);
     save(true);
     setBusy(true);
+    lastReplyText = '';
     try {
-      await runAssistant(text);
+      await runAssistant(text || '看看这张图', { imageIds });
+      await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
     }
-    return true;
+    // 返回本轮回复正文（语音朗读回传）；没发出（busy/空）回 false。
+    return lastReplyText || true;
   }
 
   async function retry(errorId) {
@@ -831,18 +1370,78 @@ export function mountChatStream(el, props = {}) {
     const errMsg = messages.find((m) => m.id === errorId);
     if (!errMsg || !errMsg.retryText) return false;
     const userText = errMsg.retryText;
+    const errIdx = messages.indexOf(errMsg);
+    const prevUser = [...messages.slice(0, errIdx)].reverse()
+      .find((m) => m.role === 'user' && m.text === userText);
+    const imageIds = errMsg.retryImageIds?.length ? errMsg.retryImageIds : (prevUser?.imageIds || []);
     removeMessage(errorId);
     stick = true;
     downBtn.hidden = true;
     setBusy(true);
+    lastReplyText = '';
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
-      await runAssistant(userText, { skipRules: true });
+      await runAssistant(userText, { skipRules: true, imageIds });
+      await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
     }
-    return true;
+    return lastReplyText || true;
   }
+
+  // 工具层回执 → 任务胶囊消息（小桃口吻、原文可展开、排队可取消）。
+  // 同 capsuleId 原地更新不刷屏；终态带原文（转述不篡改）。
+  let unsubTools = null;
+  if (deps.toolLayer) {
+    unsubTools = deps.toolLayer.subscribe((r) => {
+      if (destroyed || !r.capsule) return;
+      const cap = r.capsule;
+      const cid = cap.localId || cap.id;
+      let m = messages.find((x) => x.capsuleId === cid);
+      const rawFull = ['done', 'failed', 'unknown', 'needs-you'].includes(r.type) && r.rawText
+        ? String(r.rawText).slice(0, 3000) : '';
+      const text = cap.line;
+      const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
+        : cap.phase === 'needs-you' ? '等你确认 · 点按去连接页'
+          : rawFull && rawFull.length > 600 ? '点按看原文全文'
+            : r.type === 'unknown' ? '状态未明 · 不重复派，可让我查进度'
+              : r.type === 'done' ? '后台办完' : '';
+      const terminal = ['done', 'failed', 'unknown', 'needs-you', 'cancelled'].includes(r.type);
+      if (m && terminal && messages.indexOf(m) < messages.length - 2) {
+        // 终态冒泡到底部：办完邀功不能静默改旧气泡（评审 P1）
+        messages = messages.filter((x) => x !== m);
+        views.get(m.id)?.destroy(); views.delete(m.id);
+        renderAll();
+        m = null;
+      }
+      if (!m) {
+        m = addMessage({
+          id: uid(), role: 'assistant', text, at: Date.now(), status: 'done',
+          footnote, retryText: '', capsuleId: cid, capsulePhase: cap.phase,
+        });
+      } else {
+        m.text = text; m.footnote = footnote; m.capsulePhase = cap.phase;
+        syncView(m);
+      }
+      m.capsuleLine = cap.line;
+      m.capsuleRaw = rawFull || m.capsuleRaw || '';
+      m.capsuleExpanded = false;
+      maybeScroll();
+      save(true);
+    });
+  }
+
+  const heartbeat = setInterval(() => {
+    if (destroyed) { clearInterval(heartbeat); return; }
+    for (const m of messages) {
+      if (m.capsuleId && ['running', 'queued'].includes(m.capsulePhase)) {
+        const mins = Math.max(0, Math.round((Date.now() - m.at) / 60000));
+        const base = m.capsulePhase === 'queued' ? '排队中 · 点按取消' : '在办中';
+        m.footnote = mins >= 1 ? `${base} · 已等 ${mins} 分钟，别急` : base;
+        syncView(m);
+      }
+    }
+  }, 30000);
 
   renderAll();
   reconcileFootnotes();
@@ -854,11 +1453,15 @@ export function mountChatStream(el, props = {}) {
     clear() {
       generation += 1;
       if (abortCtl) abortCtl.abort();
+      activePiLoop?.abort();
+      activeRun = null;
+      pendingQueue = [];
       messages = [];
       stick = true;
       downBtn.hidden = true;
       renderAll();
-      save(true);
+      clearTimeout(saveTimer);
+      try { clearAllThreads(localStorage); } catch { /* 清痕层另有验证 */ }
     },
     update(next = {}) {
       if (destroyed) return;
@@ -872,6 +1475,31 @@ export function mountChatStream(el, props = {}) {
       if (next.avatarSrc !== undefined && next.avatarSrc !== state.avatarSrc) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
+      }
+      const nextPersona = next.assistant?.presetId || next.emotionPersonaId;
+      if (nextPersona && nextPersona !== state.presetId) {
+        // 换人聊天：旧线先落盘，在飞的流作废，载入新形象自己的线。
+        save(true);
+        generation += 1;
+        if (abortCtl) abortCtl.abort();
+        activePiLoop?.abort();
+        activeRun = null;
+        pendingQueue = [];
+        if (busy) { busy = false; onBusyChange?.(false); }
+        state.presetId = nextPersona;
+        messages = loadMessages(nextPersona);
+        stick = true;
+        downBtn.hidden = true;
+        renderAll();
+        requestAnimationFrame(() => scrollToBottom(false));
+        guideDirty = true; avatarDirty = true;
+      }
+      if (next.intimacy) state.intimacyMode = next.intimacy;
+      for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName', 'emotionPersonaId']) {
+        if (next[k] !== undefined && (next[k] || '') !== state[k]) {
+          state[k] = next[k] || '';
+          avatarDirty = true; guideDirty = true;
+        }
       }
       if (next.llmConfigured !== undefined && !!next.llmConfigured !== state.llmConfigured) {
         state.llmConfigured = !!next.llmConfigured;
@@ -893,23 +1521,33 @@ export function mountChatStream(el, props = {}) {
       if (next.onNeedSettings !== undefined) { onNeedSettings = next.onNeedSettings; guideDirty = true; }
       if (next.onCountsChange !== undefined) onCountsChange = next.onCountsChange;
       if (next.onBusyChange !== undefined) onBusyChange = next.onBusyChange;
+      if (next.onPhaseChange !== undefined) onPhaseChange = next.onPhaseChange;
+      if (next.onTurnEnd !== undefined) onTurnEnd = next.onTurnEnd;
+      if (next.onAvatarEvent !== undefined) onAvatarEvent = next.onAvatarEvent;
       if (next.onGotoMemory !== undefined) {
         onGotoMemory = next.onGotoMemory;
         for (const m of messages) syncView(m);
       }
       if (guideDirty) { renderGuide(); renderEmpty(); }
       if (avatarDirty) {
-        for (const m of messages) {
-          if (m.role === 'assistant') syncView(m);
-        }
+        for (const m of messages) syncView(m); // 助理+用户头像全同步
         renderEmpty();
       }
     },
     isBusy: () => busy,
+    // busy 插话：pi 循环在跑走 steering/follow-up 下一轮生效并
+    // 切段，无循环排队回完续跑；非 busy 返回 false 走正常 send。
+    steerOrQueue,
+    steer: (text) => steerOrQueue(text, 'steer'),
+    followUp: (text) => steerOrQueue(text, 'followUp'),
     destroy() {
       destroyed = true;
+      if (unsubTools) unsubTools();
       generation += 1;
       if (abortCtl) abortCtl.abort();
+      activePiLoop?.abort();
+      activeRun = null;
+      pendingQueue = [];
       clearTimeout(saveTimer);
       save(true);
       for (const view of views.values()) view.destroy();

@@ -22,14 +22,20 @@ export function mountMessageBubble(el, props = {}) {
     at: props.at || Date.now(),
     status: props.status || 'done',
     footnote: props.footnote || '',
+    capsulePhase: props.capsulePhase || '',
     avatarSrc: props.avatarSrc || '',
     avatarAlt: props.avatarAlt || '',
+    images: Array.isArray(props.images) ? props.images : [],
   };
-  let { onRetry, onCopy, onFootnote } = props;
+  let { onRetry, onCopy, onFootnote, onDeleteImage } = props;
   let copyTimer = 0;
   let destroyed = false;
 
   el.classList.add('message-bubble', `message-bubble--${state.role}`);
+  if (state.capsulePhase) {
+    el.classList.add('message-bubble--capsule');
+    el.dataset.capsulePhase = state.capsulePhase;
+  }
   el.setAttribute('role', 'article');
   el.setAttribute('aria-label', state.role === 'user' ? '我发送的消息' : '助理回复');
 
@@ -39,10 +45,24 @@ export function mountMessageBubble(el, props = {}) {
   let avatarImg = null;
   let avatarFallback = null;
   if (state.role === 'user') {
+    // 用户头像（v1.1）：有图显图（上传/生成/渐变字预设都是 src），
+    // 无图回落渐变圆+人形图标；update({avatarSrc}) 全气泡同步。
     avatarWrap = document.createElement('span');
     avatarWrap.className = 'message-bubble__avatar message-bubble__avatar--user';
     avatarWrap.setAttribute('aria-hidden', 'true');
-    avatarWrap.innerHTML = ICON_USER;
+    avatarImg = document.createElement('img');
+    avatarImg.width = 34;
+    avatarImg.height = 34;
+    avatarImg.alt = '';
+    avatarImg.decoding = 'async';
+    avatarFallback = document.createElement('span');
+    avatarFallback.className = 'message-bubble__avatar-fallback';
+    avatarFallback.innerHTML = ICON_USER;
+    avatarImg.addEventListener('error', () => {
+      avatarImg.hidden = true;
+      avatarFallback.hidden = false;
+    });
+    avatarWrap.append(avatarImg, avatarFallback);
     el.append(avatarWrap);
   }
   if (state.role === 'assistant') {
@@ -81,7 +101,9 @@ export function mountMessageBubble(el, props = {}) {
   typing.setAttribute('role', 'status');
   typing.setAttribute('aria-label', '助理正在思考');
   typing.innerHTML = '<i></i><i></i><i></i>';
-  bubble.append(textSpan, cursor, typing);
+  const imagesEl = document.createElement('div');
+  imagesEl.className = 'message-bubble__images';
+  bubble.append(imagesEl, textSpan, cursor, typing);
 
   const meta = document.createElement('div');
   meta.className = 'message-bubble__meta';
@@ -153,6 +175,48 @@ export function mountMessageBubble(el, props = {}) {
       if (rich) textSpan.innerHTML = renderInlineMd(state.text);
       else textSpan.textContent = state.text;
     }
+    // 多模态识图（P0-②）：用户发的图在气泡内展示，本地存储可删；
+    // 已删/淘汰的图明说，不留破图。
+    const imgKey = state.images.map((i) => `${i.id}:${i.src ? 1 : 0}`).join(',');
+    if (imgKey !== render._imgKey) {
+      render._imgKey = imgKey;
+      imagesEl.replaceChildren();
+      imagesEl.hidden = state.images.length === 0;
+      for (const im of state.images) {
+        const wrap = document.createElement('span');
+        wrap.className = 'message-bubble__image';
+        if (im.src) {
+          const img = document.createElement('img');
+          img.src = im.src;
+          img.alt = '我发送的图片';
+          img.loading = 'lazy';
+          img.title = '点开看大图';
+          img.addEventListener('click', () => {
+            const overlay = document.createElement('div');
+            overlay.className = 'message-bubble__lightbox';
+            const big = document.createElement('img');
+            big.src = im.src; big.alt = '图片大图，点任意处关闭';
+            overlay.append(big);
+            overlay.addEventListener('click', () => overlay.remove());
+            document.body.append(overlay);
+          });
+          wrap.append(img);
+          if (onDeleteImage) {
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'message-bubble__image-del';
+            del.textContent = '删除';
+            del.setAttribute('aria-label', '删除这张本地图片');
+            del.addEventListener('click', () => onDeleteImage(im.id));
+            wrap.append(del);
+          }
+        } else {
+          wrap.classList.add('is-gone');
+          wrap.textContent = '图片已清理（已删除或自动淘汰）';
+        }
+        imagesEl.append(wrap);
+      }
+    }
     el.dataset.status = state.status;
     bubble.classList.toggle('is-error', state.status === 'error');
     cursor.hidden = state.status !== 'streaming';
@@ -194,7 +258,7 @@ export function mountMessageBubble(el, props = {}) {
         avatarImg.hidden = true;
         avatarFallback.hidden = false;
       }
-      avatarFallback.textContent = state.avatarAlt || '桃';
+      if (state.role === 'assistant') avatarFallback.textContent = state.avatarAlt || '桃';
     }
     meta.hidden = timeEl.hidden && copyBtn.hidden && retryBtn.hidden && footnoteEl.hidden;
   }
@@ -222,12 +286,20 @@ export function mountMessageBubble(el, props = {}) {
       if (next.text !== undefined) state.text = next.text;
       if (next.status !== undefined) state.status = next.status;
       if (next.footnote !== undefined) state.footnote = next.footnote || '';
+      if (next.capsulePhase !== undefined) {
+        state.capsulePhase = next.capsulePhase || '';
+        el.classList.toggle('message-bubble--capsule', !!state.capsulePhase);
+        if (state.capsulePhase) el.dataset.capsulePhase = state.capsulePhase;
+        else delete el.dataset.capsulePhase;
+      }
       if (next.avatarSrc !== undefined) state.avatarSrc = next.avatarSrc || '';
       if (next.avatarAlt !== undefined) state.avatarAlt = next.avatarAlt || '';
       if (next.at !== undefined) state.at = next.at;
       if (next.onRetry !== undefined) onRetry = next.onRetry;
       if (next.onCopy !== undefined) onCopy = next.onCopy;
       if (next.onFootnote !== undefined) onFootnote = next.onFootnote;
+      if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
+      if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
       render();
     },
     destroy() {

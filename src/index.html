@@ -17,17 +17,22 @@
 <link rel="stylesheet" href="components/chat-stream.css">
 <link rel="stylesheet" href="components/message-bubble.css">
 <link rel="stylesheet" href="components/composer.css">
+<link rel="stylesheet" href="app/voice-ui.css">
 <link rel="stylesheet" href="components/memory-panel.css">
 <link rel="stylesheet" href="components/memory-item.css">
 <link rel="stylesheet" href="components/memory-health.css">
 <link rel="stylesheet" href="components/tasks.css">
 <link rel="stylesheet" href="components/settings.css">
+<link rel="stylesheet" href="components/avatar-stage.css">
+<link rel="stylesheet" href="components/avatar-picker.css">
 <link rel="stylesheet" href="components/secretary.css">
 <link rel="stylesheet" href="components/connect.css">
+<link rel="stylesheet" href="components/moments.css">
+<link rel="stylesheet" href="components/greeting-card.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-theme="xiaotao">
-<script>try{var t=localStorage.getItem('sa_theme')==='nova'?'nova':'xiaotao';document.body.dataset.theme=t;if(t==='nova')document.title='Super Agent · Nova'}catch(e){}</script>
+<script>try{var t=localStorage.getItem('sa_theme')==='nova'?'nova':'xiaotao';document.body.dataset.theme=t;if(t==='nova'){document.title='Super Agent · 澜姐';document.querySelector('meta[name="theme-color"]').content='#160710'}}catch(e){}</script>
 <!-- 图标唯一真源是 C14 primitives 注册表（R2 M4：sprite 已删） -->
 <!-- C02 AppShell 壳：顶栏（抽屉钮+主题钮）/左侧抽屉/tabbar/异常细提示条由 app-shell.js 渲染进挂载点；
      各屏 main 是组件 mount 点，未装配时壳用 C12 占位，绝不白屏。
@@ -43,8 +48,13 @@
   <main id="screen-me" class="screen" data-route="me" aria-label="我的" tabindex="-1" hidden></main>
   <main id="screen-secretary" class="screen" data-route="secretary" aria-label="贴身秘书" tabindex="-1" hidden></main>
   <main id="screen-connect" class="screen" data-route="connect" aria-label="连接主机" tabindex="-1" hidden></main>
+  <main id="screen-avatar" class="screen" data-route="avatar" aria-label="换个形象" tabindex="-1" hidden></main>
+  <main id="screen-user-avatar" class="screen" data-route="user-avatar" aria-label="我的头像" tabindex="-1" hidden></main>
+  <main id="screen-moments" class="screen" data-route="moments" aria-label="她的朋友圈" tabindex="-1" hidden></main>
 
   <footer id="footerMount">
+    <!-- 语音 spike：按住说话 sheet 的锚点（voice-ui.js 把浮层挂到 .phone） -->
+    <div id="voiceMount"></div>
     <div id="composerMount"></div>
     <nav id="tabbarMount" aria-label="主导航"></nav>
   </footer>
@@ -59,7 +69,7 @@
 <script>
   // 启动看门狗：app.js 装配成功后置 __saBooted；超时则显式报错而非白屏（错误边界最外层）
   setTimeout(function () {
-    if (!window.__saBooted){document.getElementById('bootFallback').hidden=false;if(document.body.dataset.theme==='nova')document.getElementById('bootFallbackName').textContent='Nova 没能启动起来';}
+    if (!window.__saBooted){document.getElementById('bootFallback').hidden=false;if(document.body.dataset.theme==='nova')document.getElementById('bootFallbackName').textContent='澜姐没能启动起来';}
   }, 8000);
 </script>
 <script type="module" src="app.js"></script>

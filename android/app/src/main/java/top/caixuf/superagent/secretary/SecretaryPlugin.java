@@ -10,6 +10,11 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.database.Cursor;
+import android.location.Location;
+import android.location.LocationManager;
+import android.provider.CalendarContract;
+import android.provider.Telephony;
 import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
@@ -77,6 +82,8 @@ import java.util.Locale;
                 Manifest.permission.ACCESS_COARSE_LOCATION}),
         @Permission(alias = "locationBackground", strings = {
                 Manifest.permission.ACCESS_BACKGROUND_LOCATION}),
+        @Permission(alias = "calendar", strings = {Manifest.permission.READ_CALENDAR}),
+        @Permission(alias = "sms", strings = {Manifest.permission.READ_SMS}),
 })
 public class SecretaryPlugin extends Plugin {
     private TextToSpeech tts;
@@ -164,6 +171,8 @@ public class SecretaryPlugin extends Plugin {
         r.put("location-background", Build.VERSION.SDK_INT < 29 ? (loc ? "granted" : "denied")
                 : granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION) ? "granted" : "denied");
         r.put("notification-listener", listenerEnabled() ? "granted" : "denied");
+        r.put("calendar", runtimeStatus("calendar", Manifest.permission.READ_CALENDAR));
+        r.put("sms", runtimeStatus("sms", Manifest.permission.READ_SMS));
         r.put("boot", "granted");
         call.resolve(r);
     }
@@ -203,6 +212,12 @@ public class SecretaryPlugin extends Plugin {
             case "location-background":
                 if (Build.VERSION.SDK_INT < 29) { resolveStatus(call, "granted"); return; }
                 requestPermissionForAlias("locationBackground", call, "permissionCallback"); return;
+            case "calendar":
+                markAsked("calendar");
+                requestPermissionForAlias("calendar", call, "permissionCallback"); return;
+            case "sms":
+                markAsked("sms");
+                requestPermissionForAlias("sms", call, "permissionCallback"); return;
             case "boot":
                 resolveStatus(call, "granted"); return;
             default:
@@ -235,6 +250,8 @@ public class SecretaryPlugin extends Plugin {
                 ok = granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION); break;
             case "microphone": ok = granted(Manifest.permission.RECORD_AUDIO); break;
             case "camera": ok = granted(Manifest.permission.CAMERA); break;
+            case "calendar": ok = granted(Manifest.permission.READ_CALENDAR); break;
+            case "sms": ok = granted(Manifest.permission.READ_SMS); break;
             default: ok = false;
         }
         status.put("status", ok ? "granted" : "denied");
@@ -488,6 +505,68 @@ public class SecretaryPlugin extends Plugin {
         }
     }
 
+    /** 主动关怀投递（P0-③）：JS 闸门全过才调这里；无通知权限明说 posted=false，不假成功。 */
+    @PluginMethod
+    public void postCare(PluginCall call) {
+        try {
+            String id = call.getString("id", "care");
+            String title = call.getString("title", "");
+            String body = call.getString("body", "");
+            if (body == null || body.isEmpty()) {
+                call.reject("postCare 需要 body", "secretary/invalid");
+                return;
+            }
+            boolean allowed = android.os.Build.VERSION.SDK_INT < 33
+                    || granted(android.Manifest.permission.POST_NOTIFICATIONS);
+            com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+            r.put("posted", allowed);
+            if (allowed) SecretaryNotifications.postCare(getContext(), id, title, body);
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("postCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
+        }
+    }
+
+    /** 主动关怀预约（P0-③）：AlarmManager 一次性闹钟，App 被杀到点也发；fireAt<=0 取消。 */
+    @PluginMethod
+    public void scheduleCare(PluginCall call) {
+        try {
+            long fireAt = call.getLong("fireAt", 0L);
+            android.content.Context ctx = getContext();
+            android.content.Intent i = new android.content.Intent(ctx, CareReceiver.class)
+                    .setAction(CareReceiver.ACTION_CARE)
+                    .putExtra(CareReceiver.EXTRA_ID, call.getString("id", "care"))
+                    .putExtra(CareReceiver.EXTRA_TITLE, call.getString("title", ""))
+                    .putExtra(CareReceiver.EXTRA_BODY, call.getString("body", ""));
+            int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    | (android.os.Build.VERSION.SDK_INT >= 23
+                        ? android.app.PendingIntent.FLAG_IMMUTABLE : 0);
+            android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
+                    ctx, 0xCA3E, i, flags);
+            android.app.AlarmManager am = (android.app.AlarmManager)
+                    ctx.getSystemService(android.content.Context.ALARM_SERVICE);
+            com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+            if (am == null) { r.put("scheduled", false); call.resolve(r); return; }
+            if (fireAt <= 0) {
+                am.cancel(pi);
+                r.put("scheduled", false);
+                r.put("cancelled", true);
+            } else {
+                // 关怀不抢精确闹钟权限：非精确 + Doze 允许，迟几分钟无妨
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, fireAt, pi);
+                } else {
+                    am.set(android.app.AlarmManager.RTC_WAKEUP, fireAt, pi);
+                }
+                r.put("scheduled", true);
+                r.put("fireAt", fireAt);
+            }
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("scheduleCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
+        }
+    }
+
     // ------------------------------------------------------------ 语音
     @PluginMethod
     public void recognizeSpeech(PluginCall call) {
@@ -723,5 +802,107 @@ public class SecretaryPlugin extends Plugin {
         JSObject r = new JSObject();
         r.put("published", list.size());
         call.resolve(r);
+    }
+
+    // ------------------------------------------------------------ 本地情境信号源
+    // 日历/短信只读本地、只回 JS 本地分类；无权限明说 denied 不编造。
+    @PluginMethod
+    public void readCalendar(PluginCall call) {
+        JSObject r = new JSObject();
+        if (!granted(Manifest.permission.READ_CALENDAR)) {
+            r.put("status", "denied"); r.put("events", new JSArray()); call.resolve(r); return;
+        }
+        long nowMs = System.currentTimeMillis();
+        long from = Math.max(nowMs - 3600L * 1000,
+                call.getLong("fromMs", nowMs));
+        long to = Math.min(from + 36L * 3600 * 1000,
+                call.getLong("toMs", from + 36L * 3600 * 1000));
+        int limit = Math.min(100, Math.max(1, call.getInt("limit", 50)));
+        Uri uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                .appendPath(String.valueOf(from)).appendPath(String.valueOf(to)).build();
+        String[] proj = {CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN, CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.EVENT_LOCATION};
+        JSArray events = new JSArray();
+        try (Cursor c = getContext().getContentResolver().query(uri, proj, null, null,
+                CalendarContract.Instances.BEGIN + " ASC")) {
+            while (c != null && c.moveToNext() && events.length() < limit) {
+                JSObject e = new JSObject();
+                e.put("id", c.getLong(0));
+                e.put("title", c.isNull(1) ? "" : c.getString(1));
+                e.put("begin", c.getLong(2));
+                e.put("end", c.getLong(3));
+                e.put("allDay", c.getInt(4) != 0);
+                e.put("location", c.isNull(5) ? "" : c.getString(5));
+                events.put(e);
+            }
+        } catch (Exception e) {
+            r.put("status", "unavailable"); r.put("events", new JSArray()); call.resolve(r); return;
+        }
+        r.put("status", "ok"); r.put("events", events); call.resolve(r);
+    }
+
+    @PluginMethod
+    public void readSmsDigest(PluginCall call) {
+        JSObject r = new JSObject();
+        if (!granted(Manifest.permission.READ_SMS)) {
+            r.put("status", "denied"); r.put("messages", new JSArray()); call.resolve(r); return;
+        }
+        long since = Math.max(System.currentTimeMillis() - 24L * 3600 * 1000,
+                call.getLong("sinceMs", System.currentTimeMillis() - 24L * 3600 * 1000));
+        int limit = Math.min(100, Math.max(1, call.getInt("limit", 50)));
+        String[] proj = {Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
+                Telephony.Sms.DATE, Telephony.Sms.READ};
+        JSArray messages = new JSArray();
+        try (Cursor c = getContext().getContentResolver().query(
+                Telephony.Sms.Inbox.CONTENT_URI, proj,
+                Telephony.Sms.DATE + " >= ?", new String[]{String.valueOf(since)},
+                Telephony.Sms.DATE + " DESC")) {
+            while (c != null && c.moveToNext() && messages.length() < limit) {
+                JSObject m = new JSObject();
+                m.put("sender", c.isNull(0) ? "" : c.getString(0));
+                // 正文只回本地 JS 分类计数，JS 侧不落盘、不进模型上下文
+                m.put("body", c.isNull(1) ? "" : c.getString(1));
+                m.put("at", c.getLong(2));
+                m.put("read", c.getInt(3) != 0);
+                messages.put(m);
+            }
+        } catch (Exception e) {
+            r.put("status", "unavailable"); r.put("messages", new JSArray()); call.resolve(r); return;
+        }
+        r.put("status", "ok"); r.put("messages", messages); call.resolve(r);
+    }
+
+    /** 粗位置：坐标在原生侧先粗化到 2 位小数（≈1km）再回 JS，查天气足够。 */
+    @PluginMethod
+    public void getCoarseLocation(PluginCall call) {
+        JSObject r = new JSObject();
+        boolean loc = granted(Manifest.permission.ACCESS_FINE_LOCATION)
+                || granted(Manifest.permission.ACCESS_COARSE_LOCATION);
+        if (!loc) { r.put("status", "denied"); call.resolve(r); return; }
+        try {
+            LocationManager lm = (LocationManager) getContext()
+                    .getSystemService(android.content.Context.LOCATION_SERVICE);
+            Location best = null;
+            if (lm != null) {
+                for (String provider : lm.getProviders(true)) {
+                    try {
+                        Location l = lm.getLastKnownLocation(provider);
+                        if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+                    } catch (SecurityException ignored) { }
+                }
+            }
+            // 新鲜度契约：>2 小时的旧坐标明说 unavailable，不自信报错城市
+            if (best == null || System.currentTimeMillis() - best.getTime() > 2L * 3600 * 1000) {
+                r.put("status", "unavailable"); call.resolve(r); return;
+            }
+            r.put("status", "ok");
+            r.put("lat", Math.round(best.getLatitude() * 100.0) / 100.0);
+            r.put("lng", Math.round(best.getLongitude() * 100.0) / 100.0);
+            r.put("at", best.getTime());
+            call.resolve(r);
+        } catch (Exception e) {
+            r.put("status", "unavailable"); call.resolve(r);
+        }
     }
 }

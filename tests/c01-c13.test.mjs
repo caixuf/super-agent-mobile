@@ -78,11 +78,11 @@ test('设计稿锚点色原样保留在 brand/bg/text', () => {
   assert.equal(hexOf(xiaotao, '--brand-3').toLowerCase(), '#ffd6e0');
   assert.equal(hexOf(xiaotao, '--bg').toLowerCase(), '#fff5f7');
   assert.equal(hexOf(xiaotao, '--text').toLowerCase(), '#3d2c35');
-  assert.equal(hexOf(nova, '--bg').toLowerCase(), '#070d22');
-  assert.equal(hexOf(nova, '--surface-2').toLowerCase(), '#1a214e');
-  assert.equal(hexOf(nova, '--brand').toLowerCase(), '#6c5ce7');
-  assert.equal(hexOf(nova, '--brand-2').toLowerCase(), '#7dd8ff');
-  assert.equal(hexOf(nova, '--text').toLowerCase(), '#e6e9ff');
+  assert.equal(hexOf(nova, '--bg').toLowerCase(), '#160710'); // v1.1 澜姐墨黑
+  assert.equal(hexOf(nova, '--surface-2').toLowerCase(), '#381828');
+  assert.equal(hexOf(nova, '--brand').toLowerCase(), '#8e1f3f'); // 酒红
+  assert.equal(hexOf(nova, '--brand-2').toLowerCase(), '#c9a15a'); // 鎏金
+  assert.equal(hexOf(nova, '--text').toLowerCase(), '#f7e9ee');
 });
 
 test('双主题小字对比度 ≥4.5:1（WCAG AA）', () => {

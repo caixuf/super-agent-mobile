@@ -174,6 +174,8 @@ export function mountConnect(el, props = {}) {
     dispatchText: '', dispatchBusy: false, dispatchNote: '', dispatchErrorLocal: '',
     needYouBusy: new Set(), copiedKey: '', confirmForget: false, confirmDisconnect: false,
     authToken: '', authBusy: false, authError: '',
+    interjectId: '', interjectText: '', interjectBusy: false,
+    interjectNote: '', interjectError: '',
   };
   let destroyed = false;
   let copyTimer = null;
@@ -511,6 +513,23 @@ export function mountConnect(el, props = {}) {
     'need-approve': (btn) => void needYouAction(btn.dataset.id, 'approve'),
     'need-reject': (btn) => void needYouAction(btn.dataset.id, 'reject'),
     'task-open': (btn) => p.onTaskOpen?.(btn.dataset.id),
+    interject: (btn) => {
+      ui.interjectId = ui.interjectId === btn.dataset.id ? '' : btn.dataset.id;
+      ui.interjectNote = ''; ui.interjectError = '';
+      render();
+      el.querySelector('[data-field="interjectText"]')?.focus({ preventScroll: true });
+    },
+    'interject-send': async (btn) => {
+      const text = ui.interjectText.trim();
+      if (!text || ui.interjectBusy || typeof p.onInterject !== 'function') return;
+      ui.interjectBusy = true; ui.interjectError = ''; ui.interjectNote = '';
+      render();
+      const ok = await runMaybeAsync(() => p.onInterject(btn.dataset.id, text),
+        { onError: (msg) => { ui.interjectError = msg; } });
+      ui.interjectBusy = false;
+      if (ok) { ui.interjectText = ''; ui.interjectNote = '插话已送达，主机任务会接着你的话调整。'; }
+      render();
+    },
     disconnect: () => { ui.confirmDisconnect = true; ui.confirmForget = false; render(); },
     forget: () => { ui.confirmForget = true; ui.confirmDisconnect = false; render(); },
     'confirm-cancel': () => { ui.confirmDisconnect = false; ui.confirmForget = false; render(); },

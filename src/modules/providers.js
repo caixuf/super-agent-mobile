@@ -68,8 +68,10 @@ export const PROVIDERS = [
     id: 'minimax-cn', label: 'MiniMax 国内', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     auth: 'api_key', source: 'ccp', verified: true,
-    fallbackModels: ['MiniMax-M3.1-Flash', 'MiniMax-M4'],
+    fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
     note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。',
+    imageGen: { supported: true, model: 'MiniMax-H3-Image', note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
+    vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
   },
   {
     id: 'minimax-intl', label: 'MiniMax 国际', vendor: 'MiniMax',
@@ -77,6 +79,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 MiniMax 国际站的 key（国内/国际站 key 不通用）。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, model: 'MiniMax-H3-Image', note: '国际站生图未实测，暂未开放。' },
+    vision: { supported: 'unknown', note: '国际站识图未实测，可试发，失败明说。' },
   },
   {
     id: 'deepseek', label: 'DeepSeek', vendor: 'DeepSeek',
@@ -84,6 +88,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['deepseek-flash'],
     note: '填 DeepSeek 的 key，注意账户余额。',
+    imageGen: { supported: false, note: 'DeepSeek 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: 'DeepSeek 官方识图未实测，可试发；MiniMax 通道的 deepseek-flash 已探活通。' },
   },
   {
     id: 'kimi-cn', label: 'Kimi 国内', vendor: 'Moonshot',
@@ -91,6 +97,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国内站的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
     id: 'kimi-intl', label: 'Kimi 国际', vendor: 'Moonshot',
@@ -98,6 +106,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国际站的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
     id: 'anthropic', label: 'Anthropic Claude', vendor: 'Anthropic',
@@ -105,6 +115,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Anthropic 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Claude 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: true, note: 'Claude 3/4 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
     id: 'openai', label: 'OpenAI', vendor: 'OpenAI',
@@ -112,6 +124,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 OpenAI 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'OpenAI 生图本版未适配（未实测）。' },
+    vision: { supported: true, note: 'GPT-4o/5 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
     id: 'alibaba-cn', label: '阿里百炼国内', vendor: 'Alibaba',
@@ -119,6 +133,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填阿里百炼的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: '阿里百炼生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: '通义 Qwen-VL 系可试发，未实测。' },
   },
   {
     id: 'zai', label: 'Z.AI GLM', vendor: 'Z.AI',
@@ -126,6 +142,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: ['glm-5.2', 'glm-5', 'glm-4-9b'],
     note: '填 Z.AI 的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'Z.AI 生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: 'GLM-4V 系可试发，未实测。' },
   },
   {
     id: 'ark', label: '火山方舟', vendor: 'Volcengine',
@@ -133,6 +151,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: false,
     fallbackModels: ['ark-code-latest'],
     note: '填火山方舟的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: '火山方舟生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: '豆包视觉系可试发，未实测。' },
   },
   {
     id: 'openrouter', label: 'OpenRouter', vendor: 'OpenRouter',
@@ -140,6 +160,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 OpenRouter 的 key。未实测：列表拉不到可手填模型名。',
+    imageGen: { supported: false, note: 'OpenRouter 生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: '取决于所选模型是否带 vision，可试发。' },
   },
   {
     id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
@@ -147,6 +169,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
     note: '其它 OpenAI 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
+    imageGen: { supported: false, note: '自定义服务生图未适配。' },
+    vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
   {
     id: 'custom-anthropic', label: '自定义（Anthropic 兼容）', vendor: '自定义',
@@ -154,6 +178,8 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
     note: '其它 Anthropic 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
+    imageGen: { supported: false, note: '自定义服务生图未适配。' },
+    vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
 ];
 export const DEFAULT_PROVIDER_ID = 'minimax-cn';
@@ -414,28 +440,25 @@ export function modelsUrl(base) {
   return /\/v\d+$/.test(norm) ? `${norm}/models` : `${norm}/v1/models`;
 }
 
-// 默认选中策略（秘书便宜档优先，明说理由）：
-// 已选模型还在列表里 → 不动；否则 flash/mini/haiku/lite/nano 类便宜档；
-// 再否则目录 fallback 里第一个在列表的；都没有 → 列表首个并明说。
-const CHEAP_PATTERNS = [
+// 默认选中策略（2026-12-22 用户定死：有 BYOK 大模型永远优先
+// 大模型，小模型只在列表里全是小模型时兜底，绝不优先）：
+// 已选模型还在列表里 → 不动（用户选的小模型也尊重）；否则目录
+// 推荐档（fallbackModels 按大到小排）；再否则列表里第一个非
+// 小模型；全是 flash/mini/haiku/lite/nano 类小模型才选首个。
+const SMALL_PATTERNS = [
   /flash/i, /(^|[-_/])mini(?!max)([-_/]|$)/i, /haiku/i, /lite/i, /nano/i,
 ];
+const isSmallModel = (m) => SMALL_PATTERNS.some((pat) => pat.test(m));
 export function pickDefaultModel(models, { current = '', fallbackModels = [] } = {}) {
   const list = Array.isArray(models) ? models.filter(Boolean) : [];
   if (!list.length) return { model: '', reason: 'empty' };
   if (current && list.includes(current)) return { model: current, reason: 'current' };
-  for (const pat of CHEAP_PATTERNS) {
-    const hits = list.filter((m) => pat.test(m));
-    if (!hits.length) continue;
-    // 便宜档里优先目录推荐档（实测 MiniMax 上游同时供 DeepSeek-Flash 与
-    // MiniMax-M3.1-Flash，秘书默认应落在自家推荐档而非列表顺序第一）。
-    const preferred = fallbackModels.find((fb) => hits.includes(fb));
-    return { model: preferred || hits[0], reason: 'cheap' };
-  }
   for (const fb of fallbackModels) {
     if (list.includes(fb)) return { model: fb, reason: 'fallback' };
   }
-  return { model: list[0], reason: 'first' };
+  const big = list.find((m) => !isSmallModel(m));
+  if (big) return { model: big, reason: 'flagship' };
+  return { model: list[0], reason: 'small-only' };
 }
 
 export class DiscoveryError extends Error {
@@ -963,4 +986,26 @@ export async function discoverModels({
     clearTimeout(timer);
     signal?.removeEventListener?.('abort', onAbort);
   }
+}
+
+// 识图能力判定（P0-②）：供应商目录 vision 标记 + 模型名启发。
+// supported: true 已探活/官方明示；'unknown' 未实测可试发（UI 明说）；
+// false 已知纯文本模型，人话明说换模型，不发注定失败的请求。
+const VISION_MODEL_RE = /(vision|vl|gpt-4o|gpt-5|claude|gemini|minimax-m|deepseek-flash|glm-4v|qwen.*vl|doubao.*vision|kimi-k2|moonshot.*vision)/i;
+const TEXT_ONLY_MODEL_RE = /(embedding|whisper|tts|rerank|moderation)/i;
+export function visionSupport(providerId = '', model = '') {
+  const provider = providerById(providerId);
+  const m = String(model || '');
+  if (TEXT_ONLY_MODEL_RE.test(m)) {
+    return { supported: false, note: `模型 ${m} 不是聊天/识图模型，换一个视觉模型再发图。` };
+  }
+  if (provider?.vision?.supported === true) {
+    return { supported: true, note: provider.vision.note };
+  }
+  if (VISION_MODEL_RE.test(m)) {
+    return { supported: provider?.vision?.supported === false ? false : 'unknown',
+      note: provider?.vision?.note || '该模型名像视觉模型，未实测，可试发。' };
+  }
+  if (provider?.vision) return { supported: provider.vision.supported, note: provider.vision.note };
+  return { supported: 'unknown', note: '当前供应商识图未实测，可试发，失败会明说。' };
 }

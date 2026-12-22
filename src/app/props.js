@@ -3,6 +3,12 @@
 // 新闭包恒判脏（M3）；数据部分每次 propsFor 现算，由 update-router 签名去重。
 import { themeMeta } from '../components/app-shell.js';
 import { readLocalTasks, localTaskItems, setLocalTaskDone } from './counts.js';
+import { emotion } from '../modules/emotion.js';
+import { deriveAvatarState, avatarEvent } from '../modules/avatar-state.js';
+import { ASSISTANT_PRESETS } from '../modules/avatar.js';
+
+const momentsPersonaMap = () => Object.fromEntries(
+  ASSISTANT_PRESETS.map(p => [p.id, { name: p.name, avatarSrc: p.avatarSrc, heroSrc: p.heroSrc }]));
 
 const HOST_STATUS = {
   queued: 'queued', pending: 'queued', running: 'running', doing: 'running',
@@ -16,7 +22,8 @@ export function createProps(ctx) {
     store, navigate, refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
-    getHostCache, resetHostCache, getSecretaryPerms, chatStream,
+    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, moments,
+    chatWithTools = null, toolLayer = null,
   } = ctx;
   const goto = route => navigate(route);
 
@@ -27,7 +34,26 @@ export function createProps(ctx) {
     // onAsk 只归壳抽屉快捷提问（app.js 直传 shell），home B 版
     // 已删该 prop，装配层不再给 home 传死 prop（R16 P3）。
     onNeedSettings: () => goto('me'),
-    onBusyChange: busy => store.set({ chatBusy: !!busy }),
+    onBusyChange: busy => store.set({
+      chatBusy: !!busy, ...(busy ? {} : { chatSpeaking: false }),
+    }),
+    onPhaseChange: phase => {
+      if (phase === 'speaking') store.set({ chatSpeaking: true });
+    },
+    // 事件态统一出口：带身份校验的定时清除，旧定时器不误杀新事件
+    onAvatarEvent: state => {
+      const ev = avatarEvent(state, 4000);
+      store.set({ avatarEvent: ev });
+      setTimeout(() => {
+        if (store.get().avatarEvent === ev) store.set({ avatarEvent: null });
+      }, ev.until - Date.now() + 100);
+    },
+    onTurnEnd: ok => { if (ok) cb.onAvatarEvent('happy'); },
+    onAvatarTap: () => {
+      // 点她：害羞与心动交替（摸头钩子）
+      const cur = store.get().avatarEvent?.state;
+      cb.onAvatarEvent(cur === 'shy' ? 'love' : 'shy');
+    },
     onGotoMemory: () => goto('memory'),
     toast: (m, o) => toast(m, o),
     onThemeChange: theme => applyTheme(theme),
@@ -68,6 +94,12 @@ export function createProps(ctx) {
     onNeedYouAction: async (id, action) => {
       if (action === 'open') { goto('tasks'); return; }
       throw new Error('主机未提供 App 内审批端点（已核实端点只有任务/待处理只读）；请在主机 Workbench 处理，这里不假装已确认');
+    },
+    onInterject: async (id, text) => {
+      const r = await connect.interject(id, text);
+      toast('插话已送达主机任务');
+      refreshHost();
+      return r;
     },
     onTaskOpen: id => {
       const t = getHostCache().tasks.find(x => x.id === id);
@@ -151,7 +183,7 @@ export function createProps(ctx) {
     };
     return {
       ...base, ...connectCb,
-      assistantName: base.theme === 'nova' ? 'Nova' : '小桃',
+      assistantName: base.assistant?.name || (base.theme === 'nova' ? '澜姐' : '小桃'),
       status: statusMap[h.state] || 'unconfigured',
       tier: h.tier === 2 ? 'cloud' : h.tier === 1 ? 'home' : null,
       config: {
@@ -166,7 +198,20 @@ export function createProps(ctx) {
         lastCheckedAt: h.last_probe_at, lastSeenAt: h.last_ok_at,
         checks: h.state === 'connected'
           ? [{ key: 'probe', label: '探活', state: 'ok', detail: '任务接口可达' }] : [],
+        nextRetryAt: h.next_retry_at, failures: h.consecutive_failures,
+        lastError: h.last_error?.message || null,
       },
+      syncStatus: (() => {
+        try {
+          return {
+            configured: !!sync.configured,
+            queue: sync.queueLength ?? null,
+            lastSyncAt: sync.state?.last_sync_at ?? null,
+            endpoint: sync.state?.host_sync_endpoint || null,
+            authBlocked: !!sync.state?.auth_blocked,
+          };
+        } catch { return null; }
+      })(),
       tasks: hostCache.tasks.map(t => ({
         id: t.id, title: t.title, botName: h.host_name || '主机',
         status: t.needs_you ? 'need-you' : (HOST_STATUS[t.status] || 'queued'),
@@ -229,8 +274,8 @@ export function createProps(ctx) {
     }
     return {
       ...base, ...secretaryCb,
-      assistantName: base.theme === 'nova' ? 'Nova' : '小桃',
-      avatarSrc: themeMeta(base.theme).avatarSrc,
+      assistantName: base.assistant?.name || (base.theme === 'nova' ? '澜姐' : '小桃'),
+      avatarSrc: base.assistant?.src || themeMeta(base.theme).avatarSrc,
       snapshot: {
         items, needYou, notifications,
         permissions: getSecretaryPerms() || [],
@@ -246,22 +291,41 @@ export function createProps(ctx) {
 
   return function propsFor(route) {
     const s = store.get();
-    const base = { theme: s.theme, counts: s.counts, online: s.online };
+    const base = {
+      theme: s.theme, counts: s.counts, online: s.online,
+      assistant: s.assistant || null, user: s.user || null,
+      persona: s.persona || '', intimacy: s.intimacy || 'assistant',
+    };
     switch (route) {
       case 'home': return {
         // greeting/dateLabel 不传：home 组件按真实时钟自算，装配层不复制第三份问候逻辑。
         ...base,
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
-        onGoto: cb.goto, onRetry: cb.refreshAll,
+        stageState: (() => {
+          const derived = deriveAvatarState({
+            busy: s.chatBusy, speaking: s.chatSpeaking,
+            needYou: (s.counts?.needYou || 0) > 0, event: s.avatarEvent,
+          });
+          if (derived !== 'idle') return derived;
+          try { return emotion.snapshot(s.assistant?.presetId || 'xiaotao').avatarState; } catch { return 'idle'; }
+        })(),
+        animate: s.animationEnabled !== false,
+        onGoto: cb.goto, onRetry: cb.refreshAll, onAvatarTap: cb.onAvatarTap,
       };
       case 'chat': return {
-        ...base, avatarSrc: themeMeta(s.theme).avatarSrc, llmConfigured: s.llmConfigured,
+        ...base,
+        avatarSrc: s.assistant?.src || themeMeta(s.theme).avatarSrc,
+        assistant: s.assistant || null,
+        assistantName: s.assistant?.name || '', emotionPersonaId: s.assistant?.presetId || 'xiaotao',
+        assistantInitial: s.assistant?.initial || '',
+        userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
+        llmConfigured: s.llmConfigured,
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
-        onBusyChange: cb.onBusyChange, onGotoMemory: cb.onGotoMemory,
+        onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onTurnEnd: cb.onTurnEnd, onAvatarEvent: cb.onAvatarEvent, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
-        deps: { chatStream },
+        deps: { chatStream, chatTool, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
       };
       // writePause/privateMode 必须进 props 签名（R5 体验 P1 回归根因）：
       // 面板内部直读 llm 判暂停，但 router 靠 props 签名决定是否 update；
@@ -286,6 +350,16 @@ export function createProps(ctx) {
       };
       case 'secretary': return secretaryProps(base);
       case 'connect': return connectProps(base);
+      case 'avatar': return {
+        ...base, mode: 'assistant', llm, onBack: () => goto('me'), onGoto: cb.goto,
+      };
+      case 'moments': return {
+        ...base, moments, personaMap: momentsPersonaMap(), toast: cb.toast, confirmDlg,
+        privateMode: !!s.privateMode, onCountsChange: cb.refreshAll,
+      };
+      case 'user-avatar': return {
+        ...base, mode: 'user', llm, onBack: () => goto('me'), onGoto: cb.goto,
+      };
       default: return base;
     }
   };
@@ -293,11 +367,14 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName'],
-  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'animationEnabled', 'intimacy'],
+  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
-  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured'],
-  secretary: ['theme', 'counts', 'online'],
-  connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured'],
+  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],
+  secretary: ['theme', 'counts', 'online', 'assistant'],
+  connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured', 'assistant'],
+  avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],
+  'user-avatar': ['theme', 'user', 'llmConfigured', 'privateMode'],
+  moments: ['theme', 'assistant', 'intimacy', 'privateMode'],
 };

@@ -603,6 +603,52 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
 - **自动出站明说**：填 key 防抖约 1 秒自动向所选供应商地址拉列表，
   UI hint 必须明说（只带 key 不带对话）。
 
+#### 生图适配（v1.1 线 B，image-gen.js）
+
+落点 `src/modules/image-gen.js`（纯适配器，UI 集成归 A 线）+
+目录每家 `imageGen:{supported, model?, note}` 标记（providers.js）。
+已核通路只有 MiniMax 国内 H3-Image（官方文档 2026-12-21 查证）：
+`POST https://api.minimax.cn/v1/images/generations`（文生图）与
+`/v1/images/edits`（1~16 张参考图，JSON `images[].image_url`，
+data URI/公网 URL 均可），OpenAI Images 兼容，同一把 key Bearer。
+DeepSeek/Kimi 无生图接口；MiniMax 国际/OpenAI/百炼/Z.AI/方舟/
+OpenRouter 未适配未实测，标记明说，不假装支持。
+
+- **契约**：`imageGenCapability(providerOrCfg)` →
+  `{supported, reason, costPerImageCny, providerId, model}`（入参认
+  provider 对象/id/cfg，cfg 认 llm.cfg 形态 base/key/providerId
+  与 baseUrl/apiKey 别名）；`generateAvatarImages({cfg, prompt,
+  referenceImages=[], count=1, fetchImpl})` →
+  `{images:[{dataUrl, mime}], costCny, model, transport}`，
+  参考图非空走 edits（角色一致性多状态），空走 generations；
+  `estimateAvatarSetCost(count)` 费用估算。单价单源
+  `IMAGE_GEN_COST_PER_IMAGE_CNY=0.143`（1K/张，人民币）。
+- **控费与非幂等**：`area` 钉死 `1K`（官方默认 4K）；端点非幂等，
+  超时/断开后服务端仍可能完成并计费——零自动重试，超时/断网/
+  5xx/空结果文案明说「可能已扣费」，重试由用户当场决定。
+  客户端超时默认 600 秒（官方建议下限）。`count` 1~10、
+  参考图 ≤16，出站前校验拒绝零 fetch。
+- **资产口径**：`response_format=url` 链接 24 小时过期，返回后
+  立即下载转 dataURL 落本地，URL 不当资产存；下载不带 key
+  （签名链接去 CDN 域）；无透明背景（jpeg/png/webp 均无 alpha），
+  UI 靠圆形裁切/背景融合，不承诺抠图。
+- **通道与安全**：出站走 native-http 原生桥（绕 CORS），注入
+  fetchImpl 明说 `transport='injected'`，缺省 resolveOutboundFetch
+  与 llm/providers 同口径；`redirect:'error'`；key 只进
+  Authorization 头，不进 URL/日志/错误（detail scrub 抹 key）；
+  私密模式 fail-closed 拒绝（生图是远程出站）；公网 http 拒绝
+  带 key 出站。错误 kind 人话分类：auth/balance/rate-limit/
+  timeout/not-supported/private/no-key/bad-input/insecure/
+  network/server/http/bad-shape/download/too-large/aborted。
+- **探活（2026-12-21，家里 WSL CCP MiniMax Plan key，key 不落盘
+  不记录）**：`generations` 1 张 1K 1:1 真调用 200，8.3 秒，
+  1024×1024 jpeg 260KB，URL 域 media.cdn.minimax.cn 立即下载
+  成功，图存 `report/avatar-v11/probe/probe-1k.jpg`。费用口径：
+  Plan key 走 M Plan 配额（与文本共享 5 小时/周配额），按量价
+  约 ¥0.143/张（1K）为目录估算口径，本次实际扣配额还是扣余额
+  未从账单侧核（响应含 usage 字段，内容未记录）；edits 真调用
+  未探（mock 覆盖请求形态），真机原生桥面未验。
+
 #### readBodyCapped 逐块帽登记（R9-1 单一真相源，R10 补登记，R11 清单对账）
 
 `readBodyCapped(res, capBytes, {race, onChunk})` +
