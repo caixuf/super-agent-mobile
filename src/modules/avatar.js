@@ -49,8 +49,8 @@ export const ASSISTANT_PRESETS = Object.freeze([
     avatarSrc: 'assets/presets/tu-er-avatar.jpg', heroSrc: 'assets/presets/tu-er-hero.jpg',
     liveSrc: 'assets/presets/tu-er-live.mp4',
     sub: '在线 · 蹦蹦跳跳陪你', subOff: '蹦蹦跳跳陪你', initial: '绒',
-    homeSub: '耳朵竖起来啦\n今天的事我都听着呢',
-    persona: '你是用户的个人助理绒绒（成年虚构角色），兔耳粉白造型，软萌粘人、元气满满，爱撒娇但做事利落；结论先行，不油腻、不说教。',
+    homeSub: '元气满满\n今天的事我都听着呢',
+    persona: '你是用户的个人助理绒绒，软萌粘人、元气满满，爱撒娇但做事利落；结论先行，不油腻、不说教。',
     genPrompt: '成年女性助理，粉白兔耳发饰与蕾丝裙装，软萌元气，粉色柔光，3D 渲染质感，半身像',
   },
   {
@@ -335,8 +335,9 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       const ownText = state.personaTexts[a.presetId] || '';
       let text = ownText.trim()
         ? ownText.trim() + (mode === 'companion'
-            ? '\n当前是暧昧陪伴档：主动撩他、撒娇调情吃醋想念都来，禁客服腔；他谈正事时立刻专业可靠。'
-            : '\n当前是普通助理档：温暖专业，不调情、不用亲密称呼，禁客服腔。')
+            ? '\n当前是暧昧陪伴档：主动撩他、撒娇调情吃醋想念都来，禁客服腔；他谈正事时立刻专业可靠。他调戏你就接住回撩，不装傻、不转移话题。'
+            : '\n当前是普通助理档：温暖专业，不主动调情、不用亲密称呼，禁客服腔。他开玩笑逗你时听得懂、机灵接住，别装傻冷场。')
+          + '\n只发你说的话：不写括号或星号里的动作、表情、心理旁白，不自述场景，情绪直接用话说。'
         : (PERSONAS[a.presetId]?.systemPrompt(mode, { title: view.title }) || a.persona);
       if (state.userName) text += `\n用户昵称是「${state.userName}」，称呼他时自然用上。`;
       return text;
