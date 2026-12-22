@@ -112,6 +112,10 @@ export function mountMoments(root, props = {}) {
     head.append(el('span', 'moments-post__time', fmtWhen(post.createdAt) || ''));
     body.append(head);
     body.append(el('p', 'moments-post__text', post.text));
+    // 文案来源明说：模型没连上/离线时的兜底文案不冒充她现写的
+    if (post.textSource === 'fallback') {
+      body.append(el('p', 'moments-post__scene', '离线兜底文案 · 连上模型后她会自己写'));
+    }
     const photoSrc = post.imageData || post.image || who.heroSrc || (isCurrent ? p.heroSrc : '');
     if (photoSrc) {
       const img = el('img', 'moments-post__photo');
@@ -158,7 +162,8 @@ export function mountMoments(root, props = {}) {
       for (const c of post.comments) {
         const row = el('p', 'moments-comment');
         row.append(el('b', '', c.author === 'her' ? authorName : '你'));
-        row.append(document.createTextNode(`：${c.text}`));
+        row.append(document.createTextNode(`：${c.text}`
+          + (c.author === 'her' && c.source === 'fallback' ? '（离线兜底文案）' : '')));
         box.append(row);
       }
       body.append(box);
@@ -235,10 +240,11 @@ export function mountMoments(root, props = {}) {
     } else if (action === 'comment-send') {
       const input = root.querySelector('.moments-comment-input');
       const text = input?.value || '';
-      const r = p.moments.comment(id, text);
+      const r = await p.moments.comment(id, text);
       if (!r.ok) { p.toast(r.message || '评论没发出去'); return; }
       draft = ''; openCommentId = '';
       if (r.message) p.toast(r.message);
+      else if (r.reply?.source === 'fallback') p.toast('她回你啦（模型没连上，这句是离线兜底文案）');
       else if (r.gained) p.toast(`她回你啦 · 亲密度 +${r.gained}`);
       render(); p.onCountsChange();
     } else if (action === 'delete') {
@@ -253,9 +259,10 @@ export function mountMoments(root, props = {}) {
       if (openCommentId === id) openCommentId = '';
       render(); p.onCountsChange();
     } else if (action === 'post-now') {
-      const r = p.moments.postNow();
+      const r = await p.moments.postNow();
       if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
-      p.toast('她发好啦');
+      p.toast(r.textSource === 'fallback'
+        ? '她发好啦（模型没连上，这条是离线兜底文案）' : '她发好啦');
       render(); p.onCountsChange();
       root.querySelector('.moments-post')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }

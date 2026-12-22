@@ -15,6 +15,10 @@
 // 去重/投递日志按 bot 分账——跟小桃聊不算理过澜姐。提醒/日程/短信/
 // 天气/位置/任务是共享能力信号，去重全局一份（通知过一次不换人重发）；
 // 每日上限与最小间隔是用户级防打扰闸，全局一份。设置是用户偏好，全局。
+// 文案走 BYOK 大模型按人设+场景现生成（line-gen 注入
+// generateLine）；copyFor 模板只作离线/失败兜底，决策与审计账
+// 带 source 明说。事实信号（提醒/日程/任务）校验必含标题，
+// 模型改掉事实即判废回落。
 // 边界：不操纵情感依赖——文案只惦记/提醒，不贬低现实关系、
 // 不索取、不阻止离开；用户随时可关总开关/分信号，清痕删两键。
 // 纯逻辑 + 注入 storage/now，Node 可测；通知投递注入 deliver。
@@ -176,6 +180,47 @@ function copyFor(signal, ctx) {
   }
 }
 
+/** 模型生成用的真事实 + 必含校验 token（防模型改掉标题/时间）。 */
+function factsFor(signal, ctx) {
+  switch (signal) {
+    case 'reminder': {
+      const t = ctx.reminder?.title || '有件事到时间了';
+      return { facts: `提醒事项：「${t}」，还有不到半小时`, mustInclude: [t] };
+    }
+    case 'task': {
+      const t = ctx.task?.title || '后台任务';
+      return { facts: `刚办完的任务：「${t}」`, mustInclude: [t] };
+    }
+    case 'calendar': {
+      const n = ctx.calendar?.next;
+      const t = n?.title || '下一场日程';
+      const mins = Number.isFinite(n?.minutesUntil) ? n.minutesUntil : null;
+      return {
+        facts: `下一场日程：「${t}」${mins === null ? '' : `，还有 ${mins} 分钟`}`
+          + `${n?.location ? `，地点 ${n.location}` : ''}`,
+        mustInclude: [t],
+      };
+    }
+    case 'sms': {
+      const c = ctx.sms?.counts || {};
+      const bits = [];
+      if (c.express) bits.push('快递到了');
+      if (c.important) bits.push('有重要短信');
+      if (c.bill) bits.push('有账单短信');
+      if (c.travel) bits.push('有出行短信');
+      return { facts: `新短信类别：${bits.join('、') || '有新短信'}（不知道正文）`, mustInclude: [] };
+    }
+    case 'weather':
+      return { facts: `天气建议：${ctx.weather?.advice || '出门前看一眼天气'}`, mustInclude: [] };
+    case 'place':
+      return { facts: ctx.place?.place === 'home' ? '他刚到家' : '他刚出门', mustInclude: [] };
+    case 'late-night':
+      return { facts: '现在快到休息时间了，他今晚还在用手机', mustInclude: [] };
+    default:
+      return { facts: '你们已经好几个小时没说话了', mustInclude: [] };
+  }
+}
+
 // ---------------------------------------------------------------- 信号源
 // 每路信号产出候选 {signal, key, ctx} 或 null；key 用于同日去重。
 function collectSignals(input, settings) {
@@ -242,7 +287,7 @@ function collectSignals(input, settings) {
 }
 
 // ---------------------------------------------------------------- 引擎
-export function createProactive({ storage, now = () => Date.now(), deliver = null } = {}) {
+export function createProactive({ storage, now = () => Date.now(), deliver = null, generateLine = null } = {}) {
   const kv = adaptStorage(storage
     ?? (typeof localStorage !== 'undefined' ? localStorage : undefined));
 
@@ -372,11 +417,26 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         return { send: false, reason: 'min-gap', signal: pick.signal };
       }
 
-      const { title, body } = copyFor(pick.signal, {
+      const copyCtx = {
         persona: input.persona, mode: input.mode, now: at,
         reminder: pick.reminder, task: pick.task, seed: input.seed,
         calendar: pick.calendar, sms: pick.sms, weather: pick.weather, place: pick.place,
-      });
+      };
+      const fallbackCopy = copyFor(pick.signal, copyCtx);
+      const title = fallbackCopy.title;
+      let body = fallbackCopy.body;
+      let source = 'fallback';
+      if (typeof generateLine === 'function') {
+        const { facts, mustInclude } = factsFor(pick.signal, copyCtx);
+        const gen = await generateLine({
+          personaId: botId, mode: input.mode,
+          scene: `proactive-${pick.signal}`, facts,
+          emotion: input.emotionMood || '',
+          fallback: body, maxChars: 90, mustInclude,
+        });
+        body = gen.text;
+        source = gen.source;
+      }
       let delivered = 'none';
       if (deliver) {
         try { delivered = await deliver({ signal: pick.signal, title, body }) || 'ok'; }
@@ -397,9 +457,9 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (pick.signal === 'task') fresh.pendingTasks = [];
       if (pick.signal === 'idle') freshBot.idleStreak = (freshBot.idleStreak || 0) + 1;
       freshBot.log = [...freshBot.log,
-        { at, personaId: botId, signal: pick.signal, title, body, delivered }].slice(-50);
+        { at, personaId: botId, signal: pick.signal, title, body, delivered, source }].slice(-50);
       saveState(fresh);
-      return { send: true, signal: pick.signal, title, body, delivered, reason: 'sent' };
+      return { send: true, signal: pick.signal, title, body, delivered, source, reason: 'sent' };
     },
     /**
      * 下一次原生预约（App 被杀也能发）：idle 阈值时刻 / 今晚催睡窗口，
@@ -439,6 +499,24 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         persona: input.persona, mode: input.mode, now: pick.fireAt,
       });
       return { ...pick, title, body };
+    },
+    /**
+     * 预约文案模型版：nextWake 定时刻/信号，大模型按触发时刻
+     * 场景写文案；失败回落模板并带 source 明说。App 被杀后原生
+     * 直接投递这句，所以生成发生在预约时（装配层 fire-and-forget）。
+     */
+    async nextWakeAsync(input = {}) {
+      const wake = this.nextWake(input);
+      if (!wake || typeof generateLine !== 'function') {
+        return wake ? { ...wake, source: 'fallback' } : null;
+      }
+      const { facts, mustInclude } = factsFor(wake.signal, {});
+      const gen = await generateLine({
+        personaId: input.persona, mode: input.mode,
+        scene: `proactive-${wake.signal}`, facts,
+        fallback: wake.body, maxChars: 90, mustInclude,
+      });
+      return { ...wake, body: gen.text, source: gen.source };
     },
     /** 私密清痕：删设置+状态两键。 */
     clearTraces() {

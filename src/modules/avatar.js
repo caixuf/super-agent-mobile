@@ -20,6 +20,8 @@
 // 光影色调排版暧昧不露骨，语气同理——亲近、撩人、有分寸。
 
 import { PERSONAS, createIntimacy, greetingFor, parseIntimacyModes, receiptLine } from './persona.js';
+// 台词大模型生成（line-gen）：首页问候/回执走预生成缓存，模板仅兜底
+import { lineGen, heroKindForHour } from './line-gen.js';
 
 export const AVATAR_STORAGE_KEY = 'sa_avatar_v1';
 export const INTIMACY_STORAGE_KEY = 'sa_intimacy_mode';
@@ -312,7 +314,10 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
         liveSrc: state.assistantKind === 'preset' ? (preset.liveSrc || '') : '',
         homeSub: preset.homeSub, persona: preset.persona, genPrompt: preset.genPrompt,
         personaId: preset.id, personaText: state.personaTexts[preset.id] || '',
-        greeting: greetingFor(preset.id, undefined, modeFor(preset.id)),
+        greeting: lineGen.microLine(preset.id, modeFor(preset.id),
+          heroKindForHour(new Date().getHours()),
+          greetingFor(preset.id, undefined, modeFor(preset.id)),
+          new Date().getDate()).text,
         intimacyView: createIntimacy({ storage: store }).get(preset.id),
       };
     },
@@ -350,7 +355,14 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       return commit({ ...state, personaTexts,
         personaText: personaTexts[state.presetId] || '' });
     },
-    receipt(kind, n) { const id = api.currentAssistant().presetId; return receiptLine(id, kind, modeFor(id), n); },
+    receipt(kind, n) {
+      const id = api.currentAssistant().presetId;
+      const mode = modeFor(id);
+      const micro = lineGen.microLine(id, mode, kind,
+        receiptLine(id, kind, mode, 0), new Date().getDate());
+      if (micro.source !== 'model') return receiptLine(id, kind, mode, n);
+      return kind === 'remembered' && n > 0 ? `${micro.text}（${n} 条）` : micro.text;
+    },
 
     // 相处模式按 bot：缺省读/写当前 bot，传 presetId 读/写指定 bot
     getIntimacy: (presetId = state.presetId) => modeFor(presetId),

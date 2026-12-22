@@ -27,6 +27,7 @@ import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
+import { lineGen } from '../modules/line-gen.js';
 import { createPhoneControl } from '../modules/phone-control.js';
 
 const REGISTRY = {
@@ -45,6 +46,7 @@ const REGISTRY = {
 export function createAssembly(ctx) {
   const {
     store, getShell, memory, embedState, llm, chatStreamRaw, chatWithToolsRaw = null,
+    chatCompleteRaw = null,
     // 规则抽取按档 admit（R3 收口）：detailed 带 source 档位；旧签名
     // extractByRules 注入仅作测试缝兼容（包装为 chat-rule 档），生产走 detailed。
     extractByRulesDetailed = ctx.extractByRules
@@ -63,9 +65,37 @@ export function createAssembly(ctx) {
   let hostRefreshing = false;
   let secretaryPerms = null;
 
+  // 台词大模型生成层（line-gen）：全 App 台词走用户 BYOK 模型
+  // 按人设+情绪+场景现生成，模板仅离线/失败兜底并明说来源。
+  // 私密模式不生成（文案不出站）；没填 key/闸未知同样兜底。
+  lineGen.configure({
+    complete: typeof chatCompleteRaw === 'function' ? chatCompleteRaw : null,
+    canGenerate: () => {
+      if (llm.privateMode || llm.privateModeUnknown) return { ok: false, reason: 'private' };
+      if (!llm.configured) return { ok: false, reason: 'no-model' };
+      return true;
+    },
+    contextFor: (personaId) => {
+      let moodLabel = '';
+      try { moodLabel = emotion.snapshot(personaId).moodLabel; } catch { /* 读不到不编 */ }
+      let title = '';
+      try { title = createIntimacy({}).get(personaId).title; } catch { /* 同上 */ }
+      return { moodLabel, title };
+    },
+  });
+  const generateLine = (args) => lineGen.generate(args);
+  // 微台词池后台预生成（胶囊/回执/首页问候同步取句不等模型）
+  const refreshMicroLines = () => {
+    try {
+      const a = avatarStore.currentAssistant();
+      void lineGen.refreshMicro(a.presetId, avatarStore.getIntimacy());
+    } catch { /* 刷新失败保留旧缓存/兜底 */ }
+  };
+
   // 主动关怀（P0-③）：信号→审议→闸门→投递，默认关；投递走原生
   // 低打扰渠道 postCare，无原生桥回落 App 内 toast（明说不假装系统通知）。
   const proactive = ctx.proactive || createProactive({
+    generateLine,
     deliver: async ({ signal, title, body }) => {
       const native = globalThis.Capacitor?.Plugins?.Secretary;
       if (native?.postCare) {
@@ -96,7 +126,7 @@ export function createAssembly(ctx) {
 
   // 主动问候（进 App/回前台）：App 内卡片，默认开设置可关；
   // 频率闸在 greeting 模块，情境只用已授权信号+本地提醒+情绪。
-  const greeting = ctx.greeting || createGreeting();
+  const greeting = ctx.greeting || createGreeting({ generateLine });
   let greetingEvaluating = false;
   async function maybeGreet(trigger = 'boot') {
     if (greetingEvaluating || llm.privateMode || llm.privateModeUnknown) return null;
@@ -112,7 +142,7 @@ export function createAssembly(ctx) {
       const a = avatarStore.currentAssistant();
       let mood = '';
       try { mood = emotion.snapshot(a.presetId || 'xiaotao').moodLabel; } catch { /* 情绪读不到不编 */ }
-      const decision = greeting.evaluate({
+      const decision = await greeting.evaluateAsync({
         trigger, context, reminders, emotionMood: mood,
         persona: a.presetId, mode: avatarStore.getIntimacy(),
         lastChatAt: proactive.state(a.presetId).lastChatAt, // 久未聊归当前 bot
@@ -148,6 +178,7 @@ export function createAssembly(ctx) {
         foreground: typeof document !== 'undefined' && !document.hidden,
         persona: avatarStore.currentAssistant().presetId,
         mode: avatarStore.getIntimacy(),
+        emotionMood: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel; } catch { return ''; } })(),
       });
       scheduleCareWake();
       return decision;
@@ -162,15 +193,20 @@ export function createAssembly(ctx) {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
     if (!native?.scheduleCare) return;
     if (llm.privateMode || llm.privateModeUnknown) { native.scheduleCare({ fireAt: 0 }).catch(() => {}); return; }
-    try {
-      const wake = proactive.nextWake({
-        persona: avatarStore.currentAssistant().presetId,
-        mode: avatarStore.getIntimacy(),
-      });
-      native.scheduleCare(wake
-        ? { id: wake.signal, fireAt: wake.fireAt, title: wake.title, body: wake.body }
-        : { fireAt: 0 }).catch(() => {});
-    } catch { /* 预约失败不影响 App 内评估 */ }
+    // 预约文案也走大模型现生成（App 被杀后原生直接投递这句），
+    // 失败回落模板；异步不挡评估主链。
+    void (async () => {
+      try {
+        const wake = await proactive.nextWakeAsync({
+          persona: avatarStore.currentAssistant().presetId,
+          mode: avatarStore.getIntimacy(),
+        });
+        if (llm.privateMode || llm.privateModeUnknown) return;
+        await native.scheduleCare(wake
+          ? { id: wake.signal, fireAt: wake.fireAt, title: wake.title, body: wake.body }
+          : { fireAt: 0 });
+      } catch { /* 预约失败不影响 App 内评估 */ }
+    })();
   }
 
   const router = createUpdateRouter({
@@ -229,6 +265,8 @@ export function createAssembly(ctx) {
     connect,
     phoneControl,
     personaName: () => themeMeta(store.get().theme).name,
+    personaId: () => avatarStore.currentAssistant().presetId,
+    personaMode: () => avatarStore.getIntimacy(),
     isPrivatePaused: () => llm.memoryWritePaused === true,
     onReceipt: (r) => {
       // 回执只触发重算（deriveAvatarState 优先级），不直接覆盖状态
@@ -262,6 +300,7 @@ export function createAssembly(ctx) {
   // 她的朋友圈：亲密度加分单源落 persona；升级记 pending 庆祝动态
   // （频率闸内顺延补发）；私密闸读 llm.privateMode 单一真相源。
   const moments = createMoments({
+    generateLine,
     onGain: (personaId, delta) => {
       const r = createIntimacy({}).add(personaId, delta);
       if (r.leveledUp) moments.queueCelebrate(personaId, r.levelName);
@@ -347,20 +386,31 @@ export function createAssembly(ctx) {
     toggleLike: id => moments.toggleLike(id),
     comment: (id, text) => clearing
       ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再评论。' }
-      : moments.comment(id, text, momentsCtx()),
+      : moments.commentAsync(id, text, {
+        ...momentsCtx(),
+        mood: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel; } catch { return ''; } })(),
+      }),
     remove: id => moments.remove(id),
-    postNow: () => clearing
+    postNow: async () => clearing
       ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
-      : afterMomentPost(moments.post({ ...momentsCtx(), source: 'manual' })),
-    maybeAuto: () => {
+      : afterMomentPost(await moments.postAsync({
+        ...momentsCtx(), source: 'manual',
+        mood: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel; } catch { return ''; } })(),
+      })),
+    maybeAuto: async () => {
       if (clearing) return { ok: false, reason: 'clearing' };
+      try {
       let mood = '';
       try {
         mood = emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel;
       } catch { /* 情绪读不到场景按类型选 */ }
-      return afterMomentPost(moments.maybeAuto({
+      return afterMomentPost(await moments.maybeAutoAsync({
         ...momentsCtx(), event: detectMomentEvent(), mood,
       }));
+      } catch (e) {
+        console.warn('[app] 朋友圈自动发失败（本轮跳过）', e?.message || e);
+        return { ok: false, reason: 'error' };
+      }
     },
     markSeen: () => moments.markSeen(avatarStore.currentAssistant().presetId),
   };
@@ -368,7 +418,7 @@ export function createAssembly(ctx) {
   // 挡住的首条不在朋友圈留下旧形象署名顶在最前。
   try {
     llm.ready?.then(() => {
-      try { momentsApi.maybeAuto(); refreshAll(); } catch { /* 不挡启动 */ }
+      try { momentsApi.maybeAuto(); refreshMicroLines(); refreshAll(); } catch { /* 不挡启动 */ }
     });
   } catch { /* ready 缺失走进屏/回前台补发 */ }
   const chatToolExecutor = createChatToolExecutor({
@@ -414,9 +464,9 @@ export function createAssembly(ctx) {
     },
     secretary,
     moments: {
-      post: ({ kind, text }) => clearing
+      post: async ({ kind, text }) => clearing
         ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
-        : afterMomentPost(moments.post({ ...momentsCtx(), kind, text, source: 'chat' })),
+        : afterMomentPost(await moments.postAsync({ ...momentsCtx(), kind, text, source: 'chat' })),
     },
     readClipboard: async () => {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
@@ -507,6 +557,7 @@ export function createAssembly(ctx) {
     // bot 为中心：换人后新 bot 按自己的账主动问候（本时段问候过/
     // 间隔内被 greeting 闸挡下，不刷屏）；上一位吃醋仍默认关。
     maybeGreet('switch');
+    refreshMicroLines();
     try {
       if (!loadJealousy(localStorage).enabled) return;
       if (llm.privateMode || llm.privateModeUnknown) return;
@@ -742,6 +793,7 @@ export function createAssembly(ctx) {
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
       await step('emotion', () => emotion.invalidate());
       await step('moments', () => moments.clearAll());
+      await step('lineGen', () => lineGen.clearTraces());
       await step('avatar', () => { avatarStore.invalidateAfterClear?.(); clearPersonaTraces(); });
       await step('phoneControl', async () => { await phoneControl.stopSession?.('清痕'); phoneControl.clearAudit?.(); });
       await step('careWake', async () => { await globalThis.Capacitor?.Plugins?.Secretary?.scheduleCare?.({ fireAt: 0 }); });
@@ -817,6 +869,7 @@ export function createAssembly(ctx) {
   async function onForeground() {
     refreshAll();
     try { momentsApi.maybeAuto(); } catch { /* 自动发失败不挡回前台 */ }
+    refreshMicroLines();
     try { secretary.tick(); } catch (e) { console.warn('[app] secretary tick 失败', e); }
     await drainSecretaryNow();
     maybeGovernNow();

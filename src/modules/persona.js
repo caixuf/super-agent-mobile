@@ -19,6 +19,9 @@
 //
 // 主动文案（早安/晚安/想念）：proactiveLine() 只产文案、不发通知；
 // 通知默认关，用户在设置里主动开才发（A 线接通知时守此口径）。
+// 台词口径（2026-12-22 模板干掉）：本文件 greeting/lines/RECEIPTS
+// 句池只作离线/失败兜底；正常路径全部走 line-gen 大模型按
+// 人设+情绪+场景生成，兜底带 source 明说不冒充。
 //
 // 本模块零依赖、纯函数+注入 storage，可在 Node 直接测。
 
@@ -48,7 +51,7 @@ export function periodForHour(hour) {
 // ---------------------------------------------------------------- 人设
 // 每人设：{ id, name, tagline, greeting{时段}, lines{...}, titles[等级], systemPrompt(mode, opts) }
 // greeting 为两档通用（温暖但不越界）；暧昧专属句在 lines 与 companion 提示词里。
-// lines 每类 3 条轮换，避免复读感；pickLine 按种子确定性取句（可测、不随机抖）。
+// lines 每类 3 条轮换（离线兜底池）；pickLine 按种子确定性取句（可测、不随机抖）。
 
 function makeSystemPrompt(p) {
   return function systemPrompt(mode, opts = {}) {

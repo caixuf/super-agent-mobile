@@ -3,7 +3,7 @@ import { mountAppShell, createStore, themeMeta, ROUTES } from './components/app-
 import { createAssembly } from './app/assembly.js';
 import { memory, extractByRulesDetailed, embedState } from './memory.js';
 import { warmupEmbed } from './embed.js';
-import { llm, chatStream, chatWithTools } from './llm.js';
+import { llm, chatStream, chatComplete, chatWithTools } from './llm.js';
 import { sync, connect } from './api.js';
 import { secretary, secretaryReady, flushSecretary, drainSecretary } from './secretary.js';
 import { parseCaptureIntent } from './modules/secretary.js';
@@ -45,7 +45,7 @@ function applyTheme(theme) {
 let shell = null;
 const assembly = createAssembly({
   store, getShell: () => shell, applyTheme,
-  memory, extractByRulesDetailed, embedState, llm, chatStreamRaw: chatStream, chatWithToolsRaw: chatWithTools,
+  memory, extractByRulesDetailed, embedState, llm, chatStreamRaw: chatStream, chatCompleteRaw: chatComplete, chatWithToolsRaw: chatWithTools,
   sync, connect, secretary, parseCaptureIntent, drainSecretary,
 });
 

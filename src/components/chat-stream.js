@@ -27,6 +27,15 @@ import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { cleanAssistantText, cleanHistoryForModel, stripStageDirections } from '../modules/chat-hygiene.js';
 import { emotion } from '../modules/emotion.js';
 import { receiptLine, createIntimacy } from '../modules/persona.js';
+import { lineGen } from '../modules/line-gen.js';
+// 记住回执：大模型预生成微台词优先，模板池仅离线兜底
+function rememberedLine(state, n) {
+  const micro = lineGen.microLine(state.presetId, state.intimacyMode,
+    'remembered', '', new Date().getDate());
+  return micro.source === 'model' && micro.text
+    ? `${micro.text}（${n} 条）`
+    : receiptLine(state.presetId, 'remembered', state.intimacyMode, n);
+}
 import { contentEventState } from '../modules/avatar-state.js';
 import { readContext, contextGuidance } from '../modules/context-signals.js';
 import { createProactive } from '../modules/proactive.js';
@@ -794,7 +803,7 @@ export function mountChatStream(el, props = {}) {
     const candTotal = () => oc.nearCand + oc.conflictCand + oc.forwardedCand + oc.otherCand;
     const savedFootnote = (suffix = ' · 存在手机本地') => {
       const segs = [
-        oc.remembered ? receiptLine(state.presetId,'remembered',state.intimacyMode,oc.remembered) : '',
+        oc.remembered ? rememberedLine(state, oc.remembered) : '',
         oc.supersededActive ? '取代了旧说法' : '',
         oc.absorbed > oc.exactDup ? '和已记住的太像，没重复记' : '',
         oc.exactDup ? '已经记着了，没重复记' : '',
