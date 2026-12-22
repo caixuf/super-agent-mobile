@@ -22,6 +22,7 @@ import {
 } from '../modules/image-gen.js';
 import { mountAvatarStage } from './avatar-stage.js';
 import { createProactive } from '../modules/proactive.js';
+import { createGreeting } from '../modules/greeting.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -518,7 +519,14 @@ export function mountAvatarPicker(root, props = {}) {
         return !r?.status || r.status === 'granted';
       } catch { return false; }
     };
+    const greeting = props.greeting || createGreeting();
     careRows.append(
+      careToggle('进 App 主动问候', '打开 App 或切回来时她先开口，结合时段/日程/天气；同日每时段至多一次',
+        () => greeting.settings().enabled,
+        (on) => {
+          greeting.updateSettings({ enabled: on });
+          say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
+        }),
       careToggle('让她主动惦记我', '久未聊、提醒、日程、重要短信、天气变化时轻轻叫你',
         () => care.settings().enabled,
         async (on) => {
@@ -584,7 +592,7 @@ export function mountAvatarPicker(root, props = {}) {
     );
     root.append(careRows);
     root.append(el('p', 'avatar-picker__hint',
-      '主动通知默认关；开启后深夜 23:00–07:00 静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
+      '进 App 问候默认开（App 内卡片，不发通知）；主动通知默认关，开启后深夜 23:00–07:00 静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
     root.append(sectionTitle('她的人设'));
     root.append(el('p', 'avatar-picker__hint',

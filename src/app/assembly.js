@@ -19,6 +19,8 @@ import { createMoments } from '../modules/moments.js';
 import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
+import { createGreeting } from '../modules/greeting.js';
+import { showGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
@@ -74,6 +76,60 @@ export function createAssembly(ctx) {
       return 'in-app';
     },
   });
+  // 本地情境四路（日历/短信/天气/位置）：逐项同意才读，权限没给的
+  // 路 status 明说、不产信号；私密态不读；读失败回 null 不拦其余。
+  async function readCareContext() {
+    const privGate = (() => { try { return privateModeGateState().state !== 'off'; } catch { return true; } })();
+    if (privGate) return null;
+    try {
+      const sig = proactive.settings().signals;
+      if (!sig.calendar && !sig.sms && !sig.weather && !sig.place) return null;
+      return await readContext({
+        native: globalThis.Capacitor?.Plugins?.Secretary,
+        sources: { calendar: sig.calendar, sms: sig.sms, weather: sig.weather, place: sig.place },
+        geofences: secretary.listGeofences?.() || [],
+        lastPlaceEvent: secretary.lastPlaceEvent?.() || null,
+      });
+    } catch { return null; }
+  }
+
+  // 主动问候（进 App/回前台）：App 内卡片，默认开设置可关；
+  // 频率闸在 greeting 模块，情境只用已授权信号+本地提醒+情绪。
+  const greeting = ctx.greeting || createGreeting();
+  let greetingEvaluating = false;
+  async function maybeGreet(trigger = 'boot') {
+    if (greetingEvaluating || llm.privateMode || llm.privateModeUnknown) return null;
+    if (!greeting.settings().enabled) return null;
+    greetingEvaluating = true;
+    try {
+      const context = await readCareContext();
+      let reminders = [];
+      try {
+        reminders = (secretary.listReminders?.() || [])
+          .map(r => ({ title: r.title, at: r.nextFire }));
+      } catch { /* 秘书未 load 本轮无提醒情境 */ }
+      const a = avatarStore.currentAssistant();
+      let mood = '';
+      try { mood = emotion.snapshot(a.presetId || 'xiaotao').moodLabel; } catch { /* 情绪读不到不编 */ }
+      const decision = greeting.evaluate({
+        trigger, context, reminders, emotionMood: mood,
+        persona: a.presetId, mode: avatarStore.getIntimacy(),
+        lastChatAt: proactive.state().lastChatAt,
+      });
+      if (decision.greet) {
+        showGreetingCard({
+          name: decision.title, avatarSrc: a.src, body: decision.body,
+          chips: decision.chips,
+          onTap: () => { location.hash = '#/chat'; },
+        });
+      }
+      return decision;
+    } catch (e) {
+      console.warn('[app] 主动问候评估失败（本轮跳过）', e?.message || e);
+      return null;
+    } finally { greetingEvaluating = false; }
+  }
+
   let careEvaluating = false;
   async function evaluateCare(taskEvent = null) {
     if (careEvaluating || !proactive.settings().enabled || llm.privateMode || llm.privateModeUnknown) return null;
@@ -85,20 +141,7 @@ export function createAssembly(ctx) {
         reminders = (secretary.listReminders?.() || [])
           .map(r => ({ id: r.id, title: r.title, at: r.nextFire, status: r.status }));
       } catch { /* 秘书未 load 时本轮无提醒信号，不编造 */ }
-      // 本地情境四路（日历/短信/天气/位置）：权限没给的路 status 明说、
-      // 不产信号；读失败不拦评估（其余信号照常）。
-      let context = null;
-      const privGate = (() => { try { return privateModeGateState().state !== 'off'; } catch { return true; } })();
-      try {
-        if (privGate) throw new Error('private-mode');
-        const sig = proactive.settings().signals;
-        context = await readContext({
-          native: globalThis.Capacitor?.Plugins?.Secretary,
-          sources: { calendar: sig.calendar, sms: sig.sms, weather: sig.weather, place: sig.place },
-          geofences: secretary.listGeofences?.() || [],
-          lastPlaceEvent: secretary.lastPlaceEvent?.() || null,
-        });
-      } catch { context = null; }
+      const context = await readCareContext();
       const decision = await proactive.evaluate({
         reminders, taskEvent, context,
         foreground: typeof document !== 'undefined' && !document.hidden,
@@ -562,6 +605,7 @@ export function createAssembly(ctx) {
       await step('llm', () => llm._invalidateAfterClear?.());
       await step('secretary', () => secretary.resetAfterClear?.());
       await step('proactive', () => proactive.clearTraces());
+      await step('greeting', () => greeting.clearTraces());
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
       await step('emotion', () => emotion.invalidate());
       await step('moments', () => moments.clearAll());
@@ -645,6 +689,7 @@ export function createAssembly(ctx) {
     maybeGovernNow();
     refreshHost();
     evaluateCare();
+    maybeGreet('foreground');
   }
 
   // 返回本轮回复正文（语音 onTranscript 朗读用）；无回复回 null。
@@ -770,6 +815,7 @@ export function createAssembly(ctx) {
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,
     sendText, onMenuAction, onStoreChange, onFocusOut,
-    clearTraces, drainSecretaryNow, maybeGovernNow, onForeground,
+    clearTraces, drainSecretaryNow, maybeGovernNow, onForeground, maybeGreet,
+    noteSeen: () => greeting.noteSeen(),
   };
 }

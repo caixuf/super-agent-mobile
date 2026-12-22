@@ -1,0 +1,54 @@
+/* greeting-card 主动问候卡：浮 tabbar 上方，低密度一卡说清 */
+.greeting-card {
+  position: absolute;
+  left: var(--space-4, 1rem); right: var(--space-4, 1rem);
+  bottom: calc(var(--safe-b, 0px) + 9.5rem);
+  z-index: var(--z-toast, 90);
+  display: flex; align-items: flex-start; gap: var(--space-3, .75rem);
+  padding: var(--space-4, 1rem);
+  border-radius: var(--radius-l, 1.25rem);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg, var(--shadow, none));
+  opacity: 0; transform: translateY(.75rem) scale(.98);
+  transition: opacity .24s ease, transform .24s ease;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.greeting-card.is-in { opacity: 1; transform: none; }
+.greeting-card.is-out { opacity: 0; transform: translateY(.5rem) scale(.98); }
+.greeting-card__img {
+  width: 3rem; height: 3rem; flex: none;
+  border-radius: 50%; object-fit: cover;
+  border: 2px solid color-mix(in srgb, var(--brand-2, var(--accent)) 55%, transparent);
+}
+.greeting-card__tx { flex: 1; min-width: 0; display: grid; gap: .2rem; }
+.greeting-card__head { display: flex; align-items: center; gap: var(--space-2, .5rem); }
+.greeting-card__name { font-size: var(--fs-m, 1rem); }
+.greeting-card__tag {
+  padding: .08rem .45rem; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent-text);
+  font-size: var(--fs-xs, .75rem); font-weight: 650;
+}
+.greeting-card__body { margin: 0; font-size: var(--fs-s, .875rem); line-height: 1.55; }
+.greeting-card__chips { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .25rem; }
+.greeting-card__chip {
+  padding: .1rem .5rem; border-radius: 99px;
+  border: 1px solid var(--border); color: var(--muted);
+  font-size: var(--fs-xs, .75rem);
+}
+.greeting-card__close {
+  flex: none; display: grid; place-items: center;
+  width: var(--tap, 2.75rem); height: var(--tap, 2.75rem);
+  margin: -.5rem -.5rem 0 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--muted);
+  cursor: pointer;
+}
+.greeting-card__close-ic {
+  width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round;
+}
+@media (prefers-reduced-motion: reduce) {
+  .greeting-card { transition: none; }
+}
