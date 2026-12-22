@@ -11,6 +11,7 @@ import { clearTraces as securityClearTraces, secureStore } from '../modules/secu
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { setAppIcon } from '../modules/app-icon.js';
+import { createProactive } from '../modules/proactive.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
@@ -46,6 +47,40 @@ export function createAssembly(ctx) {
   let hostCache = { tasks: [], pending: [], at: 0 };
   let hostRefreshing = false;
   let secretaryPerms = null;
+
+  // 主动关怀（P0-③）：信号→审议→闸门→投递，默认关；投递走原生
+  // 低打扰渠道 postCare，无原生桥回落 App 内 toast（明说不假装系统通知）。
+  const proactive = ctx.proactive || createProactive({
+    deliver: async ({ signal, title, body }) => {
+      const native = globalThis.Capacitor?.Plugins?.Secretary;
+      if (native?.postCare) {
+        await native.postCare({ id: signal, title, body });
+        return 'native';
+      }
+      toast(`${title}：${body}`);
+      return 'in-app';
+    },
+  });
+  let careEvaluating = false;
+  async function evaluateCare(taskEvent = null) {
+    if (careEvaluating || !proactive.settings().enabled) return null;
+    careEvaluating = true;
+    try {
+      let reminders = [];
+      try {
+        reminders = (secretary.listReminders?.() || [])
+          .map(r => ({ id: r.id, title: r.title, at: r.nextFire, status: r.status }));
+      } catch { /* 秘书未 load 时本轮无提醒信号，不编造 */ }
+      return await proactive.evaluate({
+        reminders, taskEvent,
+        persona: avatarStore.currentAssistant().presetId,
+        mode: avatarStore.getIntimacy(),
+      });
+    } catch (e) {
+      console.warn('[app] 主动关怀评估失败（本轮跳过）', e?.message || e);
+      return null;
+    } finally { careEvaluating = false; }
+  }
 
   const router = createUpdateRouter({
     getRoute: () => store.get().route,
@@ -212,7 +247,13 @@ export function createAssembly(ctx) {
       const hadCache = hostCache.at > 0;
       const prevPending = new Set(hostCache.pending.map(x => x.id));
       const fresh = p.tasks.filter(x => !prevPending.has(x.id));
+      // 后台任务完成信号：上轮未终态、本轮 done 的任务喂主动关怀
+      const prevStatus = new Map(hostCache.tasks.map(x => [x.id, x.status]));
+      const justDone = hadCache
+        ? t.tasks.find(x => x.status === 'done' && prevStatus.get(x.id) !== 'done')
+        : null;
       hostCache = { tasks: t.tasks, pending: p.tasks, at: Date.now() };
+      if (justDone) evaluateCare({ id: justDone.id, title: justDone.title, status: 'done' });
       // 需要你推送（App 内）：新出现的待拍板项即时通知，不等用户进连接页
       if (fresh.length && hadCache) {
         toast(`主机有 ${fresh.length} 件事需要你：${String(fresh[0].title || '待确认').slice(0, 40)}`,
@@ -346,6 +387,7 @@ export function createAssembly(ctx) {
       await step('memory', () => memory._invalidateAfterClear?.());
       await step('llm', () => llm._invalidateAfterClear?.());
       await step('secretary', () => secretary.resetAfterClear?.());
+      await step('proactive', () => proactive.clearTraces());
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
       hostCache = { tasks: [], pending: [], at: 0 };
       secretaryPerms = null;
@@ -422,11 +464,13 @@ export function createAssembly(ctx) {
     await drainSecretaryNow();
     maybeGovernNow();
     refreshHost();
+    evaluateCare();
   }
 
   async function sendText(text) {
     const value = String(text || '').trim();
     if (!value || store.get().chatBusy) return;
+    proactive.noteChat(); // 久未聊/深夜情境信号源打点
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {
@@ -521,6 +565,10 @@ export function createAssembly(ctx) {
     }
   }, 15_000);
   try { hostPollTimer?.unref?.(); } catch { /* 浏览器 timer 无 unref */ }
+  // 主动关怀周期评估：15 分钟一轮（久未聊/催睡窗口/提醒到期），
+  // 闸门在 proactive 内（默认关/静默/频率），这里只负责叫醒评估。
+  const careTimer = setInterval(() => { evaluateCare(); }, 15 * 60_000);
+  try { careTimer?.unref?.(); } catch { /* 同上 */ }
 
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,

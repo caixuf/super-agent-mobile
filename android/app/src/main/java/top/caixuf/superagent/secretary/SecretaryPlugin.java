@@ -488,6 +488,24 @@ public class SecretaryPlugin extends Plugin {
         }
     }
 
+    /** 主动关怀投递（P0-③）：JS 闸门全过才调这里，原生只负责低打扰渠道发通知。 */
+    @PluginMethod
+    public void postCare(PluginCall call) {
+        try {
+            String id = call.getString("id", "care");
+            String title = call.getString("title", "");
+            String body = call.getString("body", "");
+            if (body == null || body.isEmpty()) {
+                call.reject("postCare 需要 body", "secretary/invalid");
+                return;
+            }
+            SecretaryNotifications.postCare(getContext(), id, title, body);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("postCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
+        }
+    }
+
     // ------------------------------------------------------------ 语音
     @PluginMethod
     public void recognizeSpeech(PluginCall call) {

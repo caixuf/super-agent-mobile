@@ -77,6 +77,50 @@ public final class SecretaryNotifications {
         nm.notify(notificationId(id), b.build());
     }
 
+    /** 主动关怀渠道：低打扰（IMPORTANCE_LOW，无声不弹横幅），与提醒渠道分开，用户可单独关。 */
+    public static final String CARE_CHANNEL_ID = "xiaotao_care";
+
+    public static void ensureCareChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null || nm.getNotificationChannel(CARE_CHANNEL_ID) != null) return;
+        NotificationChannel ch = new NotificationChannel(CARE_CHANNEL_ID,
+                ctx.getString(R.string.care_channel_name), NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription(ctx.getString(R.string.care_channel_desc));
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        nm.createNotificationChannel(ch);
+    }
+
+    /** 小桃主动关怀通知：标题=人设名，正文=惦记文案；点开进 App，无动作按钮。 */
+    public static void postCare(Context ctx, String id, String title, String body) {
+        ensureCareChannel(ctx);
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        Intent open = new Intent(ctx, MainActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(ctx, notificationId("care:" + id), open, flags);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CARE_CHANNEL_ID) : new Notification.Builder(ctx);
+        Notification.Builder pub = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CARE_CHANNEL_ID) : new Notification.Builder(ctx);
+        b.setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(pub
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setContentTitle(ctx.getString(R.string.care_channel_name))
+                        .build())
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setContentIntent(openPi)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_MESSAGE);
+        if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_LOW);
+        nm.notify(notificationId("care:" + id), b.build());
+    }
+
     public static void cancel(Context ctx, String id) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(notificationId(id));
