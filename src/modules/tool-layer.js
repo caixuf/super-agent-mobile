@@ -110,15 +110,17 @@ continue;
 }
 if (spec.type === 'string') {
 if (typeof v!== 'string') return { ok: false, error: `参数「${key}」必须是文本，已拒绝`};
+// 差分对齐 pi-schema-lite：maxLength 按原文长（非 trim 后），必填须含非空白
+if (v.length > spec.max) return { ok: false, error: `参数「${key}」超过 ${spec.max} 字上限，已拒绝`};
 const s = v.trim();
 if (!s && spec.required) return { ok: false, error: `参数「${key}」不能为空，已拒绝`};
-if (s.length > spec.max) return { ok: false, error: `参数「${key}」超过 ${spec.max} 字上限，已拒绝`};
 out[key] = s;
 } else if (spec.type === 'object') {
 if (typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: `参数「${key}」必须是对象，已拒绝`};
 if (JSON.stringify(v).length > 2000) return { ok: false, error: `参数「${key}」过长，已拒绝`};
 out[key] = v;
 } else if (spec.type === 'integer') {
+// 差分对齐：执行层只认 number（数字字符串由 pi lite coerce 先转），boolean/数组不强转
 const n = typeof v === 'number' ? v : NaN;
 if (!Number.isInteger(n) || n < spec.min || n > spec.max) {
 return { ok: false, error: `参数「${key}」必须是 ${spec.min}–${spec.max} 的整数，已拒绝`};
@@ -139,7 +141,8 @@ properties[key] = spec.type === 'object'
 ? { type: 'object', description: spec.desc}
 : spec.type === 'integer'
 ? { type: 'integer', minimum: spec.min, maximum: spec.max, description: spec.desc}
-: { type: 'string', maxLength: spec.max, description: spec.desc};
+: { type: 'string', maxLength: spec.max, description: spec.desc,
+    ...(spec.required ? { minLength: 1, pattern: '\\S' } : {}) };
 if (spec.required) required.push(key);
 }
 return { type: 'object', properties, required, additionalProperties: false};
@@ -390,6 +393,33 @@ try { return deps.isPrivatePaused()!== false;} catch { return true;}
 // 派单执行（异步不阻塞聊天）：受理即回，进度/终态经 onReceipt 推。
 // 非幂等纪律：dispatch 已发出后失败（stream-broken/partial）标记
 // unknown 不重发；发出前就知道连不上（offline 态）才进队列。
+// 胶囊 done 闭环（2026-12-22 模拟器真链残差）：主机 /api/chat/stream
+// 常在结果文本回完后关流，最后一张卡仍 running——流正常结束≠任务终态。
+// 流后按卡 id 对账 listTasks 有界轮询到终态再落胶囊，不假 done、
+// 不无谓 unknown；轮询预算耗尽/查不到才诚实 unknown。私密暂停即停轮询。
+async function reconcileCapsule(localId, title, cards) {
+const ids = new Set((cards || []).map((c) => String(c?.id || '')).filter(Boolean));
+if (!ids.size || typeof connect.listTasks !== 'function') return null;
+const attempts = deps.reconcileAttempts ?? 20;
+const pollMs = deps.reconcilePollMs ?? 3000;
+for (let i = 0; i < attempts; i++) {
+if (privatePaused()) return null;
+await new Promise((r) => { const t = setTimeout(r, pollMs); t?.unref?.(); });
+let tasks;
+try { ({ tasks } = await connect.listTasks()); } catch { continue; }
+const mine = (tasks || []).filter((t) => ids.has(String(t?.id || '')));
+if (!mine.length) continue;
+const caps = mine.map((t) => capsuleFromTask(t, { personaName: personaNameOf() }));
+const term = caps.find((c) => c.phase === 'needs-you')
+|| (caps.every((c) => c.phase === 'done') ? caps[0] : null)
+|| caps.find((c) => c.phase === 'failed');
+if (term) return { cap: term, tasks: mine };
+const running = caps[0];
+active.set(localId, { ...running, id: localId, localId });
+emit({ type: 'progress', capsule: { ...running, id: localId, localId }, avatar: 'busy' });
+}
+return null;
+}
 function startDispatch(localId, args, { fromQueue = false} = {}) {
 const title = args.title || args.task.slice(0, 40);
 const capsule = {
@@ -432,6 +462,15 @@ rawText: cleanRawText(res?.text).slice(0, 20000), cards });
 return { ok: true, phase: 'needs-you', text: res?.text || '' };
 }
 if (lastPhase === 'running' || lastPhase === 'queued') {
+const rec = await reconcileCapsule(localId, title, cards);
+if (rec) {
+active.delete(localId);
+const type = rec.cap.phase;
+emit({ type, avatar: avatarForPhase(rec.cap.phase),
+capsule: { ...rec.cap, id: localId, title: rec.cap.title || title },
+rawText: String(res?.text || '').slice(0, 20000), cards: rec.tasks });
+return { ok: type !== 'failed', phase: rec.cap.phase, text: res?.text || '' };
+}
 active.delete(localId);
 emit({ type: 'unknown', avatar: 'sorry',
 capsule: { id: localId, title, status: 'unknown', phase: 'unknown', progress: null,

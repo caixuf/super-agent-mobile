@@ -258,9 +258,15 @@ export function createPiStreamFn(deps = {}) {
               signal: options.signal, tools: protocolTools,
             });
           } catch (e) {
+            // 400 分类收窄：须明确说 tools 不支持/未知参数，普通 400
+            // （参数错/模型不存在/上下文超限，文案偶含 tool）不误降级缓存。
+            const errText = String(e?.message || '');
             const toolUnsupported = !fullText && typeof chatStream === 'function'
               && (e?.code === 'llm/bad-response' || e?.status === 400)
-              && /tool/i.test(String(e?.message || ''));
+              && /(tools?|function[_ ]?call\w*).{0,40}(not supported|unsupported|unknown|unrecognized|invalid|not allowed|不存在|不支持|未知)/i.test(errText)
+              || (!fullText && typeof chatStream === 'function'
+                && (e?.code === 'llm/bad-response' || e?.status === 400)
+                && /(not supported|unsupported|unknown|unrecognized).{0,40}(tools?|function[_ ]?call)/i.test(errText));
             if (!toolUnsupported) throw e;
             nativeUnsupported = true;
             markNativeUnsupported(providerKey);

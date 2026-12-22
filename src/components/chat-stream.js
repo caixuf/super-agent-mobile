@@ -610,6 +610,27 @@ export function mountChatStream(el, props = {}) {
     }
     scrollToBottom(true);
     save(true);
+    // 插话记忆抽取（复评残差）：插话也是用户原话，规则抽取同正常
+    // 发送口径（疑问句不抽、私密/暂停不存），不因 busy 丢记忆。
+    void (async () => {
+      try {
+        if (QUESTION_RE.test(text) || pauseInfo().paused) return;
+        const detailed = (deps.extractByRulesDetailed(text) || [])
+          .map((r) => ({ text: stripMemoryPrefix(r.text), source: r.source }))
+          .filter((r) => r.text);
+        let saved = 0;
+        for (const r of detailed) {
+          const item = await deps.memory.add(r.text,
+            { source: r.source === 'import' ? 'import' : '聊天' });
+          if (item) saved += 1;
+        }
+        if (saved && !destroyed) {
+          msg.footnote = `${msg.footnote} · 已记住 ${saved} 条`;
+          syncView(msg); save(true);
+          if (onCountsChange) onCountsChange();
+        }
+      } catch { /* 抽取失败不打断插话，记忆面板无此条即事实 */ }
+    })();
     return true;
   }
 

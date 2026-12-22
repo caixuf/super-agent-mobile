@@ -194,3 +194,15 @@ auth-failed 不派单引导重新配对。
   三处同序/纯聊天排队续跑/停止明说已派出）。全量单测见 §8
   更新数；smoke PASS（55 模块全可达、157 边对账）。e2e-gate
   与 verify-apk 口径同 §8（存量环境问题/无 APK，明说）。
+
+- 残差修复（2026-12-22 用户放行）：胶囊 done 闭环——主机
+  `/api/chat/stream` 关流时最后一张卡常仍 running，流后按卡 id
+  对账 `listTasks` 有界轮询（默认 20 次×3s，私密暂停即停）到
+  done/failed/needs-you 再落胶囊，预算耗尽诚实 unknown，不假
+  done。五项复评残差：校验差分对齐（lite 与 validateToolCall
+  同矩阵同判：必填非空白、maxLength 原文长、integer 不强转
+  boolean/数组、可选空串同丢）、anthropic input_json_delta
+  多片拼接测、双插话保序测、插话记忆规则抽取（疑问/私密不抽）、
+  400 分类收窄（须明说 tools 不支持/未知才降级缓存，普通 400
+  文案含 tool 不误降级）。验收 `tests/pi-residual.test.mjs` +
+  `tests/dom-steering.test.mjs` 双插话例。

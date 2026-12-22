@@ -395,9 +395,10 @@ test('修复波3：running 终态不假 done、flush 鉴权失败回队保序', 
       async dispatch() { return { text: '还在跑', cards: [{ id: 't1', status: 'running' }] }; },
     }),
     storage: memStorage(), onReceipt: (r) => receipts.push(r),
+    reconcilePollMs: 1, reconcileAttempts: 2,
   });
   await layer.execute({ name: 'delegate_task', args: { task: 'x' } });
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 40));
   assert.equal(receipts.at(-1).type, 'unknown');
 
   const conn = fakeConnect({

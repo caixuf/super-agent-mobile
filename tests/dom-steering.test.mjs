@@ -203,3 +203,56 @@ test('工具执行中停止：胶囊已推则明说已派出，下一轮不生�
   assert.match(screen.textContent, /交给我啦，我让后台去办/, '胶囊气泡在');
   chat.destroy();
 });
+
+test('双插话顺序 + 插话记忆抽取：两条插话保序注入、记住落盘', async () => {
+  freshPhone();
+  const screen = document.querySelector('#screen-chat');
+  screen.hidden = false;
+  const modelCalls = [];
+  const added = [];
+  let call = 0;
+  const chat = mountChatStream(screen, {
+    theme: 'xiaotao', llmConfigured: true, online: true,
+    deps: {
+      memory: {
+        ...memoryStub,
+        add: async (text) => { added.push(text); return { id: `m${added.length}`, text }; },
+      },
+      extractByRules: (t) => (t.includes('冰美式') ? ['我喜欢喝冰美式'] : []),
+      extractByLLM: async () => [],
+      chatStream: async () => '',
+      chatWithTools: async (msgs, onDelta) => {
+        modelCalls.push(msgs.map((m) => [m.role, typeof m.content === 'string' ? m.content : '']));
+        call += 1;
+        if (call === 1) {
+          onDelta('我看看');
+          return { text: '我看看', toolCalls: [{ id: 'c1', name: 'task_status', args: {} }] };
+        }
+        onDelta('都听你的');
+        return { text: '都听你的', toolCalls: [] };
+      },
+      toolLayer: {
+        execute: async () => { await delay(60); return { ok: true, forModel: '旧结果' }; },
+        subscribe: () => () => {},
+        cancelQueued: () => {},
+      },
+      connect: { state: 'connected', configured: true },
+    },
+  });
+  const pending = chat.send('查进度');
+  await delay(20);
+  assert.equal(chat.steerOrQueue('记住我喜欢喝冰美式'), true);
+  assert.equal(chat.steerOrQueue('顺便改查需要确认的'), true);
+  await pending;
+  await delay(20);
+  const flat = modelCalls.flat().filter(([r]) => r === 'user').map(([, c]) => c);
+  assert.ok(flat.indexOf('记住我喜欢喝冰美式') >= 0
+    && flat.indexOf('记住我喜欢喝冰美式') < flat.lastIndexOf('顺便改查需要确认的'),
+    '双插话注入保序（one-at-a-time 逐轮注入）');
+  const msgs = persisted().filter((m) => m.text.trim());
+  const texts = msgs.map((m) => m.text);
+  assert.ok(texts.indexOf('记住我喜欢喝冰美式') < texts.indexOf('顺便改查需要确认的'),
+    '持久化双插话保序');
+  assert.ok(added.some((t) => t.includes('冰美式')), '插话规则抽取落盘');
+  chat.destroy();
+});

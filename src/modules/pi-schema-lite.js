@@ -159,6 +159,9 @@ function validate(schema, value, path, errors, coerce) {
       if (v === null && coerce && !required.has(key) && key in props) {
         continue; // 可选属性 null = 未提供（pi coerce 同口径）
       }
+      if (v === '' && coerce && !required.has(key) && props[key]?.type === 'string') {
+        continue; // 差分对齐 tool-layer：可选空串 = 未提供
+      }
       if (key in props) {
         out[key] = validate(props[key], v, childPath, errors, coerce);
       } else if (schema.additionalProperties === false) {
