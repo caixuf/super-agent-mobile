@@ -249,3 +249,8 @@
 .chat-stream__day span{background:transparent;color:var(--muted)}
 @media (max-height:700px){.chat-stream__empty{padding:var(--space-3,12px)}.chat-stream__empty-img{width:72px;height:88px}}
 .chat-stream__empty-img{object-position:62% 28%}
+
+/* 聊天低密度（2026-12-22 用户真机反馈「对话框好挤」）：消息间距拉开、左右留白加大 */
+.chat-stream__scroll{padding:var(--space-5,20px) var(--space-5,20px) var(--space-6,24px)}
+.chat-stream__list{gap:20px}
+.chat-stream__day{margin:4px 0}

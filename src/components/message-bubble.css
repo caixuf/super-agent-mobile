@@ -317,3 +317,9 @@
 }
 .message-bubble__lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; }
 .message-bubble__image img { cursor: zoom-in; }
+
+/* 聊天低密度：气泡收窄、内边距呼吸、头像收小 */
+.message-bubble{gap:10px}
+.message-bubble__avatar{width:32px;height:32px}
+.message-bubble__col{max-width:76%}
+.message-bubble__body{padding:12px 15px;line-height:1.68}
