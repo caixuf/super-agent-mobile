@@ -7,3 +7,4 @@ models/
 *.keystore
 *.jks
 # android/ 原生源码进 git（集成裁决）；构建产物由 android/.gitignore 排除
+models
