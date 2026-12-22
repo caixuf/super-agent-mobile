@@ -125,9 +125,22 @@ const meBack = () => evaluate(`(() => {
   const b = v?.querySelector('.settings__page-back');
   if (!b) return false; b.click(); return true; })()`);
 async function sendChat(text) {
+  // reload/切屏后 composer 装配与焦点有竞态：等 textarea 可见再聚焦，
+  // insertText 后核值，丢字则用原生 setter+input 事件补（防 flaky 假红）。
+  await waitFor('composer 就绪',
+    `!!document.querySelector('#composerMount textarea') && !document.querySelector('#composerMount').hidden`);
   await evaluate(`document.querySelector('#composerMount textarea')?.focus()`);
   await cdp('Input.insertText', { text });
   await sleep(150);
+  const landed = await evaluate(
+    `document.querySelector('#composerMount textarea')?.value.includes(${JSON.stringify(text)})`);
+  if (!landed) {
+    await evaluate(`(() => { const ta = document.querySelector('#composerMount textarea');
+      if (!ta) return; ta.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, ${JSON.stringify(text)});
+      ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(150);
+  }
   await click('#composerMount .composer__send, #composerMount button[type=submit]');
 }
 
