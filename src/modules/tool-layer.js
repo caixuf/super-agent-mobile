@@ -10,6 +10,8 @@
 // 本模块不重写连接、不 import UI。提案端点（memory_sync/pair_device）
 // 登记为不可调用，模型看不到、校验明说未实现，不假成功。
 
+import { PHONE_TOOLS } from './phone-control.js';
+
 export const TOOL_LAYER_VERSION = 1;
 export const QUEUE_KEY = 'sa_tool_queue_v1';
 const QUEUE_CAP = 20;
@@ -76,6 +78,8 @@ endpoint: 'POST /api/pair', available: false,
 unavailableReason: '设备配对端点还是提案，主机未实现；现在走手动配置',
 description: '', params: Object.freeze({}),
 }),
+// 操控手机 L1+L2（phone-control.js）：深链/看屏/点按滑动输入，安全闸在执行器内。
+...PHONE_TOOLS,
 ]);
 
 const byName = new Map(TOOL_REGISTRY.map((t) => [t.name, t]));
@@ -110,6 +114,10 @@ const s = v.trim();
 if (!s && spec.required) return { ok: false, error: `参数「${key}」不能为空，已拒绝`};
 if (s.length > spec.max) return { ok: false, error: `参数「${key}」超过 ${spec.max} 字上限，已拒绝`};
 out[key] = s;
+} else if (spec.type === 'object') {
+if (typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: `参数「${key}」必须是对象，已拒绝`};
+if (JSON.stringify(v).length > 2000) return { ok: false, error: `参数「${key}」过长，已拒绝`};
+out[key] = v;
 } else if (spec.type === 'integer') {
 const n = Number(v);
 if (!Number.isInteger(n) || n < spec.min || n > spec.max) {
@@ -127,7 +135,9 @@ function jsonSchemaOf(tool) {
 const properties = {};
 const required = [];
 for (const [key, spec] of Object.entries(tool.params)) {
-properties[key] = spec.type === 'integer'
+properties[key] = spec.type === 'object'
+? { type: 'object', description: spec.desc}
+: spec.type === 'integer'
 ? { type: 'integer', minimum: spec.min, maximum: spec.max, description: spec.desc}
 : { type: 'string', maxLength: spec.max, description: spec.desc};
 if (spec.required) required.push(key);
@@ -155,7 +165,7 @@ export function availableToolSchemas() {
 return availableTools().map((t) => ({
 name: t.name, label: t.label, description: t.description,
 parameters: jsonSchemaOf(t), permission: t.permission,
-executionMode: t.name === 'delegate_task'? 'sequential': 'parallel',
+executionMode: (t.name === 'delegate_task' || t.name.startsWith('phone_'))? 'sequential': 'parallel',
 }));
 }
 
@@ -510,6 +520,13 @@ forModel: items.length
 ? items.map((i) => `- ${i.text}`).join('\n')
 : '主机记忆里没查到相关的',
 };
+}
+if (tool.name.startsWith('phone_')) {
+if (!deps.phoneControl?.execute) {
+const msg = '操控手机还没启用：去设置里开「小桃操控」无障碍服务并同意会话，我才能替你操作；深链打开也需要安卓端。';
+return { ok: false, error: 'phone-control-not-enabled', forModel: msg};
+}
+return await deps.phoneControl.execute(tool.name, args);
 }
 return { ok: false, error: `工具 ${tool.name} 尚未接执行器`};
 } catch (e) {

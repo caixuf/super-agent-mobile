@@ -51,7 +51,8 @@ const memStorage = () => {
 
 test('注册表：提案工具不可见不可调用，可用四件齐', () => {
   assert.deepEqual(availableTools().map((t) => t.name),
-    ['delegate_task', 'task_status', 'needs_you', 'host_recall']);
+    ['delegate_task', 'task_status', 'needs_you', 'host_recall',
+      'phone_open_link', 'phone_snapshot', 'phone_tap', 'phone_swipe', 'phone_type', 'phone_global']);
   assert.equal(TOOL_REGISTRY.find((t) => t.name === 'memory_sync').available, false);
   const v = validateToolCall('memory_sync', {});
   assert.equal(v.ok, false);
@@ -73,8 +74,8 @@ test('参数校验：未知工具/未知字段/缺必填/超长/类型错一律�
 test('双协议规格同源：字段与必填一致', () => {
   const o = toOpenAITools();
   const a = toAnthropicTools();
-  assert.equal(o.length, 4);
-  assert.equal(a.length, 4);
+  assert.equal(o.length, 10); // 4 后台 + 6 操控手机
+  assert.equal(a.length, 10);
   assert.equal(o[0].function.name, 'delegate_task');
   assert.deepEqual(o[0].function.parameters.required, ['task']);
   assert.deepEqual(a[0].input_schema.required, ['task']);
@@ -260,7 +261,7 @@ test('chatWithTools OpenAI 流式：tool_calls 分片累积', async () => {
   const res = await chatWithTools([{ role: 'user', content: '修CI' }], () => {}, {
     fetchImpl, tools: toOpenAITools(), sleep: async () => {},
   });
-  assert.equal(body.tools.length, 4);
+  assert.equal(body.tools.length, 10);
   assert.equal(res.text, '交给我');
   assert.deepEqual(res.toolCalls, [{ id: 'c1', name: 'delegate_task', args: { task: '修CI' } }]);
 });

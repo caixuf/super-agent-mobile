@@ -3,6 +3,7 @@ package top.caixuf.superagent;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import top.caixuf.superagent.secretary.SecretaryPlugin;
+import top.caixuf.superagent.phonecontrol.PhoneControlPlugin;
 
 /**
  * 集成收口：注册自有原生插件（JS 桥名 SecureStore / Secretary）。
@@ -16,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureStorePlugin.class);
         registerPlugin(SecretaryPlugin.class);
         registerPlugin(HttpStreamPlugin.class);
+        registerPlugin(PhoneControlPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

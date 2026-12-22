@@ -9,6 +9,7 @@ import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
 import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
+import { createPhoneControl } from '../modules/phone-control.js';
 
 const REGISTRY = {
   home: { file: 'components/home.js', mounts: ['mountHome'] },
@@ -74,8 +75,27 @@ export function createAssembly(ctx) {
     const st = toolLayer.avatarState({ chatStreaming: store.get().chatBusy === true });
     if (store.get().avatarState !== st) store.set({ avatarState: st });
   };
+  // 操控手机 L1+L2：原生桥运行时探测（非安卓/未注册则执行器明说降级）；
+  // 确认优先原生悬浮确认（目标 App 前台时 App 内弹窗看不见），否则 App 内确认框。
+  const phoneNative = globalThis.Capacitor?.Plugins?.PhoneControl || null;
+  const phoneControl = createPhoneControl({
+    native: phoneNative,
+    confirm: async ({ title, detail, tier }) => {
+      if (phoneNative?.confirmAction) {
+        const r = await phoneNative.confirmAction({ title, detail });
+        return r?.approved === true;
+      }
+      return confirmDialog({ title, body: detail, okLabel: '同意', cancelLabel: '不要',
+        danger: tier === 'irreversible' });
+    },
+    onEvent: (e) => { if (e.avatar) store.set({ avatarState: e.avatar }); },
+  });
+  phoneNative?.addListener?.('emergencyStop', () => phoneControl.emergencyStop());
+  // 会话开启入口挂全局供设置页/聊天驱动调用（显式会话，用户同意后开）。
+  globalThis.__xiaotaoPhoneControl = phoneControl;
   const toolLayer = createToolLayer({
     connect,
+    phoneControl,
     personaName: () => themeMeta(store.get().theme).name,
     isPrivatePaused: () => llm.memoryWritePaused === true,
     onReceipt: (r) => {
