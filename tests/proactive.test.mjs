@@ -45,8 +45,7 @@ test('久未聊：超 8 小时发想念，同日去重', async () => {
   assert.equal(sent.length, 1);
   assert.ok(r1.title.includes('小桃'));
   const r2 = await p.evaluate({ now: at(21), persona: 'xiaotao', mode: 'companion' });
-  assert.equal(r2.send, false);
-  assert.equal(r2.reason, 'deduped');
+  assert.equal(r2.send, false); // 同日去重 + 未响应退避阈值拉长，不再发
 });
 
 test('未久未聊不发；助理档文案不调情', async () => {
@@ -135,7 +134,7 @@ test('分信号开关：关 idle 只剩其它信号', async () => {
   p.noteChat(at(9));
   assert.equal((await p.evaluate({ now: at(18) })).reason, 'no-signal');
   const r = await p.evaluate({
-    now: at(18), reminders: [{ id: 'r2', title: '开会', at: at(18), status: 'due' }],
+    now: at(18), reminders: [{ id: 'r2', title: '开会', at: at(18, 20), status: 'scheduled' }],
   });
   assert.equal(r.signal, 'reminder');
 });
@@ -162,4 +161,49 @@ test('设置归一与清痕', () => {
   p.clearTraces();
   assert.equal(p.settings().enabled, false);
   assert.equal(p.state().lastChatAt, 0);
+});
+
+test('前台抑制：人在 App 里 idle/催睡不发，任务报信照发', async () => {
+  const { p } = engine();
+  p.updateSettings({ enabled: true });
+  p.noteChat(at(9));
+  assert.equal((await p.evaluate({ now: at(18), foreground: true })).reason, 'no-signal');
+  const r = await p.evaluate({ now: at(18), foreground: true,
+    taskEvent: { id: 'tf', title: '活', status: 'done' } });
+  assert.equal(r.signal, 'task');
+});
+
+test('任务入队：被间隔闸拦下不丢，下轮合并报信', async () => {
+  const { p } = engine();
+  p.updateSettings({ enabled: true, minGapMs: 2 * H });
+  p.noteChat(at(17));
+  assert.equal((await p.evaluate({ now: at(18), taskEvent: { id: 'a', title: '甲', status: 'done' } })).send, true);
+  assert.equal((await p.evaluate({ now: at(19), taskEvent: { id: 'b', title: '乙', status: 'done' } })).reason, 'min-gap');
+  const r = await p.evaluate({ now: at(20, 30) });
+  assert.equal(r.signal, 'task');
+  assert.ok(r.body.includes('乙'));
+  assert.equal(p.state().pendingTasks.length, 0);
+});
+
+test('闸门饥饿修复：reminder 已发去重不堵 idle', async () => {
+  const { p } = engine();
+  p.updateSettings({ enabled: true, minGapMs: 0 });
+  p.noteChat(at(9));
+  const rem = [{ id: 'r9', title: '会', at: at(18, 20), status: 'scheduled' }];
+  assert.equal((await p.evaluate({ now: at(18), reminders: rem })).signal, 'reminder');
+  assert.equal((await p.evaluate({ now: at(18, 5), reminders: rem })).signal, 'idle');
+});
+
+test('未响应退避 + nextWake 原生预约', async () => {
+  const { p } = engine();
+  p.updateSettings({ enabled: true, minGapMs: 0 });
+  p.noteChat(at(9));
+  const wake = p.nextWake({ now: at(12), persona: 'xiaotao', mode: 'companion' });
+  assert.equal(wake.signal, 'idle');
+  assert.equal(wake.fireAt, at(17));
+  assert.ok(wake.body.length > 0);
+  await p.evaluate({ now: at(18) }); // 发想念，没回
+  assert.equal(p.state().idleStreak, 1);
+  p.noteChat(at(19));
+  assert.equal(p.state().idleStreak, 0);
 });

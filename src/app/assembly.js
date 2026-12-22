@@ -54,7 +54,8 @@ export function createAssembly(ctx) {
     deliver: async ({ signal, title, body }) => {
       const native = globalThis.Capacitor?.Plugins?.Secretary;
       if (native?.postCare) {
-        await native.postCare({ id: signal, title, body });
+        const r = await native.postCare({ id: signal, title, body });
+        if (r && r.posted === false) throw new Error('通知权限未授予');
         return 'native';
       }
       toast(`${title}：${body}`);
@@ -71,15 +72,33 @@ export function createAssembly(ctx) {
         reminders = (secretary.listReminders?.() || [])
           .map(r => ({ id: r.id, title: r.title, at: r.nextFire, status: r.status }));
       } catch { /* 秘书未 load 时本轮无提醒信号，不编造 */ }
-      return await proactive.evaluate({
+      const decision = await proactive.evaluate({
         reminders, taskEvent,
+        foreground: typeof document !== 'undefined' && !document.hidden,
         persona: avatarStore.currentAssistant().presetId,
         mode: avatarStore.getIntimacy(),
       });
+      scheduleCareWake();
+      return decision;
     } catch (e) {
       console.warn('[app] 主动关怀评估失败（本轮跳过）', e?.message || e);
       return null;
     } finally { careEvaluating = false; }
+  }
+
+  // 原生预约：App 被杀后 idle/催睡到点也发（文案预约时预生成）
+  function scheduleCareWake() {
+    const native = globalThis.Capacitor?.Plugins?.Secretary;
+    if (!native?.scheduleCare) return;
+    try {
+      const wake = proactive.nextWake({
+        persona: avatarStore.currentAssistant().presetId,
+        mode: avatarStore.getIntimacy(),
+      });
+      native.scheduleCare(wake
+        ? { id: wake.signal, fireAt: wake.fireAt, title: wake.title, body: wake.body }
+        : { fireAt: 0 }).catch(() => {});
+    } catch { /* 预约失败不影响 App 内评估 */ }
   }
 
   const router = createUpdateRouter({
@@ -470,7 +489,7 @@ export function createAssembly(ctx) {
   async function sendText(text) {
     const value = String(text || '').trim();
     if (!value || store.get().chatBusy) return;
-    proactive.noteChat(); // 久未聊/深夜情境信号源打点
+    proactive.noteChat(); scheduleCareWake(); // 久未聊/深夜情境信号源打点+重预约
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {

@@ -105,7 +105,7 @@ function copyFor(signal, ctx) {
       const t = ctx.reminder?.title || '有件事到时间了';
       return {
         title: `${name}提醒你`,
-        body: mode === 'companion' ? `「${t}」到时间啦，别忘了哦` : `「${t}」到时间了`,
+        body: mode === 'companion' ? `「${t}」快到啦，先准备一下哦` : `「${t}」快到时间了`,
       };
     }
     case 'task': {
@@ -128,16 +128,17 @@ function copyFor(signal, ctx) {
 // ---------------------------------------------------------------- 信号源
 // 每路信号产出候选 {signal, key, ctx} 或 null；key 用于同日去重。
 function collectSignals(input, settings) {
-  const { now, lastChatAt, reminders = [], taskEvent = null } = input;
+  const { now, lastChatAt, reminders = [], taskEvent = null, idleStreak = 0 } = input;
   const hour = new Date(now).getHours();
   const out = [];
 
-  // 提醒到期：已到期未处理（2 小时内）或 30 分钟内将到期，取最近一条
+  // 提醒预告：只做提前 5–30 分钟温柔预告；到点通知归秘书原生闹钟
+  // （IMPORTANCE_HIGH），care 不双发、不提前谎报「到时间了」。
   const due = reminders
     .filter((r) => r && Number.isFinite(r.at) && r.status !== 'done' && r.status !== 'cancelled')
-    .filter((r) => r.at <= now + 30 * 60 * 1000 && r.at >= now - 2 * 60 * 60 * 1000)
+    .filter((r) => r.at > now + 5 * 60 * 1000 && r.at <= now + 30 * 60 * 1000)
     .sort((a, b) => a.at - b.at)[0];
-  if (due) out.push({ signal: 'reminder', key: `reminder:${due.id || due.at}`, reminder: due });
+  if (due) out.push({ signal: 'reminder', key: `reminder:${due.id || ''}:${due.at}`, reminder: due });
 
   // 后台任务完成：事件驱动，调用方在任务终态时喂进来
   if (taskEvent && taskEvent.status === 'done') {
@@ -153,8 +154,10 @@ function collectSignals(input, settings) {
   }
 
   // 久未聊：超过阈值且不在静默时段（静默由闸门统一拦，这里只产信号）
+  // 未响应退避：连发想念没回，阈值逐级拉长（最高 3 倍），不日课式打扰
+  const idleThreshold = settings.idleAfterMs * Math.min(3, 1 + idleStreak);
   if (Number.isFinite(lastChatAt) && lastChatAt > 0
-    && now - lastChatAt >= settings.idleAfterMs) {
+    && now - lastChatAt >= idleThreshold) {
     out.push({ signal: 'idle', key: `idle:${dateKey(now)}` });
   }
   return out;
@@ -180,10 +183,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           sentToday: Number.isFinite(s.sentToday) ? s.sentToday : 0,
           sentKeys: Array.isArray(s.sentKeys) ? s.sentKeys.filter((k) => typeof k === 'string') : [],
           log: Array.isArray(s.log) ? s.log.slice(-50) : [],
+          pendingTasks: Array.isArray(s.pendingTasks) ? s.pendingTasks.slice(-10) : [],
+          idleStreak: Number.isFinite(s.idleStreak) ? s.idleStreak : 0,
         };
       }
     } catch { /* 脏数据回默认 */ }
-    return { lastChatAt: 0, lastSentAt: 0, sentDate: '', sentToday: 0, sentKeys: [], log: [] };
+    return { lastChatAt: 0, lastSentAt: 0, sentDate: '', sentToday: 0, sentKeys: [], log: [], pendingTasks: [], idleStreak: 0 };
   }
   function saveState(s) { kv.set(PROACTIVE_STATE_KEY, JSON.stringify(s)); }
 
@@ -199,6 +204,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     noteChat(at = now()) {
       const s = loadState();
       s.lastChatAt = at;
+      s.idleStreak = 0; // 回来了，未响应退避清零
       saveState(s);
     },
     state: loadState,
@@ -210,33 +216,46 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     async evaluate(input = {}) {
       const at = Number.isFinite(input.now) ? input.now : now();
       const settings = loadSettings();
-      if (!settings.enabled) return { send: false, reason: 'disabled' };
-
       const state = loadState();
+      // 任务完成事件先入队（被闸拦下也不丢，下轮合并报信）
+      if (input.taskEvent && input.taskEvent.status === 'done'
+        && !state.pendingTasks.some((t) => t.id === input.taskEvent.id)) {
+        state.pendingTasks = [...state.pendingTasks,
+          { id: input.taskEvent.id, title: input.taskEvent.title }].slice(-10);
+        saveState(state);
+      }
+      if (!settings.enabled) return { send: false, reason: 'disabled' };
       const today = dateKey(at);
       if (state.sentDate !== today) { state.sentDate = today; state.sentToday = 0; state.sentKeys = []; }
 
+      const queuedTask = state.pendingTasks.length
+        ? { id: state.pendingTasks.map((t) => t.id).join('+'),
+            title: state.pendingTasks.length > 1
+              ? `${state.pendingTasks[0].title} 等 ${state.pendingTasks.length} 件`
+              : state.pendingTasks[0].title,
+            status: 'done' }
+        : null;
       const candidates = collectSignals(
-        { now: at, lastChatAt: state.lastChatAt, reminders: input.reminders, taskEvent: input.taskEvent },
+        { now: at, lastChatAt: state.lastChatAt, reminders: input.reminders,
+          taskEvent: queuedTask, idleStreak: state.idleStreak },
         settings,
       ).filter((c) => settings.signals[c.signal])
+        // 前台抑制：人就在 App 里，idle/催睡不发系统通知砸脸
+        .filter((c) => !(input.foreground && (c.signal === 'idle' || c.signal === 'late-night')))
         .sort((a, b) => PRIORITY[a.signal] - PRIORITY[b.signal]);
       if (!candidates.length) return { send: false, reason: 'no-signal' };
-      const pick = candidates[0];
-
-      // 闸门：深夜静默（催睡窗口在静默前，天然不撞；其余一律拦）
       if (inQuietHours(new Date(at).getHours(), settings)) {
-        return { send: false, reason: 'quiet-hours', signal: pick.signal };
-      }
-      if (state.sentKeys.includes(pick.key)) {
-        return { send: false, reason: 'deduped', signal: pick.signal };
+        return { send: false, reason: 'quiet-hours', signal: candidates[0].signal };
       }
       if (state.sentToday >= settings.dailyCap) {
-        return { send: false, reason: 'daily-cap', signal: pick.signal };
+        return { send: false, reason: 'daily-cap', signal: candidates[0].signal };
       }
       if (state.lastSentAt && at - state.lastSentAt < settings.minGapMs) {
-        return { send: false, reason: 'min-gap', signal: pick.signal };
+        return { send: false, reason: 'min-gap', signal: candidates[0].signal };
       }
+      // 逐候选过闸：最高优先级被去重不堵死低优先级
+      const pick = candidates.find((c) => !state.sentKeys.includes(c.key));
+      if (!pick) return { send: false, reason: 'deduped', signal: candidates[0].signal };
 
       const { title, body } = copyFor(pick.signal, {
         persona: input.persona, mode: input.mode, now: at,
@@ -247,12 +266,56 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         try { delivered = await deliver({ signal: pick.signal, title, body }) || 'ok'; }
         catch { return { send: false, reason: 'deliver-failed', signal: pick.signal }; }
       }
-      state.lastSentAt = at;
-      state.sentToday += 1;
-      state.sentKeys.push(pick.key);
-      state.log = [...state.log, { at, signal: pick.signal, title, body, delivered }].slice(-50);
-      saveState(state);
+      // 竞态合并：投递期间 noteChat 可能已落盘，重读取 lastChatAt 最大值
+      const fresh = loadState();
+      fresh.sentDate = today;
+      fresh.sentToday = (fresh.sentDate === state.sentDate ? Math.max(fresh.sentToday, state.sentToday) : state.sentToday) + 1;
+      fresh.sentKeys = [...new Set([...(fresh.sentDate === today ? fresh.sentKeys : []), ...state.sentKeys, pick.key])];
+      fresh.lastSentAt = at;
+      fresh.lastChatAt = Math.max(fresh.lastChatAt, state.lastChatAt);
+      if (pick.signal === 'task') fresh.pendingTasks = [];
+      if (pick.signal === 'idle') fresh.idleStreak = (fresh.idleStreak || 0) + 1;
+      fresh.log = [...fresh.log, { at, signal: pick.signal, title, body, delivered }].slice(-50);
+      saveState(fresh);
       return { send: true, signal: pick.signal, title, body, delivered, reason: 'sent' };
+    },
+    /**
+     * 下一次原生预约（App 被杀也能发）：idle 阈值时刻 / 今晚催睡窗口，
+     * 取最近一个未来时刻并预生成文案；闸门近似在预约时评估
+     * （开关/静默/上限），触发时原生直接投递。无候选返回 null。
+     */
+    nextWake(input = {}) {
+      const at = Number.isFinite(input.now) ? input.now : now();
+      const settings = loadSettings();
+      if (!settings.enabled) return null;
+      const state = loadState();
+      if (state.sentDate === dateKey(at) && state.sentToday >= settings.dailyCap) return null;
+      const options = [];
+      if (settings.signals.idle && state.lastChatAt > 0) {
+        const threshold = settings.idleAfterMs * Math.min(3, 1 + state.idleStreak);
+        const fireAt = Math.max(at + 60e3, state.lastChatAt + threshold);
+        if (!inQuietHours(new Date(fireAt).getHours(), settings)
+          && !state.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
+          options.push({ signal: 'idle', fireAt });
+        }
+      }
+      if (settings.signals['late-night'] && settings.quietStart > 0) {
+        const d = new Date(at);
+        const fire = new Date(d.getFullYear(), d.getMonth(), d.getDate(),
+          settings.quietStart - 1, 30).getTime();
+        const fireAt = fire > at ? fire : fire + 24 * 3600e3;
+        if (state.lastChatAt && at - state.lastChatAt < 3 * 3600e3
+          && !state.sentKeys.includes(`late-night:${dateKey(fireAt)}`)) {
+          options.push({ signal: 'late-night', fireAt });
+        }
+      }
+      options.sort((a, b) => a.fireAt - b.fireAt);
+      if (!options.length) return null;
+      const pick = options[0];
+      const { title, body } = copyFor(pick.signal, {
+        persona: input.persona, mode: input.mode, now: pick.fireAt,
+      });
+      return { ...pick, title, body };
     },
     /** 私密清痕：删设置+状态两键。 */
     clearTraces() {

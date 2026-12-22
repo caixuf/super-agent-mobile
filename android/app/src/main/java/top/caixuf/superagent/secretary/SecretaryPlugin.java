@@ -488,7 +488,7 @@ public class SecretaryPlugin extends Plugin {
         }
     }
 
-    /** 主动关怀投递（P0-③）：JS 闸门全过才调这里，原生只负责低打扰渠道发通知。 */
+    /** 主动关怀投递（P0-③）：JS 闸门全过才调这里；无通知权限明说 posted=false，不假成功。 */
     @PluginMethod
     public void postCare(PluginCall call) {
         try {
@@ -499,10 +499,54 @@ public class SecretaryPlugin extends Plugin {
                 call.reject("postCare 需要 body", "secretary/invalid");
                 return;
             }
-            SecretaryNotifications.postCare(getContext(), id, title, body);
-            call.resolve();
+            boolean allowed = android.os.Build.VERSION.SDK_INT < 33
+                    || granted(android.Manifest.permission.POST_NOTIFICATIONS);
+            com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+            r.put("posted", allowed);
+            if (allowed) SecretaryNotifications.postCare(getContext(), id, title, body);
+            call.resolve(r);
         } catch (Exception e) {
             call.reject("postCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
+        }
+    }
+
+    /** 主动关怀预约（P0-③）：AlarmManager 一次性闹钟，App 被杀到点也发；fireAt<=0 取消。 */
+    @PluginMethod
+    public void scheduleCare(PluginCall call) {
+        try {
+            long fireAt = call.getLong("fireAt", 0L);
+            android.content.Context ctx = getContext();
+            android.content.Intent i = new android.content.Intent(ctx, CareReceiver.class)
+                    .setAction(CareReceiver.ACTION_CARE)
+                    .putExtra(CareReceiver.EXTRA_ID, call.getString("id", "care"))
+                    .putExtra(CareReceiver.EXTRA_TITLE, call.getString("title", ""))
+                    .putExtra(CareReceiver.EXTRA_BODY, call.getString("body", ""));
+            int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    | (android.os.Build.VERSION.SDK_INT >= 23
+                        ? android.app.PendingIntent.FLAG_IMMUTABLE : 0);
+            android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
+                    ctx, 0xCA3E, i, flags);
+            android.app.AlarmManager am = (android.app.AlarmManager)
+                    ctx.getSystemService(android.content.Context.ALARM_SERVICE);
+            com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+            if (am == null) { r.put("scheduled", false); call.resolve(r); return; }
+            if (fireAt <= 0) {
+                am.cancel(pi);
+                r.put("scheduled", false);
+                r.put("cancelled", true);
+            } else {
+                // 关怀不抢精确闹钟权限：非精确 + Doze 允许，迟几分钟无妨
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, fireAt, pi);
+                } else {
+                    am.set(android.app.AlarmManager.RTC_WAKEUP, fireAt, pi);
+                }
+                r.put("scheduled", true);
+                r.put("fireAt", fireAt);
+            }
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("scheduleCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
         }
     }
 

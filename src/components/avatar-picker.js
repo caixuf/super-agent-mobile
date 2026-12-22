@@ -506,14 +506,27 @@ export function mountAvatarPicker(root, props = {}) {
       row.append(el('span', 'avatar-picker__care-text',
         ''), el('span', 'avatar-picker__care-switch'));
       row.firstChild.append(el('b', '', label), el('small', '', sub));
-      row.addEventListener('click', () => { set(!get()); paint(); });
+      row.addEventListener('click', async () => { await set(!get()); paint(); });
       paint();
       return row;
     };
     careRows.append(
       careToggle('让她主动惦记我', '久未聊、提醒到期、任务办完、深夜催睡时轻轻叫你',
         () => care.settings().enabled,
-        (on) => {
+        async (on) => {
+          if (on) {
+            // 开启先要通知权限，没权限明说不假装开着
+            const native = globalThis.Capacitor?.Plugins?.Secretary;
+            if (native?.requestPermission) {
+              try {
+                const r = await native.requestPermission({ id: 'notifications' });
+                if (r?.status && r.status !== 'granted') {
+                  say('通知权限没给，她叫不到你；去系统设置开通知再来', 'error');
+                  return;
+                }
+              } catch { /* 权限桥异常不拦开启，投递时会明说 */ }
+            }
+          }
           care.updateSettings({ enabled: on });
           say(on ? '好，她会惦记你了：深夜静默、每天最多 3 条' : '已关，她不会主动打扰', 'ok');
         }),
