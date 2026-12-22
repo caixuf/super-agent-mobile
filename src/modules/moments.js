@@ -453,7 +453,11 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     if (dc.total >= MOMENTS_LIMITS.totalPerDay) {
       return { ok: false, reason: 'daily-total', message: `今天已经发了 ${MOMENTS_LIMITS.totalPerDay} 条啦，明天再发好不好。` };
     }
-    if (last && ts - last < MOMENTS_LIMITS.manualGapMs) {
+    // 手动防连点只算手动/聊天发的：启动自动首条不该挡用户首分钟
+    // 主动发（2026-12-22 狠测实测「发条朋友圈」被自动首条误挡）。
+    const lastManual = Math.min(
+      mine.find(p => p.source !== 'auto')?.createdAt || 0, ts);
+    if (lastManual && ts - lastManual < MOMENTS_LIMITS.manualGapMs) {
       return { ok: false, reason: 'gap', message: '刚发完一条，缓一分钟再发。' };
     }
     return { ok: true };

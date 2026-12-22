@@ -76,6 +76,16 @@ test('频率闸：手动每天至多 5 条、1 分钟防连点', () => {
   assert.equal(mm.post({ personaId: 'xiaotao', source: 'manual' }).reason, 'daily-total');
 });
 
+test('频率闸：自动首条不挡手动首发（防连点只算手动/聊天）', () => {
+  const st = memStorage();
+  const mm = createMoments({ storage: st, now: () => T0 });
+  assert.equal(mm.maybeAuto({ personaId: 'xiaotao' }).ok, true);
+  // 同一分钟内用户主动发：不被自动首条误挡
+  assert.equal(mm.post({ personaId: 'xiaotao', source: 'chat' }).ok, true);
+  // 手动连点仍挡
+  assert.equal(mm.post({ personaId: 'xiaotao', source: 'manual' }).reason, 'gap');
+});
+
 test('私密模式不发、她不回评论；已有动态可看可删', () => {
   const st = memStorage();
   const mm = createMoments({ storage: st, now: () => T0 });
@@ -171,6 +181,8 @@ test('聊天解析：发朋友圈命中，疑问/否定/引用不执行', () => 
   assert.equal(parseChatIntent('发一条想念的朋友圈').args.kind, 'miss');
   assert.deepEqual(parseChatIntent('发条朋友圈：今天超开心').args,
     { kind: 'daily', text: '今天超开心' });
+  assert.deepEqual(parseChatIntent('发个朋友圈吧'),
+    { tool: 'post_moment', args: { kind: 'daily' }, confidence: 0.95 });
   assert.equal(parseChatIntent('你觉得发朋友圈好吗'), null);
   assert.equal(parseChatIntent('不要发朋友圈'), null);
   assert.equal(parseChatIntent('他说发条朋友圈'), null);
