@@ -202,7 +202,8 @@
 }
 .composer__plus:focus-visible,
 .composer__send:focus-visible,
-.composer__pop-item:focus-visible {
+.composer__pop-item:focus-visible,
+.composer__attach-item:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 2px;
 }
@@ -228,7 +229,7 @@
   opacity: 1;
   transform: translateY(0) scale(1);
 }
-.composer__pop-item {
+.composer__pop-item, .composer__attach-item {
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -245,16 +246,17 @@
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.composer__pop-item b {
+.composer__pop-item b, .composer__attach-item b {
   font-size: var(--fs-m, 0.9375rem);
   font-weight: 600;
 }
-.composer__pop-item small {
+.composer__pop-item small, .composer__attach-item small {
   font-size: var(--fs-xs, 0.75rem);
   color: var(--muted);
 }
-.composer__pop-item:active,
-.composer__pop-item:focus-visible {
+.composer__pop-item, .composer__attach-item:active,
+.composer__pop-item:focus-visible,
+.composer__attach-item:focus-visible {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   outline: none;
 }
@@ -269,4 +271,32 @@
   .composer__spinner {
     animation-duration: 1.6s;
   }
+}
+
+/* 多模态识图（P0-②）：发图钮 + 预览条，去面板化只留图本身 */
+.composer__attach {
+  flex: 0 0 auto; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--text-2, #8a7f8d); display: grid; place-items: center;
+  cursor: pointer;
+}
+.composer__attach:disabled { opacity: .4; }
+.composer__preview {
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px 2px; flex-wrap: wrap;
+}
+.composer__preview-chip { position: relative; display: inline-block; min-width: 44px; min-height: 44px; }
+.composer__preview-chip img {
+  width: 56px; height: 56px; object-fit: cover; border-radius: 12px; display: block;
+}
+.composer__preview-del {
+  position: absolute; top: -10px; right: -10px; width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+  background-clip: content-box; padding: 12px; box-sizing: border-box;
+  border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff;
+  font-size: 14px; line-height: 1; cursor: pointer;
+}
+.composer__preview-note { font-size: 12px; color: var(--text-2, #8a7f8d); }
+
+.composer__intent-chip {
+  min-height: 44px; padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  font: inherit; font-size: 13px;
 }

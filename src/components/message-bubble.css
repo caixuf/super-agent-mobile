@@ -295,3 +295,25 @@
 .message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
   background: color-mix(in srgb, #ff5a5a 8%, var(--surface, #fff));
 }
+/* 多模态识图（P0-②） */
+.message-bubble__images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.message-bubble__images[hidden] { display: none; }
+.message-bubble__image { position: relative; display: inline-block; }
+.message-bubble__image img {
+  max-width: 220px; max-height: 220px; border-radius: 14px; display: block; object-fit: cover;
+}
+.message-bubble__image.is-gone {
+  font-size: 12px; opacity: .65; padding: 10px 12px; border: 1px dashed currentColor; border-radius: 12px;
+}
+.message-bubble__image-del {
+  position: absolute; right: 6px; bottom: 6px; border: 0; border-radius: 999px;
+  background: rgba(0,0,0,.55); color: #fff; font-size: 12px; padding: 3px 10px; cursor: pointer;
+  min-width: 44px; min-height: 44px;
+}
+
+.message-bubble__lightbox {
+  position: fixed; inset: 0; z-index: 999; background: rgba(0,0,0,.88);
+  display: grid; place-items: center; cursor: zoom-out;
+}
+.message-bubble__lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; }
+.message-bubble__image img { cursor: zoom-in; }

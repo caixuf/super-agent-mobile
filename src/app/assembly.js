@@ -2,6 +2,7 @@
 // 按固定顺序加载，此处不再 fetch 探活/动态注入；组件 JS 懒 import，失败走
 // 壳错误占位可重试。toast/confirm 单份走 C12 states，输入栏单份走 C06。
 import { toast, confirmDialog } from '../components/states.js';
+import { visionSupport } from '../modules/providers.js';
 import { themeMeta } from '../components/app-shell.js';
 import { createProps, ROUTE_DEPS } from './props.js';
 import { createUpdateRouter, editingInScreen } from './update-router.js';
@@ -329,7 +330,12 @@ export function createAssembly(ctx) {
       composerHandle = mod.mountComposer(mountEl, {
         theme: store.get().theme, busy: store.get().chatBusy,
         placeholder: composerPlaceholder(),
-        onSend: text => sendText(text),
+        onSend: (text, images) => sendText(text, images),
+        onAttachError: (msg) => toast(msg),
+        visionNote: (() => { const eff = llm.effectiveCfg || {}; const vs = visionSupport(eff.providerId, eff.model);
+          return vs.supported === true ? `图片只存手机本地，发送时发给 ${eff.model || '你配置的模型'} 识图`
+            : vs.supported === false ? vs.note
+            : `当前模型识图未实测，可试发；图片只存手机本地，发送时发给 ${eff.model || '你配置的模型'}`; })(),
       }) || {};
     } catch (e) {
       // C06 是唯一输入栏（删壳兜底后）：装配失败显式报错，不静默无输入框。
@@ -478,10 +484,11 @@ export function createAssembly(ctx) {
     refreshHost();
   }
 
-  async function sendText(text) {
+  async function sendText(text, images = []) {
     const value = String(text || '').trim();
-    if (!value) return;
+    if (!value && !images.length) return;
     if (store.get().chatBusy) {
+      if (images.length) { toast('正在生成中，图片等这条回完再发', { type: 'error' }); return; }
       // 生成中插话（composer busy 态/抽屉快捷提问）：转 chat
       // steering/排队，气泡即时上屏脚注明说，不再静默丢弃。
       getShell().navigate('chat');
@@ -494,7 +501,7 @@ export function createAssembly(ctx) {
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {
       store.set({ chatBusy: true });
-      try { await chat.send(value); }
+      try { await chat.send(value, images); }
       catch (e) { getShell().showError(`发送失败：${e?.message || e}。可以重试。`); }
       finally { store.set({ chatBusy: false }); refreshAll(); }
       return;

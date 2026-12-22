@@ -25,8 +25,9 @@ export function mountMessageBubble(el, props = {}) {
     capsulePhase: props.capsulePhase || '',
     avatarSrc: props.avatarSrc || '',
     avatarAlt: props.avatarAlt || '',
+    images: Array.isArray(props.images) ? props.images : [],
   };
-  let { onRetry, onCopy, onFootnote } = props;
+  let { onRetry, onCopy, onFootnote, onDeleteImage } = props;
   let copyTimer = 0;
   let destroyed = false;
 
@@ -100,7 +101,9 @@ export function mountMessageBubble(el, props = {}) {
   typing.setAttribute('role', 'status');
   typing.setAttribute('aria-label', '助理正在思考');
   typing.innerHTML = '<i></i><i></i><i></i>';
-  bubble.append(textSpan, cursor, typing);
+  const imagesEl = document.createElement('div');
+  imagesEl.className = 'message-bubble__images';
+  bubble.append(imagesEl, textSpan, cursor, typing);
 
   const meta = document.createElement('div');
   meta.className = 'message-bubble__meta';
@@ -171,6 +174,48 @@ export function mountMessageBubble(el, props = {}) {
       renderedKey = key;
       if (rich) textSpan.innerHTML = renderInlineMd(state.text);
       else textSpan.textContent = state.text;
+    }
+    // 多模态识图（P0-②）：用户发的图在气泡内展示，本地存储可删；
+    // 已删/淘汰的图明说，不留破图。
+    const imgKey = state.images.map((i) => `${i.id}:${i.src ? 1 : 0}`).join(',');
+    if (imgKey !== render._imgKey) {
+      render._imgKey = imgKey;
+      imagesEl.replaceChildren();
+      imagesEl.hidden = state.images.length === 0;
+      for (const im of state.images) {
+        const wrap = document.createElement('span');
+        wrap.className = 'message-bubble__image';
+        if (im.src) {
+          const img = document.createElement('img');
+          img.src = im.src;
+          img.alt = '我发送的图片';
+          img.loading = 'lazy';
+          img.title = '点开看大图';
+          img.addEventListener('click', () => {
+            const overlay = document.createElement('div');
+            overlay.className = 'message-bubble__lightbox';
+            const big = document.createElement('img');
+            big.src = im.src; big.alt = '图片大图，点任意处关闭';
+            overlay.append(big);
+            overlay.addEventListener('click', () => overlay.remove());
+            document.body.append(overlay);
+          });
+          wrap.append(img);
+          if (onDeleteImage) {
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'message-bubble__image-del';
+            del.textContent = '删除';
+            del.setAttribute('aria-label', '删除这张本地图片');
+            del.addEventListener('click', () => onDeleteImage(im.id));
+            wrap.append(del);
+          }
+        } else {
+          wrap.classList.add('is-gone');
+          wrap.textContent = '图片已清理（已删除或自动淘汰）';
+        }
+        imagesEl.append(wrap);
+      }
     }
     el.dataset.status = state.status;
     bubble.classList.toggle('is-error', state.status === 'error');
@@ -253,6 +298,8 @@ export function mountMessageBubble(el, props = {}) {
       if (next.onRetry !== undefined) onRetry = next.onRetry;
       if (next.onCopy !== undefined) onCopy = next.onCopy;
       if (next.onFootnote !== undefined) onFootnote = next.onFootnote;
+      if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
+      if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
       render();
     },
     destroy() {

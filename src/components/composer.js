@@ -10,9 +10,11 @@
 
 // M4 收敛：图标走 C14 primitives 单份。
 import { icon as primIcon } from './primitives.js';
+import { fileToVisionDataUrl, VISION_ACCEPT, VISION_MAX_IMAGES_PER_MESSAGE } from '../modules/vision.js';
 
 const ICON_PLUS = primIcon('plus', { size: 22 });
 const ICON_SEND = primIcon('send', { size: 21 });
+const ICON_IMAGE = primIcon('image', { size: 22 });
 
 // 快捷指令：prefill 只填入待编辑（不冒充已发送），send 立即发送完整文案（禁止正则剥字）。
 const QUICK_ACTIONS = [
@@ -34,6 +36,9 @@ export function mountComposer(el, props = {}) {
     maxLength: props.maxLength || 2000,
   };
   let onSend = props.onSend;
+  let onAttachError = props.onAttachError;
+  let attachments = []; // dataURL[]，发送时随 onSend(text, attachments) 交出
+  let visionNote = props.visionNote || '';
   let composing = false;
   let popOpen = false;
   let destroyed = false;
@@ -81,7 +86,127 @@ export function mountComposer(el, props = {}) {
   sendBtn.innerHTML = `${ICON_SEND}<span class="composer__spinner" aria-hidden="true"></span>`
     + '<span class="composer__steer-tag" aria-hidden="true">插话</span>';
 
-  form.append(plusBtn, fieldWrap, sendBtn);
+  const attachBtn = document.createElement('button');
+  attachBtn.type = 'button';
+  attachBtn.className = 'composer__attach';
+  attachBtn.innerHTML = ICON_IMAGE;
+  attachBtn.setAttribute('aria-label', '发图片（相册或拍照）');
+  attachBtn.setAttribute('aria-haspopup', 'menu');
+  attachBtn.setAttribute('aria-expanded', 'false');
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = VISION_ACCEPT;
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  fileInput.setAttribute('aria-label', '选择图片');
+  const cameraInput = document.createElement('input');
+  cameraInput.type = 'file';
+  cameraInput.accept = 'image/*';
+  cameraInput.setAttribute('capture', 'environment');
+  cameraInput.hidden = true;
+  cameraInput.setAttribute('aria-label', '拍照');
+  const attachPop = document.createElement('div');
+  attachPop.className = 'composer__pop composer__attach-pop';
+  attachPop.setAttribute('role', 'menu');
+  attachPop.hidden = true;
+  for (const [label, desc, input] of [
+    ['从相册选图', '截图、照片、票据都能发', fileInput],
+    ['拍照', '现拍一张给她看', cameraInput],
+  ]) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'composer__attach-item';
+    item.setAttribute('role', 'menuitem');
+    const b = document.createElement('b'); b.textContent = label;
+    const sm = document.createElement('small'); sm.textContent = desc;
+    item.append(b, sm);
+    item.addEventListener('click', () => { closeAttach(); input.click(); }, { signal });
+    attachPop.append(item);
+  }
+  const preview = document.createElement('div');
+  preview.className = 'composer__preview';
+  preview.hidden = true;
+  function renderPreview() {
+    preview.replaceChildren();
+    preview.hidden = attachments.length === 0;
+    attachments.forEach((dataUrl, i) => {
+      const chip = document.createElement('span');
+      chip.className = 'composer__preview-chip';
+      const img = document.createElement('img');
+      img.src = dataUrl; img.alt = `待发送图片 ${i + 1}`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'composer__preview-del';
+      del.textContent = '×';
+      del.setAttribute('aria-label', `移除图片 ${i + 1}`);
+      del.addEventListener('click', () => { attachments.splice(i, 1); renderPreview(); render(); }, { signal });
+      chip.append(img, del);
+      preview.append(chip);
+    });
+    if (attachments.length) {
+      for (const intent of ['陪我看看', '这是啥', '帮我解决', '提取并记下']) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'composer__intent-chip';
+        chip.textContent = intent;
+        chip.addEventListener('click', () => {
+          if (!textarea.value.trim()) setValue(intent);
+          submit();
+        }, { signal });
+        preview.append(chip);
+      }
+      const note = document.createElement('span');
+      note.className = 'composer__preview-note';
+      note.textContent = visionNote || '图片只存手机本地，发送时发给你配置的模型';
+      preview.append(note);
+    }
+  }
+  function openAttach() {
+    attachPop.hidden = false;
+    void attachPop.offsetHeight;
+    attachPop.classList.add('is-open');
+    attachBtn.setAttribute('aria-expanded', 'true');
+    attachPop.querySelector('.composer__attach-item')?.focus();
+  }
+  function closeAttach(returnFocus = false) {
+    attachPop.classList.remove('is-open');
+    attachPop.hidden = true;
+    attachBtn.setAttribute('aria-expanded', 'false');
+    if (returnFocus) attachBtn.focus();
+  }
+  let intaking = false;
+  async function intakeFiles(files) {
+    if (intaking) { onAttachError?.('图片还在处理中，稍等一下'); return; }
+    intaking = true;
+    render();
+    for (const file of [...files]) {
+      if (attachments.length >= VISION_MAX_IMAGES_PER_MESSAGE) {
+        onAttachError?.(`一条消息最多发 ${VISION_MAX_IMAGES_PER_MESSAGE} 张图`);
+        break;
+      }
+      try {
+        attachments.push(await fileToVisionDataUrl(file));
+      } catch (e) {
+        onAttachError?.(e?.message || '图片读取失败');
+      }
+    }
+    intaking = false;
+    renderPreview();
+    render();
+  }
+  for (const input of [fileInput, cameraInput]) {
+    input.addEventListener('change', () => {
+      if (input.files?.length) void intakeFiles(input.files);
+      input.value = '';
+    }, { signal });
+  }
+  attachBtn.addEventListener('click', () => {
+    if (state.busy) return;
+    closePop();
+    if (attachPop.hidden) openAttach(); else closeAttach();
+  }, { signal });
+
+  form.append(plusBtn, attachBtn, fieldWrap, sendBtn);
 
   const pop = document.createElement('div');
   pop.className = 'composer__pop';
@@ -112,7 +237,7 @@ export function mountComposer(el, props = {}) {
     pop.append(item);
   }
 
-  el.append(pop, form);
+  el.append(pop, attachPop, preview, form, fileInput, cameraInput);
 
   function placeholderText() {
     if (state.busy) return '生成中…插话一句，下一轮就听';
@@ -145,13 +270,14 @@ export function mountComposer(el, props = {}) {
     const len = textarea.value.length;
     const hasText = textarea.value.trim().length > 0;
     const steer = state.busy && hasText;
-    sendBtn.disabled = !hasText;
+    sendBtn.disabled = intaking || (!hasText && attachments.length === 0);
     sendBtn.classList.toggle('is-busy', state.busy && !hasText);
     sendBtn.classList.toggle('is-steer', steer);
     sendBtn.setAttribute('aria-label',
       steer ? '插话发送，下一轮生效' : state.busy ? '正在生成回复' : '发送');
     sendBtn.setAttribute('aria-busy', state.busy && !hasText ? 'true' : 'false');
     plusBtn.disabled = state.busy;
+    attachBtn.disabled = state.busy || intaking;
     el.classList.toggle('is-busy', state.busy);
     el.classList.toggle('is-steer', steer);
     // 字数接近上限才显示计数，避免常驻噪声；上限处变警示色。
@@ -166,16 +292,19 @@ export function mountComposer(el, props = {}) {
 
   function submit(raw) {
     const text = String(raw ?? textarea.value).trim().slice(0, state.maxLength);
-    if (!text || destroyed) return false;
-    const busy = state.busy;
+    const images = raw === undefined ? attachments : [];
+    if ((!text && !images.length) || destroyed) return false;
+    if (state.busy && images.length) return false; // busy 只插话文本，图片等回完
     if (raw === undefined) {
       textarea.value = '';
+      attachments = [];
+      renderPreview();
       autosize();
       render();
     }
     // busy 时是插话：装配层据 chatBusy 转 steerOrQueue，composer
     // 不假装已生效，气泡/脚注由 chat-stream 明说排队状态。
-    if (onSend) onSend(text, { busy });
+    if (onSend) onSend(text || '看看这张图', images);
     return true;
   }
 
@@ -202,15 +331,20 @@ export function mountComposer(el, props = {}) {
 
   plusBtn.addEventListener('click', () => {
     if (state.busy) return;
+    closeAttach();
     if (popOpen) closePop();
     else openPop();
   }, { signal });
 
   document.addEventListener('pointerdown', (e) => {
     if (popOpen && !el.contains(e.target)) closePop();
+    if (!attachPop.hidden && !el.contains(e.target)) closeAttach();
   }, { signal, capture: true });
 
   el.addEventListener('keydown', (e) => {
+    if (!attachPop.hidden && e.key === 'Escape') {
+      e.stopPropagation(); closeAttach(true); return;
+    }
     if (!popOpen) return;
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -218,7 +352,7 @@ export function mountComposer(el, props = {}) {
       return;
     }
     if (e.key === 'Tab') { closePop(); return; }
-    const items = [...pop.querySelectorAll('.composer__pop-item')];
+    const items = [...pop.querySelectorAll('.composer__pop-item')]; // 只管快捷指令菜单，attach 弹层不串
     const idx = items.indexOf(document.activeElement);
     let next = null;
     if (e.key === 'ArrowDown') next = items[(idx + 1) % items.length];
@@ -241,6 +375,12 @@ export function mountComposer(el, props = {}) {
     if (composing || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     submit();
+  }, { signal });
+
+  textarea.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])]
+      .filter((f) => String(f.type || '').startsWith('image/'));
+    if (files.length) { e.preventDefault(); void intakeFiles(files); }
   }, { signal });
 
   textarea.addEventListener('input', () => {
@@ -285,6 +425,8 @@ export function mountComposer(el, props = {}) {
       }
       if (next.placeholder !== undefined) state.placeholder = next.placeholder || '';
       if (next.onSend !== undefined) onSend = next.onSend;
+      if (next.onAttachError !== undefined) onAttachError = next.onAttachError;
+      if (next.visionNote !== undefined) { visionNote = next.visionNote || ''; renderPreview(); }
       render();
       autosize();
     },
