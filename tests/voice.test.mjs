@@ -352,10 +352,10 @@ test('feedOutputRms 只在 speaking 驱动 level', () => {
 // 音色表
 // ----------------------------------------------------------------
 
-test('七形象音色表与 avatar 预设 id 一一对应', () => {
+test('八形象音色表与 avatar 预设 id 一一对应', () => {
   const presetIds = ASSISTANT_PRESETS.map(p => p.id).sort();
   assert.deepEqual(Object.keys(PERSONA_VOICES).sort(), presetIds);
-  assert.equal(presetIds.length, 7);
+  assert.equal(presetIds.length, 8);
 });
 
 test('音色均为已核实 zf_* 女声，sid 与 voices.bin 顺序表一致', () => {
@@ -374,7 +374,7 @@ test('音色均为已核实 zf_* 女声，sid 与 voices.bin 顺序表一致', (
   // 七形象参数组合互不相同（复用音色靠参数拉开）
   const combos = new Set(Object.values(PERSONA_VOICES)
     .map(v => `${v.voice}/${v.speed}/${v.pitch}`));
-  assert.equal(combos.size, 7);
+  assert.equal(combos.size, 8);
 });
 
 test('voiceForPersona 未知形象回落小桃并明说 fallback', () => {

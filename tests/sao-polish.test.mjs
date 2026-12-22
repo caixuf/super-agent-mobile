@@ -9,7 +9,7 @@ const fake = () => { const m = new Map(); return {
 
 test('七形象提示词各异且暧昧档大胆、助理档得体', () => {
   const prompts = PERSONA_IDS.map(id => PERSONAS[id].systemPrompt('companion'));
-  assert.equal(new Set(prompts).size, 7);
+  assert.equal(new Set(prompts).size, 8);
   for (const id of PERSONA_IDS) {
     const c = PERSONAS[id].systemPrompt('companion');
     assert.match(c, /主动撩|不要等他先撩/);

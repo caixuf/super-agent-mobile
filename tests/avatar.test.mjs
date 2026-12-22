@@ -20,9 +20,9 @@ function fakeStorage(init = {}) {
 }
 const IMG = 'data:image/jpeg;base64,' + 'A'.repeat(400);
 
-test('预设七形象齐全且无未成年表述，澜姐绑暗色槽位', () => {
+test('预设八形象齐全且无未成年表述，澜姐绑暗色槽位', () => {
   assert.deepEqual(ASSISTANT_PRESETS.map(p => p.id),
-    ['xiaotao', 'lanjie', 'tu-er', 'xiao-emo', 'qingchun', 'shuangxu', 'nuanjie']);
+    ['xiaotao', 'lanjie', 'tu-er', 'xiao-emo', 'qingchun', 'tangtang', 'shuangxu', 'nuanjie']);
   for (const p of ASSISTANT_PRESETS) {
     assert.ok(p.name && p.tag && p.persona && p.avatarSrc && p.heroSrc, p.id);
     assert.doesNotMatch(`${p.name}${p.tag}${p.persona}`, /萝莉|幼|未成年|少女/);

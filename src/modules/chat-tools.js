@@ -87,12 +87,12 @@ const MODES = Object.freeze(['assistant', 'companion']);
 // （主题匹配也在预设之前，双保险）。
 const PRESET_ALIASES = [
   ['温柔姐姐', 'nuanjie'], ['暖心姐姐', 'nuanjie'], ['治愈系', 'nuanjie'],
-  ['清纯日常', 'qingchun'], ['小恶魔', 'xiao-emo'],
+  ['清纯日常', 'qingchun'], ['小恶魔', 'xiao-emo'], ['粉裙甜心', 'tangtang'], ['粉裙', 'tangtang'],
   ['御姐', 'lanjie'], ['澜姐', 'lanjie'],
   ['小桃', 'xiaotao'], ['甜妹', 'xiaotao'], ['桃桃', 'xiaotao'],
   ['霜序', 'shuangxu'], ['冷艳', 'shuangxu'], ['冰山', 'shuangxu'], ['高冷', 'shuangxu'],
   ['兔耳', 'tu-er'], ['绒绒', 'tu-er'],
-  ['夜魅', 'xiao-emo'], ['清纯', 'qingchun'], ['晴晴', 'qingchun'],
+  ['夜魅', 'xiao-emo'], ['清纯', 'qingchun'], ['晴晴', 'qingchun'], ['糖糖', 'tangtang'],
   ['暖姐', 'nuanjie'],
 ];
 // 形象预设全集（avatar.js ASSISTANT_PRESETS 同源 id）：人设四 + v1.1 新三。
@@ -410,6 +410,7 @@ const FLAVOR = {
   'tu-er': { open: '好哒好哒，', companionClose: '耳朵只竖给你听哦。' },
   'xiao-emo': { open: '呵，', companionClose: '今晚可不许躲着我。' },
   qingchun: { open: '好呀，', companionClose: '就这样陪你过日常，好不好？' },
+  tangtang: { open: '好啦好啦，', companionClose: '好看只给你一个人看哦。' },
 };
 
 function currentPersona(deps) {

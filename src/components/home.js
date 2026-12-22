@@ -56,6 +56,7 @@ const FACE_ANCHORS = {
   'tu-er': { top: 36, left: 14, right: 14, intensity: 1 },
   'xiao-emo': { top: 34, left: 16, right: 12, intensity: 0.8 },
   qingchun: { top: 35, left: 15, right: 13, intensity: 0.85 },
+  tangtang: { top: 30, left: 18, right: 10, intensity: 0.9 },
 };
 
 function normalize(props) {

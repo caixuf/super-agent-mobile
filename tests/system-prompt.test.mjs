@@ -31,7 +31,7 @@ test('默认提示词只有人设/记忆/工具，无限制腔', () => {
 
 test('各预设人设与暧昧段无限制腔（审计 persona/avatar）', () => {
   const store = createAvatarStore({ storage: fakeStorage() });
-  for (const id of ['xiaotao', 'lanjie', 'tu-er', 'xiao-emo', 'qingchun', 'shuangxu', 'nuanjie']) {
+  for (const id of ['xiaotao', 'lanjie', 'tu-er', 'xiao-emo', 'qingchun', 'tangtang', 'shuangxu', 'nuanjie']) {
     store.setPreset(id);
     store.setIntimacy('companion');
     const text = store.personaPrompt();

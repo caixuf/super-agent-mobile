@@ -411,7 +411,7 @@ export const KOKORO_ZH_FEMALE_VOICES = Object.freeze([
 ]);
 
 // presetId 与 avatar.js ASSISTANT_PRESETS 同源（xiaotao/lanjie/
-// tu-er/xiao-emo/qingchun/shuangxu/nuanjie），改形象 id 须同步。
+// tu-er/xiao-emo/qingchun/tangtang/shuangxu/nuanjie），改形象 id 须同步。
 export const PERSONA_VOICES = Object.freeze({
   xiaotao: Object.freeze({ // 小桃 甜妹
     name: '小桃', voice: 'zf_xiaoxiao', sid: 47, speed: 1.05, pitch: 1.06,
@@ -432,6 +432,10 @@ export const PERSONA_VOICES = Object.freeze({
   qingchun: Object.freeze({ // 晴晴 清纯日常
     name: '晴晴', voice: 'zf_xiaoxiao', sid: 47, speed: 0.98, pitch: 1.00,
     note: '与小桃同底色但原速原调，邻家自然',
+  }),
+  tangtang: Object.freeze({ // 糖糖 粉裙甜心
+    name: '糖糖', voice: 'zf_xiaoxiao', sid: 47, speed: 1.08, pitch: 1.10,
+    note: '甜润底色 + 更快更高，爱展示讨夸',
   }),
   shuangxu: Object.freeze({ // 霜序 冷艳科技
     name: '霜序', voice: 'zf_xiaoni', sid: 46, speed: 1.00, pitch: 0.95,

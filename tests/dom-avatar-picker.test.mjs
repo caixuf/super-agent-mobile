@@ -31,12 +31,12 @@ function freshRoot() {
 const byText = (root, sel, text) =>
   [...root.querySelectorAll(sel)].find(n => n.textContent.includes(text));
 
-test('助理模式：七预设图墙点选即同步单源 + 亲密程度分段', () => {
+test('助理模式：八预设图墙点选即同步单源 + 亲密程度分段', () => {
   const store = freshStore({ sa_theme: 'nova' });
   const root = freshRoot();
   const handle = mountAvatarPicker(root, { mode: 'assistant', theme: 'nova', store });
   const tiles = root.querySelectorAll('.avatar-picker__tile[data-preset]');
-  assert.equal(tiles.length, 7);
+  assert.equal(tiles.length, 8);
   assert.match(root.textContent, /澜姐/);
   root.querySelector('[data-preset="shuangxu"]').click();
   assert.equal(store.currentAssistant().name, '霜序');

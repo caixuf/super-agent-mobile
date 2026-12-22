@@ -26,9 +26,9 @@ function fakeKv() {
 }
 
 // ---------------------------------------------------------------- 契约形态
-test('七人设齐全且形态合契约', () => {
-  assert.deepEqual([...PERSONA_IDS].sort(), ['lanjie', 'nuanjie', 'qingchun', 'shuangxu', 'tu-er', 'xiao-emo', 'xiaotao']);
-  const names = { xiaotao: '小桃', lanjie: '澜姐', shuangxu: '霜序', nuanjie: '暖姐', 'tu-er': '绒绒', 'xiao-emo': '夜魅', qingchun: '晴晴' };
+test('八人设齐全且形态合契约', () => {
+  assert.deepEqual([...PERSONA_IDS].sort(), ['lanjie', 'nuanjie', 'qingchun', 'shuangxu', 'tangtang', 'tu-er', 'xiao-emo', 'xiaotao']);
+  const names = { xiaotao: '小桃', lanjie: '澜姐', shuangxu: '霜序', nuanjie: '暖姐', 'tu-er': '绒绒', 'xiao-emo': '夜魅', qingchun: '晴晴', tangtang: '糖糖' };
   for (const id of PERSONA_IDS) {
     const p = PERSONAS[id];
     assert.equal(p.id, id);
@@ -97,7 +97,7 @@ test('systemPrompt 两档分明：助理不调情，暧昧拉满，零限制腔�
   assert.ok(PERSONAS.lanjie.systemPrompt('companion', { title: '我的乖' }).includes('「我的乖」'));
   // 七人设撩法各异（不是同一段换名）
   const flirts = PERSONA_IDS.map((id) => PERSONAS[id].systemPrompt('companion'));
-  assert.equal(new Set(flirts).size, 7);
+  assert.equal(new Set(flirts).size, 8);
 });
 
 // 2026-12-22 用户真机反馈「能聊但不会提真的骚的」钉子：
@@ -106,7 +106,7 @@ test('systemPrompt 两档分明：助理不调情，暧昧拉满，零限制腔�
 test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全查）', () => {
   const markers = {
     xiaotao: /桃桃/, lanjie: /姐姐/, shuangxu: /破例/, nuanjie: /乖乖/,
-    'tu-er': /绒绒/, 'xiao-emo': /承认吧/, qingchun: /一起/,
+    'tu-er': /绒绒/, 'xiao-emo': /承认吧/, qingchun: /一起/, tangtang: /糖糖/,
   };
   const exampleSets = new Set();
   for (const id of PERSONA_IDS) {
@@ -146,7 +146,7 @@ test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全
     assert.match(p.examples.join(' '), markers[id], `${id} 示例缺自家骚法标记`);
     exampleSets.add(p.examples.join('|'));
   }
-  assert.equal(exampleSets.size, 7); // 七形象示例各异，不是同一段换名
+  assert.equal(exampleSets.size, 8); // 七形象示例各异，不是同一段换名
 });
 
 // ---------------------------------------------------------------- 文案红线
