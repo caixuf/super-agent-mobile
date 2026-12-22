@@ -10,6 +10,9 @@
 // + 记忆使用 + 工具规则。用户覆盖文本整段替换默认（人设段
 // 也不再自动跟随，页面明说）；每轮召回的记忆片段由聊天层
 // 另行拼在提示词之后，不进可编辑文本（防用户误删记忆通道）。
+// bot 为中心（docs/bot-centered.md）：覆盖按 bot 分账
+// {v:2, overrides:{[personaId]:text}}，改小桃的不顶澜姐的；
+// 旧版全局纯文本迁移归默认 bot（xiaotao）。
 
 export const SYSTEM_PROMPT_KEY = 'sa_system_prompt_v1';
 export const SYSTEM_PROMPT_MAX = 8000;
@@ -40,35 +43,65 @@ function defaultStorage() {
   return null;
 }
 
-/** 用户覆盖文本（无覆盖返回 ''）。 */
-export function getSystemPromptOverride(storage = defaultStorage()) {
+function parseOverrides(storage) {
   try {
     const v = storage?.getItem(SYSTEM_PROMPT_KEY);
-    return typeof v === 'string' ? v.slice(0, SYSTEM_PROMPT_MAX) : '';
-  } catch { return ''; }
+    if (typeof v !== 'string' || !v) return {};
+    if (v.trim().startsWith('{')) {
+      const parsed = JSON.parse(v);
+      const out = {};
+      if (parsed && typeof parsed.overrides === 'object' && parsed.overrides) {
+        for (const [id, text] of Object.entries(parsed.overrides)) {
+          if (typeof text === 'string' && text.trim()) {
+            out[String(id).slice(0, 32)] = text.slice(0, SYSTEM_PROMPT_MAX);
+          }
+        }
+      }
+      return out;
+    }
+    return { xiaotao: v.slice(0, SYSTEM_PROMPT_MAX) }; // 旧全局文本归默认 bot
+  } catch { return {}; }
 }
 
-/** 保存用户覆盖；空文本等于恢复默认。超长明说拒绝不截断假装。 */
-export function setSystemPromptOverride(text, storage = defaultStorage()) {
+const botKey = (personaId) => String(personaId || 'xiaotao').slice(0, 32);
+
+/** 某 bot 的用户覆盖文本（无覆盖返回 ''）。 */
+export function getSystemPromptOverride(storage = defaultStorage(), personaId = 'xiaotao') {
+  return parseOverrides(storage)[botKey(personaId)] || '';
+}
+
+/** 保存某 bot 的覆盖（不动其他 bot）；空文本等于该 bot 恢复默认。 */
+export function setSystemPromptOverride(text, storage = defaultStorage(), personaId = 'xiaotao') {
   const clean = String(text ?? '');
   if (clean.length > SYSTEM_PROMPT_MAX) {
     throw new Error(`系统提示词太长了（上限 ${SYSTEM_PROMPT_MAX} 字），没保存`);
   }
   if (!storage) throw new Error('本地存储不可用，系统提示词没存上');
-  if (!clean.trim()) {
+  const overrides = parseOverrides(storage);
+  if (!clean.trim()) delete overrides[botKey(personaId)];
+  else overrides[botKey(personaId)] = clean;
+  if (Object.keys(overrides).length) {
+    storage.setItem(SYSTEM_PROMPT_KEY, JSON.stringify({ v: 2, overrides }));
+  } else {
     storage.removeItem(SYSTEM_PROMPT_KEY);
-    return '';
   }
-  storage.setItem(SYSTEM_PROMPT_KEY, clean);
-  return clean;
+  return clean.trim() ? clean : '';
 }
 
-export function resetSystemPrompt(storage = defaultStorage()) {
-  try { storage?.removeItem(SYSTEM_PROMPT_KEY); } catch { /* 无存储即默认 */ }
+/** 恢复默认：传 personaId 只清该 bot，不传清全部。 */
+export function resetSystemPrompt(storage = defaultStorage(), personaId) {
+  try {
+    if (!personaId) { storage?.removeItem(SYSTEM_PROMPT_KEY); return; }
+    const overrides = parseOverrides(storage);
+    delete overrides[botKey(personaId)];
+    if (Object.keys(overrides).length) {
+      storage?.setItem(SYSTEM_PROMPT_KEY, JSON.stringify({ v: 2, overrides }));
+    } else storage?.removeItem(SYSTEM_PROMPT_KEY);
+  } catch { /* 无存储即默认 */ }
 }
 
-/** 生效提示词：用户改了按用户的来，否则出厂默认（人设随形象）。 */
-export function effectiveSystemPrompt(personaText, storage = defaultStorage()) {
-  const override = getSystemPromptOverride(storage);
+/** 生效提示词：该 bot 有覆盖按覆盖来，否则出厂默认（人设随形象）。 */
+export function effectiveSystemPrompt(personaText, storage = defaultStorage(), personaId = 'xiaotao') {
+  const override = getSystemPromptOverride(storage, personaId);
   return override.trim() ? override : defaultSystemPrompt(personaText);
 }

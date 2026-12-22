@@ -305,7 +305,8 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     if (state) return state;
     state = {
       v: 1, posts: [], cfg: { auto: true, sceneImage: true },
-      lastAutoAt: 0, pendingCelebrate: null, lastSeenAt: 0,
+      lastAutoAt: 0, lastAutoByPersona: {}, pendingCelebrate: null,
+      lastSeenAt: 0, lastSeenByPersona: {},
       commentGain: { day: '', gained: 0 }, corrupted: false,
       dayCount: { day: '', total: 0, auto: 0, likeGain: 0 }, pendingCelebrates: [],
       pendingEvents: [], eventKeys: {},
@@ -325,7 +326,18 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         .slice(0, MOMENTS_LIMITS.maxPosts);
       state.cfg = { auto: parsed.cfg?.auto !== false, sceneImage: parsed.cfg?.sceneImage !== false };
       state.lastAutoAt = Number(parsed.lastAutoAt) || 0;
+      if (parsed.lastAutoByPersona && typeof parsed.lastAutoByPersona === 'object') {
+        for (const [id, at] of Object.entries(parsed.lastAutoByPersona)) {
+          if (PERSONAS[id] && Number(at) > 0) state.lastAutoByPersona[id] = Number(at);
+        }
+      } else if (state.lastAutoAt) state.lastAutoByPersona.xiaotao = state.lastAutoAt;
       state.lastSeenAt = Number(parsed.lastSeenAt) || 0;
+      // bot 为中心：未读按 bot 分账；旧全局 lastSeenAt 作全员已读基线迁移
+      if (parsed.lastSeenByPersona && typeof parsed.lastSeenByPersona === 'object') {
+        for (const [id, at] of Object.entries(parsed.lastSeenByPersona)) {
+          if (PERSONAS[id] && Number(at) > 0) state.lastSeenByPersona[id] = Number(at);
+        }
+      }
       const pc = parsed.pendingCelebrate;
       state.pendingCelebrate = pc && PERSONAS[pc.personaId]
         ? { personaId: pc.personaId, levelName: String(pc.levelName || ''), at: Number(pc.at) || 0 }
@@ -374,6 +386,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     try {
       kv.set(MOMENTS_KEY, JSON.stringify({
         v: 1, posts: s.posts, cfg: s.cfg, lastAutoAt: s.lastAutoAt,
+        lastAutoByPersona: s.lastAutoByPersona, lastSeenByPersona: s.lastSeenByPersona,
         pendingCelebrate: s.pendingCelebrates[0] || null,
         pendingCelebrates: s.pendingCelebrates,
         pendingEvents: s.pendingEvents, eventKeys: s.eventKeys,
@@ -451,7 +464,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       createdAt: ts, liked: false, likeCounted: false, comments: [],
     };
     s.posts = [post, ...s.posts].slice(0, MOMENTS_LIMITS.maxPosts);
-    if (source === 'auto') s.lastAutoAt = ts;
+    if (source === 'auto') { s.lastAutoAt = ts; s.lastAutoByPersona[p.id] = ts; }
     const dc = rollDay(ts);
     dc.total += 1;
     if (source === 'auto') dc.auto += 1;
@@ -468,14 +481,24 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         todayCount: s.posts.filter(p => dayKey(p.createdAt) === dayKey(now())).length,
       };
     },
-    unreadCount() {
+    // 未读归 bot：传 personaId 只数她的；不传数全 feed（兼容旧调用）
+    unreadCount(personaId) {
       const s = load();
-      return s.posts.filter(p => p.createdAt > s.lastSeenAt).length;
+      const seenAt = (id) => Math.max(s.lastSeenAt, s.lastSeenByPersona[id] || 0);
+      return s.posts.filter(p => (!personaId || p.personaId === personaId)
+        && p.createdAt > seenAt(p.personaId)).length;
     },
-    markSeen() {
-      load().lastSeenAt = now();
+    // 已读归 bot：传 personaId 只清她的未读，不带走其他 bot 的
+    markSeen(personaId) {
+      const s = load();
+      const at = now();
+      if (personaId && PERSONAS[personaId]) s.lastSeenByPersona[personaId] = at;
+      else {
+        s.lastSeenAt = at;
+        for (const id of Object.keys(PERSONAS)) s.lastSeenByPersona[id] = at;
+      }
       save();
-      return 0;
+      return this.unreadCount(personaId);
     },
     setAuto(on) {
       load().cfg.auto = !!on;

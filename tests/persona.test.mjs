@@ -65,7 +65,7 @@ test('模式默认普通助理，用户主动开才暧昧，脏值回落默认',
   const ls = fakeLocalStorage();
   assert.equal(getIntimacyMode(ls), 'assistant'); // 未设置 = 默认助理
   assert.equal(setIntimacyMode(ls, 'companion'), 'companion');
-  assert.equal(ls.map.get(MODE_KEY), 'companion');
+  assert.deepEqual(JSON.parse(ls.map.get(MODE_KEY)), { v: 2, modes: { xiaotao: 'companion' } }); // bot 为中心分账
   assert.equal(getIntimacyMode(ls), 'companion');
   assert.equal(setIntimacyMode(ls, 'assistant'), 'assistant');
   assert.equal(setIntimacyMode(ls, 'whatever'), 'assistant'); // 脏值不误开暧昧

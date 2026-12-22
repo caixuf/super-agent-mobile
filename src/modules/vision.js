@@ -10,7 +10,10 @@ export const VISION_MAX_IMAGES_PER_MESSAGE = 4;
 export const VISION_MAX_STORED = 60;
 export const VISION_MAX_TOTAL_CHARS = 3_500_000; // dataURL 总字符帽（与聊天/记忆共用配额，按真实可用量定）
 export const VISION_MAX_EDGE = 1568; // 视觉模型常用上限，再大只费流量不增识图率
-export const VISION_ACCEPT = 'image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif';
+// accept 只写 image/*：逐个列 MIME（含 heic/heif）在部分 OEM 相册
+// 选择器上映射不出来会弹空相册/无可用应用，像不支持发图；具体格式
+// 由 fileToVisionDataUrl 校验并人话拒绝，不靠 accept 拦。
+export const VISION_ACCEPT = 'image/*';
 
 const DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 

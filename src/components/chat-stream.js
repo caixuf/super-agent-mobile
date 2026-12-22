@@ -53,29 +53,45 @@ function uid() {
 }
 
 // 日期分隔线标签走 primitives dayLabel 单份（今天/昨天/跨年带年份，R3 收口）。
-// 后端错误 → 人话。优先 SaError.code（后端 M6 落地后），否则按状态码/文案兜底；
-// 原始详情保留在括号里可查，不吞错、不假成功。
+// 后端错误 → 人话。优先 SaError.code，否则按状态码/文案兜底。
+// 技术详情不直出（2026-12-22 真机发图把内部契约报错原样端给
+// 用户）：原始错误只进 console 可查，屏面只给人话+下一步；
+// 本就是人话的中文提示（图片太大/模型返回空内容等）原样保留。
+// 注意 TypeError 不等于断网——内部拼装错误也是 TypeError，
+// 按断网报会误导用户去查网络。
+const TECH_DETAIL_RE = /pi\b|messages|user|assistant|TypeError|undefined|null|stack|fetch|https?:|内容块|消息块|base64|协议|JSON|tool/i;
 function friendlyError(e) {
   const code = e && e.code;
   const msg = String((e && e.message) || e || '未知错误');
-  let head = '';
+  // 原始详情留痕可查，但不上屏
+  try { console.warn('[chat-stream] 发送失败', code || '', msg); } catch { /* 无 console 环境 */ }
   if (code === 'llm/auth' || /\b(401|403)\b/.test(msg)) {
-    head = '模型 API 拒绝了请求，多半是 key 不对或没权限。去「我的 → 模型 API」检查一下，记忆本地都还在。';
-  } else if (code === 'llm/rate-limit' || /\b429\b/.test(msg)) {
-    head = '模型 API 限流了（请求太频繁），稍等一会儿再重试。';
-  } else if (code === 'llm/timeout' || /timeout|超时/i.test(msg)) {
-    head = '模型响应超时了，网络或服务可能不稳，点重试再试一次。';
-  } else if (code === 'llm/server' || /\b5\d\d\b/.test(msg)) {
-    head = '模型服务暂时不可用（服务端错误），稍后重试。';
-  } else if (code === 'llm/network' || e instanceof TypeError || /fetch|network|load failed/i.test(msg)) {
-    head = '连不上模型 API，检查网络和「我的 → 模型 API」里的地址。记忆本地都还在。';
-  } else if (code === 'llm/bad-response' || code === 'llm/stream-broken') {
-    head = '模型返回中断了，已生成的内容保留在上面，点重试可重新生成。';
-  } else {
-    head = '这条没发成功，点重试再试一次；记忆本地都还在。';
+    return '模型 API 拒绝了请求，多半是 key 不对或没权限。去「我的 → 模型 API」检查一下，记忆本地都还在。';
   }
-  const detail = msg.length > 140 ? msg.slice(0, 140) + '…' : msg;
-  return detail && !head.includes(detail) ? `${head}\n（详情：${detail}）` : head;
+  if (code === 'llm/rate-limit' || /\b429\b/.test(msg)) {
+    return '模型 API 限流了（请求太频繁），稍等一会儿再重试。';
+  }
+  if (code === 'llm/timeout' || /timeout|超时/i.test(msg)) {
+    return '模型响应超时了，网络或服务可能不稳，点重试再试一次。';
+  }
+  if (code === 'llm/server' || /\b5\d\d\b/.test(msg)) {
+    return '模型服务暂时不可用（服务端错误），稍后重试。';
+  }
+  if (code === 'llm/network' || /fetch|network|load failed/i.test(msg)) {
+    return '连不上模型 API，检查网络和「我的 → 模型 API」里的地址。记忆本地都还在。';
+  }
+  if (code === 'llm/bad-response' || code === 'llm/stream-broken') {
+    return '模型返回中断了，已生成的内容保留在上面，点重试可重新生成。';
+  }
+  if (/图片块不合法|不支持的消息内容块/.test(msg)) {
+    return '这张图我读不了，换一张 jpeg/png 图片再发试试。';
+  }
+  // 已是人话的中文提示原样给用户（可操作信息不吞）；带技术词
+  // 的内部报错收敛成通用人话，详情已进 console。
+  if (/[一-鿿]/.test(msg) && msg.length <= 80 && !TECH_DETAIL_RE.test(msg)) {
+    return msg.endsWith('。') || msg.endsWith('！') ? msg : `${msg}。点重试再试一次。`;
+  }
+  return '这条没发成功，点重试再试一次；记忆本地都还在。';
 }
 
 export function mountChatStream(el, props = {}) {
@@ -715,7 +731,10 @@ export function mountChatStream(el, props = {}) {
     if (!imageIds.length && deps.chatTool) {
       let receipt = null;
       try { receipt = await deps.chatTool(userText); }
-      catch (e) { receipt = `这条指令没执行成：${e?.message || e}。界面没动，你再说一次试试。`; }
+      catch (e) {
+        try { console.warn('[chat-stream] 本地指令失败', e); } catch { /* 同 friendlyError */ }
+        receipt = '这条指令没执行成，界面没动，你再说一次试试。';
+      }
       if (!alive()) return;
       if (receipt != null) { assistantReply(String(receipt)); return; }
     }
@@ -934,7 +953,7 @@ export function mountChatStream(el, props = {}) {
         }
       } catch { ctxGuide = ''; }
     }
-    const sys = effectiveSystemPrompt(meta().persona) + ctxGuide
+    const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId) + ctxGuide
       + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
       + (recalled.length
         ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
@@ -1285,7 +1304,8 @@ export function mountChatStream(el, props = {}) {
       try { imageIds.push(deps.visionStore.put(d).id); }
       catch (e) {
         // 存不上明说并阻止发送，不静默丢图发纯文本（P0 假成功）
-        assistantReply(`图片没存上手机本地，这条没发：${e?.message || e}。删掉几张旧图再试。`,
+        try { console.warn('[chat-stream] 图片存本地失败', e); } catch { /* 同 friendlyError */ }
+        assistantReply('图片没存上手机本地，这条没发。删掉几张旧图再试。',
           { status: 'error', retryText: text });
         return false;
       }

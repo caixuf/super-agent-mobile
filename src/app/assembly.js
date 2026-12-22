@@ -115,7 +115,7 @@ export function createAssembly(ctx) {
       const decision = greeting.evaluate({
         trigger, context, reminders, emotionMood: mood,
         persona: a.presetId, mode: avatarStore.getIntimacy(),
-        lastChatAt: proactive.state().lastChatAt,
+        lastChatAt: proactive.state(a.presetId).lastChatAt, // 久未聊归当前 bot
       });
       if (decision.greet) {
         showGreetingCard({
@@ -362,7 +362,7 @@ export function createAssembly(ctx) {
         ...momentsCtx(), event: detectMomentEvent(), mood,
       }));
     },
-    markSeen: () => moments.markSeen(),
+    markSeen: () => moments.markSeen(avatarStore.currentAssistant().presetId),
   };
   // 私密态确证（llm 水合）后补发当前形象动态：启动时 unknown 闸
   // 挡住的首条不在朋友圈留下旧形象署名顶在最前。
@@ -455,7 +455,7 @@ export function createAssembly(ctx) {
     const counts = computeCounts({
       memoryActive: s.active, memoryCandidate: s.candidate,
       tasks: readLocalTasks(localStorage),
-      momentsUnread: moments.unreadCount(),
+      momentsUnread: moments.unreadCount(avatarStore.currentAssistant().presetId),
     });
     const cur = store.get().counts;
     if (Object.keys(counts).some(k => counts[k] !== cur[k])) store.set({ counts });
@@ -504,6 +504,9 @@ export function createAssembly(ctx) {
     const prev = lastPresetId;
     lastPresetId = cur;
     if (!prev || prev === cur) return;
+    // bot 为中心：换人后新 bot 按自己的账主动问候（本时段问候过/
+    // 间隔内被 greeting 闸挡下，不刷屏）；上一位吃醋仍默认关。
+    maybeGreet('switch');
     try {
       if (!loadJealousy(localStorage).enabled) return;
       if (llm.privateMode || llm.privateModeUnknown) return;
@@ -804,7 +807,10 @@ export function createAssembly(ctx) {
       toast('正在生成中，这条没发出去，等这条回完再发', { type: 'error' });
       return null;
     }
-    if (!llm.privateMode && !llm.privateModeUnknown) { proactive.noteChat(); scheduleCareWake(); }
+    if (!llm.privateMode && !llm.privateModeUnknown) {
+      proactive.noteChat(Date.now(), avatarStore.currentAssistant().presetId);
+      scheduleCareWake();
+    }
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {

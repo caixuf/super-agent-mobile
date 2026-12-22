@@ -434,6 +434,8 @@ export function mountAvatarPicker(root, props = {}) {
   const presetBtns = new Map();
   let generatedWrap = null;
   let intimacyBtns = new Map();
+  let personaInputEl = null; // 自定义人设输入框（按 bot 分账，切 bot 换她的那份）
+  let personaForId = '';
   if (mode === 'assistant') {
     root.append(sectionTitle('预设形象'));
     const grid = el('div', 'avatar-picker__grid');
@@ -603,8 +605,10 @@ export function mountAvatarPicker(root, props = {}) {
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
     root.append(sectionTitle('她的人设'));
     root.append(el('p', 'avatar-picker__hint',
-      '每个形象有独立人设包，切换形象即切换性格语气。想改成你自己的版本就写在这里，清空恢复跟随形象。'));
+      '每个形象是独立的她：人设、相处模式、聊天、亲密度、心情、朋友圈都各记各的。这里写的是当前形象的专属人设，只对她生效；清空恢复跟随她的人设包。'));
     const personaInput = el('textarea', 'avatar-picker__persona-input');
+    personaInputEl = personaInput;
+    personaForId = store.currentAssistant().presetId;
     personaInput.rows = 4; personaInput.maxLength = 2000;
     personaInput.placeholder = '留空跟随形象人设；或写你想要的她：性格、语气、怎么称呼你…';
     personaInput.setAttribute('aria-label', '自定义人设');
@@ -753,6 +757,12 @@ export function mountAvatarPicker(root, props = {}) {
           grid.append(cell);
         }
         generatedWrap.append(grid);
+      }
+      // 切 bot 后人设框换成她的那份（编辑中不冲掉未保存内容）
+      if (personaInputEl && personaForId !== a.presetId
+        && document.activeElement !== personaInputEl) {
+        personaForId = a.presetId;
+        personaInputEl.value = state.personaText || '';
       }
       const intimacy = store.getIntimacy();
       for (const [value, b] of intimacyBtns) {

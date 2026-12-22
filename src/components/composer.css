@@ -201,6 +201,7 @@
   display: block;
 }
 .composer__plus:focus-visible,
+.composer__attach:focus-visible,
 .composer__send:focus-visible,
 .composer__pop-item:focus-visible,
 .composer__attach-item:focus-visible {
@@ -264,6 +265,7 @@
 @media (prefers-reduced-motion: reduce) {
   .composer__form,
   .composer__plus,
+  .composer__attach,
   .composer__send,
   .composer__pop {
     transition: none;
@@ -273,13 +275,34 @@
   }
 }
 
-/* 多模态识图（P0-②）：发图钮 + 预览条，去面板化只留图本身 */
+/* 多模态识图（P0-②）：发图钮 + 预览条，去面板化只留图本身。
+   发图钮与 ＋/麦克风同款幽灵圆钮（2026-12-22 真机修复：曾透明底+
+   灰图标，是全栏唯一看着像禁用/装饰的钮，用户没认出能发图）。 */
 .composer__attach {
-  flex: 0 0 auto; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border: 0; border-radius: 50%;
-  background: transparent; color: var(--text-2, #8a7f8d); display: grid; place-items: center;
+  flex: none;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent-text, var(--accent));
+  display: grid;
+  place-items: center;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 200ms var(--ease-out), background 180ms ease, opacity 180ms ease;
 }
-.composer__attach:disabled { opacity: .4; }
+.composer__attach svg {
+  width: 22px;
+  height: 22px;
+}
+.composer__attach.is-open {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.composer__attach:active {
+  transform: scale(0.92);
+}
+.composer__attach.is-intaking { opacity: .4; }
 .composer__preview {
   display: flex; align-items: center; gap: 8px; padding: 6px 12px 2px; flex-wrap: wrap;
 }
@@ -293,7 +316,7 @@
   border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff;
   font-size: 14px; line-height: 1; cursor: pointer;
 }
-.composer__preview-note { font-size: 12px; color: var(--text-2, #8a7f8d); }
+.composer__preview-note { font-size: 12px; color: var(--muted); }
 
 .composer__intent-chip {
   min-height: 44px; padding: 6px 14px; border-radius: 999px; cursor: pointer;

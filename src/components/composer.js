@@ -17,7 +17,10 @@ const ICON_SEND = primIcon('send', { size: 21 });
 const ICON_IMAGE = primIcon('image', { size: 22 });
 
 // 快捷指令：prefill 只填入待编辑（不冒充已发送），send 立即发送完整文案（禁止正则剥字）。
+// attach：微信式习惯点 ＋ 找发图的人也能找到（2026-12-22 真机「不支持发图吗」——
+// 发图钮曾是全栏唯一灰色无底图标，看着像禁用/装饰，用户根本没认出能点）。
 const QUICK_ACTIONS = [
+  { kind: 'attach', title: '发图片', desc: '相册选图或拍照，她能看图' },
   { kind: 'prefill', title: '记住我喜欢…', desc: '填入后补全，存进本地记忆', value: '记住我喜欢' },
   { kind: 'send', title: '你记得我什么', desc: '查看本地记住的全部内容', value: '你记得我什么' },
   { kind: 'send', title: '我喜欢喝什么？', desc: '用本地找到的相关记忆回答', value: '我喜欢喝什么？' },
@@ -93,17 +96,25 @@ export function mountComposer(el, props = {}) {
   attachBtn.setAttribute('aria-label', '发图片（相册或拍照）');
   attachBtn.setAttribute('aria-haspopup', 'menu');
   attachBtn.setAttribute('aria-expanded', 'false');
+  // file input 不用 hidden/display:none：部分 Android WebView（Capacitor
+  // 桥）对 display:none 的 file input 程序化 click() 不弹选择器，点了
+  // 没反应像不支持发图。走 sr-only 视觉隐藏（仍在渲染树），click 照常
+  // 触发系统相册/相机；aria-hidden+tabindex=-1 不进无障碍/键盘序。
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.accept = VISION_ACCEPT;
   fileInput.multiple = true;
-  fileInput.hidden = true;
+  fileInput.className = 'composer__sr';
+  fileInput.tabIndex = -1;
+  fileInput.setAttribute('aria-hidden', 'true');
   fileInput.setAttribute('aria-label', '选择图片');
   const cameraInput = document.createElement('input');
   cameraInput.type = 'file';
   cameraInput.accept = 'image/*';
   cameraInput.setAttribute('capture', 'environment');
-  cameraInput.hidden = true;
+  cameraInput.className = 'composer__sr';
+  cameraInput.tabIndex = -1;
+  cameraInput.setAttribute('aria-hidden', 'true');
   cameraInput.setAttribute('aria-label', '拍照');
   const attachPop = document.createElement('div');
   attachPop.className = 'composer__pop composer__attach-pop';
@@ -120,7 +131,8 @@ export function mountComposer(el, props = {}) {
     const b = document.createElement('b'); b.textContent = label;
     const sm = document.createElement('small'); sm.textContent = desc;
     item.append(b, sm);
-    item.addEventListener('click', () => { closeAttach(); input.click(); }, { signal });
+    // 先 click 再收弹层：保住用户手势链，WebView 才肯弹系统选择器。
+    item.addEventListener('click', () => { input.click(); closeAttach(); }, { signal });
     attachPop.append(item);
   }
   const preview = document.createElement('div');
@@ -165,12 +177,14 @@ export function mountComposer(el, props = {}) {
     attachPop.hidden = false;
     void attachPop.offsetHeight;
     attachPop.classList.add('is-open');
+    attachBtn.classList.add('is-open');
     attachBtn.setAttribute('aria-expanded', 'true');
     attachPop.querySelector('.composer__attach-item')?.focus();
   }
   function closeAttach(returnFocus = false) {
     attachPop.classList.remove('is-open');
     attachPop.hidden = true;
+    attachBtn.classList.remove('is-open');
     attachBtn.setAttribute('aria-expanded', 'false');
     if (returnFocus) attachBtn.focus();
   }
@@ -200,8 +214,10 @@ export function mountComposer(el, props = {}) {
       input.value = '';
     }, { signal });
   }
+  // 生成中也能选图进预览（等她回完再发），与粘贴图片口径一致；曾 busy
+  // 直接 disabled+静默吞点击，用户点发图钮毫无反应以为不支持发图。
   attachBtn.addEventListener('click', () => {
-    if (state.busy) return;
+    if (intaking) { onAttachError?.('图片还在处理中，稍等一下'); return; }
     closePop();
     if (attachPop.hidden) openAttach(); else closeAttach();
   }, { signal });
@@ -225,6 +241,7 @@ export function mountComposer(el, props = {}) {
     item.append(title, desc);
     item.addEventListener('click', () => {
       closePop();
+      if (action.kind === 'attach') { openAttach(); return; }
       if (state.busy) return;
       if (action.kind === 'prefill') {
         setValue(action.value);
@@ -277,7 +294,10 @@ export function mountComposer(el, props = {}) {
       steer ? '插话发送，下一轮生效' : state.busy ? '正在生成回复' : '发送');
     sendBtn.setAttribute('aria-busy', state.busy && !hasText ? 'true' : 'false');
     plusBtn.disabled = state.busy;
-    attachBtn.disabled = state.busy || intaking;
+    // 发图钮永不 disabled 静默死点：busy 可选图预览，intaking 点击明说。
+    attachBtn.disabled = false;
+    attachBtn.classList.toggle('is-intaking', intaking);
+    attachBtn.setAttribute('aria-busy', intaking ? 'true' : 'false');
     el.classList.toggle('is-busy', state.busy);
     el.classList.toggle('is-steer', steer);
     // 字数接近上限才显示计数，避免常驻噪声；上限处变警示色。
@@ -294,7 +314,12 @@ export function mountComposer(el, props = {}) {
     const text = String(raw ?? textarea.value).trim().slice(0, state.maxLength);
     const images = raw === undefined ? attachments : [];
     if ((!text && !images.length) || destroyed) return false;
-    // busy 带图也上送，装配层 toast 明说等回完（不静默吞）
+    // busy 带图不清空不上送：装配层会拒绝，图先留预览里等回完再发
+    // （曾先清附件再上送被拒，图直接丢了只剩一句 toast）。
+    if (state.busy && images.length) {
+      onAttachError?.('正在生成中，图片先留这儿，等她回完这条再发');
+      return false;
+    }
     if (raw === undefined) {
       textarea.value = '';
       attachments = [];

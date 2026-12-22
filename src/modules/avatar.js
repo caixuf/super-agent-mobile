@@ -5,7 +5,7 @@
 //
 // 持久化口径（明说上限，不假装无限）：
 // - localStorage 键 sa_avatar_v1 存全部状态；亲密程度按 D 线契约
-//   单独键 sa_intimacy_mode（'assistant' | 'companion'，默认 assistant（与 D 线 persona.js 同值域））。
+//   单独键 sa_intimacy_mode v2 按 bot 分账 {modes:{[presetId]:mode}}（默认 assistant）。
 // - 图片不进 IndexedDB：上传/生成图先 canvas 方裁压缩到 ≤512px
 //   JPEG，单图 dataURL 上限 MAX_IMAGE_DATA_URL 字符（约 450KB
 //   二进制）；生成图集最多 MAX_GENERATED 张，超了淘汰最旧的
@@ -19,7 +19,7 @@
 // 亲密程度 companion 时 personaPrompt() 追加暧昧陪伴语气段：
 // 光影色调排版暧昧不露骨，语气同理——亲近、撩人、有分寸。
 
-import { PERSONAS, createIntimacy, greetingFor, receiptLine } from './persona.js';
+import { PERSONAS, createIntimacy, greetingFor, parseIntimacyModes, receiptLine } from './persona.js';
 
 export const AVATAR_STORAGE_KEY = 'sa_avatar_v1';
 export const INTIMACY_STORAGE_KEY = 'sa_intimacy_mode';
@@ -141,7 +141,8 @@ function defaultState(themeHint) {
     userPresetId: USER_AVATAR_PRESETS[0].id,
     userCustomSrc: '',
     userGeneratedSrc: '',
-    personaText: '', // 自定义形象可编辑人设（空=跟随所选预设人设包）
+    personaText: '', // 兼容字段：快照里 = 当前 bot 的自定义人设（真源 personaTexts）
+    personaTexts: {}, // bot 为中心：自定义人设按 bot 分账 {[presetId]:text}，空=跟随该 bot 人设包
   };
 }
 
@@ -175,7 +176,19 @@ function sanitize(raw, themeHint) {
   if (isImageDataUrl(raw.userGeneratedSrc) && raw.userGeneratedSrc.length <= MAX_IMAGE_DATA_URL) s.userGeneratedSrc = raw.userGeneratedSrc;
   if (s.userKind === 'custom' && !s.userCustomSrc) s.userKind = 'preset';
   if (s.userKind === 'generated' && !s.userGeneratedSrc) s.userKind = 'preset';
-  if (typeof raw.personaText === 'string') s.personaText = raw.personaText.slice(0, 2000);
+  if (raw.personaTexts && typeof raw.personaTexts === 'object') {
+    for (const [id, text] of Object.entries(raw.personaTexts)) {
+      if (presetById(id) && typeof text === 'string' && text) {
+        s.personaTexts[id] = text.slice(0, 2000);
+      }
+    }
+  }
+  // 旧版全局 personaText 迁移归当时当前 bot，不带给其他 bot
+  if (typeof raw.personaText === 'string' && raw.personaText
+    && !s.personaTexts[s.presetId]) {
+    s.personaTexts[s.presetId] = raw.personaText.slice(0, 2000);
+  }
+  s.personaText = s.personaTexts[s.presetId] || '';
   return s;
 }
 
@@ -208,14 +221,28 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
   } catch {
     state = defaultState(themeHint); // 存坏了回默认，不炸启动
   }
-  let intimacy = 'assistant';
+  // 相处模式按 bot 分账（bot 为中心）：modes {[presetId]:mode}；
+  // 旧版全局纯字符串迁移归当前 bot 并回写 v2，其他 bot 默认助理档。
+  let intimacyModes = {};
   try {
-    const v = store.getItem(INTIMACY_STORAGE_KEY);
-    if (INTIMACY_MODES.includes(v)) intimacy = v;
-  } catch { /* 读不到按 assistant */ }
+    const { modes, legacy } = parseIntimacyModes(store.getItem(INTIMACY_STORAGE_KEY));
+    intimacyModes = modes;
+    if (legacy) {
+      intimacyModes = { [state.presetId]: legacy };
+      try {
+        store.setItem(INTIMACY_STORAGE_KEY,
+          JSON.stringify({ v: 2, modes: intimacyModes }));
+      } catch { /* 回写失败下次加载再迁，内存态已分账 */ }
+    }
+  } catch { /* 读不到全员 assistant */ }
+  const modeFor = (presetId) => intimacyModes[presetId] || 'assistant';
   const subs = new Set();
 
-  const snapshot = () => JSON.parse(JSON.stringify(state));
+  const snapshot = () => {
+    const snap = JSON.parse(JSON.stringify(state));
+    snap.personaText = snap.personaTexts?.[snap.presetId] || '';
+    return snap;
+  };
   function notify() {
     const snap = snapshot();
     for (const fn of [...subs]) {
@@ -226,7 +253,9 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
   // 事务提交：先落盘成功才换内存态；配额爆先淘汰旧生成图重试，
   // 仍爆抛错且内存态不变（不假报已保存）。
   function commit(next) {
-    let candidate = next;
+    // personaText 兼容字段恒 = 当前 bot 的文本，防切 bot 后旧文本被迁移误认
+    let candidate = { ...next,
+      personaText: next.personaTexts?.[next.presetId] || '' };
     for (;;) {
       try {
         store.setItem(AVATAR_STORAGE_KEY, JSON.stringify(candidate));
@@ -257,7 +286,7 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
     // 清痕后内存态回默认（不清会 commit 复活旧形象/昵称/暧昧档）
     invalidateAfterClear() {
       state = defaultState(themeHint);
-      intimacy = 'assistant';
+      intimacyModes = {};
       notify();
     },
     subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
@@ -282,8 +311,8 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
         sub: preset.sub, subOff: preset.subOff, initial: preset.initial,
         liveSrc: state.assistantKind === 'preset' ? (preset.liveSrc || '') : '',
         homeSub: preset.homeSub, persona: preset.persona, genPrompt: preset.genPrompt,
-        personaId: preset.id, personaText: state.personaText || '',
-        greeting: greetingFor(preset.id, undefined, intimacy),
+        personaId: preset.id, personaText: state.personaTexts[preset.id] || '',
+        greeting: greetingFor(preset.id, undefined, modeFor(preset.id)),
         intimacyView: createIntimacy({ storage: store }).get(preset.id),
       };
     },
@@ -302,28 +331,36 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       // 每形象独立人设包（persona.js 单源）：切换形象即切换提示词；
       // 自定义形象可编辑人设覆盖（personaText），空则跟随预设包。
       const view = createIntimacy({ storage: store }).get(a.presetId);
-      let text = state.personaText?.trim()
-        ? state.personaText.trim() + (intimacy === 'companion'
+      const mode = modeFor(a.presetId);
+      const ownText = state.personaTexts[a.presetId] || '';
+      let text = ownText.trim()
+        ? ownText.trim() + (mode === 'companion'
             ? '\n当前是暧昧陪伴档：主动撩他、撒娇调情吃醋想念都来，禁客服腔；他谈正事时立刻专业可靠。'
             : '\n当前是普通助理档：温暖专业，不调情、不用亲密称呼，禁客服腔。')
-        : (PERSONAS[a.presetId]?.systemPrompt(intimacy, { title: view.title }) || a.persona);
+        : (PERSONAS[a.presetId]?.systemPrompt(mode, { title: view.title }) || a.persona);
       if (state.userName) text += `\n用户昵称是「${state.userName}」，称呼他时自然用上。`;
       return text;
     },
-    setPersonaText(text) {
+    // 自定义人设只写当前 bot（或指定 bot），切 bot 不带走
+    setPersonaText(text, presetId = state.presetId) {
       const clean = String(text ?? '').slice(0, 2000);
-      return commit({ ...state, personaText: clean });
+      const personaTexts = { ...state.personaTexts };
+      if (clean) personaTexts[presetId] = clean; else delete personaTexts[presetId];
+      return commit({ ...state, personaTexts,
+        personaText: personaTexts[state.presetId] || '' });
     },
-    receipt(kind, n) { return receiptLine(api.currentAssistant().presetId, kind, intimacy, n); },
+    receipt(kind, n) { const id = api.currentAssistant().presetId; return receiptLine(id, kind, modeFor(id), n); },
 
-    getIntimacy: () => intimacy,
-    setIntimacy(mode) {
+    // 相处模式按 bot：缺省读/写当前 bot，传 presetId 读/写指定 bot
+    getIntimacy: (presetId = state.presetId) => modeFor(presetId),
+    setIntimacy(mode, presetId = state.presetId) {
       if (!INTIMACY_MODES.includes(mode)) throw new Error(`亲密程度只能是 ${INTIMACY_MODES.join('/')}`);
-      try { store.setItem(INTIMACY_STORAGE_KEY, mode); }
+      const next = { ...intimacyModes, [presetId]: mode };
+      try { store.setItem(INTIMACY_STORAGE_KEY, JSON.stringify({ v: 2, modes: next })); }
       catch { throw new Error('本地存储不可用，亲密程度没存上'); }
-      intimacy = mode;
+      intimacyModes = next;
       notify();
-      return intimacy;
+      return mode;
     },
 
     setPreset(presetId) {

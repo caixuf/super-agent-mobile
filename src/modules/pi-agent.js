@@ -71,6 +71,65 @@ function textOf(content) {
   return '';
 }
 
+// 图片块三方形状对齐（发图报错根因，2026-12-22 真机）：
+// chat-stream/llm canonical {type:'image', mediaType, data}，
+// pi UserMessage ImageContent {type:'image', mimeType, data}。
+// 入 pi 时 mediaType->mimeType，出 pi 回 llm 时反向；只转字段名、
+// 不校验图片本体（合法性由 llm.imagePartOf 显式拒绝，不静默丢图）。
+function imageFields(part) {
+  let mimeType = part?.mimeType || part?.mediaType || '';
+  let data = typeof part?.data === 'string' ? part.data : '';
+  if (!data && typeof part?.dataUrl === 'string') {
+    const m = /^data:(image\/[a-z+.-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(part.dataUrl);
+    if (m) { mimeType = m[1]; data = m[2]; }
+  }
+  return { mimeType, data };
+}
+
+// canonical user content -> pi user content。纯文本收敛回字符串
+// （旧口径不变）；带图保留 parts 数组进 pi transcript。
+function toPiUserContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const part of content) {
+    if (part?.type === 'image') {
+      const { mimeType, data } = imageFields(part);
+      parts.push({ type: 'image', data, mimeType });
+    } else if (typeof part?.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    }
+  }
+  if (!parts.some((p) => p.type === 'image')) return textOf(parts);
+  return parts;
+}
+
+function hasUserContent(content) {
+  if (typeof content === 'string') return !!content.trim();
+  if (!Array.isArray(content)) return false;
+  return content.some((p) => p?.type === 'image'
+    || (typeof p?.text === 'string' && p.text.trim()));
+}
+
+// pi user content -> llm canonical。纯文本收敛字符串；带图保留
+// canonical parts 交 llm 双协议转换（anthropic image/source、
+// openai image_url），图片绝不在 streamFn 层被 textOf 吞掉。
+function toLlmUserContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const part of content) {
+    if (part?.type === 'image') {
+      const { mimeType, data } = imageFields(part);
+      parts.push({ type: 'image', mediaType: mimeType, data });
+    } else if (typeof part?.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    }
+  }
+  if (!parts.some((p) => p.type === 'image')) return textOf(parts);
+  return parts;
+}
+
 // pi transcript -> 现有 llm 双协议消息形状。system 的 toolsAdded
 // 声明忽略：工具规格走 chatWithTools 的 options.tools 单源
 // （tool-layer 注册表生成），不在消息里重复声明。
@@ -84,7 +143,7 @@ export function piMessagesToLlm(messages, protocol) {
       const text = textOf(m.content);
       if (text) out.push({ role: 'system', content: text });
     } else if (m.role === 'user') {
-      out.push({ role: 'user', content: textOf(m.content) });
+      out.push({ role: 'user', content: toLlmUserContent(m.content) });
     } else if (m.role === 'assistant') {
       const blocks = Array.isArray(m.content) ? m.content : [];
       const text = blocks.filter((b) => b?.type === 'text').map((b) => b.text || '').join('');
@@ -453,7 +512,7 @@ export function createPiToolLoop(deps = {}) {
         model: {
           id: modelName, name: modelName,
           api: protocol === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
-          provider: 'byok', baseUrl: '', reasoning: false, input: ['text'],
+          provider: 'byok', baseUrl: '', reasoning: false, input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 0, maxTokens: 0,
         },
@@ -498,18 +557,21 @@ export function createPiToolLoop(deps = {}) {
   }
 
   // run({systemPrompt, messages, onDelta, signal}) -> {text, toolCalls}
-  // messages 为简单形状 [{role:'user'|'assistant', content:string}]，
-  // 末条须为 user（当前提问）；pi continue() 从该轮跑起。
+  // messages 为 [{role:'user'|'assistant', content}]，content 可为
+  // 字符串或 canonical parts（带图 user 消息是 parts 数组，见
+  // toPiUserContent——只认字符串会把带图提问整条过滤掉，末条变
+  // assistant/空而误报「需要以 user 结尾」，2026-12-22 真机发图
+  // 报错根因）。末条须为 user（当前提问）；pi continue() 从该轮跑起。
   async function run({ systemPrompt = '', messages = [], onDelta = null, signal = null } = {}) {
     if (running) throw new Error('pi 工具循环已在运行，插话走 steer/followUp');
     const history = (Array.isArray(messages) ? messages : [])
-      .filter((m) => (m?.role === 'user' || m?.role === 'assistant')
-        && typeof m.content === 'string' && m.content.trim())
+      .filter((m) => (m?.role === 'user' && hasUserContent(m.content))
+        || (m?.role === 'assistant' && textOf(m.content).trim()))
       .map((m) => (m.role === 'user'
-        ? { role: 'user', content: m.content, timestamp: Date.now() }
+        ? { role: 'user', content: toPiUserContent(m.content), timestamp: Date.now() }
         : {
           role: 'assistant',
-          content: [{ type: 'text', text: m.content }],
+          content: [{ type: 'text', text: textOf(m.content) }],
           api: protocol === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
           provider: 'byok', model: modelName, usage: EMPTY_USAGE,
           stopReason: 'stop', timestamp: Date.now(),
