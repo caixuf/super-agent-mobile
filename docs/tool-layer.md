@@ -73,10 +73,10 @@ auth-failed 不派单引导重新配对。
 
 ## 8. 验收
 
-- 自动化：`tests/tool-layer.test.mjs` 20 测（注册表/校验/双通道/队列/
+- 自动化：`tests/tool-layer.test.mjs` 25 测（注册表/校验/双通道/队列/
   非幂等/形象/llm 双协议流式累积/并发冲队列防双派/sending 残留转
   unknown/cards 全失败不报 done/connect-offline 回队列，零真 key）。
-  全量单测 860/860。
+  全量单测 861/861（模拟器验收后新增 cleanRawText 测；三席复评修复波后工具层单测 25/25）。
 - **真主机联调已通**（2026-12-22 家里内测主机本机跑
   `scripts/tool-layer-host-verify.mjs`，token 主机 env 注入不落盘）：
   probe connected 8ms、needs_you/task_status/host_recall（36 条）ok、
@@ -86,9 +86,16 @@ auth-failed 不派单引导重新配对。
   空值主机自动建主会话并回 `X-Conversation-Id`）。
 - 三席初评 7.3/8.0/7.4，第一波复评（修复波1后）体验 8.1/架构 8.6/
   可玩性 7.6；终评（第二、三波后）体验 8.7/架构 8.8/可玩性 8.5，
-  安全 8.0 兜底通过；终评残余小修（attention/thinking 接线、重启
-  原文、混合卡聚合、flush 存储失败停冲、persona 语气池）已修，
-  未再复评，不冒充 9.0。
+  安全 8.0 兜底通过。模拟器验收后独立三席复评（2026-12-22）：
+  **体验 8.8 / 架构 8.9 / 可玩性 8.6，未达 9.0 不冒充**。复评必须改
+  已修：直派持久账本（发出前落盘 sending、终态清账、unknown 留账）、
+  error 事件锁存终态不报 done、flush requeue 存储失败停冲、
+  原型链字段/布尔整数校验、终态原文默认折叠点按展开、胶囊底色
+  与闲聊气泡拉开。未闭环：cleanRawText/折叠/底色修复后 APK 重打
+  被并行线 Gradle 锁排队未完成，终态截图仍是修复前包（图内 [mem]
+  日志头为修复前证据），重打+重拍后须再复评才可冲 9.0；连接页
+  面板化、难状态（排队/需要确认/卡住）截图、真机 Tailscale 路径
+  仍欠。
 - **模拟器端到端已通**（2026-12-22 09:36，用户明确同意安装验收；
   家里 WSL Pixel 6 AVD，`sam-tool.apk` vc28 sha256 `885521e8…7511b`
   与构建包一致，保留数据覆盖安装未 clear；`adb reverse 8765` 连真

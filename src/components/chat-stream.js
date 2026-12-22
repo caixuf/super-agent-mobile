@@ -303,10 +303,8 @@ export function mountChatStream(el, props = {}) {
           : m.capsuleRaw
             ? () => {
               m.capsuleExpanded = !m.capsuleExpanded;
-              m.footnote = m.capsuleExpanded ? '点按收起原文' : '点按看原文全文';
-              m.text = m.capsuleLine + (m.capsuleExpanded
-                ? `\n\n原文：\n${m.capsuleRaw}`
-                : `\n\n原文预览：\n${m.capsuleRaw.slice(0, 600)}${m.capsuleRaw.length > 600 ? '\n…（点脚注看全文）' : ''}`);
+              m.footnote = m.capsuleExpanded ? '点按收起原文' : '办完啦 · 点按看原文';
+              m.text = m.capsuleLine + (m.capsuleExpanded ? `\n\n原文：\n${m.capsuleRaw}` : '');
               syncView(m); save(true);
             }
             : (m.footnote && onGotoMemory && !m.capsuleId ? () => onGotoMemory() : undefined),
@@ -998,9 +996,7 @@ export function mountChatStream(el, props = {}) {
       let m = messages.find((x) => x.capsuleId === cid);
       const rawFull = ['done', 'failed', 'unknown', 'needs-you'].includes(r.type) && r.rawText
         ? String(r.rawText).slice(0, 3000) : '';
-      const text = cap.line + (rawFull
-        ? `\n\n原文预览：\n${rawFull.slice(0, 600)}${rawFull.length > 600 ? '\n…（点脚注看全文）' : ''}`
-        : '');
+      const text = cap.line;
       const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
         : cap.phase === 'needs-you' ? '等你确认 · 点按去连接页'
           : rawFull && rawFull.length > 600 ? '点按看原文全文'

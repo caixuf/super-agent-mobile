@@ -94,7 +94,7 @@ const input = args && typeof args === 'object' &&!Array.isArray(args)? args: nul
 if (!input) return { ok: false, error: `${tool.label}参数必须是对象，已拒绝`};
 const out = {};
 for (const key of Object.keys(input)) {
-if (!(key in tool.params)) {
+if (!Object.hasOwn(tool.params, key)) {
 return { ok: false, error: `${tool.label}不认识参数「${key.slice(0, 40)}」，已拒绝`};
 }
 }
@@ -111,7 +111,7 @@ if (!s && spec.required) return { ok: false, error: `参数「${key}」不能为
 if (s.length > spec.max) return { ok: false, error: `参数「${key}」超过 ${spec.max} 字上限，已拒绝`};
 out[key] = s;
 } else if (spec.type === 'integer') {
-const n = Number(v);
+const n = typeof v === 'number' ? v : NaN;
 if (!Number.isInteger(n) || n < spec.min || n > spec.max) {
 return { ok: false, error: `参数「${key}」必须是 ${spec.min}–${spec.max} 的整数，已拒绝`};
 }
@@ -355,8 +355,9 @@ return storage.get(QUEUE_KEY) === JSON.stringify(q); // 回读验真，防吞异
 try {
 const q0 = loadQueue();
 if (q0.some((x) => x.status === 'sending')) {
-saveQueue(q0.map((x) => (x.status === 'sending'
+const ok0 = saveQueue(q0.map((x) => (x.status === 'sending'
 ? { ...x, status: 'unknown', error: '上次发送中途进程结束，状态未明', at: now() } : x)));
+if (!ok0) { /* 落盘失败：条目仍 sending，下次启动再转，不假装已转 */ }
 }
 } catch { /* 队列读失败不阻断启动 */ }
 
@@ -378,6 +379,7 @@ progress: null, line: `${pickLine('accepted', title, personaNameOf())}：${title
 active.set(localId, capsule);
 emit({ type: 'accepted', capsule, avatar: 'busy'});
 let sawCard = false;
+let sawError = false;
 const run = (async () => {
 try {
 const res = await connect.dispatch({
@@ -390,6 +392,7 @@ const merged = {...r.capsule, id: r.capsule.id || localId, localId};
 active.set(localId, merged);
 emit({ type: 'progress', capsule: merged, avatar: r.avatar});
 } else if (r) {
+if (r.phase === 'failed') sawError = true;
 emit({ type: 'progress',...r, capsule: active.get(localId)});
 }
 },
@@ -416,7 +419,7 @@ line: `后台还在办但连接先结束了，我不假装办完，可以让我�
 rawText: cleanRawText(res?.text).slice(0, 20000), cards });
 return { ok: false, phase: 'unknown', text: res?.text || '' };
 }
-const cardFailed = lastPhase === 'failed';
+const cardFailed = lastPhase === 'failed' || (sawError && lastPhase !== 'needs-you');
 if (cardFailed || (!cards.length && !String(res?.text || '').trim())) {
 active.delete(localId);
 emit({ type: 'failed', avatar: 'sorry',
@@ -546,7 +549,21 @@ forModel: `已排队（后台暂时连不上，连上自动办）：${title}。�
 };
 }
 const localId = `d${now().toString(36)}${(seq += 1)}`;
+// 直派持久账本：发出前落盘 sending，进程被杀后启动转 unknown 留账，
+// 不把可能已受理的任务当没派过（与队列路径同一非幂等纪律）。
+{
+const q = loadQueue();
+q.push({ id: localId, args, queuedAt: now(), status: 'sending', direct: true });
+if (!saveQueue(q)) {
+return { ok: false, error: 'queue-storage', forModel: '派单账本没存上（本地存储满了），我先不派，免得派出去没人对账。清一下空间再派。' };
+}
+}
 void startDispatch(localId, args).then((r) => {
+const qNow = loadQueue().filter((x) => x.id !== localId);
+if (!r.ok && r.phase === 'unknown' && r.code !== 'connect/offline') {
+qNow.push({ id: localId, args, queuedAt: now(), status: 'unknown', error: r.error, at: now() });
+}
+saveQueue(qNow);
 if (!r.ok && r.code === 'connect/offline') {
 // 直派竞态未发出：入队不丢单（与提示词口径一致）
 const q = loadQueue();
@@ -595,7 +612,7 @@ q2.push({...item, status: 'unknown', error: r.error, at: now()});
 }
 if (!r.ok && r.requeue) {
 q2.unshift({ ...item, status: 'queued' }); // 回队首保序，未受理可后重试
-saveQueue(q2);
+if (!saveQueue(q2)) return { flushed, remaining: loadQueue().length, reason: 'storage-failed' };
 break;
 }
 if (!saveQueue(q2)) break; // 保存失败停冲，防非幂等重派

@@ -446,3 +446,41 @@ test('cleanRawText 去掉主机 [mem] 召回日志头，正文不动', async () 
   assert.equal(cleanRawText('正常原文 [mem] 不在开头'), '正常原文 [mem] 不在开头');
   assert.equal(cleanRawText(''), '');
 });
+
+test('校验：原型链字段与布尔整数不放行', () => {
+  assert.equal(validateToolCall('host_recall', { query: 'x', constructor: 1 }).ok, false);
+  assert.equal(validateToolCall('host_recall', { query: 'x', limit: true }).ok, false);
+  assert.equal(validateToolCall('host_recall', { query: 'x', limit: '5' }).ok, false);
+  assert.equal(validateToolCall('host_recall', { query: 'x', limit: 5 }).ok, true);
+});
+
+test('error 事件锁存：流中报错终态不报 done', async () => {
+  const receipts = [];
+  const conn = fakeConnect({
+    async dispatch({ onEvent }) {
+      onEvent?.({ kind: 'error', message: '主机内部错误' });
+      return { text: '部分输出', cards: [] };
+    },
+  });
+  const layer = createToolLayer({ connect: conn, storage: memStorage(), onReceipt: (r) => receipts.push(r) });
+  await layer.execute({ name: 'delegate_task', args: { task: 'x' } });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(receipts.at(-1).type, 'failed');
+});
+
+test('直派持久账本：发出前落盘 sending，终态清账', async () => {
+  const storage = memStorage();
+  let during = null;
+  const conn = fakeConnect({
+    async dispatch() {
+      during = JSON.parse(storage.get('sa_tool_queue_v1') || '[]');
+      return { text: 'ok', cards: [{ id: 't1', status: 'done' }] };
+    },
+  });
+  const layer = createToolLayer({ connect: conn, storage });
+  await layer.execute({ name: 'delegate_task', args: { task: '账本测试' } });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(during.length, 1);
+  assert.equal(during[0].status, 'sending');
+  assert.equal(layer.queue().length, 0);
+});

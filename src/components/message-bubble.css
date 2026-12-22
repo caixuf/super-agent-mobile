@@ -283,3 +283,15 @@
 .message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
   border-left-color: #ff5a5a;
 }
+/* 胶囊底色与闲聊气泡拉开（评审：扫一眼分清系统状态 vs 小桃说话） */
+.message-bubble--capsule .message-bubble__body {
+  background: color-mix(in srgb, var(--accent, #ff8fab) 7%, var(--surface, #fff));
+  border-left-width: 4px;
+}
+.message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
+  background: color-mix(in srgb, #34c759 8%, var(--surface, #fff));
+}
+.message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
+  background: color-mix(in srgb, #ff5a5a 8%, var(--surface, #fff));
+}
