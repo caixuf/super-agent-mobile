@@ -114,6 +114,16 @@ async function shot(name) {
   console.log('shot', name);
 }
 const click = sel => evaluate(`document.querySelector(${JSON.stringify(sel)})?.click(), !!document.querySelector(${JSON.stringify(sel)})`);
+// 「我的」二级页导航：按入口标题点（首屏四入口 → 设置菜单 → 详情页），
+// 返回钮点当前可见页的。旧折叠组已退场（2026-12-22 低密度重做）。
+const meEntry = title => evaluate(`(() => {
+  const b = [...document.querySelectorAll('#screen-me .settings__entry-row')]
+    .find(e => e.querySelector('.settings__entry-title')?.textContent === ${JSON.stringify('__T__')});
+  if (!b) return false; b.click(); return true; })()`.replace('__T__', title));
+const meBack = () => evaluate(`(() => {
+  const v = [...document.querySelectorAll('#screen-me .settings__view')].find(e => !e.hidden);
+  const b = v?.querySelector('.settings__page-back');
+  if (!b) return false; b.click(); return true; })()`);
 async function sendChat(text) {
   await evaluate(`document.querySelector('#composerMount textarea')?.focus()`);
   await cdp('Input.insertText', { text });
@@ -170,9 +180,10 @@ try {
 
   // 设置屏（R4 E2E 补盲区）：供应商区装配 + 表单顺序 地址→Key→列表→模型名
   await click('#tab-me');
-  await waitFor('我的页折叠组装配', `document.querySelectorAll('#screen-me .settings__fold-toggle').length >= 2`);
-  await evaluate(`document.querySelectorAll('#screen-me .settings__fold-toggle')
-    .forEach(b => { if (b.getAttribute('aria-expanded') !== 'true') b.click(); })`);
+  await waitFor('我的页低密度首屏', `document.querySelectorAll('#screen-me .settings__me .settings__entry-row').length === 4
+    && !document.querySelector('#screen-me').innerText.includes('供应商')`);
+  await meEntry('设置');
+  await meEntry('模型 API');
   await waitFor('设置屏', `!document.querySelector('#screen-me').hidden && document.querySelector('#screen-me').innerText.includes('用自己的模型 API')`);
   const formOrder = await evaluate(`(() => {
     const q = sel => document.querySelector('#screen-me ' + sel);
@@ -188,6 +199,8 @@ try {
 
   // 私密态假状态回归（R4 P1）：已配置开私密，modeBar/引导卡明说
   // 「模型已配置 · 私密模式暂停远程与记忆写入」，禁未填/还没接。
+  await meBack();
+  await meEntry('数据与私密');
   await click('#screen-me [aria-label="私密模式"]');
   await waitFor('私密 modeBar', `document.querySelector('.app-shell__modebar').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
   const modeText = await evaluate(`document.querySelector('.app-shell__modebar').innerText`);
@@ -215,13 +228,17 @@ try {
   await waitFor('私密冷启动 boot', `window.__saBooted === true`);
   await waitFor('冷启动私密态恢复', `document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')`);
   await click('#tab-me');
-  await waitFor('我的页折叠组装配', `document.querySelectorAll('#screen-me .settings__fold-toggle').length >= 2`);
-  await evaluate(`document.querySelectorAll('#screen-me .settings__fold-toggle')
-    .forEach(b => { if (b.getAttribute('aria-expanded') !== 'true') b.click(); })`);
-  await waitFor('冷启动进 settings 明说暂停',
+  // 冷启动落低密度首屏，异常细提示明说私密暂停，点提示直达私密页
+  await waitFor('冷启动首屏异常提示明说暂停',
     `!document.querySelector('#screen-me').hidden
      && document.querySelector('#screen-me').innerText.includes('私密模式开着')
-     && document.querySelector('#screen-me').innerText.includes('已暂停')`);
+     && document.querySelector('#screen-me').innerText.includes('暂停中')`);
+  await click('#screen-me .settings__alert-line');
+  await waitFor('私密详情页明说已暂停',
+    `document.querySelector('#screen-me').innerText.includes('已暂停')`);
+  await meBack(); // 回首屏
+  await meEntry('设置');
+  await meEntry('连接主机');
   // sync 测试要真有目标才测得出外发：填 mock 主机地址+密码（不保存）
   await evaluate(`(() => {
     const set = (sel, v) => { const el = document.querySelector(sel);
@@ -229,6 +246,8 @@ try {
     set('#screen-me [id$="-sync-base"]', ${JSON.stringify(origin + '/mock')});
     set('#screen-me [id$="-sync-token"]', 'e2e-sync-token');
   })()`);
+  await meBack();
+  await meEntry('模型 API');
   // 发现：点刷新列表应被私密拦截明说；测试：llm+sync 两颗测试连接
   await click('#screen-me .settings__model-refresh');
   await waitFor('私密发现明说暂停',
@@ -246,6 +265,8 @@ try {
   }
   await shot('xiaotao-settings-private-coldstart.png');
   step('私密冷启动：落盘→reload→settings 明说暂停+发现/测试零外发');
+  await meBack();
+  await meEntry('数据与私密');
   await click('#screen-me [aria-label="私密模式"]');
   await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
 
