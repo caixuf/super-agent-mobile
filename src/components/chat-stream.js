@@ -16,6 +16,7 @@ import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
+import { receiptLine, createIntimacy } from '../modules/persona.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
@@ -95,6 +96,8 @@ export function mountChatStream(el, props = {}) {
     assistantName: props.assistantName || '',
     assistantInitial: props.assistantInitial || '',
     persona: props.persona || '',
+    presetId: props.assistant?.presetId || (props.theme==='nova'?'lanjie':'xiaotao'),
+    intimacyMode: props.intimacy || 'assistant',
     userAvatarSrc: props.userAvatarSrc || '',
     userName: props.userName || '',
     llmConfigured: !!props.llmConfigured,
@@ -557,7 +560,7 @@ export function mountChatStream(el, props = {}) {
     const candTotal = () => oc.nearCand + oc.conflictCand + oc.forwardedCand + oc.otherCand;
     const savedFootnote = (suffix = ' · 存在手机本地') => {
       const segs = [
-        oc.remembered ? `已记住 ${oc.remembered} 条` : '',
+        oc.remembered ? receiptLine(state.presetId,'remembered',state.intimacyMode,oc.remembered) : '',
         oc.supersededActive ? '取代了旧说法' : '',
         oc.absorbed > oc.exactDup ? '和已记住的太像，没重复记' : '',
         oc.exactDup ? '已经记着了，没重复记' : '',
@@ -781,7 +784,7 @@ export function mountChatStream(el, props = {}) {
           const base = writePaused ? notSavedFootnote(pause)
             : ruledSaved ? savedFootnote('') : '';
           const seg = [
-            activeAdded ? `已记住 ${activeAdded} 条` : '',
+            activeAdded ? receiptLine(state.presetId,'remembered',state.intimacyMode,activeAdded) : '',
             candAdded ? (activeAdded ? `另有 ${candAdded} 条待你确认` : `学到 ${candAdded} 条新记忆 · 待你确认`) : '',
           ].filter(Boolean).join(' · ');
           out.footnoteBase = base;
@@ -829,6 +832,10 @@ export function mountChatStream(el, props = {}) {
     stick = true;
     downBtn.hidden = true;
     addMessage({ id: uid(), role: 'user', text, at: Date.now(), status: 'done', footnote: '', retryText: '' });
+    // 亲密度真增长：每轮聊天 +2（私密模式不记，防清痕后残留）
+    if (!state.privateMode) {
+      try { createIntimacy({}).recordTurn(state.presetId); } catch { /* 记账失败不挡聊天 */ }
+    }
     scrollToBottom(true);
     save(true);
     setBusy(true);
@@ -887,6 +894,8 @@ export function mountChatStream(el, props = {}) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
       }
+      if (next.assistant?.presetId) state.presetId = next.assistant.presetId;
+      if (next.intimacy) state.intimacyMode = next.intimacy;
       for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName']) {
         if (next[k] !== undefined && (next[k] || '') !== state[k]) {
           state[k] = next[k] || '';

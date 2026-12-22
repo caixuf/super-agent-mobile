@@ -393,3 +393,4 @@
   color: var(--danger, var(--accent-text));
   font: inherit; font-size: var(--fs-s);
 }
+.avatar-picker__persona-input{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--radius-m,12px);background:var(--surface);color:var(--text);padding:.7rem;font:inherit;resize:none}

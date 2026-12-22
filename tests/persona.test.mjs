@@ -1,5 +1,5 @@
 // persona 独立测试：node --test tests/persona.test.mjs
-// 覆盖：四人设契约形态、模式默认/切换/脏值回落、文案红线（无露骨/未成年/
+// 覆盖：七人设契约形态、模式默认/切换/脏值回落、文案红线（无露骨/未成年/
 // 依赖操纵词）、亲密度增长/等级称呼解锁/封顶/重置/持久化/损坏兜底、
 // 主动文案时段与默认关口径、私密清痕两键。
 import { test } from 'node:test';
@@ -26,9 +26,9 @@ function fakeKv() {
 }
 
 // ---------------------------------------------------------------- 契约形态
-test('四人设齐全且形态合契约', () => {
-  assert.deepEqual([...PERSONA_IDS].sort(), ['lanjie', 'nuanjie', 'shuangxu', 'xiaotao']);
-  const names = { xiaotao: '小桃', lanjie: '澜姐', shuangxu: '霜序', nuanjie: '暖姐' };
+test('七人设齐全且形态合契约', () => {
+  assert.deepEqual([...PERSONA_IDS].sort(), ['lanjie', 'nuanjie', 'qingchun', 'shuangxu', 'tu-er', 'xiao-emo', 'xiaotao']);
+  const names = { xiaotao: '小桃', lanjie: '澜姐', shuangxu: '霜序', nuanjie: '暖姐', 'tu-er': '绒绒', 'xiao-emo': '夜魅', qingchun: '晴晴' };
   for (const id of PERSONA_IDS) {
     const p = PERSONAS[id];
     assert.equal(p.id, id);
@@ -95,9 +95,9 @@ test('systemPrompt 两档分明：助理不调情，暧昧拉满，零限制腔�
   }
   // 解锁称呼注入
   assert.ok(PERSONAS.lanjie.systemPrompt('companion', { title: '我的乖' }).includes('「我的乖」'));
-  // 四人设撩法各异（不是同一段换名）
+  // 七人设撩法各异（不是同一段换名）
   const flirts = PERSONA_IDS.map((id) => PERSONAS[id].systemPrompt('companion'));
-  assert.equal(new Set(flirts).size, 4);
+  assert.equal(new Set(flirts).size, 7);
 });
 
 // ---------------------------------------------------------------- 文案红线

@@ -491,6 +491,23 @@ export function mountAvatarPicker(root, props = {}) {
       seg.append(b);
     }
     root.append(seg);
+    // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
+    root.append(sectionTitle('她的人设'));
+    root.append(el('p', 'avatar-picker__hint',
+      '每个形象有独立人设包，切换形象即切换性格语气。想改成你自己的版本就写在这里，清空恢复跟随形象。'));
+    const personaInput = el('textarea', 'avatar-picker__persona-input');
+    personaInput.rows = 4; personaInput.maxLength = 2000;
+    personaInput.placeholder = '留空跟随形象人设；或写你想要的她：性格、语气、怎么称呼你…';
+    personaInput.setAttribute('aria-label', '自定义人设');
+    personaInput.value = store.getState().personaText || '';
+    const personaSave = el('button', 'avatar-picker__name-save m-press', '保存人设');
+    personaSave.type = 'button';
+    personaSave.addEventListener('click', () => {
+      try { store.setPersonaText(personaInput.value);
+        say(personaInput.value.trim() ? '人设已保存，她按这个来' : '已恢复跟随形象人设', 'ok');
+      } catch (e) { say(e?.message || '人设没存上', 'error'); }
+    });
+    root.append(personaInput, personaSave);
   }
 
   // ---------- 用户模式主体 ----------

@@ -83,6 +83,9 @@ function normalize(props) {
     stageState: ['idle', 'thinking', 'speaking', 'happy'].includes(p.stageState)
       ? p.stageState : 'idle',
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
+    intimacyMode: p.intimacy === 'companion' ? 'companion' : 'assistant',
+    personaGreeting: asst?.greeting || '',
+    intimacyView: asst?.intimacyView || null,
     dateLabel: typeof p.dateLabel === 'string' && p.dateLabel ? p.dateLabel : dateLabelFor(now),
     counts,
     state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
@@ -119,7 +122,9 @@ function summaryParts(p) {
     return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
       '我会存进本地', { keep: '记忆哦～' }];
   }
-  return ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
+  return p.intimacyMode === 'companion'
+    ? ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想怎么逗我？']
+    : ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
 }
 
 // 「今天」两行：唯一需要用户行动的信息。需要你分项与总数必须对得上
@@ -176,7 +181,7 @@ export function mountHome(root, props) {
     sec.append(stageWrap);
     try {
       stageHandle = mountAvatarStage(stageWrap, {
-        src: p.stageSrc, state: p.stageState, animate: p.animate, alt: '',
+        src: p.stageSrc, state: p.intimacyMode==='companion' && p.stageState==='idle' ? 'happy' : p.stageState, animate: p.animate, alt: '',
         videoSrc: p.stageVideo,
       });
     } catch (e) {
@@ -208,7 +213,8 @@ export function mountHome(root, props) {
     nameWrap.append(icon('heart', 'home-hero__heart'));
     h.append(nameWrap);
     text.append(h);
-    text.append(el('p', 'home-hero__sub', p.copy.sub));
+    text.append(el('p', 'home-hero__sub',
+      p.intimacyMode === 'companion' && p.personaGreeting ? p.personaGreeting : p.copy.sub));
     const summary = el('p', 'home-hero__summary');
     for (const tok of summaryParts(p)) {
       if (typeof tok === 'string') summary.append(document.createTextNode(tok));
@@ -217,6 +223,23 @@ export function mountHome(root, props) {
       else summary.append(el('strong', 'home-hero__summary-num', tok.num));
     }
     text.append(summary);
+    if (p.intimacyMode === 'companion' && p.intimacyView) {
+      const v = p.intimacyView;
+      const pill = el('div', 'home-hero__heart-pill');
+      pill.setAttribute('aria-label', `亲密度 ${v.levelName} ${v.score}`);
+      pill.append(icon('heart', 'home-hero__heart-beat'));
+      pill.append(el('span', 'home-hero__heart-label', `${v.levelName} · 心跳 ${v.score}`));
+      const bar = el('span', 'home-hero__heart-bar');
+      const fill = el('span', 'home-hero__heart-fill');
+      fill.style.width = `${Math.round((v.progress || 0) * 100)}%`;
+      bar.append(fill); pill.append(bar);
+      if (v.title && v.title !== '你') pill.append(el('span', 'home-hero__heart-title', `称呼「${v.title}」`));
+      text.append(pill);
+      const hearts = el('div', 'home-hero__float-hearts');
+      hearts.setAttribute('aria-hidden', 'true');
+      for (let i = 0; i < 5; i++) hearts.append(icon('heart', `home-hero__float-heart fh${i}`));
+      sec.append(hearts);
+    }
     sec.append(text);
     return sec;
   }
