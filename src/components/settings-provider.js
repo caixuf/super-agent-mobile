@@ -43,6 +43,71 @@ export function mountProviderSection(deps) {
   const privateGate = () => isPrivateMode()
     || (typeof isPrivateModeUnknown === 'function' && isPrivateModeUnknown());
   const { base: llmBase, key: llmKey, model: llmModel } = deps.fields;
+  // 已保存模型一键切换（2026-12-22 用户反馈：保存后切换太麻烦）：
+  // 保存过的自动出现在这里，点一下整套换（地址/key/协议），
+  // 不用每次改地址填 key。低密度一排 chips，当前高亮。
+  const savedSection = el('div', 'settings__saved-models');
+  savedSection.hidden = true;
+  const savedTitle = el('p', 'settings__hint settings__saved-title',
+    '已保存的模型，点一下就切，不用重填地址和 key：');
+  const savedRow = el('div', 'settings__preset-row');
+  savedRow.setAttribute('role', 'group');
+  savedRow.setAttribute('aria-label', '已保存的模型，点选切换');
+  savedSection.append(savedTitle, savedRow);
+  function refreshProfiles() {
+    let list = [];
+    try { list = getStore().profiles || []; } catch { list = []; }
+    savedSection.hidden = !list.length;
+    savedRow.replaceChildren(...list.flatMap((p) => {
+      const btn = el('button', 'settings__preset-btn settings__saved-btn');
+      btn.type = 'button';
+      btn.append(document.createTextNode(p.label || p.model));
+      if (p.sub) btn.append(el('small', 'settings__preset-badge', p.sub));
+      btn.dataset.profileId = p.id;
+      btn.dataset.on = String(!!p.current);
+      btn.setAttribute('aria-pressed', String(!!p.current));
+      btn.addEventListener('click', async () => {
+        if (p.current) return;
+        try {
+          cancelDiscovery();
+          await getStore().switchProfile(p.id);
+          deps.onProfileSwitched?.();
+          refreshProfiles();
+          showCachedModels();
+          setStatus(statusBox, {
+            kind: 'ok', title: `已切换到 ${p.model}`,
+            detail: '地址和 key 已整套换好，直接聊就行。',
+          });
+          onStateChange?.();
+        } catch (e) {
+          setStatus(statusBox, {
+            kind: 'error', title: '切换没成功',
+            detail: String(e?.message || '稍后再试，或在下面手动改。'),
+          });
+        }
+      }, { signal });
+      if (p.current) return [btn];
+      const del = el('button', 'settings__saved-del', '×');
+      del.type = 'button';
+      del.setAttribute('aria-label', `删除已保存的 ${p.model}`);
+      del.addEventListener('click', async () => {
+        try {
+          await getStore().removeProfile(p.id);
+          refreshProfiles();
+          setStatus(statusBox, {
+            kind: 'info', title: `已删掉 ${p.model}`,
+            detail: '只是从已保存列表移除，当前用的模型没动。',
+          });
+        } catch (e) {
+          setStatus(statusBox, {
+            kind: 'error', title: '删除没成功',
+            detail: String(e?.message || '稍后再试。'),
+          });
+        }
+      }, { signal });
+      return [btn, del];
+    }));
+  }
   // 供应商目录：选供应商+填 key，模型列表自动出现点选。状态机
   // pendingProtocol/pendingPresetId/discoverySeq/discoveryTimer 全在本模块。
   // R4 P0 key 绑定：已存 key 只发已存地址——换家未填新 key 不自动
@@ -496,6 +561,7 @@ export function mountProviderSection(deps) {
     }, 900);
   }, { signal });
   return {
+    savedSection, refreshProfiles,
     presetRow, presetHint, modelPanel,
     get protocol() { return pendingProtocol; },
     get presetId() { return pendingPresetId; },

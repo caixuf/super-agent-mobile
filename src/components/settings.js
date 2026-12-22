@@ -330,8 +330,13 @@ export function mountSettings(root, props) {
     getStore: () => llmStateRef?.store || p.llm || defaultLlm,
     isPrivateMode: () => privateMode, isPrivateModeUnknown,
     onStateChange: () => llmStateRef?.refresh(),
+    onProfileSwitched: () => {
+      llmStateRef?.fillFromStore({ keepStatus: true });
+      llmStateRef?.refresh();
+    },
   });
-  llmCard.card.append(providerSection.presetRow, providerSection.presetHint,
+  llmCard.card.append(providerSection.savedSection,
+    providerSection.presetRow, providerSection.presetHint,
     llmBase.wrap, llmKey.wrap, providerSection.modelPanel, llmModel.wrap,
     llmBtns.row, llmBtns.confirm, llmCard.status);
 
@@ -1042,6 +1047,7 @@ export function mountSettings(root, props) {
         p.onConfigChange({ type: kind, configured });
       }
       renderStorageSub();
+      if (kind === 'llm') providerSection.refreshProfiles();
       if (typeof llmStoreRef.privateMode === 'boolean') privateMode = llmStoreRef.privateMode;
       renderPrivacy();
       paintProfile(); // 首屏异常细提示随配置状态即时收放
@@ -1050,6 +1056,7 @@ export function mountSettings(root, props) {
   const llmState = createConfigState('llm', configDeps);
   llmStateRef = llmState;
   try { providerSection.showCachedModels(); } catch { /* 私密态进屏不炸，关私密路径保持可达 */ }
+  providerSection.refreshProfiles();
   const syncState = createConfigState('sync', configDeps);
   syncStateRef = syncState;
   renderPrivacy();

@@ -132,6 +132,56 @@ function normalizeProtocol(value, fallback = 'openai') {
   return value === 'anthropic' || value === 'openai' ? value : fallback;
 }
 
+// 已保存模型列表（2026-12-22 用户反馈：保存后切换太麻烦）：每次
+// save 成功过的配置自动进列表，一键点选切换，不用重填地址/key。
+// profile 与当前配置同存 llm_cfg 安全区（key 不另开存储、不出手机）；
+// 身份 = base+model+protocol，同身份更新 key/provider 并置顶。
+const MAX_PROFILES = 12;
+function profileIdOf({ base, model, protocol }) {
+  const s = `${base}|${model}|${protocol}`;
+  let h = 5381;
+  for (let i = 0; i < s.length; i += 1) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return `p${h.toString(36)}`;
+}
+function sanitizeProfile(raw, existingById) {
+  if (!raw || typeof raw !== 'object') return null;
+  const base = stripEndpointSuffix(String(raw.base || '').trim());
+  const model = String(raw.model || '').trim();
+  if (!base || !model || /\s/.test(model) || model.length > 128) return null;
+  const protocol = normalizeProtocol(raw.protocol);
+  const id = profileIdOf({ base, model, protocol });
+  let key = typeof raw.key === 'string' ? raw.key.trim() : '';
+  if (/^•+$/.test(key)) key = existingById?.get(id)?.key || '';
+  const providerId = String(raw.providerId || raw.presetId || '').trim();
+  return { id, base, key, model, protocol, providerId, presetId: providerId };
+}
+function sanitizeProfiles(input, existing = []) {
+  const existingById = new Map((Array.isArray(existing) ? existing : [])
+    .map((p) => [p?.id, p]));
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(input) ? input : []) {
+    const p = sanitizeProfile(raw, existingById);
+    if (!p || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p);
+    if (out.length >= MAX_PROFILES) break;
+  }
+  return out;
+}
+function upsertProfile(profiles, cfg) {
+  const current = sanitizeProfile(cfg);
+  if (!current) return profiles;
+  return [current, ...profiles.filter((p) => p.id !== current.id)]
+    .slice(0, MAX_PROFILES);
+}
+function profileLabel(p) {
+  let host = '';
+  try { host = new URL(p.base).host; } catch { /* 地址异常只显模型名 */ }
+  const vendor = providerById(p.providerId)?.label || '';
+  return { label: p.model, sub: vendor && !vendor.startsWith('自定义') ? vendor : host };
+}
+
 function normalizeCfg(input, base = {}) {
   const out = { ...base };
   if (!input || typeof input !== 'object') return out;
@@ -180,17 +230,26 @@ function normalizeCfg(input, base = {}) {
     }
   }
   if (out.localBase) out.localBase = stripEndpointSuffix(out.localBase);
+  // 已保存列表：显式传入认传入，未传保留存量；当前配置自动入列
+  // （存量单槽配置水合即成第一条，老用户不用重存就能一键切）。
+  const profiles = upsertProfile(
+    sanitizeProfiles(input.profiles !== undefined ? input.profiles : out.profiles,
+      out.profiles),
+    { base: out.base, key: out.key, model: out.model,
+      protocol: normalizeProtocol(out.protocol),
+      providerId: out.providerId || out.presetId });
   // 只保留已知字段，未知字段不落盘（防把杂物/凭据副本带进安全区）
   return {
     base: out.base || '', key: out.key || '', model: out.model || '',
     protocol: normalizeProtocol(out.protocol),
     presetId: out.presetId || '',
     providerId: out.providerId || '',
+    profiles,
     // 模型列表缓存（无 key，只有模型 id+时间戳）：随 llm_cfg 进安全区，
     // 清配置/清痕一并清掉，不另开存储键。sanitize 带当前 key 列表
     // （R5 P2 E4）：存量缓存里嵌入/base64/倒序回显的 id 读时自愈过滤。
     modelsCache: sanitizeModelsCache(out.modelsCache, Date.now(),
-      [out.key, out.localKey].filter(Boolean)),
+      [out.key, out.localKey, ...profiles.map((x) => x.key)].filter(Boolean)),
     localBase: out.localBase || '', localModel: out.localModel || '',
     localKey: out.localKey || '',
     privateMode: !!out.privateMode,
@@ -282,7 +341,8 @@ function enqueuePersist(fn) {
 
 function redactText(text) {
   let s = String(text ?? '');
-  for (const key of [cache.key, cache.localKey]) {
+  for (const key of [cache.key, cache.localKey,
+    ...(cache.profiles || []).map((p) => p.key)]) {
     if (key && key.length >= 4) s = s.split(key).join('•••'); // 精确 key 先抹，格式再怪也不漏
   }
   try { return String(redactFn(s)); } catch { return '•••'; } // 脱敏失败宁可全掩，不回退弱兜底
@@ -512,6 +572,18 @@ export const llm = {
     } catch { return null; }
   },
   get cfg() { return { ...cache }; }, // 副本：外部改返回值不污染内部状态
+  // 已保存模型列表（掩码版：不带 key，UI 点选切换用 switchProfile）
+  get profiles() {
+    const curId = cache.base && cache.model ? profileIdOf({
+      base: cache.base, model: cache.model,
+      protocol: normalizeProtocol(cache.protocol),
+    }) : '';
+    return (cache.profiles || []).map((p) => ({
+      id: p.id, ...profileLabel(p), model: p.model, base: p.base,
+      protocol: p.protocol, providerId: p.providerId,
+      hasKey: !!p.key, current: p.id === curId,
+    }));
+  },
   // 生效配置（私密模式切本地端点后的实际去向），前端展示实际模型用
   get effectiveCfg() { return effectiveCfg(); },
   get configured() {
@@ -844,7 +916,7 @@ export const llm = {
           }
           const nextCache = sanitizeModelsCache(
             { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs,
-            [target.key, cache.key, cache.localKey].filter(Boolean));
+            [target.key, cache.key, cache.localKey, ...(cache.profiles || []).map((x) => x.key)].filter(Boolean));
           const snapshot = { ...cache, modelsCache: nextCache };
           persistMayHaveLanded = true; // set 一旦发出即可能落盘
           await secureStore.set(SECURE_KEY, JSON.stringify(snapshot));
@@ -860,7 +932,7 @@ export const llm = {
       // 复检通过才 commit 内存（与当前 cache 合并，防并发发现互覆）
       cache = { ...cache, modelsCache: sanitizeModelsCache(
         { ...(cache.modelsCache || {}), [cacheId]: entry }, nowMs,
-        [target.key, cache.key, cache.localKey].filter(Boolean)) };
+        [target.key, cache.key, cache.localKey, ...(cache.profiles || []).map((x) => x.key)].filter(Boolean)) };
       return finish(entry, {
         fromCache: false, stale: false, cachePersisted, transport: discTransport ?? null,
       });
@@ -925,6 +997,30 @@ export const llm = {
     if (!name || /\s/.test(name)) throw new TypeError('模型名不能为空或带空格');
     await llm.save({ model: name });
     return { model: name };
+  },
+
+  // 一键切换已保存模型：地址/key/协议整套换，不用重填。走 save
+  // 同一校验/落盘路径（key 与地址是保存时配对的，显式整套传入）。
+  async switchProfile(id) {
+    const p = (cache.profiles || []).find((x) => x.id === id);
+    if (!p) throw new TypeError('这个已保存模型不存在了，刷新列表再试');
+    await llm.save({
+      base: p.base, key: p.key, model: p.model, protocol: p.protocol,
+      providerId: p.providerId, presetId: p.providerId,
+    });
+    return llm.profiles.find((x) => x.id === id) || { id, model: p.model };
+  },
+
+  // 删一条已保存（当前正在用的不删，先切走再删，防删完又被
+  // 当前配置自动入列复活、用户以为没删掉）。
+  async removeProfile(id) {
+    const list = cache.profiles || [];
+    const target = list.find((x) => x.id === id);
+    if (!target) return { removed: false };
+    const cur = llm.profiles.find((x) => x.id === id);
+    if (cur?.current) throw new TypeError('正在用的模型不能删，先切到别的再删');
+    await llm.save({ profiles: list.filter((x) => x.id !== id) });
+    return { removed: true };
   },
 
   // scope=all 清后内存失效（装配层调用，P0-1）：cfg 缓存清、代际 bump 使
