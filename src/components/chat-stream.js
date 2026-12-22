@@ -17,6 +17,7 @@ import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { receiptLine, createIntimacy } from '../modules/persona.js';
+import { contentEventState } from '../modules/avatar-state.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
@@ -107,7 +108,7 @@ export function mountChatStream(el, props = {}) {
     privateMode: !!props.privateMode,
     online: props.online !== false,
   };
-  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange } = props;
+  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent } = props;
 
   let messages = loadMessages();
   const views = new Map(); // id -> bubble handle
@@ -731,6 +732,7 @@ export function mountChatStream(el, props = {}) {
       if (!finalText) throw new Error('模型返回了空内容');
       out.text = finalText;
       out.status = 'done';
+      if (onTurnEnd) onTurnEnd(true); // 真成功才开心，失败/中止不假阳性
       out.retryText = '';
       // 记住失败必须脚注明说（R3 P1）：模型口头说「记下了」不算数，
       // 脚注纠正假成功观感；成功才报已记住。
@@ -822,6 +824,7 @@ export function mountChatStream(el, props = {}) {
       syncView(out);
       save(true);
       maybeScroll();
+      if (onTurnEnd) onTurnEnd(false);
     } finally {
       abortCtl = null;
     }
@@ -833,6 +836,8 @@ export function mountChatStream(el, props = {}) {
     stick = true;
     downBtn.hidden = true;
     addMessage({ id: uid(), role: 'user', text, at: Date.now(), status: 'done', footnote: '', retryText: '' });
+    const evState = contentEventState(text);
+    if (evState && onAvatarEvent) onAvatarEvent(evState); // 夸她害羞/提别人吃醋
     // 亲密度真增长：每轮聊天 +2（私密模式不记，防清痕后残留）
     if (!state.privateMode) {
       try { createIntimacy({}).recordTurn(state.presetId); } catch { /* 记账失败不挡聊天 */ }
@@ -924,6 +929,8 @@ export function mountChatStream(el, props = {}) {
       if (next.onCountsChange !== undefined) onCountsChange = next.onCountsChange;
       if (next.onBusyChange !== undefined) onBusyChange = next.onBusyChange;
       if (next.onPhaseChange !== undefined) onPhaseChange = next.onPhaseChange;
+      if (next.onTurnEnd !== undefined) onTurnEnd = next.onTurnEnd;
+      if (next.onAvatarEvent !== undefined) onAvatarEvent = next.onAvatarEvent;
       if (next.onGotoMemory !== undefined) {
         onGotoMemory = next.onGotoMemory;
         for (const m of messages) syncView(m);

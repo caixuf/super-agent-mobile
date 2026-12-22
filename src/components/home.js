@@ -47,6 +47,17 @@ function num(v) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+// 腮红锚点按形象脸位（评审：通用百分比在澜姐图上错位到头发）
+const FACE_ANCHORS = {
+  xiaotao: { top: 36, left: 14, right: 14, intensity: 1 },
+  lanjie: { top: 30, left: 30, right: 4, intensity: 0.45 },
+  shuangxu: { top: 32, left: 20, right: 10, intensity: 0.4 },
+  nuanjie: { top: 34, left: 16, right: 12, intensity: 0.7 },
+  'tu-er': { top: 36, left: 14, right: 14, intensity: 1 },
+  'xiao-emo': { top: 34, left: 16, right: 12, intensity: 0.8 },
+  qingchun: { top: 35, left: 15, right: 13, intensity: 0.85 },
+};
+
 function normalize(props) {
   const p = props || {};
   const theme = p.theme === 'nova' ? 'nova' : 'xiaotao';
@@ -92,6 +103,8 @@ function normalize(props) {
     heroSrc: p.heroSrc || copy.heroSrc,
     onGoto: typeof p.onGoto === 'function' ? p.onGoto : () => {},
     onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
+    onAvatarTap: typeof p.onAvatarTap === 'function' ? p.onAvatarTap : null,
+    assistantId: asst?.presetId || '',
   };
 }
 
@@ -176,11 +189,21 @@ export function mountHome(root, props) {
     // 活形象舞台（线 C avatar-stage）：呼吸/光影/状态联动，
     // 去面板化后 hero 的唯一视觉主角，不再是卡框里的静态图。
     const stageWrap = el('div', 'home-hero__stage');
-    stageWrap.setAttribute('aria-hidden', 'true');
+    if (p.onAvatarTap) {
+      stageWrap.setAttribute('role', 'button');
+      stageWrap.setAttribute('tabindex', '0');
+      stageWrap.setAttribute('aria-label', `摸摸${p.copy.name}`);
+      stageWrap.addEventListener('click', () => p.onAvatarTap());
+      stageWrap.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onAvatarTap(); }
+      });
+    } else {
+      stageWrap.setAttribute('aria-hidden', 'true');
+    }
     sec.append(stageWrap);
     try {
       stageHandle = mountAvatarStage(stageWrap, {
-        src: p.stageSrc, state: p.stageState, shape: 'arch', animate: p.animate, alt: '',
+        src: p.stageSrc, state: p.stageState, shape: 'arch', animate: p.animate, alt: '', face: FACE_ANCHORS[p.assistantId] || null,
         videoSrc: p.stageVideo,
       });
     } catch (e) {

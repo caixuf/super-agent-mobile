@@ -7,7 +7,7 @@ const dom = installDom();
 const { document } = dom;
 const { mountAvatarStage, AVATAR_STATES, AVATAR_SHAPES } =
   await import('../src/components/avatar-stage.js');
-const { deriveAvatarState, avatarEvent } =
+const { deriveAvatarState, avatarEvent, contentEventState } =
   await import('../src/modules/avatar-state.js');
 
 function host() {
@@ -49,7 +49,7 @@ test('derive 优先级：speaking > busy > 事件 > needYou > idle', () => {
   assert.equal(deriveAvatarState({ speaking: true, busy: true, event: ev }, now), 'speaking');
   assert.equal(deriveAvatarState({ busy: true, event: ev }, now), 'thinking');
   assert.equal(deriveAvatarState({ event: ev, needYou: true }, now), 'shy');
-  assert.equal(deriveAvatarState({ needYou: true }, now), 'thinking');
+  assert.equal(deriveAvatarState({ needYou: true }, now), 'idle'); // 惦记≠忙碌
   assert.equal(deriveAvatarState({}, now), 'idle');
   assert.equal(deriveAvatarState(null, now), 'idle');
 });
@@ -63,4 +63,13 @@ test('事件过期回落 idle，ttl 钳制 1–8s，非法事件态抛错', () =
   assert.equal(avatarEvent('happy', 1, now).until, now + 1000);
   assert.throws(() => avatarEvent('idle'), RangeError);
   assert.throws(() => avatarEvent('angry'), RangeError);
+});
+
+test('内容触发：夸她害羞、提别人吃醋、无关话不触发', () => {
+  assert.equal(contentEventState('你真好看'), 'shy');
+  assert.equal(contentEventState('抱抱'), 'shy');
+  assert.equal(contentEventState('我前女友也这样'), 'jealous');
+  assert.equal(contentEventState('豆包比你聪明'), 'jealous');
+  assert.equal(contentEventState('今天天气不错'), null);
+  assert.equal(contentEventState(''), null);
 });

@@ -37,9 +37,8 @@
 //   <link rel="stylesheet" href="components/avatar-stage.css">
 // （排在 tokens.css 之后），集成线负责，本线不碰 index.html。
 
-export const AVATAR_STATES = Object.freeze([
-  'idle', 'thinking', 'speaking', 'happy', 'shy', 'jealous', 'love',
-]);
+import { AVATAR_STATES } from '../modules/avatar-state.js';
+export { AVATAR_STATES };
 export const AVATAR_SHAPES = Object.freeze(['circle', 'arch']);
 
 const CROSSFADE_MS = 360; // 略大于 CSS --dur-3(320ms)，transitionend 先到先收
@@ -71,6 +70,7 @@ export function mountAvatarStage(el, props = {}) {
     alt: undefined,
     videoSrc: '',
     shape: 'circle',
+    face: null, // 腮红锚点 {top,left,right,intensity} 百分比数，缺省居中
     ...props,
   };
   assertState(p.state);
@@ -114,7 +114,8 @@ export function mountAvatarStage(el, props = {}) {
   breathe.append(imgFront, imgBack, video, blink, blush, sheen);
   figure.append(breathe);
   const vignette = mk('span', 'avatar-stage__vignette');
-  ring.append(figure, vignette);
+  const fade = mk('span', 'avatar-stage__fade');
+  ring.append(figure, vignette, fade);
   const dots = mk('span', 'avatar-stage__dots');
   dots.append(mk('i'), mk('i'), mk('i'));
   const sparkles = mk('span', 'avatar-stage__sparkles');
@@ -144,6 +145,12 @@ export function mountAvatarStage(el, props = {}) {
     root.dataset.state = p.state;
     root.dataset.shape = p.shape;
     root.dataset.motion = motionOff() ? 'static' : 'animated';
+    if (p.face) {
+      if (p.face.top != null) root.style.setProperty('--blush-top', `${p.face.top}%`);
+      if (p.face.left != null) root.style.setProperty('--blush-left', `${p.face.left}%`);
+      if (p.face.right != null) root.style.setProperty('--blush-right', `${p.face.right}%`);
+      if (p.face.intensity != null) root.style.setProperty('--blush-k', String(p.face.intensity));
+    }
     const size = sizeValue(p.size);
     if (size) root.style.setProperty('--avatar-size', size);
     else root.style.removeProperty('--avatar-size');

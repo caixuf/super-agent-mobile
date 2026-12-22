@@ -10,7 +10,9 @@
 // 优先级：speaking > busy > 未过期 event > needYou > idle。
 // idle 不是死图：avatar-stage 的 idle 微生活动画（呼吸/眨眼/
 // 目光漂移/轻晃）常驻，状态只叠加情绪动作。
-import { AVATAR_STATES } from '../components/avatar-stage.js';
+export const AVATAR_STATES = Object.freeze([
+  'idle', 'thinking', 'speaking', 'happy', 'shy', 'jealous', 'love',
+]);
 
 const EVENT_STATES = Object.freeze(['happy', 'shy', 'jealous', 'love']);
 
@@ -22,7 +24,8 @@ export function deriveAvatarState(signals = {}, now = Date.now()) {
       && Number.isFinite(event.until) && event.until > now) {
     return event.state;
   }
-  if (needYou) return 'thinking';
+  // needYou 不再冒充 thinking（评审：惦记≠忙碌，永久侧头误读）
+  void needYou;
   return 'idle';
 }
 
@@ -36,4 +39,15 @@ export function avatarEvent(state, ttlMs = 4000, now = Date.now()) {
   return Object.freeze({ state, until: now + ttl });
 }
 
-export { AVATAR_STATES, EVENT_STATES };
+export { EVENT_STATES };
+
+// 内容触发（真信号：用户原话命中才触发，不编造情绪）：
+// 夸她 -> shy；提别人/别的形象/前任 -> jealous。
+const PRAISE = /(你真(好看|可爱|漂亮|棒|聪明|厉害)|好喜欢你|爱你|亲亲|抱抱|摸摸头|你好美|女神)/;
+const JEALOUS = /(前女友|前任|别的(女孩|女生|女人|助理|形象)|其他(女孩|女生|助理)|豆包|别的AI|别的ai)/;
+export function contentEventState(text) {
+  const t = String(text || '');
+  if (JEALOUS.test(t)) return 'jealous';
+  if (PRAISE.test(t)) return 'shy';
+  return null;
+}
