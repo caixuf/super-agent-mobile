@@ -84,7 +84,7 @@ test('打分公式与契约一致，parts 四分量可解释且能复算 score',
   const [r] = rankItems([it], '冰美式', { model: 'bge-small-zh-v1.5-quantized', vec: [1, 0, 0] },
     { limit: 5, now: NOW });
   assert.ok(r);
-  assert.deepEqual(Object.keys(r.parts).sort(), ['confidence','cos','hebbian','keyword','recency','rrf','synapse','temporal']);
+  assert.deepEqual(Object.keys(r.parts).sort(), ['confidence','cos','hebbian','keyword','recency','rrf','synapse','temporal','via']);
   assert.equal(r.parts.cos, 1);
   assert.equal(r.parts.keyword, 1);
   assert.equal(r.parts.confidence, 0.9);

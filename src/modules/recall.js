@@ -255,7 +255,7 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
     if (cos <= 0 && keyword <= 0) continue;                // 相关性闸门，见上
     const confidence = confidenceOf(item);
     const recency = recencyOf(item, ts);
-    const synapse = clamp01(0.7 * actrNorm(item, ts) + 0.3 * (plasticityWeight(item) * 0.5 + 0.5) * (item.hits > 0 ? 1 : 0));
+    const synapse = clamp01(0.75 * actrNorm(item, ts) + 0.25 * Math.max(0, plasticityWeight(item)));
     const temporal = temporalScore(item, ts);
     scored.push({
       item, stale: match === 'stale', cos, keyword, confidence, recency, synapse, temporal,
@@ -316,7 +316,13 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
       recency: round6(recencyOf(item, ts)), synapse: round6(actrNorm(item, ts)),
       temporal: round6(temporalScore(item, ts)), rrf: 0, hebbian: round6(spread) } });
   }
-  const kept = scored.filter((x) => x.score > RECALL_THRESHOLD);
+  let kept = scored.filter((x) => x.score > RECALL_THRESHOLD);
+  // 相对闸：低于 top 分 35% 的直接项不注入（误召回治理）；赫布联想预算 ≤2
+  const topScore = kept.reduce((m, x) => Math.max(m, x.score), 0);
+  kept = kept.filter((x) => x.parts.rrf === 0 || x.score >= topScore * 0.35);
+  const hebbianOnly = kept.filter((x) => x.parts.rrf === 0).sort((a, b) => b.score - a.score);
+  if (hebbianOnly.length > 2) { const drop = new Set(hebbianOnly.slice(2)); kept = kept.filter((x) => !drop.has(x)); }
+  for (const x of kept) x.parts.via = x.parts.rrf === 0 ? 'hebbian' : 'direct';
   scored.length = 0; scored.push(...kept);
   scored.sort((a, b) =>
     b.score - a.score

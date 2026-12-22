@@ -24,7 +24,7 @@ function actrRaw(item, now) {
   let sum = 0;
   const n = Math.min(hits, 50);
   for (let j = 0; j < n; j++) {
-    const ageDays = Math.max(0.01, ((now - last) / DAY) + (spanDays * j) / Math.max(1, hits));
+    const ageDays = Math.max(1, ((now - last) / DAY) + (spanDays * j) / Math.max(1, hits));
     sum += Math.pow(ageDays, -0.5);
   }
   return Math.log(sum + 1e-9);
