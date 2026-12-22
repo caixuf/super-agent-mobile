@@ -51,6 +51,13 @@ super-agent 主机后解锁重活（多子代理、真浏览器、代码开发�
   至少 2 小时、同信号同日去重，投递记审计账可查。通知走独立
   低打扰渠道（系统设置可单独关），无原生桥时回落 App 内提示明说。
   实现 `src/modules/proactive.js`（后端 proactive 框架轻量移植）。
+- **本地情境信号源**：日历（下一场 15–60 分钟预告）/ 短信（本地分类
+  快递·账单·重要，正文与验证码永不上传、不进模型上下文）/ 天气
+  （公里级粗位置查 Open-Meteo，下雨降温提前说）/ 位置（到家·通勤
+  围栏标签，不记轨迹）四路喂主动惦记 + 聊天情境感知（她知道你
+  等下有会、快递到了）。权限逐项开关、开启才申请、拒绝明说降级；
+  私密模式不读。实现 `src/modules/context-signals.js`，
+  口径见 `docs/context-signals.md`。
 - **连接后台（适配 super-agent）**：小桃是唯一可见角色，后端为纯能力
   层。配对输码（格式预检明说）、连接状态明示、断连退避自动重连
   （1s→60s 上限 + 下次重试时间文案）、后台任务 15s 轮询实时可见、
@@ -525,6 +532,7 @@ super-agent-mobile/
 | [`docs/connect-contract.md`](docs/connect-contract.md) | M9 连接契约：状态机、配对协议（提案）、端点盘点、通用缺口四项 | 现行（v2） |
 | [`docs/backend-modules-contract.md`](docs/backend-modules-contract.md) | 后端 M1–M12 模块契约、数据模型、治理与入境钳制口径 | 现行（v2） |
 | [`docs/frontend-components-contract.md`](docs/frontend-components-contract.md) | 前端 C01–C16 组件契约、双主题 token、AB 截图验收 | 现行（v2） |
+| [`docs/context-signals.md`](docs/context-signals.md) | 本地情境信号源（日历/短信/天气/位置）口径与隐私硬线 | 现行 |
 | [`docs/apk-build.md`](docs/apk-build.md) | 本机离线工具链、APK 重打与从零复现 | 现行 |
 | [`docs/embedding-selection.md`](docs/embedding-selection.md) | bge-small-zh 选型实测（36/20 集）与模型下载复现 | 实测有效；落地形态以本文与后端契约 M2 为准（WASM 推理，非原生 ORT 插件） |
 | [`docs/code-workbench-feasibility.md`](docs/code-workbench-feasibility.md) | 手机代码工作台可行性（P4 轻量可选，重沙盒不产品化） | 结论有效，未实现 |

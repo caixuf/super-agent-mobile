@@ -216,6 +216,10 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- 本地情境信号源：日历/短信只读、本地分类，逐项申请可关；
+         READ_SMS 为敏感权限，用户打开短信情境时才申请。 -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_SMS" />
 
     <!-- M10 包可见性：探测系统语音识别/TTS/相机服务是否存在（Android 11+） -->
     <queries>

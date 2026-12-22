@@ -510,8 +510,16 @@ export function mountAvatarPicker(root, props = {}) {
       paint();
       return row;
     };
+    const requestCarePerm = async (id) => {
+      const native = globalThis.Capacitor?.Plugins?.Secretary;
+      if (!native?.requestPermission) { say('这台设备不支持读本地数据', 'error'); return false; }
+      try {
+        const r = await native.requestPermission({ id });
+        return !r?.status || r.status === 'granted';
+      } catch { return false; }
+    };
     careRows.append(
-      careToggle('让她主动惦记我', '久未聊、提醒到期、任务办完、深夜催睡时轻轻叫你',
+      careToggle('让她主动惦记我', '久未聊、提醒、日程、重要短信、天气变化时轻轻叫你',
         () => care.settings().enabled,
         async (on) => {
           if (on) {
@@ -539,10 +547,44 @@ export function mountAvatarPicker(root, props = {}) {
       careToggle('深夜催睡', '22:30 后还聊着时催你休息，23 点后静默',
         () => care.settings().signals['late-night'],
         (on) => care.updateSettings({ signals: { 'late-night': on } })),
+      // 本地情境四路：逐项开关，开启时才申请对应权限；拒绝明说降级。
+      careToggle('知道我的日程', '读本地日历提前预告下一场；日程标题会告诉她（发给你的模型）',
+        () => care.settings().signals.calendar,
+        async (on) => {
+          if (on && !(await requestCarePerm('calendar'))) {
+            say('日历权限没给，她看不到日程；可去系统设置 > 权限里开，其余照常', 'error'); return;
+          }
+          care.updateSettings({ signals: { calendar: on } });
+          say(on ? '好，下一场日程会提前叫你' : '已关，她不再看日程', 'ok');
+        }),
+      careToggle('帮我留意重要短信', '本地识别快递/账单/重要短信提醒你看，正文和验证码永不上传',
+        () => care.settings().signals.sms,
+        async (on) => {
+          if (on && !(await requestCarePerm('sms'))) {
+            say('短信权限没给，她不会读短信；可去系统设置 > 权限里开，其余照常', 'error'); return;
+          }
+          care.updateSettings({ signals: { sms: on } });
+          say(on ? '好，有快递或重要短信我提醒你' : '已关，她不再看短信', 'ok');
+        }),
+      careToggle('出门前说天气', '需要位置权限：用公里级粗位置查天气，下雨降温提前说',
+        () => care.settings().signals.weather,
+        async (on) => {
+          if (on && !(await requestCarePerm('location'))) {
+            say('位置权限没给，查不了你那边的天气；可去系统设置 > 权限里开，其余照常', 'error'); return;
+          }
+          care.updateSettings({ signals: { weather: on } });
+          say(on ? '好，下雨降温我提前说' : '已关，不再报天气', 'ok');
+        }),
+      careToggle('到家跟我打招呼', '用你设的位置提醒围栏判断到家/出门，不记轨迹',
+        () => care.settings().signals.place,
+        (on) => {
+          care.updateSettings({ signals: { place: on } });
+          say(on ? '好，到家出门我招呼你（先在秘书里设好位置提醒）' : '已关', 'ok');
+        }),
     );
     root.append(careRows);
     root.append(el('p', 'avatar-picker__hint',
-      '主动通知默认关；开启后深夜 23:00–07:00 静默，每天最多 3 条、间隔至少 2 小时。通知走低打扰渠道，可在系统设置里单独关。'));
+      '主动通知默认关；开启后深夜 23:00–07:00 静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
     root.append(sectionTitle('她的人设'));
     root.append(el('p', 'avatar-picker__hint',
