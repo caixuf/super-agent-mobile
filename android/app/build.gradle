@@ -36,6 +36,12 @@ android {
         versionCode saVersionCode
         versionName saVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // voice-spike: sherpa-onnx AAR ships 4 ABIs (58MB); the app
+        // targets arm64 phones only, other ABIs would bloat the APK
+        // by ~44MB compressed for zero users. See docs/voice-spike.md.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -113,6 +119,18 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    // voice-spike (docs/voice-spike.md): sherpa-onnx v2.0.4 AAR is
+    // NOT in git (*.aar ignored, 58,117,176 B). Fetch it before
+    // building: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+    // sha256 1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc
+    // -> android/app/libs/sherpa-onnx-2.0.4.aar
+    implementation files('libs/sherpa-onnx-2.0.4.aar')
+    // sherpa-onnx Android API is Kotlin; stdlib must ride along.
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.20'
+    // Model archives are .tar.bz2; commons-compress unpacks them
+    // on-device (Apache-2.0). Models themselves download on demand
+    // into app-private storage, never into the APK.
+    implementation 'org.apache.commons:commons-compress:1.21'
 }
 
 apply from: 'capacitor.build.gradle'

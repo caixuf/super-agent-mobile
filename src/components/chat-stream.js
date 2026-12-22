@@ -139,6 +139,9 @@ export function mountChatStream(el, props = {}) {
   let activeRun = null;
   let pendingQueue = [];
   let destroyed = false;
+  // 本轮助理回复正文（语音朗读回传用）：assistantReply 与流式
+  // 落点统一记这里，send() 返回它；无回复回 ''，不编造。
+  let lastReplyText = '';
   let saveTimer = 0;
 
   el.classList.add('chat-stream');
@@ -504,6 +507,7 @@ export function mountChatStream(el, props = {}) {
   }
 
   function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [] } = {}) {
+    lastReplyText = String(text || '');
     const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds });
     maybeScroll();
     save(true);
@@ -1013,6 +1017,7 @@ export function mountChatStream(el, props = {}) {
           activeRun.current = out;
         }
       }
+      lastReplyText = finalText;
       out.status = 'done';
       if (onTurnEnd) onTurnEnd(true); // 真成功才开心，失败/中止不假阳性
       out.retryText = '';
@@ -1200,6 +1205,7 @@ export function mountChatStream(el, props = {}) {
         }
       }
       if (activeRun) activeRun.pendingSteers = [];
+      lastReplyText = out.text;
       syncView(out);
       save(true);
       maybeScroll();
@@ -1251,6 +1257,7 @@ export function mountChatStream(el, props = {}) {
     scrollToBottom(true);
     save(true);
     setBusy(true);
+    lastReplyText = '';
     try {
       await runAssistant(text);
       await drainPendingQueue();
@@ -1258,7 +1265,8 @@ export function mountChatStream(el, props = {}) {
     } finally {
       if (!destroyed) setBusy(false);
     }
-    return true;
+    // 返回本轮回复正文（语音朗读回传）；没发出（busy/空）回 false。
+    return lastReplyText || true;
   }
 
   async function retry(errorId) {
@@ -1274,6 +1282,7 @@ export function mountChatStream(el, props = {}) {
     stick = true;
     downBtn.hidden = true;
     setBusy(true);
+    lastReplyText = '';
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
       await runAssistant(userText, { skipRules: true });
@@ -1282,7 +1291,7 @@ export function mountChatStream(el, props = {}) {
     } finally {
       if (!destroyed) setBusy(false);
     }
-    return true;
+    return lastReplyText || true;
   }
 
   // 工具层回执 → 任务胶囊消息（小桃口吻、原文可展开、排队可取消）。

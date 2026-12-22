@@ -8,6 +8,9 @@ import { createProps, ROUTE_DEPS } from './props.js';
 import { createUpdateRouter, editingInScreen } from './update-router.js';
 import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
+import { mountVoiceUi } from './voice-ui.js';
+import { createVoiceFacade } from './voice-facade.js';
+import { voiceBridgeOrNull } from '../modules/voice.js';
 import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
@@ -51,6 +54,7 @@ export function createAssembly(ctx) {
   const handles = {};
   const loading = {};
   let composerHandle = null;
+  let voiceHandle = null;
   let hostCache = { tasks: [], pending: [], at: 0 };
   let hostRefreshing = false;
   let secretaryPerms = null;
@@ -437,6 +441,33 @@ export function createAssembly(ctx) {
             : vs.supported === false ? vs.note
             : `当前模型识图未实测，可试发；图片只存手机本地，发送时发给 ${eff.model || '你配置的模型'}`; })(),
       }) || {};
+      // 语音 spike 集成：真桥在场（App 内 Voice 插件齐全）才把
+      // 状态机+下载管理器门面挂 window.__saVoice，UI 走真实现；
+      // 无桥（网页/旧包）不挂，UI 自动 mock 演示并明说。
+      // 识别文本走同一条 sendText 链路，回复文本经 onTranscript
+      // 返回值回传 UI 朗读；打断由 UI 经门面 stopSpeaking 停播。
+      // 语音装配失败只降级语音、明说，不拖垮输入栏。
+      try {
+        const bridge = voiceBridgeOrNull();
+        if (bridge && !window.__saVoice) {
+          window.__saVoice = createVoiceFacade({
+            bridge,
+            getPresetId: () => avatarStore.currentAssistant().presetId,
+            confirmMetered: message => confirmDialog({
+              title: '用移动网络下载？', body: message,
+              okLabel: '用流量下载', cancelLabel: '连 Wi-Fi 再下',
+            }),
+          });
+        }
+        voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), {
+          assistantName: store.get().assistant?.name || '',
+          isBusy: () => store.get().chatBusy,
+          onTranscript: async text => sendText(text),
+        });
+      } catch (e) {
+        console.error('[app] voice-ui 装配失败', e);
+        toast('语音界面没装配成功，先打字聊天', { type: 'error' });
+      }
     } catch (e) {
       // C06 是唯一输入栏（删壳兜底后）：装配失败显式报错，不静默无输入框。
       console.error('[app] composer 装配失败', e);
@@ -588,29 +619,30 @@ export function createAssembly(ctx) {
     evaluateCare();
   }
 
+  // 返回本轮回复正文（语音 onTranscript 朗读用）；无回复回 null。
   async function sendText(text, images = []) {
     const value = String(text || '').trim();
-    if (!value && !images.length) return;
+    if (!value && !images.length) return null;
     if (store.get().chatBusy) {
-      if (images.length) { toast('正在生成中，图片等这条回完再发', { type: 'error' }); return; }
-      // 生成中插话（composer busy 态/抽屉快捷提问）：转 chat
-      // steering/排队，气泡即时上屏脚注明说，不再静默丢弃。
+      if (images.length) { toast('正在生成中，图片等这条回完再发', { type: 'error' }); return null; }
       getShell().navigate('chat');
       const chat = handles.chat || (await ensureComponent('chat'));
-      if (chat?.steerOrQueue?.(value)) return;
+      if (chat?.steerOrQueue?.(value)) return null;
       toast('正在生成中，这条没发出去，等这条回完再发', { type: 'error' });
-      return;
+      return null;
     }
-    if (!value || store.get().chatBusy) return;
-    proactive.noteChat(); scheduleCareWake(); // 久未聊/深夜情境信号源打点+重预约
+    proactive.noteChat(); scheduleCareWake();
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {
       store.set({ chatBusy: true });
-      try { await chat.send(value, images); }
-      catch (e) { getShell().showError(`发送失败：${e?.message || e}。可以重试。`); }
-      finally { store.set({ chatBusy: false }); refreshAll(); }
-      return;
+      try {
+        const reply = await chat.send(value, images);
+        return typeof reply === 'string' && reply.trim() ? reply : null;
+      } catch (e) {
+        getShell().showError(`发送失败：${e?.message || e}。可以重试。`);
+        return null;
+      } finally { store.set({ chatBusy: false }); refreshAll(); }
     }
     if (/你记得我什么|查记忆|我的记忆/.test(value)) {
       const items = memory.list();
@@ -619,7 +651,7 @@ export function createAssembly(ctx) {
         body: items.length ? items.slice(0, 8).map(i => `· ${i.text}`).join('\n') : '跟我说「记住我喜欢…」试试，记忆只存在这台手机里。',
         okLabel: '知道了',
       });
-      return;
+      return null;
     }
     const ruled = extractByRulesDetailed ? extractByRulesDetailed(value) : [];
     if (ruled.length) {
@@ -650,6 +682,7 @@ export function createAssembly(ctx) {
     } else {
       toast('对话组件还没装配完成，这条没有发出去', { type: 'error' });
     }
+    return null;
   }
 
   async function onMenuAction(action) {
@@ -679,6 +712,9 @@ export function createAssembly(ctx) {
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
     if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();
+    if (changed.includes('theme') || changed.includes('assistant')) {
+      voiceHandle?.update?.({ assistantName: s.assistant?.name || '' });
+    }
   }
   // 编辑失焦后补上被延后的 update（N3 全链路）：透传 relatedTarget 与
   // 屏元素，焦点仍落屏内按钮时 router 延一帧 flush，click 不被重渲染吞。

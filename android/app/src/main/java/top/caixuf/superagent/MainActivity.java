@@ -6,7 +6,7 @@ import top.caixuf.superagent.secretary.SecretaryPlugin;
 import top.caixuf.superagent.phonecontrol.PhoneControlPlugin;
 
 /**
- * 集成收口：注册自有原生插件（JS 桥名 SecureStore / Secretary）。
+ * 集成收口：注册自有原生插件（JS 桥名 SecureStore / Secretary / Voice）。
  * SecureStore = M1/M8 SQLite + AES-256-GCM + Android Keystore；
  * Secretary = M10 提醒/捕获/权限/小组件原生面。
  * 必须在 super.onCreate 之前 registerPlugin，Capacitor 桥初始化时才注入。
@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HttpStreamPlugin.class);
         registerPlugin(AppIconPlugin.class);
         registerPlugin(PhoneControlPlugin.class);
+        registerPlugin(VoicePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
