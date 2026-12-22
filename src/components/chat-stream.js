@@ -24,6 +24,7 @@ import { visionStore, parseDataUrl, visionCandidateText, currentVisionSupport } 
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
+import { cleanAssistantText, cleanHistoryForModel, stripStageDirections } from '../modules/chat-hygiene.js';
 import { emotion } from '../modules/emotion.js';
 import { receiptLine, createIntimacy } from '../modules/persona.js';
 import { contentEventState } from '../modules/avatar-state.js';
@@ -891,7 +892,7 @@ export function mountChatStream(el, props = {}) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（这是从本地记忆里找的；${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '配好模型后我能聊得更自然'}）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n这是从本地记忆里找的，${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '配好模型后我能聊得更自然'}。`, { footnote: local.footnote });
         return;
       }
       assistantReply(state.llmSavedConfigured && state.privateMode
@@ -910,7 +911,7 @@ export function mountChatStream(el, props = {}) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（当前离线，这是从本地记忆里找的；联网后我能聊得更自然）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n当前离线，这是从本地记忆里找的，联网后我能聊得更自然。`, { footnote: local.footnote });
         return;
       }
       assistantReply(
@@ -967,7 +968,11 @@ export function mountChatStream(el, props = {}) {
     const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId) + ctxGuide
       + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
       + (recalled.length
-        ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
+        // 召回片段进注入前剥舞台指示并去重：记忆里若混进旧回复的
+        // 括号旁白/复读段，不许原样回喂教模型继续演（真机缺陷）。
+        ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${[...new Set(recalled
+          .map((i) => stripStageDirections(stripMemoryPrefix(i.text)))
+          .filter(Boolean))].map((t) => `- ${t}`).join('\n')}`
         : '')
       + (justSaved.length && !writePaused
         ? `\n用户刚告诉你的这些已经存进本地记忆了：${justSaved.map((t) => `「${t}」`).join('、')}。自然接话确认已记住即可，绝不要让用户再说一遍「记住…」，也不要索要确认。`
@@ -993,14 +998,16 @@ export function mountChatStream(el, props = {}) {
         return;
       }
     }
-    const history = messages
+    const history = cleanHistoryForModel(messages
       // 胶囊原文不进模型历史：后台产物不污染人格上下文（评审 P1）；
       // 排队插话气泡也不进本轮 history（pi 注入/回完续跑时才算
       // 数，进了会与注入消息重复、顺序也错）。
+      // 助理历史再过卫生清洗：旧括号舞台指示与整段复读不回喂
+      // 模型（显示原文不动），断自我复制回路（2026-12-22 真机）。
       .filter((m) => m.status === 'done' && m.text.trim() && !m.capsuleId
         && !queuedIds.has(m.id))
       .slice(-12)
-      .map((m) => ({ role: m.role, content: m.text }));
+      .map((m) => ({ role: m.role, content: m.text })));
     // 追问带图：本轮没发图但最近用户消息带图时继续挂最近一张，连聊不断片
     let carryIds = imageIds;
     if (!carryIds.length) {
@@ -1068,15 +1075,19 @@ export function mountChatStream(el, props = {}) {
           : await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta);
       }
       if (!alive()) return;
-      const finalText = String(full || acc || '').trim();
-      if (!finalText) throw new Error('模型返回了空内容');
+      const rawFinal = String(full || acc || '').trim();
+      if (!rawFinal) throw new Error('模型返回了空内容');
+      // 定稿卫生：括号舞台指示与段内复读不落盘、不进下一轮历史
+      // （流式过程已上屏，定稿替换为干净版）。剥到只剩旁白时
+      // 给一句人话，不把舞台指示端给用户。
+      const finalText = cleanAssistantText(rawFinal) || '嗯，我在听，你继续说。';
       // 分段定稿：单段保持旧口径整段 finalText；多段（插话切段）
       // 逐段 trim、空段撤掉，脚注/抽取落末段，顺序不回填合并。
       const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
       if (segments.length === 1) {
         out.text = finalText;
       } else {
-        for (const seg of segments) seg.text = seg.text.trim();
+        for (const seg of segments) seg.text = cleanAssistantText(seg.text);
         const kept = segments.filter((s) => s.text);
         for (const seg of segments) {
           if (!seg.text) removeMessage(seg.id);

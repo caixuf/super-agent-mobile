@@ -689,10 +689,10 @@ test('R2 P1: LAN http 本地端点明说真机 cleartext 拦截；兜底双真�
 });
 
 // ---- CCP 预设 + Anthropic 协议（2026-12-21 核 CCP 注册表实测口径）----
-test('MODEL_PRESETS 与 CCP 配置逐字一致，默认 MiniMax 秘书档', async () => {
+test('MODEL_PRESETS 与 CCP 配置逐字一致，默认 MiniMax 旗舰大模型档', async () => {
   const { MODEL_PRESETS, DEFAULT_PRESET_ID } = await import('../src/modules/llm.js');
   const byId = Object.fromEntries(MODEL_PRESETS.map((p) => [p.id, p]));
-  assert.equal(DEFAULT_PRESET_ID, 'minimax-flash');
+  assert.equal(DEFAULT_PRESET_ID, 'minimax-m4'); // 大模型优先，小模型不作默认
   assert.deepEqual(
     [byId['minimax-flash'].base, byId['minimax-flash'].model, byId['minimax-flash'].protocol],
     ['https://api.minimax.cn/anthropic', 'MiniMax-M3.1-Flash', 'anthropic']);

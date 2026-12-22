@@ -54,7 +54,10 @@ test('用户覆盖按用户的来，持久化，恢复默认回出厂', () => {
   assert.equal(effectiveSystemPrompt('人设A', storage), defaultSystemPrompt('人设A'));
   setSystemPromptOverride('我的专属提示词', storage);
   assert.equal(getSystemPromptOverride(storage), '我的专属提示词');
-  assert.equal(effectiveSystemPrompt('人设B', storage), '我的专属提示词');
+  // 覆盖缺说话规则时生效文本末尾自动补尾巴（存的文本不改）
+  const eff = effectiveSystemPrompt('人设B', storage);
+  assert.ok(eff.startsWith('我的专属提示词'));
+  assert.match(eff, /不写括号或星号里的动作/);
   resetSystemPrompt(storage);
   assert.equal(effectiveSystemPrompt('人设B', storage), defaultSystemPrompt('人设B'));
   setSystemPromptOverride('   ', storage);

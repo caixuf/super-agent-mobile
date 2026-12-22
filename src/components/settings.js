@@ -32,8 +32,9 @@ import { avatarStore } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
 import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
 import {
-  HARD_LINES, defaultSystemPrompt, effectiveSystemPrompt,
+  HARD_LINES, defaultSystemPrompt,
   getSystemPromptOverride, setSystemPromptOverride, resetSystemPrompt,
+  systemPromptOverrideStatus,
 } from '../modules/system-prompt.js';
 
 const THEMES = {
@@ -842,7 +843,8 @@ export function mountSettings(root, props) {
   const promptHint = el('p', 'settings__hint',
     '这是发给模型的系统提示词全文，只写人设、记忆使用和工具规则。'
     + '改了按你的来并存手机本地；恢复默认回到出厂版（人设随当前形象）。'
-    + '每轮召回的记忆片段另行附在提示词之后，不在这段文本里。');
+    + '每轮召回的记忆片段另行附在提示词之后，不在这段文本里；'
+    + '自定义版若缺新版说话规则（不写括号旁白那条），生效时会自动补在末尾，不改你存的文本。');
   const hardLines = el('p', 'settings__hint settings__hard-lines',
     `硬线仅三条：${HARD_LINES.join('；')}。`);
   const promptInput = el('textarea', 'settings__prompt-input');
@@ -855,16 +857,29 @@ export function mountSettings(root, props) {
     const botId = avatarStore.currentAssistant().presetId;
     const botName = avatarStore.currentAssistant().name;
     const override = getSystemPromptOverride(undefined, botId);
-    promptInput.value = effectiveSystemPrompt(avatarStore.personaPrompt(), undefined, botId);
-    promptStatus.textContent = override.trim()
-      ? `当前是${botName}的自定义版（只对她生效，其他形象不受影响；恢复默认可跟随人设）。`
-      : `当前是出厂默认版（人设随${botName}与相处模式；改了只对她生效）。`;
+    // 编辑框显示存的原文（自定义版不带自动补的尾巴）；无覆盖
+    // 显示默认全文，没改点保存按恢复默认处理，不冻结快照。
+    promptInput.value = override.trim()
+      ? override
+      : defaultSystemPrompt(avatarStore.personaPrompt());
+    const st = systemPromptOverrideStatus(undefined, botId);
+    promptStatus.textContent = !st.hasOverride
+      ? `当前是出厂默认版（人设随${botName}与相处模式；改了只对她生效）。`
+      : `当前是${botName}的自定义版（只对她生效，其他形象不受影响）。`
+        + (st.missingStyleRule
+          ? '这份缺新版说话规则（不写括号旁白），生效时已自动补在末尾；想跟随人设更新点恢复默认。'
+          : '')
+        + (st.frozenDefaultLike
+          ? '这份看起来是旧版默认的整段快照，人设和规则更新不会跟随，建议恢复默认。'
+          : '');
   }
   const promptSave = el('button', 'settings__prompt-btn m-press', '保存提示词');
   promptSave.type = 'button';
   promptSave.addEventListener('click', () => {
     try {
-      const saved = setSystemPromptOverride(promptInput.value, undefined, avatarStore.currentAssistant().presetId);
+      const saved = setSystemPromptOverride(promptInput.value, undefined,
+        avatarStore.currentAssistant().presetId,
+        defaultSystemPrompt(avatarStore.personaPrompt()));
       paintPrompt();
       promptStatus.textContent = saved.trim()
         ? '已保存，之后聊天按你的提示词来。' : '已恢复默认提示词。';

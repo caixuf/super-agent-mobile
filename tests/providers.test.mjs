@@ -180,29 +180,31 @@ test('发现失败：超时/断网/无 key/无地址', async () => {
     (e) => e.kind === 'no-base');
 });
 
-test('默认选中：当前保留 > 便宜档(flash/mini 非 MiniMax) > fallback > 首个明说', () => {
+test('默认选中：大模型优先（当前保留 > 目录推荐大档 > 非小模型首个 > 全小才兜底）', () => {
+  // 用户定死（2026-12-22）：有大模型绝不优先小模型
   assert.deepEqual(
-    pickDefaultModel(['MiniMax-M4', 'MiniMax-M3.1-Flash'], { current: 'MiniMax-M4' }),
-    { model: 'MiniMax-M4', reason: 'current' });
+    pickDefaultModel(['MiniMax-M4', 'MiniMax-M3.1-Flash'], { current: 'MiniMax-M3.1-Flash' }),
+    { model: 'MiniMax-M3.1-Flash', reason: 'current' }); // 用户自己选的尊重
   assert.deepEqual(
     pickDefaultModel(['MiniMax-M4', 'MiniMax-M3.1-Flash']),
-    { model: 'MiniMax-M3.1-Flash', reason: 'cheap' });
+    { model: 'MiniMax-M4', reason: 'flagship' });
   assert.deepEqual(
-    pickDefaultModel(['gpt-6.1-sol', 'gpt-6.1-mini']),
-    { model: 'gpt-6.1-mini', reason: 'cheap' });
-  // 真上游形态（2026-12-21 MiniMax 实测列表）：便宜档优先目录推荐档
+    pickDefaultModel(['gpt-6.1-mini', 'gpt-6.1-sol']),
+    { model: 'gpt-6.1-sol', reason: 'flagship' });
+  // 真上游形态：目录推荐大档优先于列表里的 flash
   assert.deepEqual(
     pickDefaultModel(
       ['DeepSeek-Flash', 'MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
-      { fallbackModels: ['MiniMax-M3.1-Flash', 'MiniMax-M4'] }),
-    { model: 'MiniMax-M3.1-Flash', reason: 'cheap' });
-  // MiniMax 本身不许被 mini 规则误判便宜
+      { fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'] }),
+    { model: 'MiniMax-M4', reason: 'fallback' });
+  // MiniMax 本身不许被 mini 规则误判小模型
   assert.deepEqual(
-    pickDefaultModel(['MiniMax-M4', 'other-pro'], { fallbackModels: ['other-pro'] }),
-    { model: 'other-pro', reason: 'fallback' });
+    pickDefaultModel(['MiniMax-M4', 'other-mini']),
+    { model: 'MiniMax-M4', reason: 'flagship' });
+  // 列表全是小模型才兜底选小
   assert.deepEqual(
-    pickDefaultModel(['only-pro', 'second-pro']),
-    { model: 'only-pro', reason: 'first' });
+    pickDefaultModel(['only-flash', 'second-lite']),
+    { model: 'only-flash', reason: 'small-only' });
   assert.deepEqual(pickDefaultModel([]), { model: '', reason: 'empty' });
 });
 
@@ -218,8 +220,8 @@ test('llm.discoverModels：拉列表+缓存新鲜免请求+强制刷新+点选�
     });
     assert.deepEqual(r1.models, ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
     assert.equal(r1.fromCache, false);
-    assert.equal(r1.defaultModel, 'MiniMax-M3.1-Flash');
-    assert.equal(r1.defaultReason, 'cheap');
+    assert.equal(r1.defaultModel, 'MiniMax-M4'); // 大模型优先，不默认小模型
+    assert.equal(r1.defaultReason, 'fallback');
     assert.ok(!JSON.stringify(llm.cfg.modelsCache).includes(KEY), '缓存不含 key');
     assert.notEqual(llm.cfg.key, KEY, '发现不偷偷保存 key');
 

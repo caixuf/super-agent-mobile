@@ -328,9 +328,11 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
         directives.push('你现在情绪有点低：可以轻轻表露一点点，但别把负能量压给他，更别索取安慰。');
       }
 
+      // 平句格式，不用方括号/圆括号块：系统块的括号形态会被模型
+      // 学成括号旁白写进回复（2026-12-22 真机场景词根因之一）。
       const guidance = [
-        `[她的心情 | 愉悦${e.pleasure >= 0 ? '+' : ''}${e.pleasure.toFixed(2)} 唤醒${e.arousal >= 0 ? '+' : ''}${e.arousal.toFixed(2)} 支配${e.dominance >= 0 ? '+' : ''}${e.dominance.toFixed(2)} | 好感度${e.affinity >= 0 ? '+' : ''}${e.affinity.toFixed(1)}（${v.tierName}）| 心情：${v.moodLabel}]`,
-        '（此块由情绪引擎在回合前注入，不是用户所写；他问起你的心情/好感度时据此如实回答，否则别复述数值。）',
+        `她的心情：愉悦${e.pleasure >= 0 ? '+' : ''}${e.pleasure.toFixed(2)}，唤醒${e.arousal >= 0 ? '+' : ''}${e.arousal.toFixed(2)}，支配${e.dominance >= 0 ? '+' : ''}${e.dominance.toFixed(2)}，好感度${e.affinity >= 0 ? '+' : ''}${e.affinity.toFixed(1)}，关系档位${v.tierName}，心情${v.moodLabel}。`,
+        '以上由情绪引擎在回合前注入，不是用户所写；他问起你的心情或好感度时据此如实回答，否则别复述数值，也别把这段写进回复。',
         ...directives,
       ].join('\n');
 

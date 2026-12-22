@@ -68,7 +68,7 @@ export const PROVIDERS = [
     id: 'minimax-cn', label: 'MiniMax 国内', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     auth: 'api_key', source: 'ccp', verified: true,
-    fallbackModels: ['MiniMax-M3.1-Flash', 'MiniMax-M4'],
+    fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
     note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。',
     imageGen: { supported: true, model: 'MiniMax-H3-Image', note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
     vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
@@ -440,28 +440,25 @@ export function modelsUrl(base) {
   return /\/v\d+$/.test(norm) ? `${norm}/models` : `${norm}/v1/models`;
 }
 
-// 默认选中策略（秘书便宜档优先，明说理由）：
-// 已选模型还在列表里 → 不动；否则 flash/mini/haiku/lite/nano 类便宜档；
-// 再否则目录 fallback 里第一个在列表的；都没有 → 列表首个并明说。
-const CHEAP_PATTERNS = [
+// 默认选中策略（2026-12-22 用户定死：有 BYOK 大模型永远优先
+// 大模型，小模型只在列表里全是小模型时兜底，绝不优先）：
+// 已选模型还在列表里 → 不动（用户选的小模型也尊重）；否则目录
+// 推荐档（fallbackModels 按大到小排）；再否则列表里第一个非
+// 小模型；全是 flash/mini/haiku/lite/nano 类小模型才选首个。
+const SMALL_PATTERNS = [
   /flash/i, /(^|[-_/])mini(?!max)([-_/]|$)/i, /haiku/i, /lite/i, /nano/i,
 ];
+const isSmallModel = (m) => SMALL_PATTERNS.some((pat) => pat.test(m));
 export function pickDefaultModel(models, { current = '', fallbackModels = [] } = {}) {
   const list = Array.isArray(models) ? models.filter(Boolean) : [];
   if (!list.length) return { model: '', reason: 'empty' };
   if (current && list.includes(current)) return { model: current, reason: 'current' };
-  for (const pat of CHEAP_PATTERNS) {
-    const hits = list.filter((m) => pat.test(m));
-    if (!hits.length) continue;
-    // 便宜档里优先目录推荐档（实测 MiniMax 上游同时供 DeepSeek-Flash 与
-    // MiniMax-M3.1-Flash，秘书默认应落在自家推荐档而非列表顺序第一）。
-    const preferred = fallbackModels.find((fb) => hits.includes(fb));
-    return { model: preferred || hits[0], reason: 'cheap' };
-  }
   for (const fb of fallbackModels) {
     if (list.includes(fb)) return { model: fb, reason: 'fallback' };
   }
-  return { model: list[0], reason: 'first' };
+  const big = list.find((m) => !isSmallModel(m));
+  if (big) return { model: big, reason: 'flagship' };
+  return { model: list[0], reason: 'small-only' };
 }
 
 export class DiscoveryError extends Error {

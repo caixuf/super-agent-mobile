@@ -50,16 +50,16 @@ const LEGACY_KEY = 'sa_llm_v1'; // 旧版明文配置（迁移源，迁移后抹
 // 预设只预填厂商/base/model，用户只需填自己的 key（不内置任何 key）。
 export const MODEL_PRESETS = [
   {
-    id: 'minimax-flash', label: 'MiniMax 秘书（推荐）', vendor: 'MiniMax',
+    id: 'minimax-flash', label: 'MiniMax Flash（小模型档）', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M3.1-Flash',
-    note: '便宜的秘书档，默认选它；填 MiniMax 国内站的 key。',
+    note: '小模型档，只在你主动选时用；填 MiniMax 国内站的 key。',
   },
   {
-    id: 'minimax-m4', label: 'MiniMax-M4 旗舰', vendor: 'MiniMax',
+    id: 'minimax-m4', label: 'MiniMax-M4 旗舰（推荐）', vendor: 'MiniMax',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     model: 'MiniMax-M4',
-    note: '旗舰档，强但贵；填 MiniMax 国内站的 key。',
+    note: '旗舰大模型档，默认选它；填 MiniMax 国内站的 key。',
   },
   {
     id: 'minimax-deepseek-flash', label: 'MiniMax 通道 · DeepSeek Flash', vendor: 'MiniMax',
@@ -79,7 +79,7 @@ export const MODEL_PRESETS = [
     note: '其它 OpenAI 兼容服务，自己填地址与模型名。',
   },
 ];
-export const DEFAULT_PRESET_ID = 'minimax-flash';
+export const DEFAULT_PRESET_ID = 'minimax-m4';
 
 import { SaError, ERR } from './errors.js';
 // 线 L：供应商目录+上游模型自动发现（纯逻辑在 providers.js，此处只接线：

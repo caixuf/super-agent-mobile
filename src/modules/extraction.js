@@ -433,7 +433,30 @@ async function runExtraction(userText, assistantText, opts) {
     return finish([], freshDropped(), err);
   }
 
-  const { kept, dropped } = filterCandidates(candidates, { existing: existing ?? [] });
+  const filtered = filterCandidates(candidates, { existing: existing ?? [] });
+  const dropped = filtered.dropped;
+  // 接地闸（2026-12-22 真机购物幻觉复读）：候选事实只在助理回复
+  // 里出现、用户原话里找不到依据的，是助理幻觉不是用户事实——
+  // 进了记忆会被召回注入、模型再复读成回路。判据：候选 bigram
+  // 在用户文本覆盖 <25% 且在助理文本覆盖 >60% 才丢；用户短句
+  // （<4 字）不判，避免误伤正常改写抽取。
+  const kept = filtered.kept.filter((k) => {
+    const norm = normalizeText(k.text);
+    if (norm.length < 8 || [...user.text.trim()].length < 4) return true;
+    const grams = bigrams(norm);
+    if (!grams.size) return true;
+    const cover = (src) => {
+      const s = normalizeText(src);
+      let hit = 0;
+      for (const g of grams) if (s.includes(g)) hit++;
+      return hit / grams.size;
+    };
+    if (cover(user.text) < 0.25 && cover(assistant.text) > 0.6) {
+      dropped.trivial++;
+      return false;
+    }
+    return true;
+  });
   // 转发/引用整段降 import 档（与规则层同口径）：候选带 source 供
   // 调用方按档 admit，不带 source 的旧调用方行为不变（llm-extract）。
   const candSource = isForwardedText(userText) ? 'import' : 'llm-extract';
