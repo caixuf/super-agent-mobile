@@ -583,7 +583,7 @@ test('clearTraces session: 清会话痕迹，保留记忆/凭据，回读验证'
   assert.equal(s.get(SECURE_KEYS.LLM_CFG), JSON.stringify({ key: FAKE_SK }), '凭据保留');
   assert.ok(!JSON.stringify(r).includes(FAKE_SK), '清痕报告不含值');
   assert.ok(r.residual.length > 0, '残差明说');
-  assert.deepEqual(SESSION_LOCAL_KEYS, ['sa_chat_v1']);
+  assert.deepEqual(SESSION_LOCAL_KEYS, ['sa_chat_v1', 'sa_vision_images_v1']);
 });
 
 test('clearTraces all: 无 confirm 拒绝；确认后全清并验证（含原生安全区）', async () => {

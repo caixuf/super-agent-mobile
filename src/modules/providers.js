@@ -71,6 +71,7 @@ export const PROVIDERS = [
     fallbackModels: ['MiniMax-M3.1-Flash', 'MiniMax-M4'],
     note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。',
     imageGen: { supported: true, model: 'MiniMax-H3-Image', note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
+    vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
   },
   {
     id: 'minimax-intl', label: 'MiniMax 国际', vendor: 'MiniMax',
@@ -79,6 +80,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填 MiniMax 国际站的 key（国内/国际站 key 不通用）。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, model: 'MiniMax-H3-Image', note: '国际站生图未实测，暂未开放。' },
+    vision: { supported: 'unknown', note: '国际站识图未实测，可试发，失败明说。' },
   },
   {
     id: 'deepseek', label: 'DeepSeek', vendor: 'DeepSeek',
@@ -87,6 +89,7 @@ export const PROVIDERS = [
     fallbackModels: ['deepseek-flash'],
     note: '填 DeepSeek 的 key，注意账户余额。',
     imageGen: { supported: false, note: 'DeepSeek 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: 'DeepSeek 官方识图未实测，可试发；MiniMax 通道的 deepseek-flash 已探活通。' },
   },
   {
     id: 'kimi-cn', label: 'Kimi 国内', vendor: 'Moonshot',
@@ -95,6 +98,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国内站的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
     id: 'kimi-intl', label: 'Kimi 国际', vendor: 'Moonshot',
@@ -103,6 +107,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国际站的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
     id: 'anthropic', label: 'Anthropic Claude', vendor: 'Anthropic',
@@ -111,6 +116,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填 Anthropic 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'Claude 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: true, note: 'Claude 3/4 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
     id: 'openai', label: 'OpenAI', vendor: 'OpenAI',
@@ -119,6 +125,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填 OpenAI 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'OpenAI 生图本版未适配（未实测）。' },
+    vision: { supported: true, note: 'GPT-4o/5 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
     id: 'alibaba-cn', label: '阿里百炼国内', vendor: 'Alibaba',
@@ -127,6 +134,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填阿里百炼的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: '阿里百炼生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: '通义 Qwen-VL 系可试发，未实测。' },
   },
   {
     id: 'zai', label: 'Z.AI GLM', vendor: 'Z.AI',
@@ -135,6 +143,7 @@ export const PROVIDERS = [
     fallbackModels: ['glm-5.2', 'glm-5', 'glm-4-9b'],
     note: '填 Z.AI 的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'Z.AI 生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: 'GLM-4V 系可试发，未实测。' },
   },
   {
     id: 'ark', label: '火山方舟', vendor: 'Volcengine',
@@ -143,6 +152,7 @@ export const PROVIDERS = [
     fallbackModels: ['ark-code-latest'],
     note: '填火山方舟的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: '火山方舟生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: '豆包视觉系可试发，未实测。' },
   },
   {
     id: 'openrouter', label: 'OpenRouter', vendor: 'OpenRouter',
@@ -151,6 +161,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '填 OpenRouter 的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'OpenRouter 生图本版未适配（未实测）。' },
+    vision: { supported: 'unknown', note: '取决于所选模型是否带 vision，可试发。' },
   },
   {
     id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
@@ -159,6 +170,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '其它 OpenAI 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
     imageGen: { supported: false, note: '自定义服务生图未适配。' },
+    vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
   {
     id: 'custom-anthropic', label: '自定义（Anthropic 兼容）', vendor: '自定义',
@@ -167,6 +179,7 @@ export const PROVIDERS = [
     fallbackModels: [],
     note: '其它 Anthropic 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
     imageGen: { supported: false, note: '自定义服务生图未适配。' },
+    vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
 ];
 export const DEFAULT_PROVIDER_ID = 'minimax-cn';
@@ -976,4 +989,26 @@ export async function discoverModels({
     clearTimeout(timer);
     signal?.removeEventListener?.('abort', onAbort);
   }
+}
+
+// 识图能力判定（P0-②）：供应商目录 vision 标记 + 模型名启发。
+// supported: true 已探活/官方明示；'unknown' 未实测可试发（UI 明说）；
+// false 已知纯文本模型，人话明说换模型，不发注定失败的请求。
+const VISION_MODEL_RE = /(vision|vl|gpt-4o|gpt-5|claude|gemini|minimax-m|deepseek-flash|glm-4v|qwen.*vl|doubao.*vision|kimi-k2|moonshot.*vision)/i;
+const TEXT_ONLY_MODEL_RE = /(embedding|whisper|tts|rerank|moderation)/i;
+export function visionSupport(providerId = '', model = '') {
+  const provider = providerById(providerId);
+  const m = String(model || '');
+  if (TEXT_ONLY_MODEL_RE.test(m)) {
+    return { supported: false, note: `模型 ${m} 不是聊天/识图模型，换一个视觉模型再发图。` };
+  }
+  if (provider?.vision?.supported === true) {
+    return { supported: true, note: provider.vision.note };
+  }
+  if (VISION_MODEL_RE.test(m)) {
+    return { supported: provider?.vision?.supported === false ? false : 'unknown',
+      note: provider?.vision?.note || '该模型名像视觉模型，未实测，可试发。' };
+  }
+  if (provider?.vision) return { supported: provider.vision.supported, note: provider.vision.note };
+  return { supported: 'unknown', note: '当前供应商识图未实测，可试发，失败会明说。' };
 }

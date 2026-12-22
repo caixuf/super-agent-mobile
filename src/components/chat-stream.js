@@ -12,7 +12,8 @@
 
 import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRulesDetailed } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
-import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
+import { memoryWritePauseInfo, isMemoryAutoRemember, llm as llmCore } from '../modules/llm.js';
+import { visionStore, parseDataUrl, visionCandidateText, currentVisionSupport } from '../modules/vision.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
@@ -79,6 +80,9 @@ export function mountChatStream(el, props = {}) {
     // 命中本地指令真执行并回执，不走模型；未注入/未命中走正常聊天。
     chatTool: typeof props.deps?.chatTool === 'function' ? props.deps.chatTool : null,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
+    visionStore: props.deps?.visionStore || visionStore,
+    visionSupport: props.deps?.visionSupport
+      || (() => currentVisionSupport(llmCore.effectiveCfg || {})),
   };
   // 取消能力探测：冻结契约 chatStream(messages,onDelta,{signal}) 支持
   // AbortSignal；默认实现因默认参数 length 为 1，不能只看 arity——
@@ -170,6 +174,8 @@ export function mountChatStream(el, props = {}) {
           footnoteBase: m.footnoteBase || '',
           memRefs: Array.isArray(m.memRefs) ? m.memRefs.filter((x) => typeof x === 'string') : [],
           retryText: m.retryText || '',
+          imageIds: Array.isArray(m.imageIds) ? m.imageIds.filter((x) => typeof x === 'string') : [],
+          retryImageIds: Array.isArray(m.retryImageIds) ? m.retryImageIds.filter((x) => typeof x === 'string') : [],
         }));
     } catch {
       return [];
@@ -307,6 +313,13 @@ export function mountChatStream(el, props = {}) {
         ? (state.userName || '我').charAt(0) : meta().initial,
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
       onFootnote: m.footnote && onGotoMemory ? () => onGotoMemory() : undefined,
+      images: (m.imageIds || []).map((id) => ({
+        id, src: deps.visionStore.get(id)?.dataUrl || null,
+      })),
+      onDeleteImage: (id) => {
+        deps.visionStore.remove(id);
+        for (const msg of messages) syncView(msg);
+      },
     };
   }
 
@@ -442,8 +455,8 @@ export function mountChatStream(el, props = {}) {
     if (onBusyChange) onBusyChange(busy);
   }
 
-  function assistantReply(text, { footnote = '', status = 'done', retryText = '' } = {}) {
-    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText });
+  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [] } = {}) {
+    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds });
     maybeScroll();
     save(true);
     return m;
@@ -486,12 +499,12 @@ export function mountChatStream(el, props = {}) {
     }
   }
 
-  async function runAssistant(userText, { skipRules = false } = {}) {
+  async function runAssistant(userText, { skipRules = false, imageIds = [] } = {}) {
     const gen = generation;
     const alive = () => !destroyed && gen === generation;
 
     // 1) 本地指令：查记忆（离线可用，不走模型）
-    if (LOCAL_QUERY_RE.test(userText)) {
+    if (!imageIds.length && LOCAL_QUERY_RE.test(userText)) {
       const items = deps.memory.list();
       const cand = deps.memory.stats?.().candidate || 0;
       assistantReply(
@@ -506,7 +519,7 @@ export function mountChatStream(el, props = {}) {
     // 1.5) 聊天驱动配置：换形象/主题/模式/昵称/生成形象等本地指令
     // 先于规则抽取与模型执行（指令不进记忆本体），回执即助理气泡，
     // 界面经 avatar 单源订阅即变。生成类费用确认闸在装配层执行器内。
-    if (deps.chatTool) {
+    if (!imageIds.length && deps.chatTool) {
       let receipt = null;
       try { receipt = await deps.chatTool(userText); }
       catch (e) { receipt = `这条指令没执行成：${e?.message || e}。界面没动，你再说一次试试。`; }
@@ -589,7 +602,7 @@ export function mountChatStream(el, props = {}) {
       }
       return '这条先存成待确认了，去记忆面板确认后才算数。';
     };
-    if (!skipRules && !QUESTION_RE.test(userText)) {
+    if (!skipRules && !QUESTION_RE.test(userText) && (!imageIds.length || /记住|记下|别忘了/.test(userText))) {
       try {
         // 祈使前缀(记住/别忘了…)不进记忆本体(R1 P1): 落盘前剥掉,
         // 否则面板展示和 prompt 注入都带着「记住我喜欢…」。
@@ -620,6 +633,11 @@ export function mountChatStream(el, props = {}) {
     if (!alive()) return;
 
     // 3) 未填 key：回执 / 本地记忆直答 / 引导，状态明说
+    if (imageIds.length && !state.llmConfigured) {
+      assistantReply('图我收到了，存在手机本地了。识图要走你配置的视觉模型——先去「我的 → 模型 API」填好 key，回来点重试我就能看图了。',
+        { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地，可在气泡里删除' });
+      return;
+    }
     if (!state.llmConfigured) {
       if (writePaused) {
         assistantReply(pause.kind === 'private'
@@ -651,6 +669,11 @@ export function mountChatStream(el, props = {}) {
     }
 
     // 4) 离线：规则已落盘；能本地记忆直答就直答，否则 error 气泡可重试
+    if (imageIds.length && !state.online) {
+      assistantReply('现在离线，图看不了——图片已存手机本地，联网后点重试我接着看。',
+        { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地' });
+      return;
+    }
     if (!state.online) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
@@ -695,15 +718,55 @@ export function mountChatStream(el, props = {}) {
         : '')
       + (autoRemember && !writePaused
         ? '\n记忆是自动记住模式：用户顺带提到的事实系统会自动存好，你不要让用户重复说「记住…」，不要说「待你确认/去确认一下」这类话。'
+        : '')
+      + (imageIds.length
+        ? '\n用户刚发了图片给你看：先以你的人设身份给真实反应（惊讶、馋、调侃、关心），不要罗列画面元素写说明文；结合你记住的他的事自然接话，最后可自然追问一句。但若是截图/票据/报错，立刻切专业模式：结构化提取关键信息、给解法，不嬉皮。'
         : '');
+    if (imageIds.length) {
+      const vs = deps.visionSupport();
+      if (vs.supported === false) {
+        assistantReply(`这张图我看不了：${vs.note}图片已存手机本地，换个视觉模型后点重试就能看。`,
+          { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '当前模型不支持识图' });
+        return;
+      }
+    }
     const history = messages
       .filter((m) => m.status === 'done' && m.text.trim())
       .slice(-12)
       .map((m) => ({ role: m.role, content: m.text }));
+    // 追问带图：本轮没发图但最近用户消息带图时继续挂最近一张，连聊不断片
+    let carryIds = imageIds;
+    if (!carryIds.length) {
+      const recent = [...messages].reverse()
+        .filter((m) => m.role === 'user').slice(0, 2)
+        .find((m) => m.imageIds?.length);
+      if (recent && messages.indexOf(recent) < messages.length - 1) {
+        carryIds = recent.imageIds.slice(-1);
+      }
+    }
+    if (carryIds.length && history.length) {
+      const parts = [];
+      for (const id of carryIds) {
+        const parsed = parseDataUrl(deps.visionStore.get(id)?.dataUrl || '');
+        if (parsed) parts.push({ type: 'image', mediaType: parsed.mediaType, data: parsed.data });
+      }
+      if (!parts.length && imageIds.length) {
+        assistantReply('图片已经不在手机本地了（可能被删除或淘汰），重新发一张吧。',
+          { status: 'error', retryText: userText });
+        return;
+      }
+      if (parts.length) {
+        const last = history[history.length - 1];
+        history[history.length - 1] = {
+          role: last.role,
+          content: [...parts, { type: 'text', text: last.content }],
+        };
+      }
+    }
 
     const out = addMessage({
       id: uid(), role: 'assistant', text: '', at: Date.now(),
-      status: 'typing', footnote: '', retryText: userText,
+      status: 'typing', footnote: '', retryText: userText, retryImageIds: imageIds,
     });
     maybeScroll();
     let acc = '';
@@ -741,7 +804,15 @@ export function mountChatStream(el, props = {}) {
         const autoMode = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
         const candBefore = deps.memory.stats?.().candidate ?? null;
         const activeBefore = deps.memory.stats?.().active ?? null;
-        const facts = (await deps.extractByLLM(userText, finalText)) || [];
+        let facts = (await deps.extractByLLM(userText, finalText)) || [];
+        // 识图结果进记忆候选（P0-②）：图片内容是模型转述可能看错，
+        // 不走自动记住，用户确认后才生效。
+        if (imageIds.length) {
+          const cand = visionCandidateText(finalText, imageIds.length);
+          if (cand && !facts.some((f) => String(f).includes(cand.slice(12, 32)))) {
+            facts = [...facts, cand];
+          }
+        }
         if (!alive()) return;
         let added = 0;
         // 规则记住与抽取候选同内容去重（R4 P2）：「我喜欢喝冰美式」
@@ -756,8 +827,10 @@ export function mountChatStream(el, props = {}) {
           if (!f || seenFacts.has(normFact(f))) continue;
           seenFacts.add(normFact(f));
           const item = await deps.memory.add(f, {
-            source: '自动抽取',
-            ...(autoMode ? { autoRemember: true } : { status: 'candidate', autoRemember: false }),
+            source: imageIds.length ? '识图' : '自动抽取',
+            ...(autoMode && !imageIds.length
+              ? { autoRemember: true }
+              : { status: 'candidate', autoRemember: false }),
           });
           if (item) { added += 1; if (item.id) (out.memRefs ||= []).push(item.id); }
         }
@@ -823,17 +896,31 @@ export function mountChatStream(el, props = {}) {
     }
   }
 
-  async function send(raw) {
+  async function send(raw, images = []) {
     const text = String(raw || '').trim().slice(0, MAX_INPUT);
-    if (!text || busy || destroyed) return false;
+    const dataUrls = (Array.isArray(images) ? images : []).filter((d) => parseDataUrl(d));
+    if ((!text && !dataUrls.length) || busy || destroyed) return false;
     stick = true;
     downBtn.hidden = true;
-    addMessage({ id: uid(), role: 'user', text, at: Date.now(), status: 'done', footnote: '', retryText: '' });
+    const imageIds = [];
+    for (const d of dataUrls.slice(0, 4)) {
+      try { imageIds.push(deps.visionStore.put(d).id); }
+      catch (e) {
+        // 存不上明说并阻止发送，不静默丢图发纯文本（P0 假成功）
+        assistantReply(`图片没存上手机本地，这条没发：${e?.message || e}。删掉几张旧图再试。`,
+          { status: 'error', retryText: text });
+        return false;
+      }
+    }
+    addMessage({
+      id: uid(), role: 'user', text: text || '看看这张图', at: Date.now(),
+      status: 'done', footnote: '', retryText: '', imageIds,
+    });
     scrollToBottom(true);
     save(true);
     setBusy(true);
     try {
-      await runAssistant(text);
+      await runAssistant(text || '看看这张图', { imageIds });
     } finally {
       if (!destroyed) setBusy(false);
     }
@@ -845,13 +932,17 @@ export function mountChatStream(el, props = {}) {
     const errMsg = messages.find((m) => m.id === errorId);
     if (!errMsg || !errMsg.retryText) return false;
     const userText = errMsg.retryText;
+    const errIdx = messages.indexOf(errMsg);
+    const prevUser = [...messages.slice(0, errIdx)].reverse()
+      .find((m) => m.role === 'user' && m.text === userText);
+    const imageIds = errMsg.retryImageIds?.length ? errMsg.retryImageIds : (prevUser?.imageIds || []);
     removeMessage(errorId);
     stick = true;
     downBtn.hidden = true;
     setBusy(true);
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
-      await runAssistant(userText, { skipRules: true });
+      await runAssistant(userText, { skipRules: true, imageIds });
     } finally {
       if (!destroyed) setBusy(false);
     }

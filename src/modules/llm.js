@@ -1197,6 +1197,70 @@ function contentToText(content) {
   return '';
 }
 
+// 多模态图片块（P0-②）：内部 canonical part {type:'image', mediaType, data}
+// （data 为 base64 本体）；Anthropic 转 image/source 块，OpenAI 转
+// image_url data URL。MiniMax Anthropic 端点已真 key 探活通（2026-12-22）。
+export const MAX_IMAGES_PER_MESSAGE = 4;
+export const MAX_IMAGE_BASE64_CHARS = 4_000_000;
+const IMAGE_MEDIA_RE = /^image\/(jpeg|png|webp|gif)$/;
+function imagePartOf(part) {
+  if (!part || part.type !== 'image') return null;
+  let mediaType = part.mediaType || '';
+  let data = part.data || '';
+  if (!data && typeof part.dataUrl === 'string') {
+    const m = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(part.dataUrl);
+    if (m) { mediaType = m[1]; data = m[2]; }
+  }
+  if (mediaType === 'image/jpg') mediaType = 'image/jpeg';
+  if (!IMAGE_MEDIA_RE.test(mediaType) || !data || !/^[A-Za-z0-9+/=]+$/.test(data)) {
+    throw new TypeError('图片块不合法：只支持 jpeg/png/webp/gif 的 base64 图片');
+  }
+  if (data.length > MAX_IMAGE_BASE64_CHARS) {
+    throw new TypeError('图片太大了（压缩后仍超限），换张小点的图');
+  }
+  return { mediaType, data };
+}
+function anthropicContent(content) {
+  if (typeof content === 'string') return content;
+  const parts = [];
+  let images = 0;
+  for (const part of content) {
+    const img = imagePartOf(part);
+    if (img) {
+      images += 1;
+      if (images > MAX_IMAGES_PER_MESSAGE) throw new TypeError(`一条消息最多发 ${MAX_IMAGES_PER_MESSAGE} 张图`);
+      parts.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
+    } else if (typeof part?.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    } else if (part?.type === 'tool_use' || part?.type === 'tool_result') {
+      parts.push(part); // 工具块透传（与 pi 工具层合并口径一致）
+    } else if (part) {
+      throw new TypeError(`不支持的消息内容块类型：${part.type || '未知'}`);
+    }
+  }
+  return parts.length ? parts : '';
+}
+function openaiContent(content) {
+  if (typeof content === 'string') return content;
+  const parts = [];
+  let images = 0;
+  for (const part of content) {
+    const img = imagePartOf(part);
+    if (img) {
+      images += 1;
+      if (images > MAX_IMAGES_PER_MESSAGE) throw new TypeError(`一条消息最多发 ${MAX_IMAGES_PER_MESSAGE} 张图`);
+      parts.push({ type: 'image_url', image_url: { url: `data:${img.mediaType};base64,${img.data}` } });
+    } else if (typeof part?.text === 'string' && part.text) {
+      parts.push({ type: 'text', text: part.text });
+    } else if (part?.type === 'tool_calls' || part?.type === 'tool') {
+      parts.push(part);
+    } else if (part) {
+      throw new TypeError(`不支持的消息内容块类型：${part.type || '未知'}`);
+    }
+  }
+  return parts.length ? parts : '';
+}
+
 function deltaTextOf(json) {
   // Anthropic 流式：content_block_delta 的 text_delta 是正文，
   // thinking_delta 是思考链不混入；message_start/delta/stop 无正文。
@@ -1544,7 +1608,7 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
     const system = messages.filter((m) => m.role === 'system')
       .map((m) => contentToText(m.content)).filter(Boolean).join('\n\n');
     const turns = messages.filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role, content: contentToText(m.content) }));
+      .map((m) => ({ role: m.role, content: anthropicContent(m.content) }));
     if (!turns.length) throw new TypeError('Anthropic 协议至少需要一条 user/assistant 消息');
     body = JSON.stringify({
       model: eff.model,
@@ -1553,7 +1617,11 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
       messages: turns, stream, ...extras,
     });
   } else {
-    body = JSON.stringify({ model: eff.model, messages, stream, ...extras });
+    body = JSON.stringify({
+      model: eff.model,
+      messages: messages.map((m) => ({ role: m.role, content: openaiContent(m.content) })),
+      stream, ...extras,
+    });
   }
 
   const state = { full: '', deltaCount: 0 };
