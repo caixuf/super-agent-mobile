@@ -313,8 +313,10 @@ export function createAssembly(ctx) {
     native: phoneNative,
     confirm: async ({ title, detail, tier }) => {
       if (phoneNative?.confirmAction) {
+        // 原样回 {approved, reason}：服务未开/未连时确认框根本弹不出来，
+        // 执行器据 reason 说清去开服务，不误报「用户未同意」。
         const r = await phoneNative.confirmAction({ title, detail });
-        return r?.approved === true;
+        return { approved: r?.approved === true, reason: r?.reason || '' };
       }
       return confirmDialog({ title, body: detail, okLabel: '同意', cancelLabel: '不要',
         danger: tier === 'irreversible' });

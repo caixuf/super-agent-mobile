@@ -16,7 +16,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -65,30 +64,42 @@ public class XiaotaoAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) { pkgOut[0] = ""; return out; }
         pkgOut[0] = root.getPackageName() == null ? "" : root.getPackageName().toString();
-        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
-        q.add(root);
-        int seq = 0;
-        while (!q.isEmpty() && out.size() < maxNodes) {
-            AccessibilityNodeInfo n = q.poll();
-            if (n == null) continue;
+        Rect screen = new Rect(); root.getBoundsInScreen(screen);
+        int[] seq = {0};
+        collect(root, null, screen, maxNodes, out, seq);
+        return out;
+    }
+
+    // DFS 带可点祖先：列表项文本节点本身不可点、可点的是父容器，
+    // 不合并模型只能在一堆「无文本可点」里猜（2026-12-23 设置页实测）。
+    // 不可见/屏外/倒置 bounds 的节点不进快照（RecyclerView 预布局项），
+    // 免得点到屏外坐标还报未验证。editable 保留自身 bounds（输入定位用）。
+    private void collect(AccessibilityNodeInfo n, int[] clickableAncestor,
+                         Rect screen, int maxNodes, List<Node> out, int[] seq) {
+        if (n == null || out.size() >= maxNodes) return;
+        Rect r = new Rect(); n.getBoundsInScreen(r);
+        int[] own = new int[]{r.left, r.top, r.right, r.bottom};
+        int[] ancestor = n.isClickable() ? own : clickableAncestor;
+        boolean visible = r.right > r.left && r.bottom > r.top
+            && r.bottom > screen.top && r.top < screen.bottom
+            && r.right > screen.left && r.left < screen.right;
+        if (visible) {
             Node node = new Node();
-            node.id = seq++;
+            node.id = seq[0]++;
             node.password = n.isPassword();
             node.text = node.password ? "" : str(n.getText());
             node.desc = str(n.getContentDescription());
-            node.clickable = n.isClickable();
             node.editable = n.isEditable();
-            Rect r = new Rect(); n.getBoundsInScreen(r);
-            node.bounds = new int[]{r.left, r.top, r.right, r.bottom};
+            node.clickable = n.isClickable() || ancestor != null;
+            node.bounds = (!node.editable && !n.isClickable() && ancestor != null)
+                ? ancestor : own;
             if (!node.text.isEmpty() || !node.desc.isEmpty() || node.clickable || node.editable) {
                 out.add(node);
             }
-            for (int i = 0; i < n.getChildCount(); i++) {
-                AccessibilityNodeInfo c = n.getChild(i);
-                if (c != null) q.add(c);
-            }
         }
-        return out;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            collect(n.getChild(i), ancestor, screen, maxNodes, out, seq);
+        }
     }
 
     private static String str(CharSequence cs) { return cs == null ? "" : cs.toString(); }

@@ -151,3 +151,56 @@ test('急停熔断含读屏与深链，重新确认才解除', async () => {
   allow = false;
   assert.equal((await pc.execute('phone_open_link', { link: 'dial', params: { number: '10086' } })).ok, false);
 });
+
+test('硬停收窄：设置菜单词不误停，凭据上下文仍停', () => {
+  assert.equal(hardStopReason({ package: 'com.android.settings',
+    nodes: [{ text: '密码与安全', desc: '' }, { text: '卸载', desc: '' }] }), null);
+  assert.ok(hardStopReason({ package: 'com.example',
+    nodes: [{ text: '请输入支付密码', desc: '' }] }));
+  assert.ok(hardStopReason({ package: 'com.example',
+    nodes: [{ text: '输入短信验证码', desc: '' }] }));
+});
+
+test('闹钟直达生效：打开前确认，文案不假装预填', async () => {
+  const built = buildLink('alarm', { hour: 7, minute: 30 });
+  assert.equal(built.tier, 'direct');
+  assert.equal(built.confirmBeforeOpen, true);
+  const native = fakeNative([settingsPage]);
+  let confirms = 0;
+  const pc = createPhoneControl({ native, confirm: async () => { confirms += 1; return false; },
+    storage: { get: () => null, set: () => {} } });
+  const denied = await pc.execute('phone_open_link', { link: 'alarm', params: { hour: 7, minute: 30 } });
+  assert.equal(denied.ok, false);
+  assert.equal(confirms, 1);
+  assert.equal(native.calls.filter((c) => c[0] === 'openLink').length, 0);
+  const pc2 = createPhoneControl({ native, confirm: async () => true,
+    storage: { get: () => null, set: () => {} } });
+  const ok = await pc2.execute('phone_open_link', { link: 'alarm', params: { hour: 7, minute: 30 } });
+  assert.equal(ok.ok, true);
+  assert.match(ok.forModel, /并生效/);
+  assert.doesNotMatch(ok.forModel, /最后一步留给用户/);
+});
+
+test('确认框没弹出来 ≠ 用户拒绝：无障碍未开说清去开', async () => {
+  const native = fakeNative([settingsPage]);
+  const pc = createPhoneControl({ native,
+    confirm: async () => ({ approved: false, reason: 'accessibility-not-enabled' }),
+    storage: { get: () => null, set: () => {} } });
+  const r = await pc.execute('phone_snapshot');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /无障碍服务没开/);
+  assert.doesNotMatch(r.error, /用户未同意/);
+});
+
+test('快照去重无文本容器；签名看 bounds（滑动可验证）', async () => {
+  const { snapshotSignature } = await import('../src/modules/phone-control.js');
+  const snap = pruneSnapshot({ package: 'com.android.settings', nodes: [
+    { id: 9, text: '', clickable: true, bounds: [0, 1232, 1080, 1463] },
+    { id: 32, text: 'Apps', clickable: true, bounds: [0, 1232, 1080, 1463] },
+    { id: 33, text: '', clickable: true, bounds: [0, 1463, 1080, 1694] },
+  ] });
+  assert.deepEqual(snap.nodes.map((n) => n.id), ['32', '33']);
+  const a = { package: 'x', nodes: [{ text: 'Apps', desc: '', bounds: [0, 100, 100, 200] }] };
+  const b = { package: 'x', nodes: [{ text: 'Apps', desc: '', bounds: [0, 300, 100, 400] }] };
+  assert.notEqual(snapshotSignature(a), snapshotSignature(b));
+});
