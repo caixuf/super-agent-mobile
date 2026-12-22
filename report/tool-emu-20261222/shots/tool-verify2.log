@@ -1,0 +1,161 @@
+clicked 连接 super-agent 主机连接主机的唯一入口 · 家里部署 / 云服务器
+connect page? True
+already
+st1-llm-base|text|https://api.example.com/v1|vis=false
+st1-llm-key|password|已保存，留空不改|vis=false
+st1-llm-model|text|选供应商填 key 后自动出列表|vis=false
+st1-sync-base|text|http://100.x.x.x:8765|vis=false
+st1-sync-token|password|留空则不带鉴权|vis=false
+|file||vis=false
+|radio||vis=false
+|radio||vis=false
+connect-1-pair-code|text|把主机显示的配对内容整段粘进来|vis=true
+connect-1-address|text|http://192.168.1.20:8765|vis=true
+connect-1-token|password|主机开了鉴权才需要填|vis=true
+st1-llm-base|text|https://api.example.com/v1|vis=false
+st1-llm-key|password|已保存，留空不改|vis=false
+st1-llm-model|text|选供应商填 key 后自动出列表|vis=false
+st1-sync-base|text|http://100.x.x.x:8765|vis=false
+st1-sync-token|password|留空则不带鉴权|vis=false
+|file||vis=false
+|radio||vis=false
+|radio||vis=false
+connect-1-pair-code|text|把主机显示的配对内容整段粘进来|vis=true
+connect-1-address|text|http://192.168.1.20:8765|vis=true
+connect-1-token|password|主机开了鉴权才需要填|vis=true
+addr set http://127.0.0.1:8765
+addr set http://127.0.0.1:8765
+token set len=43
+token set len=43
+clicked 保存并连接
+wait connect 0 ['已连接']
+masked
+shot 03-connected
+小桃
+在线 · 随时陪你
+返回
+连接中心
+
+主机在线，重活可以派给它
+
+已连接
+你的 super-agent 主机
+
+http://127.0.0.1:8765
+
+局域网 · 一档
+
+健康度：健康（1/1 项正常）
+
+346 ms
+延迟
+能用，大文件会慢一点
+刚刚
+最近检查
+自动巡检中
+
+出站通道：原生桥（不受 CORS 约束）。
+
+探活
+任务接口可达
+正常
+重新健康检查
+派个重活给主机
+前台不阻塞，进度看卡片
+派单内容
+把这个仓库的 CI 修绿
+整理桌面文件并汇报
+查一下明天的日程冲突
+0/2000
+派给主机
+主机任务
+来源：已连接主机
+【Flo五态真后端验收·健康探针 FLO-REAL5-PROBE-growth_ops-20261222】只计算 61+39 等于多少，结论写明 61+39=<结果>，不要改任何文件。
+失败了
+主机
+【Flo五态真后端验收·健康探针 FLO-REAL5-PROBE-designer-20261222】只计算 61+39 等于多少，结论写明 61+39=<结果>，不要改任何文件。
+失败了
+主机
+【Flo五态真后端验收·健康探针2 FLO-REAL5-PROBE2-20261222】只计算 61+39 等于多少，结论写明 61+39=<结果>，不要改任何文件。
+失败了
+主机
+【Flo五态真后端验收·健康探针 FLO-REAL5-PROBE-20261222】只计算 61+39 等于多少，结论写明 61+39=<结果>，不要改任何文件。
+失败了
+主机
+【Flo五态真后端验收·无计划进行中 FLO-REAL5-NOPLAN-20261222】只读验收任务：用 terminal/shell 工具真实执行 sleep 420，等待期间不要做其他事，睡完后报告实际等待的秒数和结束时的当前时间。不
+失败了
+主机
+2026-12-15 08:30 早上验收
+clicked 对话
+TEXTAREA#composer-input-8ip207|和 小桃 说点什么…
+TEXTAREA#composer-input-8ip207|和 小桃 说点什么…
+shot 04-chat
+typed len=41
+typed len=41
+sent
+sent
+mark 在处理
+shot 05-accepted
+mark 搞定啦
+shot 06-done
+SEEN ['05-accepted', '06-done']
+小桃
+刚办完一件事
+今天
+你好，我叫小明，周末喜欢爬山
+00:23
+复制
+小明你好呀～记住啦：你叫小明，周末爱爬山 🏔️
+
+爬山这个爱好真不错，周末往山里跑，又能锻炼又能透气。你一般爬哪些山呀？是喜欢轻松点的路线，还是专挑有挑战的？
+00:23
+复制
+已记住 1 条 · 已记住 2 条
+我叫什么？周末喜欢干嘛？
+00:23
+复制
+你叫小明呀，周末喜欢爬山 🏔️
+
+刚聊过的，我记性可没那么差～
+00:23
+复制
+对了，我养了一只叫豆豆的猫
+00:24
+复制
+哇，豆豆！这名字也太可爱了 🐱
+
+小明你家豆豆是什么猫呀？橘猫、狸花还是其他品种？会不会跟着你爬山（当然是装猫包里那种）？
+00:24
+复制
+已记住 1 条
+我最近在学游泳，周末去泳池
+01:01
+复制
+哟，那周末日程挺满的嘛——山上山下都安排上了 🏊‍♂️
+
+学游泳到哪一步啦？能游起来了，还是在跟换气较劲？不过你爬山练的肺活量，换气应该占优势吧 😄
+01:01
+复制
+已记住 1 条
+帮我派给后台办一件事：只回复「工具层模拟器联调成功」，不要动任何文件、不要跑命令。
+09:36
+复制
+已经派给后台啦～任务就叫「工具层联调测试」，任务要求只有一条：原样回复「工具层模拟器联调成功」，不动文件、不跑命令。
+
+办好我第一时间喊你，咱们接着聊游泳 🏊
+09:36
+复制
+搞定啦：工具层联调测试
+
+原文：
+[mem] 自研记忆库 — recalled 5 memories工具层模拟器联调成功
+09:36
+复制
+后台办完 · 原文在上
+输入消息
+首页
+对话
+记忆
+日程
+我的
+shot 07-final
