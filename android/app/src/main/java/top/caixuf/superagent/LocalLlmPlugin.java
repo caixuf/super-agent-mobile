@@ -1,7 +1,10 @@
 package top.caixuf.superagent;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.os.StatFs;
+
+import com.getcapacitor.JSArray;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -17,26 +20,30 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 本地小模型原生桥骨架（local-llm-spike 子任务 B，2026-12-22）。
- * 引擎选型与接入路径见 docs/local-llm.md：主选 llama.cpp JNI
- * （GGUF 双档通用），LiteRT-LM 为 Gemma 4 备选，MediaPipe
- * LLM Inference 已 maintenance-only 不新接。
+ * 本地小模型原生桥（local-llm，2026-12-22 引擎接入）。
+ * 引擎选型见 docs/local-llm.md：llama.cpp v1.2.0 JNI（GGUF
+ * 双档通用，CPU-only arm64），shim 源码
+ * android/app/src/main/cpp/local_llm_jni.cpp，预编译
+ * liblocal_llm.so 由 scripts/build-local-llm-native.sh 钉版
+ * 构建放 jniLibs（不进 git，与 sherpa-onnx AAR 先例同路）。
  *
- * 本骨架的诚实口径（与全仓一致，不假流式、不假成功）：
- * - download / cancelDownload / status / deleteModel 是真实现：
+ * 诚实口径（与全仓一致，不假流式、不假成功）：
+ * - download / cancelDownload / status / deleteModel 真实现：
  *   原生 HTTP（HttpURLConnection）落 filesDir/models/<modelId>/，
  *   Range 断点续传（.part 文件），完成后 sha256 校验再原子改名。
- * - load / generate 明说引擎未接入（reject，code
- *   local-llm/engine-not-integrated），绝不发假 token 事件、
- *   不把「文件在」冒充「模型已加载」。JNI 引擎接入后只换
- *   load/generate/stop 的内部实现，JS 契约不变。
- * - stop 幂等：骨架期无生成可停，明说 stopped=false。
+ * - load / generate 真推理：llama.cpp 流式 token 事件；
+ *   .so 缺失/加载失败（ABI 不符等）明说 engine unavailable，
+ *   绝不发假 token、不把「文件在」冒充「模型已加载」。
+ * - Qwen3 关思考在 shim 层（空 think 预填 + 流式剥标签）。
+ * - stop 幂等：置 native 标志，生成在下一个 token 前退出，
+ *   finishReason=stopped，已生成部分保留。
  *
  * JS 契约以 src/modules/local-llm.js §④ 为准（A 线定版，
  * 本文件逐项对齐，不自创字段）：
@@ -51,19 +58,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *                      downloadedBytes,totalBytes}
  *   cancelDownload({id}) -> {cancelled}（半成品保留可续）
  *   deleteModel({id}) -> {deleted,freedBytes}（含半成品）
- *   load({id,file,contextTokens}) / unload()
- *                骨架期 load 明说引擎未接入 reject
- *                （code local-llm/load-failed，message 明说
- *                engine not integrated），不假装 loaded；
- *                unload 幂等 resolve
+ *   load({id,file,contextTokens}) -> {id,loaded,engine}
+ *                同刻只驻留一个模型，加载新模型自动卸旧；
+ *                unload() 幂等 resolve
  *   generate({id,modelId,messages,maxTokens,temperature,
  *             topP,repeatPenalty})
- *                骨架期 reject（code
- *                local-llm/generate-failed，message 明说引擎
- *                未接入），不发任何假 token 事件；引擎接入后
  *                事件 {kind:'token',id,delta}* ->
  *                {kind:'done',id,finishReason} 并 resolve
- *                {id,text,finishReason}，聊天模板归原生套
+ *                {id,text,finishReason,promptTokens,genTokens,
+ *                prefillMs,firstTokenMs,decodeMs}（计时字段为
+ *                增量，JS 不认也不碍）；聊天模板归原生套
  *   stop({id}) -> {stopped}，幂等
  *
  * 下载安全口径：
@@ -88,7 +92,37 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @CapacitorPlugin(name = "LocalLlm")
 public class LocalLlmPlugin extends Plugin {
 
-    private static final String ENGINE = "none"; // JNI 接入后改 "llama.cpp"
+    private static final String ENGINE = "llama.cpp v1.2.0 (CPU arm64)";
+    private static final boolean ENGINE_AVAILABLE;
+    private static final String ENGINE_LOAD_ERROR;
+    static {
+        boolean ok = false;
+        String err = "";
+        try {
+            System.loadLibrary("local_llm");
+            ok = true;
+        } catch (Throwable t) {
+            // .so 缺失/ABI 不符（如 x86 模拟器）：下载/status
+            // 照常，load/generate 明说不可用，不假成功。
+            err = t.getClass().getSimpleName();
+        }
+        ENGINE_AVAILABLE = ok;
+        ENGINE_LOAD_ERROR = err;
+    }
+
+    /** shim 逐段回调（UTF-8 字节，字符完整、已剥 think）。 */
+    public interface TokenCallback {
+        void onToken(byte[] deltaUtf8);
+    }
+
+    private native String nativeLoad(String path, int contextTokens, int threads);
+    private native void nativeUnload();
+    private native boolean nativeLoaded();
+    private native void nativeStop();
+    private native String[] nativeGenerate(
+            String[] roles, String[] contents, int maxTokens,
+            float temperature, float topP, float repeatPenalty,
+            TokenCallback callback);
     private static final int CONNECT_TIMEOUT_MS = 15000;
     // 读超时是「多久没收到字节」而非总时长：大文件慢网下
     // 总时长可达小时级，但 60s 无字节基本可判定连接已死。
@@ -102,6 +136,18 @@ public class LocalLlmPlugin extends Plugin {
         t.setDaemon(true);
         return t;
     });
+
+    // 引擎操作串行化：load/unload/generate 同一单线程，
+    // stop 只置标志不进队列（生成中也要能停）。
+    private final ExecutorService enginePool =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread t = new Thread(runnable, "local-llm-engine");
+                t.setDaemon(true);
+                return t;
+            });
+    private volatile String loadedModelId = null;
+    private final AtomicBoolean generating = new AtomicBoolean(false);
+    private volatile String generatingReqId = "";
 
     private final AtomicBoolean downloading = new AtomicBoolean(false);
     private volatile String downloadingModelId = "";
@@ -168,8 +214,13 @@ public class LocalLlmPlugin extends Plugin {
         }
         JSObject ret = new JSObject();
         ret.put("models", models);
-        ret.put("loadedModelId", org.json.JSONObject.NULL);
-        ret.put("generating", false);
+        if (loadedModelId != null && ENGINE_AVAILABLE && nativeLoaded()) {
+            ret.put("loadedModelId", loadedModelId);
+        } else {
+            ret.put("loadedModelId", org.json.JSONObject.NULL);
+        }
+        ret.put("generating", generating.get());
+        ret.put("engine", ENGINE_AVAILABLE ? ENGINE : "unavailable");
         call.resolve(ret);
     }
 
@@ -181,6 +232,7 @@ public class LocalLlmPlugin extends Plugin {
     public void download(PluginCall call) {
         String modelId = call.getString("id", "");
         String url = call.getString("url", "");
+        String mirrorUrl = call.getString("mirrorUrl", "");
         String fileName = call.getString("file", "");
         String sha256Raw = call.getString("sha256", "");
         String sha256 = (sha256Raw == null ? "" : sha256Raw).trim().toLowerCase(Locale.ROOT);
@@ -189,7 +241,9 @@ public class LocalLlmPlugin extends Plugin {
             call.reject("bad id/file", "local-llm/bad-request");
             return;
         }
-        if (!url.startsWith("https://")) {
+        if (!url.startsWith("https://")
+                || (mirrorUrl != null && !mirrorUrl.isEmpty()
+                    && !mirrorUrl.startsWith("https://"))) {
             call.reject("only https model urls are accepted", "local-llm/bad-request");
             return;
         }
@@ -205,7 +259,24 @@ public class LocalLlmPlugin extends Plugin {
         cancelRequested = false;
         pool.execute(() -> {
             try {
-                JSObject ret = runDownload(modelId, url, fileName, sha256, expectedBytes);
+                JSObject ret;
+                try {
+                    ret = runDownload(modelId, url, fileName, sha256, expectedBytes);
+                } catch (DownloadException first) {
+                    // 主源网络/HTTP/gated 失败自动切镜像续传
+                    // （.part 保留、sha256 钉版兜底）；取消/空间/
+                    // 校验失败不切源，错误原样透出。
+                    boolean retryable = first.code.equals("local-llm/network")
+                            || first.code.equals("local-llm/http")
+                            || first.code.equals("local-llm/gated");
+                    if (!retryable || mirrorUrl == null || mirrorUrl.isEmpty()
+                            || cancelRequested || destroyed) {
+                        throw first;
+                    }
+                    ret = runDownload(modelId, mirrorUrl, fileName,
+                            sha256, expectedBytes);
+                    ret.put("viaMirror", true);
+                }
                 call.resolve(ret);
             } catch (DownloadException e) {
                 call.reject(e.getMessage(), e.code);
@@ -443,63 +514,240 @@ public class LocalLlmPlugin extends Plugin {
     }
 
     // ------------------------------------------------------------
-    // load / generate / stop（骨架期明说引擎未接入）
+    // load / generate / stop（llama.cpp JNI 真推理）
     // ------------------------------------------------------------
 
     @PluginMethod
     public void load(PluginCall call) {
         String modelId = call.getString("id", "");
         String fileName = call.getString("file", "");
-        if (isSafeName(modelId) && isSafeName(fileName)
-                && !modelFile(modelId, fileName).isFile()) {
+        int contextTokens = call.getInt("contextTokens", 4096);
+        if (!isSafeName(modelId) || !isSafeName(fileName)) {
+            call.reject("bad id/file", "local-llm/bad-request");
+            return;
+        }
+        File file = modelFile(modelId, fileName);
+        if (!file.isFile() || file.length() == 0) {
             call.reject("model file not downloaded yet",
                     "local-llm/model-missing");
             return;
         }
-        // TODO(local-llm-spike): JNI 引擎接入后在此
-        // llama_model_load + llama_init_from_model
-        // （contextTokens 透传，同刻只驻留一个模型、加载新
-        // 模型自动卸旧）；接入前不假装 loaded，message 明说。
-        call.reject("local LLM engine not integrated yet "
-                        + "(download/status work; see docs/local-llm.md)",
-                "local-llm/load-failed");
+        if (!ENGINE_AVAILABLE) {
+            call.reject("local LLM engine unavailable on this device ("
+                            + ENGINE_LOAD_ERROR + "); download/status still work",
+                    "local-llm/load-failed");
+            return;
+        }
+        if (generating.get()) {
+            call.reject("local model is generating; stop first",
+                    "local-llm/busy");
+            return;
+        }
+        // 内存门控：权重 mmap 分页、KV+计算缓冲是真占用；
+        // 可用内存太低明说降档/关应用，不硬上 OOM 闪退。
+        long avail = availableMemoryBytes();
+        if (avail > 0 && avail < 700L * 1024 * 1024) {
+            call.reject("not enough free memory for local model (avail "
+                            + (avail / 1024 / 1024) + "MB); close some apps",
+                    "local-llm/load-failed");
+            return;
+        }
+        int ctx = Math.max(1024, Math.min(8192, contextTokens));
+        int threads = Math.max(2, Math.min(4,
+                Runtime.getRuntime().availableProcessors() - 2));
+        enginePool.execute(() -> {
+            String err;
+            try {
+                err = nativeLoad(file.getAbsolutePath(), ctx, threads);
+            } catch (Throwable t) {
+                err = "native load crashed: " + t.getClass().getSimpleName();
+            }
+            if (err != null) {
+                loadedModelId = null;
+                call.reject("local model load failed: " + err,
+                        "local-llm/load-failed");
+                return;
+            }
+            loadedModelId = modelId;
+            JSObject ret = new JSObject();
+            ret.put("id", modelId);
+            ret.put("loaded", true);
+            ret.put("engine", ENGINE);
+            ret.put("contextTokens", ctx);
+            ret.put("threads", threads);
+            call.resolve(ret);
+        });
     }
 
     @PluginMethod
     public void unload(PluginCall call) {
-        // 骨架期无驻留模型；引擎接入后释放 context+model。
-        // 幂等，恒 resolve（JS remove/unload 流程依赖）。
-        JSObject ret = new JSObject();
-        ret.put("unloaded", true);
-        call.resolve(ret);
+        if (generating.get()) {
+            call.reject("local model is generating; stop first",
+                    "local-llm/busy");
+            return;
+        }
+        enginePool.execute(() -> {
+            if (ENGINE_AVAILABLE) {
+                try { nativeUnload(); } catch (Throwable ignored) { }
+            }
+            loadedModelId = null;
+            JSObject ret = new JSObject();
+            ret.put("unloaded", true);
+            call.resolve(ret);
+        });
     }
 
     @PluginMethod
     public void generate(PluginCall call) {
-        // 入参（A 线 §④）：{id, modelId, messages, maxTokens,
-        // temperature, topP, repeatPenalty}；聊天模板归原生套。
-        if (call.getArray("messages") == null) {
+        String reqId = call.getString("id", "");
+        String modelId = call.getString("modelId", "");
+        JSArray messages = call.getArray("messages");
+        if (messages == null || messages.length() == 0) {
             call.reject("messages is required", "local-llm/bad-request");
             return;
         }
-        // TODO(local-llm-spike): JNI 接入后逐 token 发
-        // {kind:'token', id, delta} 事件，结束发
-        // {kind:'done', id, finishReason} 并 resolve
-        // {id, text, finishReason}；接入前不发任何假 token。
-        call.reject("local LLM engine not integrated yet "
-                        + "(no fake streaming; see docs/local-llm.md)",
-                "local-llm/generate-failed");
+        if (!ENGINE_AVAILABLE) {
+            call.reject("local LLM engine unavailable on this device ("
+                            + ENGINE_LOAD_ERROR + ")",
+                    "local-llm/generate-failed");
+            return;
+        }
+        if (loadedModelId == null || !nativeLoaded()) {
+            call.reject("local model not loaded yet",
+                    "local-llm/model-missing");
+            return;
+        }
+        if (!modelId.isEmpty() && !modelId.equals(loadedModelId)) {
+            call.reject("loaded model is " + loadedModelId
+                            + ", not " + modelId + "; load it first",
+                    "local-llm/bad-request");
+            return;
+        }
+        if (!generating.compareAndSet(false, true)) {
+            call.reject("local model is already generating",
+                    "local-llm/busy");
+            return;
+        }
+        generatingReqId = reqId;
+        int maxTokens = call.getInt("maxTokens", 512);
+        float temperature = call.getFloat("temperature", 0.8f);
+        float topP = call.getFloat("topP", 0.95f);
+        float repeatPenalty = call.getFloat("repeatPenalty", 1.1f);
+        String[] roles = new String[messages.length()];
+        String[] contents = new String[messages.length()];
+        try {
+            for (int i = 0; i < messages.length(); i++) {
+                org.json.JSONObject m = messages.getJSONObject(i);
+                roles[i] = m.optString("role", "user");
+                contents[i] = m.optString("content", "");
+            }
+        } catch (Exception e) {
+            generating.set(false);
+            generatingReqId = "";
+            call.reject("bad messages shape", "local-llm/bad-request");
+            return;
+        }
+        enginePool.execute(() -> {
+            StringBuilder full = new StringBuilder();
+            try {
+                String[] r = nativeGenerate(
+                        roles, contents, maxTokens, temperature, topP,
+                        repeatPenalty, deltaUtf8 -> {
+                            String delta = new String(
+                                    deltaUtf8, StandardCharsets.UTF_8);
+                            full.append(delta);
+                            JSObject ev = new JSObject();
+                            ev.put("kind", "token");
+                            ev.put("id", reqId);
+                            ev.put("delta", delta);
+                            notifyListeners("localLlmEvent", ev);
+                        });
+                String text = stripThinkBlock(full.toString());
+                JSObject done = new JSObject();
+                done.put("kind", "done");
+                done.put("id", reqId);
+                done.put("finishReason", r[0]);
+                notifyListeners("localLlmEvent", done);
+                JSObject ret = new JSObject();
+                ret.put("id", reqId);
+                ret.put("text", text);
+                ret.put("finishReason", r[0]);
+                ret.put("promptTokens", parseLong(r, 1));
+                ret.put("genTokens", parseLong(r, 2));
+                ret.put("prefillMs", parseLong(r, 3));
+                ret.put("firstTokenMs", parseLong(r, 4));
+                ret.put("decodeMs", parseLong(r, 5));
+                call.resolve(ret);
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null
+                        ? t.getMessage() : t.getClass().getSimpleName();
+                JSObject ev = new JSObject();
+                ev.put("kind", "error");
+                ev.put("id", reqId);
+                ev.put("code", "local-llm/generate-failed");
+                ev.put("message", msg);
+                notifyListeners("localLlmEvent", ev);
+                call.reject("local generation failed: " + msg,
+                        "local-llm/generate-failed");
+            } finally {
+                generating.set(false);
+                generatingReqId = "";
+            }
+        });
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        // 骨架期无生成可停；引擎接入后置 native stop 标志，
-        // generate 循环在下一个 token 前退出并以
-        // finishReason='stopped' 收尾。幂等，恒 resolve。
+        boolean stopped = false;
+        if (generating.get() && ENGINE_AVAILABLE) {
+            nativeStop();
+            stopped = true;
+        }
         JSObject ret = new JSObject();
-        ret.put("stopped", false);
+        ret.put("stopped", stopped);
         call.resolve(ret);
     }
+
+    private static long parseLong(String[] arr, int idx) {
+        try {
+            return Long.parseLong(arr[idx]);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private long availableMemoryBytes() {
+        try {
+            ActivityManager am = (ActivityManager)
+                    getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return -1;
+            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(info);
+            return info.availMem;
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    // shim 已剥 think，这里再兜一层：开头 think 块整段去掉，
+    // 防预填/过滤任一失效时标签泄漏到 UI（正文中间的不动）。
+    static String stripThinkBlock(String text) {
+        if (text == null) return "";
+        String t = text;
+        int start = 0;
+        while (start < t.length()
+                && Character.isWhitespace(t.charAt(start))) start++;
+        if (t.startsWith("<think>", start)) {
+            int close = t.indexOf("</think>", start);
+            if (close >= 0) {
+                return t.substring(close + "</think>".length())
+                        .replaceFirst("^\\s+", "");
+            }
+            return ""; // 未闭合 think 全是思考内容，不泄漏
+        }
+        return t;
+    }
+
 
     // ------------------------------------------------------------
     // deleteModel
@@ -514,6 +762,13 @@ public class LocalLlmPlugin extends Plugin {
         }
         if (downloading.get() && modelId.equals(downloadingModelId)) {
             call.reject("model is downloading; cancel first",
+                    "local-llm/busy");
+            return;
+        }
+        if (modelId.equals(loadedModelId)) {
+            // mmap 中的文件删了在 Android 上虽不立刻崩，但
+            // 状态会撒谎；JS 流程先 unload，这里兜底明说。
+            call.reject("model is loaded; unload first",
                     "local-llm/busy");
             return;
         }
@@ -551,6 +806,16 @@ public class LocalLlmPlugin extends Plugin {
             conn.disconnect();
         }
         pool.shutdownNow();
+        if (ENGINE_AVAILABLE) {
+            try { nativeStop(); } catch (Throwable ignored) { }
+        }
+        enginePool.execute(() -> {
+            if (ENGINE_AVAILABLE) {
+                try { nativeUnload(); } catch (Throwable ignored) { }
+            }
+            loadedModelId = null;
+        });
+        enginePool.shutdown();
         super.handleOnDestroy();
     }
 

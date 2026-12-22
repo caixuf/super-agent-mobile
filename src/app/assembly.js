@@ -25,6 +25,7 @@ import {
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
 import { createPhoneControl } from '../modules/phone-control.js';
+import { createDefaultLocalLlm, readLocalLlmPref } from '../modules/local-llm.js';
 
 const REGISTRY = {
   home: { file: 'components/home.js', mounts: ['mountHome'] },
@@ -153,7 +154,34 @@ export function createAssembly(ctx) {
     const log = document.querySelector('#screen-chat [role="log"]');
     if (log) log.setAttribute('aria-live', streaming ? 'off' : 'polite');
   };
-  const chatStream = coalesceChatStream(chatStreamRaw, { onStreamingChange: setStreamingLive });
+  // 本地模型（local-llm）：桥在场才有真推理；偏好开启时聊天
+  // 只走本地（未下载/失败明说拒绝，绝不静默回落云端偷联网），
+  // 工具循环在 props 层关掉（小模型不跑工具协议）。
+  // 桥探测懒重试：装配时 Capacitor 插件可能还没注入，首次
+  // 用到/进设置页时再探，探到真桥后缓存（manager 状态不丢）。
+  let localLlmCache = null;
+  const getLocalLlm = () => {
+    if (!localLlmCache?.bridge) localLlmCache = createDefaultLocalLlm();
+    return localLlmCache;
+  };
+  const localLlm = {
+    get manager() { return getLocalLlm().manager; },
+    get bridge() { return getLocalLlm().bridge; },
+    enabled: () => readLocalLlmPref().enabled,
+  };
+  // 真机验收/设置页兜底入口（与 __saVoice/__xiaotaoPhoneControl 同例）
+  globalThis.__xiaotaoLocalLlm = localLlm;
+  const chatStreamRouted = async (messages, onDelta, options = {}) => {
+    const pref = readLocalLlmPref();
+    if (!pref.enabled) return chatStreamRaw(messages, onDelta, options);
+    return getLocalLlm().manager.chatStream(messages, onDelta, {
+      ...options,
+      modelId: pref.modelId,
+      personaId: avatarStore.currentAssistant().presetId,
+      mode: avatarStore.getIntimacy(),
+    });
+  };
+  const chatStream = coalesceChatStream(chatStreamRouted, { onStreamingChange: setStreamingLive });
   // 工具层（A 方案）：小桃前台+后端纯能力层。回执推形象状态到壳层；
   // 连上自动冲断连队列。私密闸与 connect 同源（llm.memoryWritePaused
   // 含私密+闸未知 fail-closed）。
@@ -317,7 +345,7 @@ export function createAssembly(ctx) {
     refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg: confirmDialog, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent, chatStream,
-    chatWithTools: chatWithToolsRaw, toolLayer,
+    chatWithTools: chatWithToolsRaw, toolLayer, localLlm,
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
@@ -367,6 +395,7 @@ export function createAssembly(ctx) {
       // 写入暂停状态透传（R3 P1）：modeBar 渲染在 app-shell，状态先通到 store
       ...(pauseSame ? {} : { writePause: nextPause }),
       syncConfigured: !!sync.configured,
+      localLlmEnabled: readLocalLlmPref().enabled,
       connectState: connect.state,
       ...(embed.ready === cur.ready && embed.error === cur.error ? {} : { embed }),
     });
@@ -560,6 +589,14 @@ export function createAssembly(ctx) {
       await step('moments', () => moments.clearAll());
       await step('avatar', () => { avatarStore.invalidateAfterClear?.(); clearPersonaTraces(); });
       await step('phoneControl', async () => { await phoneControl.stopSession?.('清痕'); phoneControl.clearAudit?.(); });
+      await step('localLlm', async () => {
+        // 本地模型文件在 filesDir/models，清痕全清一并删（偏好键
+        // sa_local_llm_v1 已登记 ALL_LOCAL_KEYS 后端清）
+        try { await localLlm.manager.unload(); } catch { /* 未加载 */ }
+        for (const m of ['gemma3-1b-qat-int4', 'qwen3-1.7b-q4']) {
+          try { await localLlm.manager.remove(m); } catch { /* 未下载/无桥 */ }
+        }
+      });
       await step('careWake', async () => { await globalThis.Capacitor?.Plugins?.Secretary?.scheduleCare?.({ fireAt: 0 }); });
       hostCache = { tasks: [], pending: [], at: 0 };
       secretaryPerms = null;
@@ -729,7 +766,7 @@ export function createAssembly(ctx) {
 
   // store 变化 -> 选择性更新（M3）；路由变化装配/补脏；composer 只跟 theme/busy。
   function onStoreChange(s, changed) {
-    if (changed.includes('route')) ensureComponent(s.route);
+    if (changed.includes('route')) { refreshEnv(); ensureComponent(s.route); }
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
     if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();

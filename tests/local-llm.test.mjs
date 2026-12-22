@@ -12,6 +12,7 @@ import {
   LOCAL_LLM_BRIDGE_METHODS, validateLocalLlmPlugin,
   localLlmBridgeOrNull, localLlmTransportLabel,
   createLocalLlm, createDefaultLocalLlm, formatBytes,
+  readLocalLlmPref, writeLocalLlmPref, LOCAL_LLM_PREF_KEY,
 } from '../src/modules/local-llm.js';
 import { PERSONA_IDS } from '../src/modules/persona.js';
 
@@ -51,9 +52,9 @@ function fakeBridge(overrides = {}) {
       });
       disk[o.id] = {
         state: 'ready', downloadedBytes: model.approxBytes,
-        totalBytes: model.approxBytes, sha256: 'a'.repeat(64),
+        totalBytes: model.approxBytes, sha256: model.sha256,
       };
-      return { id: o.id, bytes: model.approxBytes, sha256: 'a'.repeat(64), resumedFrom: from };
+      return { id: o.id, bytes: model.approxBytes, sha256: model.sha256, resumedFrom: from };
     },
     async cancelDownload(o) {
       calls.push(['cancelDownload', o]);
@@ -84,7 +85,7 @@ const readyBridge = (id = GEMMA) => {
   const m = localModelById(id);
   bridge.disk[id] = {
     state: 'ready', downloadedBytes: m.approxBytes,
-    totalBytes: m.approxBytes, sha256: 'a'.repeat(64),
+    totalBytes: m.approxBytes, sha256: m.sha256,
   };
   return bridge;
 };
@@ -93,23 +94,33 @@ const readyBridge = (id = GEMMA) => {
 // 目录与短包
 // ----------------------------------------------------------------
 
-test('双档目录：Gemma3 1B 529MB / Qwen3 1.7B 约1.1GB，sha256 未钉版明说', () => {
+test('双档目录：ggml-org 非 gated 源钉版（实测字节+sha256），死 URL 已换', () => {
   assert.equal(LOCAL_MODELS.length, 2);
   const [gemma, qwen] = LOCAL_MODELS;
   assert.equal(gemma.id, GEMMA);
-  assert.equal(gemma.approxBytes, 529 * MB);
+  // 529MB 是 LiteRT 版，GGUF QAT Q4_0 实测 720,425,600 B
+  assert.equal(gemma.approxBytes, 720425600);
+  assert.equal(gemma.file, 'gemma-3-1b-it-qat-Q4_0.gguf');
+  assert.equal(gemma.sha256,
+    'ef60e4e91a738c99ae9976b050657dfe68a4007a0ccca121b55ec0c413dccd58');
   assert.equal(qwen.id, QWEN);
-  assert.ok(Math.abs(qwen.approxBytes - 1.1 * 1024 * MB) < MB);
+  assert.equal(qwen.approxBytes, 1282439264);
+  assert.equal(qwen.file, 'Qwen3-1.7B-Q4_K_M.gguf');
+  assert.equal(qwen.sha256,
+    'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5');
   for (const m of LOCAL_MODELS) {
-    assert.equal(m.sha256, null); // 未钉版不冒充校验
-    assert.ok(m.url.startsWith('https://'));
-    assert.ok(m.file.endsWith('.gguf'));
+    assert.match(m.sha256, /^[0-9a-f]{64}$/); // 已钉版，下载必校验
+    assert.ok(m.url.startsWith('https://huggingface.co/ggml-org/'),
+      '非 gated 源，匿名直链可下');
+    assert.ok(m.url.endsWith('/' + m.file));
+    assert.ok(m.mirrorUrl.startsWith('https://hf-mirror.com/ggml-org/'));
+    assert.ok(m.mirrorUrl.endsWith('/' + m.file));
     assert.ok(m.contextTokens >= 4096);
   }
   assert.equal(DEFAULT_LOCAL_MODEL_ID, GEMMA);
   assert.equal(localModelById('nope'), null);
-  assert.match(downloadHint(gemma), /529 MB/);
-  assert.match(downloadHint(qwen), /1\.10 GB/);
+  assert.match(downloadHint(gemma), /687 MB/);
+  assert.match(downloadHint(qwen), /1\.19 GB/);
   assert.match(downloadHint(gemma), /Wi-Fi/);
 });
 
@@ -241,7 +252,7 @@ test('无桥：download/load/chatStream 明说降级不假成功，readiness 指
   assert.equal(mgr.storageUsage().totalBytes, 0);
 });
 
-test('下载全流程：进度事件 -> verifying -> ready，resume 恒传，未钉版不冒充校验', async () => {
+test('下载全流程：进度事件 -> verifying -> ready，resume 恒传，钉版 sha256 校验通过', async () => {
   const bridge = fakeBridge();
   const events = [];
   const mgr = createLocalLlm({ bridge, onEvent: e => events.push(e) });
@@ -249,14 +260,16 @@ test('下载全流程：进度事件 -> verifying -> ready，resume 恒传，未
   mgr.subscribe(s => states.push(s.models[GEMMA].state));
   const res = await mgr.download(GEMMA, { networkType: 'wifi' });
   assert.equal(res.ok, true);
-  assert.equal(res.sha256Verified, false); // 目录未钉版
+  assert.equal(res.sha256Verified, true); // 目录钉版且实测匹配
   const snap = mgr.getSnapshot();
   assert.equal(snap.models[GEMMA].state, 'ready');
   assert.equal(snap.models[GEMMA].progress, 1);
-  assert.equal(snap.models[GEMMA].observedSha256, 'a'.repeat(64)); // 实测值留档回填
+  assert.equal(snap.models[GEMMA].observedSha256, localModelById(GEMMA).sha256);
   const dl = bridge.calls.find(c => c[0] === 'download')[1];
   assert.equal(dl.resume, true);
-  assert.equal(dl.sha256, null);
+  assert.equal(dl.sha256, localModelById(GEMMA).sha256);
+  assert.equal(dl.expectedBytes, localModelById(GEMMA).approxBytes);
+  assert.equal(dl.mirrorUrl, localModelById(GEMMA).mirrorUrl);
   assert.ok(events.some(e => e.type === 'download-progress'));
   assert.ok(events.some(e => e.type === 'download-done'));
   assert.ok(states.includes('downloading') && states.includes('verifying'));
@@ -286,16 +299,16 @@ test('下载失败保留半成品、状态 failed 人话；重试续传成功', 
       if (attempts === 1) {
         bridge.disk[o.id] = {
           state: 'paused', downloadedBytes: 200 * MB,
-          totalBytes: 529 * MB, sha256: null,
+          totalBytes: localModelById(GEMMA).approxBytes, sha256: null,
         };
-        bridge.emit({ kind: 'download-progress', id: o.id, downloadedBytes: 200 * MB, totalBytes: 529 * MB });
+        bridge.emit({ kind: 'download-progress', id: o.id, downloadedBytes: 200 * MB, totalBytes: localModelById(GEMMA).approxBytes });
         throw new Error('network lost');
       }
       assert.equal(bridge.disk[o.id].downloadedBytes, 200 * MB); // 半成品还在
       bridge.disk[o.id] = {
-        state: 'ready', downloadedBytes: 529 * MB, totalBytes: 529 * MB, sha256: 'b'.repeat(64),
+        state: 'ready', downloadedBytes: localModelById(GEMMA).approxBytes, totalBytes: localModelById(GEMMA).approxBytes, sha256: localModelById(GEMMA).sha256,
       };
-      return { id: o.id, bytes: 529 * MB, sha256: 'b'.repeat(64) };
+      return { id: o.id, bytes: localModelById(GEMMA).approxBytes, sha256: localModelById(GEMMA).sha256 };
     },
   });
   const mgr = createLocalLlm({ bridge });
@@ -314,9 +327,9 @@ test('暂停：downloading -> paused，promise 以 aborted 明说，半成品保
     download(o) {
       bridge.calls.push(['download', o]);
       bridge.disk[o.id] = {
-        state: 'paused', downloadedBytes: 100 * MB, totalBytes: 529 * MB, sha256: null,
+        state: 'paused', downloadedBytes: 100 * MB, totalBytes: localModelById(GEMMA).approxBytes, sha256: null,
       };
-      bridge.emit({ kind: 'download-progress', id: o.id, downloadedBytes: 100 * MB, totalBytes: 529 * MB });
+      bridge.emit({ kind: 'download-progress', id: o.id, downloadedBytes: 100 * MB, totalBytes: localModelById(GEMMA).approxBytes });
       return new Promise((_, rej) => { rejectDownload = rej; });
     },
     async cancelDownload(o) {
@@ -344,9 +357,9 @@ test('并发：同模型下载合并、异模型明说 busy', async () => {
       return new Promise((res) => {
         release = () => {
           bridge.disk[o.id] = {
-            state: 'ready', downloadedBytes: 529 * MB, totalBytes: 529 * MB, sha256: 'c'.repeat(64),
+            state: 'ready', downloadedBytes: localModelById(GEMMA).approxBytes, totalBytes: localModelById(GEMMA).approxBytes, sha256: localModelById(GEMMA).sha256,
           };
-          res({ id: o.id, bytes: 529 * MB, sha256: 'c'.repeat(64) });
+          res({ id: o.id, bytes: localModelById(GEMMA).approxBytes, sha256: localModelById(GEMMA).sha256 });
         };
       });
     },
@@ -362,7 +375,7 @@ test('并发：同模型下载合并、异模型明说 busy', async () => {
   assert.equal(bridge.calls.filter(c => c[0] === 'download').length, 1);
 });
 
-test('校验：体积明显不对（下坏）不进 ready', async () => {
+test('校验：钉版 sha256 对不上（下坏/换包）不进 ready', async () => {
   const bridge = fakeBridge({
     async download(o) {
       bridge.disk[o.id] = {
@@ -373,7 +386,7 @@ test('校验：体积明显不对（下坏）不进 ready', async () => {
   });
   const mgr = createLocalLlm({ bridge });
   await assert.rejects(mgr.download(GEMMA),
-    (e) => e.code === LOCAL_LLM_ERR.VERIFY_FAILED && /大小不对/.test(e.message));
+    (e) => e.code === LOCAL_LLM_ERR.VERIFY_FAILED && /校验没过/.test(e.message));
   assert.equal(mgr.getSnapshot().models[GEMMA].state, 'failed');
 });
 
@@ -386,12 +399,12 @@ test('删除与存储占用：ready+半成品合计，删除释放并回 missing
   const mgr = createLocalLlm({ bridge });
   await mgr.refresh();
   const usage = mgr.storageUsage();
-  assert.equal(usage.totalBytes, 529 * MB + 300 * MB);
-  assert.equal(usage.formatted, formatBytes(829 * MB));
+  assert.equal(usage.totalBytes, localModelById(GEMMA).approxBytes + 300 * MB);
+  assert.equal(usage.formatted, formatBytes(localModelById(GEMMA).approxBytes + 300 * MB));
   const res = await mgr.remove(QWEN);
   assert.equal(res.freedBytes, 300 * MB);
   assert.equal(mgr.getSnapshot().models[QWEN].state, 'missing');
-  assert.equal(mgr.storageUsage().totalBytes, 529 * MB);
+  assert.equal(mgr.storageUsage().totalBytes, localModelById(GEMMA).approxBytes);
   // 已加载模型删除先卸载
   await mgr.load(GEMMA);
   await mgr.remove(GEMMA);
@@ -403,14 +416,14 @@ test('删除与存储占用：ready+半成品合计，删除释放并回 missing
 test('refresh 对账：App 重启后半成品进度恢复，readiness 明说还差多少', async () => {
   const bridge = fakeBridge();
   bridge.disk[GEMMA] = {
-    state: 'paused', downloadedBytes: 400 * MB, totalBytes: 529 * MB, sha256: null,
+    state: 'paused', downloadedBytes: 400 * MB, totalBytes: localModelById(GEMMA).approxBytes, sha256: null,
   };
   const mgr = createLocalLlm({ bridge });
   await mgr.refresh();
   assert.equal(mgr.getSnapshot().models[GEMMA].state, 'paused');
   const r = mgr.readiness(GEMMA);
   assert.equal(r.canChat, false);
-  assert.match(r.message, /还差约 129 MB/);
+  assert.match(r.message, /还差约 287 MB/);
   assert.match(r.message, /云端模型/);
 });
 
@@ -430,7 +443,7 @@ test('load 未下载明说体积与 Wi-Fi；下载后加载成功、重复加载
   const bridge = fakeBridge();
   const mgr = createLocalLlm({ bridge });
   await assert.rejects(mgr.load(QWEN),
-    (e) => e.code === LOCAL_LLM_ERR.MODEL_MISSING && /1\.10 GB/.test(e.message));
+    (e) => e.code === LOCAL_LLM_ERR.MODEL_MISSING && /1\.19 GB/.test(e.message));
   await mgr.download(GEMMA);
   const res = await mgr.load(GEMMA);
   assert.equal(res.ok, true);
@@ -626,9 +639,9 @@ test('竞态：同 tick 异模型下载只有一个进原生，另一个 busy', 
           const m = localModelById(o.id);
           bridge.disk[o.id] = {
             state: 'ready', downloadedBytes: m.approxBytes,
-            totalBytes: m.approxBytes, sha256: 'e'.repeat(64),
+            totalBytes: m.approxBytes, sha256: m.sha256,
           };
-          res({ id: o.id, bytes: m.approxBytes, sha256: 'e'.repeat(64) });
+          res({ id: o.id, bytes: m.approxBytes, sha256: m.sha256 });
         };
       });
     },
@@ -640,4 +653,25 @@ test('竞态：同 tick 异模型下载只有一个进原生，另一个 busy', 
   release();
   assert.equal((await p1).ok, true);
   assert.equal(bridge.calls.filter(c => c[0] === 'download').length, 1);
+});
+
+
+test('聊天通道偏好：默认关、开后记住档位、脏数据回落默认档', () => {
+  const mem = new Map();
+  const storage = {
+    getItem: k => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, v),
+  };
+  assert.deepEqual(readLocalLlmPref(storage),
+    { enabled: false, modelId: GEMMA });
+  writeLocalLlmPref({ enabled: true, modelId: QWEN }, storage);
+  assert.deepEqual(readLocalLlmPref(storage),
+    { enabled: true, modelId: QWEN });
+  assert.ok(mem.has(LOCAL_LLM_PREF_KEY));
+  mem.set(LOCAL_LLM_PREF_KEY, '{坏json');
+  assert.equal(readLocalLlmPref(storage).enabled, false);
+  mem.set(LOCAL_LLM_PREF_KEY, JSON.stringify({ enabled: true, modelId: 'nope' }));
+  assert.deepEqual(readLocalLlmPref(storage),
+    { enabled: true, modelId: GEMMA });
+  assert.equal(readLocalLlmPref(null).enabled, false);
 });

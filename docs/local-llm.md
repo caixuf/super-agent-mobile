@@ -1,19 +1,27 @@
-# 本地小模型（local-llm-spike 子任务 B：原生层可行性 + 骨架，2026-12-22）
+# 本地小模型（local-llm，2026-12-22 引擎接入）
 
-结论先行：**主选 llama.cpp JNI（GGUF），LiteRT-LM 作 Gemma 4
-备选，MediaPipe LLM Inference 不新接。** 理由一句话：小桃要
-「双档通用 + 中文好 + 下载不被 gated 卡」，只有 GGUF 生态同时
-满足——同一引擎换文件就是换档（Qwen3-1.7B 轻档 / Qwen3-4B
-重档，均为 Apache-2.0、HF 非 gated），LiteRT-LM 的模型清单
-以 Gemma 为主、格式 `.litertlm` 与 GGUF 不互通，MediaPipe
-LLM Inference 已被 Google 标 maintenance-only 并指引迁移
-LiteRT-LM，新项目再接等于接遗产。
+结论先行：**llama.cpp v1.2.0 JNI 已接入，CPU-only arm64
+真推理；双档 Gemma 3 1B QAT Q4_0（687MB）/ Qwen3 1.7B
+Q4_K_M（1.19GB），ggml-org 非 gated 源钉版 sha256，模型
+按需下载不进 APK。** 设置页「本地模型」下载/删除/用它聊天，
+开启后聊天只走本地（失败明说、绝不静默回落云端），Qwen3
+关思考（空 think 预填 + 流式剥标签双保险）。定位是离线/
+隐私兜底短陪聊，不与云端大模型抢活：回复短、只记得最近
+几轮、生成发热耗电，UI 明说。
 
-本 spike 已落地（骨架）：`LocalLlmPlugin.java`（download 真
-实现：原生 HTTP + Range 续传 + sha256 校验 + 落
-`filesDir/models/<modelId>/`；load/generate 明说引擎未接入，
-不假流式）+ MainActivity 注册一行。引擎本体（JNI .so）未接，
-接入路径与坑在下文，残差账在文末。
+落地清单：
+
+| 件 | 位置 | 口径 |
+|---|---|---|
+| JS 核心层 | `src/modules/local-llm.js` | 双档目录（钉版）/下载状态机/桥契约/chatStream 适配/人设短包/通道偏好 |
+| 原生桥 | `LocalLlmPlugin.java` | download 真实现（Range 续传+sha256+sidecar）、load/generate/stop 真推理、内存门控 |
+| JNI shim | `android/app/src/main/cpp/local_llm_jni.cpp` | 单例 model+ctx、chat template（legacy）、流式 token、UTF-8 攒字、think 过滤、计时 |
+| 引擎 .so | `jniLibs/arm64-v8a/liblocal_llm.so`（不进 git） | `scripts/build-local-llm-native.sh` 钉版构建：NDK r27c + llama.cpp v1.2.0（7b923e60）+ KleidiAI v1.32.0，静态链单 .so，armv8.2-a+dotprod+fp16 单变体 |
+| 设置 UI | `src/components/settings-local-llm.js` | 双档下载/暂停/删除、用它聊天/切回云端、占用与上次 tok/s |
+| 聊天路由 | `src/app/assembly.js` | 偏好开启只走本地、关工具循环；关痕全清删模型文件 |
+
+以下为选型与核查记录（spike 期原文保留，数字以本节与
+文末「引擎接入实测」为准）。
 
 ## 三条路线对比
 

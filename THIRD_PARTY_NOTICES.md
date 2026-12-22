@@ -68,3 +68,22 @@ SOFTWARE.
 Copyright (c) Evan Wallace
 
 MIT License; see https://github.com/evanw/esbuild/blob/main/LICENSE.md
+
+## llama.cpp v1.2.0 + ggml (local LLM engine, native)
+
+The on-device local-model engine is llama.cpp v1.2.0
+(commit 7b923e60af99) with ggml, statically linked into
+`liblocal_llm.so` by `scripts/build-local-llm-native.sh`
+(pinned tarball, CPU-only arm64). MIT License,
+Copyright (c) 2023-2026 The ggml authors;
+see https://github.com/ggml-org/llama.cpp/blob/master/LICENSE
+
+KleidiAI v1.32.0 CPU kernels (Arm) are linked in via ggml's
+`GGML_CPU_KLEIDIAI` option. Apache License 2.0;
+see https://github.com/ARM-software/kleidiai
+
+Model weights are not bundled in the APK; they download on
+demand from ggml-org Hugging Face repos (sha256 pinned in
+`src/modules/local-llm.js`): Qwen3-1.7B (Apache-2.0) and
+Gemma 3 1B QAT (Gemma Terms of Use — weights remain subject
+to those terms; the app only downloads them at user request).

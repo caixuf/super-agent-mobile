@@ -20,6 +20,7 @@ import { llm as defaultLlm } from '../llm.js';
 import { mountProviderSection } from './settings-provider.js';
 import { createConfigState } from './settings-config.js';
 import { mountBackupSection } from './settings-backup.js';
+import { mountLocalLlmSection } from './settings-local-llm.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
@@ -832,6 +833,13 @@ export function mountSettings(root, props) {
   paintEmotion();
   emotionSection.append(emotionHint, emotionLine, emotionReset);
   const emotionFold = foldGroup('她的心情', '情绪 · 好感度 · 可重置', [emotionSection]);
+  // 本地模型（local-llm）：props 注入才挂（无桥时区内明说网页版不可用）
+  const localLlmSection = p.localLlm
+    ? mountLocalLlmSection({ localLlm: p.localLlm, confirmDlg: p.confirmDlg, toast: p.toast })
+    : null;
+  const localLlmFold = localLlmSection
+    ? foldGroup('本地模型', '离线兜底 · 下载后断网也能聊', [localLlmSection.el])
+    : null;
   statusRow.addEventListener('click', () => settingsFold.setOpen(true), { signal });
 
   function paintProfile() {
@@ -852,7 +860,7 @@ export function mountSettings(root, props) {
 
   root.append(profile, settingsFold.wrap, moreFold.wrap, iconFold.wrap, promptFold.wrap, hero);
   root.append(hero, themeCard.card, llmCard.card, syncCard.card, privacyCard.card, phoneCard.card, menu, cta, foot);
-  root.append(profile, settingsFold.wrap, moreFold.wrap, iconFold.wrap, emotionFold.wrap, promptFold.wrap, hero);
+  root.append(profile, settingsFold.wrap, ...(localLlmFold ? [localLlmFold.wrap] : []), moreFold.wrap, iconFold.wrap, emotionFold.wrap, promptFold.wrap, hero);
 
   function goto(route) {
     if (typeof p.onGoto === 'function') p.onGoto(route);
@@ -993,6 +1001,7 @@ export function mountSettings(root, props) {
       paintProfile();
     },
     destroy() {
+      localLlmSection?.destroy();
       unsubAvatar();
       llmKey.remask();
       syncToken.remask();

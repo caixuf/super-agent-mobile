@@ -6,18 +6,18 @@
 // Capacitor 插件 LocalLlm 与之对话（与 HttpStream/Voice 同风格：
 // addListener('localLlmEvent') 事件流 + 方法调用）。
 //
-// 模型不进 APK：529MB / 1.1GB 进包不可接受，用户在设置里主动
+// 模型不进 APK：687MB / 1.19GB 进包不可接受，用户在设置里主动
 // 下载到 App 私有目录，删模型即释放空间。JS 只编排状态机，真
 // 下载（HTTP Range 断点续传、落盘、sha256 计算）归原生层。
 //
 // 诚实口径（与全仓一致）：
 // - 无原生桥（Web/浏览器开发）明说不可用并指回云端模型，绝不
 //   假装在本地生成；未下载明说缺哪个、多少 MB、建议 Wi-Fi。
-// - 目录体积是约数（approxBytes），进度/占用以原生回报为准；
-//   sha256 未钉版前为 null 并明说「未钉校验和」，原生线真机
-//   下载实测后回填钉版；钉版前下载完成只做体积合理性检查 +
-//   记录原生实测 sha256（observedSha256）供回填，不冒充完整
-//   性校验。钉版后不匹配即 verify-failed，不进 ready。
+// - 目录双档已钉版（2026-12-22）：ggml-org 非 gated 源、
+//   approxBytes 为文件实测字节、sha256 为实测值（本地下载
+//   文件 sha256sum + HF 匿名直链 200/X-Linked-Size 双核，
+//   见 docs/local-llm.md）；下载完成 sha256 不匹配即
+//   verify-failed，不进 ready。
 // - 小模型能力边界明说：1B/1.7B 只配短人设+最近几轮，裁剪
 //   丢了什么（轮数/图片/系统词截断）在 meta 里如实交代，
 //   不假装模型看过全部上下文；生成为空/中断明说，不假成功。
@@ -50,29 +50,34 @@ export const LOCAL_LLM_ERR = Object.freeze({
 // ----------------------------------------------------------------
 // ① 双档模型目录
 // ----------------------------------------------------------------
-// 轻量档 Gemma 3 1B QAT int4（529MB）：QAT 量化感知训练，int4
-// 掉点小，低端机/省电优先；中文可用但弱于 Qwen。
-// 均衡档 Qwen3 1.7B Q4（约 1.1GB）：中文与指令遵循明显更强，
-// 内存占用约翻倍，中高端机推荐。
-// url/file 为上游 GGUF 仓路径（原生线真机下载核实后钉版，
-// 含 sha256 回填）；核实前 JS 不保证链接可用，下载失败走
-// download-failed 人话路径，不静默换源。
-
-const MB = 1024 * 1024;
+// 轻量档 Gemma 3 1B QAT Q4_0（687MB）：QAT 量化感知训练，
+// 低端机/省电优先；中文可用但弱于 Qwen。注意 529MB 是
+// LiteRT int4 版体积，GGUF 版实测 720,425,600 B，别记错。
+// 均衡档 Qwen3 1.7B Q4_K_M（1.19GB）：中文与指令遵循明显
+// 更强，内存占用约翻倍，中高端机推荐；原生层关思考
+// （空 think 预填）+ 剥 think 标签，见 docs/local-llm.md。
+// 来源钉版（2026-12-22 核查，docs/local-llm.md「A 线目录
+// 核查」）：原 google 官方仓 gated 匿名下不了、Qwen 官方仓
+// 无 Q4 文件，两条死 URL 已换 ggml-org 非 gated 仓；
+// approxBytes/sha256 为实测钉版值，换源必须同步改 sha256。
 
 export const LOCAL_MODELS = Object.freeze([
   Object.freeze({
     id: 'gemma3-1b-qat-int4',
     tier: 'light',
     tierLabel: '轻量档',
-    label: 'Gemma 3 1B（QAT int4）',
+    label: 'Gemma 3 1B（QAT Q4_0）',
     params: '1B',
-    quant: 'QAT int4 (q4_0)',
-    approxBytes: 529 * MB,
-    file: 'gemma-3-1b-it-q4_0.gguf',
-    url: 'https://huggingface.co/google/gemma-3-1b-it-qat-q4_0-gguf/resolve/main/gemma-3-1b-it-q4_0.gguf',
-    sha256: null, // 未钉版：原生线实测回填
-    contextTokens: 8192, // 端侧实际启用上限（模型本身支持更长，内存不允许）
+    quant: 'QAT Q4_0',
+    approxBytes: 720425600,
+    file: 'gemma-3-1b-it-qat-Q4_0.gguf',
+    url: 'https://huggingface.co/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf',
+    // 国内直连 HF 实测约 0.2MB/s、镜像约 1.2MB/s（2026-12-22
+    // 公司网实测）；原生下载主源失败自动切镜像续传，sha256
+    // 钉版校验兜底，镜像换包过不了校验。
+    mirrorUrl: 'https://hf-mirror.com/ggml-org/gemma-3-1b-it-qat-GGUF/resolve/main/gemma-3-1b-it-qat-Q4_0.gguf',
+    sha256: 'ef60e4e91a738c99ae9976b050657dfe68a4007a0ccca121b55ec0c413dccd58',
+    contextTokens: 4096, // 端侧实际启用上限（模型本身支持更长，KV 内存不允许）
     minRamGb: 3,
     note: '体积最小、跑得最快，适合低端机和先试水；中文表达弱于均衡档',
   }),
@@ -80,14 +85,15 @@ export const LOCAL_MODELS = Object.freeze([
     id: 'qwen3-1.7b-q4',
     tier: 'balanced',
     tierLabel: '均衡档',
-    label: 'Qwen3 1.7B（Q4）',
+    label: 'Qwen3 1.7B（Q4_K_M）',
     params: '1.7B',
-    quant: 'Q4',
-    approxBytes: Math.round(1.1 * 1024 * MB),
-    file: 'Qwen3-1.7B-Q4_0.gguf',
-    url: 'https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf',
-    sha256: null, // 未钉版：原生线实测回填
-    contextTokens: 8192,
+    quant: 'Q4_K_M',
+    approxBytes: 1282439264,
+    file: 'Qwen3-1.7B-Q4_K_M.gguf',
+    url: 'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+    mirrorUrl: 'https://hf-mirror.com/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+    sha256: 'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5',
+    contextTokens: 4096,
     minRamGb: 4,
     note: '中文和听话程度明显更好，体积约翻倍，中高端机推荐',
   }),
@@ -458,6 +464,7 @@ export function createLocalLlm({
     sha256Verified: false, // 仅目录钉版且实测匹配才 true
   }]));
   let loadedModelId = null;
+  let lastStats = null; // 上次生成原生计时（tok/s 展示/验收对账）
   let engineState = 'unloaded'; // unloaded|loading|loaded
   let generatingId = null; // 当前生成请求 id（单飞）
   let downloadingId = null;
@@ -472,6 +479,7 @@ export function createLocalLlm({
     engineState,
     loadedModelId,
     generating: !!generatingId,
+    lastStats,
     models: Object.fromEntries([...entries].map(([id, e]) => [id, {
       ...e,
       progress: e.totalBytes > 0
@@ -685,8 +693,10 @@ export function createLocalLlm({
           // resume:true 恒传：原生据已落盘字节 Range 续传，
           // 无半成品时等价全新下载，JS 不猜原生盘面。
           const done = await bridge.download({
-            id, url: model.url, file: model.file,
+            id, url: model.url, mirrorUrl: model.mirrorUrl || null,
+            file: model.file,
             sha256: model.sha256, resume: true,
+            expectedBytes: model.approxBytes, // 原生下前查空间
           });
           patch(id, {
             state: 'verifying',
@@ -1015,6 +1025,20 @@ export function createLocalLlm({
                 console.error('[local-llm] onDelta failed', e);
               }
             }
+            if (done && Number.isFinite(done.genTokens)) {
+              lastStats = {
+                modelId,
+                promptTokens: done.promptTokens ?? null,
+                genTokens: done.genTokens,
+                prefillMs: done.prefillMs ?? null,
+                firstTokenMs: done.firstTokenMs ?? null,
+                decodeMs: done.decodeMs ?? null,
+                decodeTokPerSec: done.decodeMs > 0 && done.genTokens > 1
+                  ? Math.round((done.genTokens - 1) / (done.decodeMs / 1000) * 10) / 10
+                  : null,
+              };
+              notify();
+            }
             settleOk(done?.finishReason || 'stop');
           } catch (err) {
             if (settled) return;
@@ -1051,4 +1075,42 @@ export function createDefaultLocalLlm(env = globalThis, opts = {}) {
     chatStream: (messages, onDelta, options) =>
       manager.chatStream(messages, onDelta, options),
   };
+}
+
+// ----------------------------------------------------------------
+// ⑥ 聊天通道偏好（设置页「用本地模型聊天」开关单源）
+// ----------------------------------------------------------------
+// enabled 时聊天只走本地模型：未下载/生成失败明说拒绝，绝不
+// 静默回落云端（用户开它多半为离线/隐私，偷偷联网是背叛）。
+// 存储注入缝便于单测；读失败回落关闭（云端原路）并明说不了
+// ——偏好读不到不等于用户没开，但无从证明时走默认通道且
+// 设置页会显示关闭态，用户可重开，不假装已生效。
+
+export const LOCAL_LLM_PREF_KEY = 'sa_local_llm_v1';
+
+export function readLocalLlmPref(storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem(LOCAL_LLM_PREF_KEY);
+    if (!raw) return { enabled: false, modelId: DEFAULT_LOCAL_MODEL_ID };
+    const parsed = JSON.parse(raw);
+    return {
+      enabled: parsed?.enabled === true,
+      modelId: localModelById(parsed?.modelId)
+        ? parsed.modelId : DEFAULT_LOCAL_MODEL_ID,
+    };
+  } catch {
+    return { enabled: false, modelId: DEFAULT_LOCAL_MODEL_ID };
+  }
+}
+
+export function writeLocalLlmPref(pref, storage = globalThis.localStorage) {
+  const next = {
+    enabled: pref?.enabled === true,
+    modelId: localModelById(pref?.modelId)
+      ? pref.modelId : DEFAULT_LOCAL_MODEL_ID,
+  };
+  try {
+    storage?.setItem(LOCAL_LLM_PREF_KEY, JSON.stringify(next));
+  } catch { /* 存不下时本次会话内存态由调用方持有，设置页会明说 */ }
+  return next;
 }

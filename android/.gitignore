@@ -98,3 +98,6 @@ app/src/main/assets/public
 app/src/main/assets/capacitor.config.json
 app/src/main/assets/capacitor.plugins.json
 app/src/main/res/xml/config.xml
+
+# local-llm 预编译引擎 .so（scripts/build-local-llm-native.sh 钉版构建，不进 git；见 docs/local-llm.md）
+app/src/main/jniLibs/**/*.so
