@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8">
+<link rel="stylesheet" href="../../src/styles/tokens.css">
+<link rel="stylesheet" href="../../src/styles/base.css">
+<link rel="stylesheet" href="../../src/styles/motion.css">
+<link rel="stylesheet" href="../../src/components/avatar-stage.css">
+<style>
+body{margin:0;font-family:sans-serif;background:var(--bg);color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:12px}
+.cell{text-align:center;font-size:13px}
+.cell .wrap{width:100%;aspect-ratio:4/5}
+h2{padding:8px 12px 0;margin:0;font-size:16px}
+</style>
+<h2 id="title"></h2><div class="grid" id="grid"></div>
+<script type="module">
+import { mountAvatarStage, AVATAR_STATES } from '../../src/components/avatar-stage.js';
+const q = new URLSearchParams(location.search);
+const theme = q.get('theme') || 'xiaotao';
+document.body.dataset.theme = theme;
+const src = theme === 'nova' ? '../../assets/presets/lanjie-candidate-hero.jpg' : '../../assets/xiaotao-card-crop.jpg';
+document.getElementById('title').textContent = theme + ' 七状态 arch';
+const grid = document.getElementById('grid');
+const phase = Number(q.get('phase') || 0);
+for (const state of AVATAR_STATES) {
+  const cell = document.createElement('div'); cell.className = 'cell';
+  const wrap = document.createElement('div'); wrap.className = 'wrap';
+  cell.append(wrap, Object.assign(document.createElement('div'), {textContent: state}));
+  grid.append(cell);
+  mountAvatarStage(wrap, { src, state, shape: 'arch', alt: '' });
+  if (phase) wrap.querySelectorAll('*').forEach(n => { n.style.animationDelay = `-${phase}s`; });
+}
+const cell = document.createElement('div'); cell.className='cell';
+const wrap = document.createElement('div'); wrap.className='wrap'; wrap.style.aspectRatio='1';
+cell.append(wrap, Object.assign(document.createElement('div'),{textContent:'circle idle (旧形对照)'}));
+grid.append(cell);
+mountAvatarStage(wrap, { src, state:'idle', shape:'circle', alt:'' });
+</script>

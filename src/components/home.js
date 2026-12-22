@@ -10,7 +10,7 @@
 // 所有动态文本走 textContent; innerHTML 仅用于静态 SVG 图标串(无用户数据)。
 
 import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
-import { mountAvatarStage } from './avatar-stage.js';
+import { mountAvatarStage, AVATAR_STATES } from './avatar-stage.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -77,11 +77,10 @@ function normalize(props) {
   return {
     theme,
     copy,
-    stageSrc: asst?.src || copy.heroSrc,
+    stageSrc: copy.heroSrc, // arch 沉浸大图用 hero 图，头像方裁图会怼脸
     stageVideo: asst?.liveSrc || '',
     animate: p.animate !== false,
-    stageState: ['idle', 'thinking', 'speaking', 'happy'].includes(p.stageState)
-      ? p.stageState : 'idle',
+    stageState: AVATAR_STATES.includes(p.stageState) ? p.stageState : 'idle',
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
     intimacyMode: p.intimacy === 'companion' ? 'companion' : 'assistant',
     personaGreeting: asst?.greeting || '',
@@ -181,7 +180,7 @@ export function mountHome(root, props) {
     sec.append(stageWrap);
     try {
       stageHandle = mountAvatarStage(stageWrap, {
-        src: p.stageSrc, state: p.intimacyMode==='companion' && p.stageState==='idle' ? 'happy' : p.stageState, animate: p.animate, alt: '',
+        src: p.stageSrc, state: p.stageState, shape: 'arch', animate: p.animate, alt: '',
         videoSrc: p.stageVideo,
       });
     } catch (e) {
@@ -361,6 +360,12 @@ export function mountHome(root, props) {
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
+      // 只变形象状态：原地 update 舞台，动画不重启、视频不重载
+      const sigNoState = (x) => sig({ ...x, stageState: '' });
+      if (stageHandle && sigNoState(next) === sigNoState(prev)) {
+        stageHandle.update({ state: next.stageState });
+        return;
+      }
       render();
     },
     destroy() {

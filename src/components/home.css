@@ -103,9 +103,9 @@
 /* 活形象舞台：右侧圆形沉浸形象，呼吸/光影由 avatar-stage 引擎驱动 */
 .home-hero__stage {
   position: absolute; z-index: 1;
-  right: -0.5rem; top: 50%;
-  width: min(54%, 20rem);
-  aspect-ratio: 1;
+  right: -1.25rem; top: 50%;
+  width: min(62%, 21rem);
+  aspect-ratio: 4 / 5;
   transform: translateY(-50%);
   pointer-events: none;
 }

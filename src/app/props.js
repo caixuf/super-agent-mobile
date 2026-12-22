@@ -3,6 +3,7 @@
 // 新闭包恒判脏（M3）；数据部分每次 propsFor 现算，由 update-router 签名去重。
 import { themeMeta } from '../components/app-shell.js';
 import { readLocalTasks, localTaskItems, setLocalTaskDone } from './counts.js';
+import { deriveAvatarState, avatarEvent } from '../modules/avatar-state.js';
 
 const HOST_STATUS = {
   queued: 'queued', pending: 'queued', running: 'running', doing: 'running',
@@ -27,7 +28,19 @@ export function createProps(ctx) {
     // onAsk 只归壳抽屉快捷提问（app.js 直传 shell），home B 版
     // 已删该 prop，装配层不再给 home 传死 prop（R16 P3）。
     onNeedSettings: () => goto('me'),
-    onBusyChange: busy => store.set({ chatBusy: !!busy }),
+    onBusyChange: busy => {
+      const was = !!store.get().chatBusy;
+      if (was && !busy) {
+        // 回复完成 -> 开心事件态 4s，过期回落（定时清掉触发重渲染）
+        store.set({ chatBusy: false, chatSpeaking: false, avatarEvent: avatarEvent('happy', 4000) });
+        setTimeout(() => store.set({ avatarEvent: null }), 4100);
+      } else {
+        store.set({ chatBusy: !!busy, ...(busy ? {} : { chatSpeaking: false }) });
+      }
+    },
+    onPhaseChange: phase => {
+      if (phase === 'speaking') store.set({ chatSpeaking: true });
+    },
     onGotoMemory: () => goto('memory'),
     toast: (m, o) => toast(m, o),
     onThemeChange: theme => applyTheme(theme),
@@ -276,7 +289,10 @@ export function createProps(ctx) {
         ...base,
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
-        stageState: s.chatBusy ? 'thinking' : 'idle',
+        stageState: deriveAvatarState({
+          busy: s.chatBusy, speaking: s.chatSpeaking,
+          needYou: (s.counts?.needYou || 0) > 0, event: s.avatarEvent,
+        }),
         animate: s.animationEnabled !== false,
         onGoto: cb.goto, onRetry: cb.refreshAll,
       };
@@ -289,7 +305,7 @@ export function createProps(ctx) {
         llmConfigured: s.llmConfigured,
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
-        onBusyChange: cb.onBusyChange, onGotoMemory: cb.onGotoMemory,
+        onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
         deps: { chatStream, chatTool },
       };
@@ -329,7 +345,7 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'animationEnabled', 'intimacy'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'animationEnabled', 'intimacy'],
   chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],

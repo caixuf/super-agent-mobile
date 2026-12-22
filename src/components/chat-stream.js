@@ -107,7 +107,7 @@ export function mountChatStream(el, props = {}) {
     privateMode: !!props.privateMode,
     online: props.online !== false,
   };
-  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory } = props;
+  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange } = props;
 
   let messages = loadMessages();
   const views = new Map(); // id -> bubble handle
@@ -715,6 +715,7 @@ export function mountChatStream(el, props = {}) {
     try {
       const onDelta = (d) => {
         if (!alive()) return;
+        if (!acc && onPhaseChange) onPhaseChange('speaking'); // 首字到达=她开口了
         acc += d;
         out.text = acc;
         out.status = 'streaming';
@@ -922,6 +923,7 @@ export function mountChatStream(el, props = {}) {
       if (next.onNeedSettings !== undefined) { onNeedSettings = next.onNeedSettings; guideDirty = true; }
       if (next.onCountsChange !== undefined) onCountsChange = next.onCountsChange;
       if (next.onBusyChange !== undefined) onBusyChange = next.onBusyChange;
+      if (next.onPhaseChange !== undefined) onPhaseChange = next.onPhaseChange;
       if (next.onGotoMemory !== undefined) {
         onGotoMemory = next.onGotoMemory;
         for (const m of messages) syncView(m);
