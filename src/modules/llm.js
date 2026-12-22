@@ -1499,6 +1499,22 @@ function validateMessages(messages) {
   }
 }
 
+// 私有/局域网端点超时放宽（2026-12-22 模拟器实测缺陷）：家里
+// llama.cpp 30B 约 9 tok/s，长历史 prompt 处理首字可达分钟级，
+// 云端口径总超时 60s/idle 30s 必中断（首轮返回中断、重试响应
+// 超时）。私有端点默认总 10 分钟、idle 3 分钟；流式每 chunk
+// 重置 idle（consumeStream feed），生成中不断流即续命。调用方
+// 显式传 timeoutMs/idleTimeoutMs 时尊重原值不放宽。
+export const PRIVATE_TIMEOUT_MS = 600_000;
+export const PRIVATE_IDLE_TIMEOUT_MS = 180_000;
+export function timeoutsForBase(base, options = {}) {
+  if (!isPrivateBase(base)) return {};
+  const out = {};
+  if (options.timeoutMs === undefined) out.timeoutMs = PRIVATE_TIMEOUT_MS;
+  if (options.idleTimeoutMs === undefined) out.idleTimeoutMs = PRIVATE_IDLE_TIMEOUT_MS;
+  return out;
+}
+
 function validateOptions(options) {
   const o = {
     timeoutMs: 60000, idleTimeoutMs: 30000, retries: 2,
@@ -1801,6 +1817,8 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
   const baseForUrl = endpointCheck.normalized
     ? normalizeCfg({ base: endpointCheck.normalized }, cache).base
     : eff.base;
+  // 私有端点放宽超时（见 timeoutsForBase）：本地慢模型长历史不中断。
+  Object.assign(opts, timeoutsForBase(baseForUrl, options || {}));
   const anthropic = eff.protocol === 'anthropic';
   const url = anthropic ? `${baseForUrl}/v1/messages` : `${baseForUrl}/chat/completions`;
   const extras = { ...(opts.requestExtras || {}) };

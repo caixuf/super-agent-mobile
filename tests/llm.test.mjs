@@ -18,7 +18,8 @@ store.set('sa_llm_v1', JSON.stringify({
   base: 'http://127.0.0.1:9/v1/', key: TEST_KEY, model: 'legacy-model',
 }));
 
-const { llm, chatStream, chatComplete, classifyHttpError, parseRetryAfterMs, isMemoryWritePaused } =
+const { llm, chatStream, chatComplete, classifyHttpError, parseRetryAfterMs, isMemoryWritePaused,
+  timeoutsForBase, PRIVATE_TIMEOUT_MS, PRIVATE_IDLE_TIMEOUT_MS } =
   await import('../src/modules/llm.js');
 
 const MSG = [{ role: 'user', content: 'hi' }];
@@ -1047,4 +1048,34 @@ test('R12-1 SSE 1 字节 chunk 切碎 CRLF/多事件：parts 拼接语义不回�
     }),
   });
   assert.equal(full, '你好');
+});
+
+test('私有端点超时放宽：局域网/尾网默认总10分钟idle3分钟，公网不放宽，显式传参尊重', async () => {
+  // 家里 llama.cpp 9 tok/s 长历史首字分钟级，云端口径 60s/30s 必中断
+  assert.deepEqual(timeoutsForBase('http://192.168.31.79:8080/v1', {}),
+    { timeoutMs: PRIVATE_TIMEOUT_MS, idleTimeoutMs: PRIVATE_IDLE_TIMEOUT_MS });
+  assert.equal(PRIVATE_TIMEOUT_MS, 600_000);
+  assert.equal(PRIVATE_IDLE_TIMEOUT_MS, 180_000);
+  assert.deepEqual(timeoutsForBase('http://100.89.185.68:8080/v1', {}),
+    { timeoutMs: 600_000, idleTimeoutMs: 180_000 }, 'Tailscale CGNAT 同放宽');
+  assert.deepEqual(timeoutsForBase('https://api.minimax.cn/anthropic', {}), {},
+    '公网云端不放宽');
+  assert.deepEqual(timeoutsForBase('http://192.168.1.2:8080/v1', { timeoutMs: 5000 }),
+    { idleTimeoutMs: 180_000 }, '显式 timeoutMs 尊重，只补 idle');
+  assert.deepEqual(timeoutsForBase('http://192.168.1.2:8080/v1',
+    { timeoutMs: 5000, idleTimeoutMs: 1000 }), {}, '双显式全尊重');
+
+  // 行为面：私有端点显式小 idle 仍按显式值中断（放宽不覆盖调用方）
+  await configure('http://192.168.31.79:8080/v1');
+  await assert.rejects(
+    chatStream(MSG, () => {}, {
+      ...fastOpts, idleTimeoutMs: 30, timeoutMs: 5000, retries: 0,
+      fetchImpl: async (url, init) => new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const e = new Error('aborted'); e.name = 'AbortError'; reject(e);
+        }, { once: true });
+      }),
+    }),
+    (e) => e.code === 'llm/timeout' && e.timeoutKind === 'idle',
+  );
 });
