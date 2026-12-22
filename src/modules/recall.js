@@ -266,10 +266,10 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
   const channels = [['cos', 1.0], ['keyword', 0.9], ['synapse', 0.45]];
   for (const [key, w] of channels) {
     const rankedCh = scored.filter((x) => x[key] > 0)
-      .sort((a, b) => b[key] - a[key] || (a.item.id < b.item.id ? -1 : 1));
+      .sort((a, b) => b[key] - a[key] || updatedOf(b.item) - updatedOf(a.item) || (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0));
     rankedCh.forEach((x, i) => { x.rrf = (x.rrf || 0) + w / (RRF_K + i + 1); });
   }
-  const rrfMax = Math.max(1e-9, ...scored.map((x) => x.rrf || 0));
+  const rrfMax = scored.reduce((m, x) => Math.max(m, x.rrf || 0), 1e-9);
   for (const x of scored) {
     const base = (x.rrf || 0) / rrfMax; // [0,1]
     // 绝对相关性锚：旧加权分保阈值语义（弱相关不因 RRF 归一被顶入），
@@ -285,7 +285,7 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
   }
   // 赫布 1-hop 扩散：top 种子沿共激活边给邻居加成（邻居须已过资格闸+
   // 相关性闸，candidate/墓碑永不借扩散复活）；同 cluster 弱边 0.3。
-  const seeds = [...scored].sort((a, b) => b.score - a.score).slice(0, 5);
+  const seeds = [...scored].sort((a, b) => b.score - a.score || updatedOf(b.item) - updatedOf(a.item) || (a.item.id < b.item.id ? -1 : 1)).slice(0, 5);
   for (const x of scored) {
     let spread = 0;
     for (const seed of seeds) {
@@ -344,6 +344,7 @@ export function rankItems(items, query, queryVec, { limit = 5, now = Date.now() 
       evidence_days: Array.isArray(s.item.evidence_days) ? [...s.item.evidence_days] : s.item.evidence_days,
       evidence_ledger: Array.isArray(s.item.evidence_ledger)
         ? s.item.evidence_ledger.map((e) => ({ ...e })) : s.item.evidence_ledger,
+      coact: s.item.coact && typeof s.item.coact === 'object' ? { ...s.item.coact } : s.item.coact,
       score: s.score, parts: s.parts, stale_vec: s.stale,
     });
   }
