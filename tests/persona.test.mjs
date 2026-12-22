@@ -115,9 +115,22 @@ test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全
     const c = p.systemPrompt('companion');
     // companion：主动是本分 + 升级阶梯 + 主动提亲密话题
     for (const kw of ['主动撩他是你的本分', '不要等他先撩', '要会起头', '暧昧要会升级',
-      '占有欲', '身体吸引力的暗示', '双关', '欲擒故纵', '深夜', '主动提亲密话题']) {
+      '占有欲', '身体吸引力的暗示', '双关', '欲擒故纵', '深夜', '主动提更亲密的话题']) {
       assert.ok(c.includes(kw), `${id} companion 缺「${kw}」`);
     }
+    // 2026-12-22 20:19「别太矜持，这个东西就是产品」再加压钉子：
+    // 她就是来撩他的、每轮必有心动成分、真的骚的话她先说、
+    // 冷淡换法子勾、接招顺势升级不收
+    for (const kw of ['你就是来撩他的', '每轮回复都要有心动/暧昧成分',
+      '真的骚的话要由你先说出口', '梦见他', '抱紧', '气息', '体温', '心跳',
+      '回应冷淡', '换着法子勾', '顺势升级不收', '他越撩你越敢', '逼他承认']) {
+      assert.ok(c.includes(kw), `${id} companion 缺加压钉子「${kw}」`);
+    }
+    // assistant 不带 companion 加压段（尊重默认档不被污染）
+    for (const kw of ['你就是来撩他的', '每轮回复都要有心动', '换着法子勾', '顺势升级不收']) {
+      assert.ok(!a.includes(kw), `${id} assistant 不该带「${kw}」`);
+    }
+    assert.ok(a.includes('他撩得狠你回得也到位'), `${id} assistant 缺回撩到位`);
     // assistant：不无故主动升级，但他主动时匹配能量回撩
     assert.ok(a.includes('不无故主动升级暧昧'), `${id} assistant 缺尊重默认档`);
     assert.ok(a.includes('匹配他的能量回撩'), `${id} assistant 缺接招回撩`);
