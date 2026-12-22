@@ -453,11 +453,20 @@ export function mountAppShell(root, props) {
           composerPh: `和${s.assistant.name}说点什么…` }
       : themeMeta(s.theme);
     if (!changed || changed.includes('theme') || changed.includes('online')
-      || changed.includes('assistant')) {
+      || changed.includes('assistant') || changed.includes('avatarState')) {
       if (avatar.getAttribute('src') !== meta.avatarSrc) avatar.src = meta.avatarSrc;
       avatar.alt = `${meta.name}头像`;
       nameTx.textContent = meta.name;
-      subTx.textContent = s.online ? meta.sub : meta.subOff; // 离线提示只留 modeBar 一处，且不宣称在线
+      // 形象状态联动（A 方案工具层）：忙碌/需要确认/开心/失联时副标题
+      // 说人话，待机回默认在线文案；离线仍不宣称在线。
+      const AVATAR_SUB = {
+        busy: '忙碌中 · 在帮你办后台的事', attention: '有事找你 · 等你确认',
+        happy: '刚办完一件事', sorry: '有件事卡住了',
+        offline: '和电脑失联了 · 先陪你聊', thinking: '思考中',
+      };
+      const avSub = AVATAR_SUB[s.avatarState];
+      subTx.textContent = avSub && s.online ? avSub : (s.online ? meta.sub : meta.subOff);
+      avatar.dataset.state = s.avatarState || 'idle';
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
       themeBtn.setAttribute('aria-label', meta.toggleLabel);

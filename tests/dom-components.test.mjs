@@ -125,7 +125,8 @@ test('composer composition 中 Enter 不发送，正常 Enter 发送（核心链
   handle.update({ busy: true });
   textarea.value = '第二条';
   dom.keydown(textarea, 'Enter');
-  assert.deepEqual(sent, ['记住我喜欢冰美式'], 'busy 时不重复发送');
+  assert.deepEqual(sent, ['记住我喜欢冰美式', '第二条'],
+    'busy 时 Enter 是插话发送（steering 入口），不再禁发丢弃');
   handle.destroy();
   assert.equal(mount.children.length, 0, 'destroy 清空挂载点');
 });

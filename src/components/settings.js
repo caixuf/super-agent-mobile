@@ -603,6 +603,55 @@ export function mountSettings(root, props) {
   }, { signal });
   menu.append(menuMem.btn, menuTasks.btn, menuSecretary.btn, menuConnect.btn, menuStorage.btn, storageDetail);
 
+
+  // ---------- 操控手机 L1+L2（无障碍代操作，安全闸见 phone-control.js） ----------
+  const phoneCard = makeCard({
+    iconName: 'shield', title: '操控手机',
+    desc: '经你同意，她能替你点按、滑动、填表；全程可见、悬浮钮可急停，支付/密码/验证码页自动停手交还你。',
+  });
+  const phoneSteps = el('ol', 'settings__phone-steps');
+  for (const step of [
+    '点下面按钮去无障碍设置，找到「小桃操控」打开；',
+    '若提示「受限设置」：先到 设置→应用→小桃→右上角三点→允许受限设置，验锁屏后再回来打开（ColorOS 在应用管理里）；',
+    '回到聊天说「替我定个明早7点闹钟」或「替我打开设置看看」，她会先弹确认卡开会话（步数有上限、每步本地审计可查）；屏幕文字会发给你配置的模型 API 理解，支付/密码页她自动停手。',
+  ]) phoneSteps.append(el('li', null, step));
+  const phoneBtnRow = el('div', 'settings__btn-row');
+  const phoneOpenBtn = el('button', 'settings__btn settings__btn--primary', '去开无障碍服务');
+  phoneOpenBtn.type = 'button';
+  const phoneAuditBtn = el('button', 'settings__btn settings__btn--ghost', '查看操控审计');
+  phoneAuditBtn.type = 'button';
+  phoneBtnRow.append(phoneOpenBtn, phoneAuditBtn);
+  const phoneAuditBox = el('div', 'settings__status');
+  phoneAuditBox.hidden = true;
+  const refreshPhoneBadge = async () => {
+    const native = globalThis.Capacitor?.Plugins?.PhoneControl;
+    if (!native?.status) { setBadge(phoneCard.badge, 'warn', '非安卓端'); return; }
+    try {
+      const st = await native.status();
+      setBadge(phoneCard.badge, st.accessibilityEnabled ? 'ok' : 'warn',
+        st.accessibilityEnabled ? '已开启' : '未开启');
+    } catch { setBadge(phoneCard.badge, 'warn', '状态未知'); }
+  };
+  void refreshPhoneBadge();
+  phoneOpenBtn.addEventListener('click', async () => {
+    const native = globalThis.Capacitor?.Plugins?.PhoneControl;
+    if (!native?.openAccessibilitySettings) {
+      setStatus(phoneCard.status, { kind: 'warn', title: '当前不是安卓端',
+        detail: '操控手机只在安卓 App 里可用。' });
+      return;
+    }
+    await native.openAccessibilitySettings();
+  }, { signal });
+  phoneAuditBtn.addEventListener('click', () => {
+    const rows = globalThis.__xiaotaoPhoneControl?.audit?.() || [];
+    phoneAuditBox.hidden = false;
+    phoneAuditBox.dataset.kind = 'info';
+    phoneAuditBox.replaceChildren(el('span', null, rows.length
+      ? rows.slice(-10).map((r) => `${new Date(r.at).toLocaleTimeString()} ${r.action} ${r.basis || ''} → ${r.result}`).join('\n')
+      : '还没有操控记录。'));
+  }, { signal });
+  phoneCard.card.append(phoneSteps, phoneBtnRow, phoneAuditBox, phoneCard.status);
+
   const foot = el('p', 'settings__foot', '天气 / 穿搭暂未接入真实数据源，所以这里不放假卡片。');
 
   // ---------- 「我的」压缩版（v1.1 去面板化） ----------
@@ -770,6 +819,7 @@ export function mountSettings(root, props) {
   const unsubAvatar = avatarStore.subscribe(paintProfile);
 
   root.append(profile, settingsFold.wrap, moreFold.wrap, iconFold.wrap, promptFold.wrap, hero);
+  root.append(hero, themeCard.card, llmCard.card, syncCard.card, privacyCard.card, phoneCard.card, menu, cta, foot);
 
   function goto(route) {
     if (typeof p.onGoto === 'function') p.onGoto(route);

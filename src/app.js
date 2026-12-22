@@ -3,7 +3,7 @@ import { mountAppShell, createStore, themeMeta, ROUTES } from './components/app-
 import { createAssembly } from './app/assembly.js';
 import { memory, extractByRulesDetailed, embedState } from './memory.js';
 import { warmupEmbed } from './embed.js';
-import { llm, chatStream } from './llm.js';
+import { llm, chatStream, chatWithTools } from './llm.js';
 import { sync, connect } from './api.js';
 import { secretary, secretaryReady, flushSecretary, drainSecretary } from './secretary.js';
 import { parseCaptureIntent } from './modules/secretary.js';
@@ -26,7 +26,7 @@ const store = createStore({
   syncConfigured: false, connectState: 'unpaired', hostPending: 0,
   writePause: null, // assembly.refreshEnv 透传 llm.memoryWritePauseInfo，modeBar 渲染
   counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
-  chatBusy: false,
+  chatBusy: false, avatarState: 'idle', // 工具层形象联动（A 方案）
   animationEnabled: localStorage.getItem('sa_animation_v1') !== 'off',
 });
 function applyTheme(theme) {
@@ -45,7 +45,7 @@ function applyTheme(theme) {
 let shell = null;
 const assembly = createAssembly({
   store, getShell: () => shell, applyTheme,
-  memory, extractByRulesDetailed, embedState, llm, chatStreamRaw: chatStream,
+  memory, extractByRulesDetailed, embedState, llm, chatStreamRaw: chatStream, chatWithToolsRaw: chatWithTools,
   sync, connect, secretary, parseCaptureIntent, drainSecretary,
 });
 

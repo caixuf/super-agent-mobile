@@ -262,3 +262,24 @@
   .message-bubble__cursor { animation: none; }
   .message-bubble__typing i { animation: none; opacity: 0.7; }
 }
+
+/* 任务胶囊视觉身份（工具层）：四态可扫读，去面板化只给气泡皮肤 */
+.message-bubble--capsule .message-bubble__body {
+  border: 1px solid var(--border, rgba(0,0,0,.08));
+  border-left: 3px solid var(--accent, #ff8fab);
+}
+.message-bubble--capsule[data-capsule-phase="running"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="queued"] .message-bubble__body {
+  border-left-color: var(--accent, #ff8fab);
+}
+.message-bubble--capsule[data-capsule-phase="needs-you"] .message-bubble__body {
+  border-left-color: #f5a623;
+  box-shadow: 0 0 0 2px rgba(245,166,35,.25);
+}
+.message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
+  border-left-color: #34c759;
+}
+.message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
+  border-left-color: #ff5a5a;
+}

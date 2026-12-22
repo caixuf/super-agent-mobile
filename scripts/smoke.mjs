@@ -153,8 +153,15 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
     return e.isDirectory() ? walkJs(p) : e.name.endsWith('.js') ? [p] : [];
   });
   // src 每个 .js 都要在 dist 以改名形态存在，裸名副本不许残留
-  // （裸名 URL 是缓存配旧子模块的入口）。
-  const srcRels = walkJs('src').map(f => f.slice('src/'.length));
+  // （裸名 URL 是缓存配旧子模块的入口）。唯一例外
+  // modules/pi-schema-lite.js：构建 alias 内联进 pi bundle，
+  // 不单独出包（build 同口径，单独一份是死重）。
+  const srcRels = walkJs('src').map(f => f.slice('src/'.length))
+    .filter(rel => rel !== 'modules/pi-schema-lite.js');
+  if (existsSync('dist/modules/pi-schema-lite.js')
+    || readdirSync('dist/modules').some(f => f.startsWith('pi-schema-lite.'))) {
+    fail('dist 不许单独出 pi-schema-lite（只许内联进 pi bundle）');
+  }
   for (const rel of srcRels) {
     if (!existsSync(join('dist', renamedRel(rel, graphHash)))) {
       fail(`dist 缺改名 JS: ${renamedRel(rel, graphHash)}（源 ${rel}）`);

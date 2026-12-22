@@ -14,6 +14,8 @@ import { setAppIcon } from '../modules/app-icon.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
+import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
+import { createPhoneControl } from '../modules/phone-control.js';
 
 const REGISTRY = {
   home: { file: 'components/home.js', mounts: ['mountHome'] },
@@ -29,7 +31,7 @@ const REGISTRY = {
 
 export function createAssembly(ctx) {
   const {
-    store, getShell, memory, embedState, llm, chatStreamRaw,
+    store, getShell, memory, embedState, llm, chatStreamRaw, chatWithToolsRaw = null,
     // 规则抽取按档 admit（R3 收口）：detailed 带 source 档位；旧签名
     // extractByRules 注入仅作测试缝兼容（包装为 chat-rule 档），生产走 detailed。
     extractByRulesDetailed = ctx.extractByRules
@@ -72,6 +74,55 @@ export function createAssembly(ctx) {
     if (log) log.setAttribute('aria-live', streaming ? 'off' : 'polite');
   };
   const chatStream = coalesceChatStream(chatStreamRaw, { onStreamingChange: setStreamingLive });
+  // 工具层（A 方案）：小桃前台+后端纯能力层。回执推形象状态到壳层；
+  // 连上自动冲断连队列。私密闸与 connect 同源（llm.memoryWritePaused
+  // 含私密+闸未知 fail-closed）。
+  let avatarHoldUntil = 0;
+  const syncAvatar = (holdMs = 0) => {
+    if (holdMs) avatarHoldUntil = Date.now() + holdMs;
+    const st = toolLayer.avatarState({ chatStreaming: store.get().chatBusy === true });
+    if (store.get().avatarState !== st) store.set({ avatarState: st });
+  };
+  // 操控手机 L1+L2：原生桥运行时探测（非安卓/未注册则执行器明说降级）；
+  // 确认优先原生悬浮确认（目标 App 前台时 App 内弹窗看不见），否则 App 内确认框。
+  const phoneNative = globalThis.Capacitor?.Plugins?.PhoneControl || null;
+  const phoneControl = createPhoneControl({
+    native: phoneNative,
+    confirm: async ({ title, detail, tier }) => {
+      if (phoneNative?.confirmAction) {
+        const r = await phoneNative.confirmAction({ title, detail });
+        return r?.approved === true;
+      }
+      return confirmDialog({ title, body: detail, okLabel: '同意', cancelLabel: '不要',
+        danger: tier === 'irreversible' });
+    },
+    onEvent: (e) => { if (e.avatar) store.set({ avatarState: e.avatar }); },
+  });
+  phoneNative?.addListener?.('emergencyStop', () => phoneControl.emergencyStop());
+  // 会话开启入口挂全局供设置页/聊天驱动调用（显式会话，用户同意后开）。
+  globalThis.__xiaotaoPhoneControl = phoneControl;
+  const toolLayer = createToolLayer({
+    connect,
+    phoneControl,
+    personaName: () => themeMeta(store.get().theme).name,
+    isPrivatePaused: () => llm.memoryWritePaused === true,
+    onReceipt: (r) => {
+      // 回执只触发重算（deriveAvatarState 优先级），不直接覆盖状态
+      if (r.type === 'done') { store.set({ avatarState: 'happy' }); avatarHoldUntil = Date.now() + 4000; }
+      else if (['failed', 'unknown'].includes(r.type)) { store.set({ avatarState: 'sorry' }); avatarHoldUntil = Date.now() + 8000; }
+      else if (r.type === 'needs-you') { store.set({ avatarState: 'attention' }); avatarHoldUntil = Date.now() + 30000; }
+      else syncAvatar();
+      if (['done', 'failed', 'unknown', 'needs-you'].includes(r.type)) {
+        const hold = avatarHoldUntil - Date.now();
+        setTimeout(() => { if (Date.now() >= avatarHoldUntil) syncAvatar(); }, hold + 100);
+      }
+    },
+  });
+  connect.subscribe?.(() => {
+    if (connect.state === 'connected') void toolLayer.flushQueue();
+    if (Date.now() >= avatarHoldUntil) syncAvatar();
+  });
+  if (connect.state === 'connected') void toolLayer.flushQueue();
 
   // 聊天驱动配置真接线（v1.1）：本地规则解析命中即真执行+回执，
   // 界面经 avatarStore 订阅即变（app.js 单源回流）；生成类先过
@@ -150,6 +201,7 @@ export function createAssembly(ctx) {
     refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg: confirmDialog, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent, chatStream,
+    chatWithTools: chatWithToolsRaw, toolLayer,
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
@@ -426,7 +478,16 @@ export function createAssembly(ctx) {
 
   async function sendText(text) {
     const value = String(text || '').trim();
-    if (!value || store.get().chatBusy) return;
+    if (!value) return;
+    if (store.get().chatBusy) {
+      // 生成中插话（composer busy 态/抽屉快捷提问）：转 chat
+      // steering/排队，气泡即时上屏脚注明说，不再静默丢弃。
+      getShell().navigate('chat');
+      const chat = handles.chat || (await ensureComponent('chat'));
+      if (chat?.steerOrQueue?.(value)) return;
+      toast('正在生成中，这条没发出去，等这条回完再发', { type: 'error' });
+      return;
+    }
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {
@@ -502,6 +563,7 @@ export function createAssembly(ctx) {
     if (changed.includes('route')) ensureComponent(s.route);
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
+    if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();
   }
   // 编辑失焦后补上被延后的 update（N3 全链路）：透传 relatedTarget 与
   // 屏元素，焦点仍落屏内按钮时 router 延一帧 flush，click 不被重渲染吞。

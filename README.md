@@ -265,7 +265,8 @@ mock 非真主机联调。模拟器成绩不冒充真机。
 |---|---|---|
 | 连接状态机 | 已实现 | 未配置/配对中/连接中/已连/断连降级/鉴权失败六态，显式转移表 + 守卫；健康度（延迟/版本/最后成功/连续失败）与按形态诊断引导；断连降级回独立助理模式 |
 | 配对 | 客户端已实现，主机端点提案 | 粘贴配对内容（`sa-pair://v1?…`，含地址/一次性码/主机指纹，本地比对指纹后才存 token）与手动填地址 + token 现在可走；**扫码未接入**（按钮置灰明说）；`POST /api/pair` 主机未实现，404 明说。连接中心引导文案里的一键安装命令是**占位假设，不是已发布脚本**，不要照抄执行 |
-| 派单/任务/需要你/主机召回 | 客户端已实现，真主机未联调 | 复用 Workbench 端点（见上表），SSE 事件归一化、派单不自动重试（防重复派重活）、GET 有界重试、响应防御式解析；验收走 mock server，真主机联调未做 |
+| 派单/任务/需要你/主机召回 | 客户端已实现 | 复用 Workbench 端点，SSE 事件归一化、派单不自动重试（防重复派重活）、GET 有界重试、响应防御式解析 |
+| 工具层（A 方案） | 已实现 | 小桃唯一角色、后端纯能力层：后端能力注册成小桃可调用的工具表（派重活/查进度/待确认/查主机记忆），双通道调用（原生 function calling + JSON 意图兜底）、参数校验+权限闸、回执翻译成小桃口吻任务胶囊（原文可展开）、断连队列（排队明示可取消、非幂等不重发）、形象状态联动（忙碌/有事找你/开心/失联）。工具循环本体已吸收 pi-agent-core 1.11.0（精确锁定，steering/follow-up/中止/事件流/并行工具归 pi，传输/权限闸/胶囊/队列自研保留；composer busy 态可插话、工具执行中停止截断下一轮且已派单明说；pi-schema 完整校验器占初版 bundle 66% 已 alias 自研轻校验，pi bundle 实测 33,555B）。平时陪聊、有事扛活；契约见 [`docs/tool-layer.md`](docs/tool-layer.md) |
 | 记忆同步 | 客户端已实现，主机端点提案 | 离线队列 + 版本裁决合并 + 墓碑防复活已备；`POST /api/memories/sync` 未实现时 404 留队明说（见通用缺口 ④） |
 | 双主题 | 已实现 | 小桃粉白（默认）/ 深空 Nova，design token 单一来源，切换即时生效；无真数据源的卡（天气/亲密度等）一律缺席，不做假卡假开关 |
 | 首页信息架构（B 版压缩） | 已实现 | 首屏只留抽屉钮+主题钮、助理形象+问候+日期、一句今日总结、「今天」一张面两行（需要你/今日待办）、输入栏+tabbar；次要信息（模型状态/本地语义记忆/连接主机/我的记忆条数、贴身秘书/设置/切主题/关于/清空对话、快捷提问、隐私脚注）进 308px 左侧抽屉；猜你想问与「···」菜单删除。异常态（离线/模型未配置或未生效/私密暂停/语义降级）顶部细提示明说，正常时零占屏。原型与落地截图见 `report/home-density-ab/` |
@@ -325,7 +326,7 @@ App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机
 
 | 组件 | 要求 | 备注 |
 |---|---|---|
-| Node.js | `package.json` 未钉 engines；本机实测 Node v24.22.1 / npm 10.9.4 | 依赖：Capacitor 6（core/android/cli 6.2.4 + filesystem/share 6.0.4 记忆备份导出）、onnxruntime-web 1.31.1；typescript 钉 `~5.6.0`（与 Capacitor 6 CLI 兼容，勿升 7.x） |
+| Node.js | `package.json` 未钉 engines；本机实测 Node v24.22.1 / npm 10.9.4 | 依赖：Capacitor 6（core/android/cli 6.2.4 + filesystem/share 6.0.4 记忆备份导出）、onnxruntime-web 1.31.1；typescript 钉 `~5.6.0`（与 Capacitor 6 CLI 兼容，勿升 7.x）；pi-agent-core 钉精确 `1.11.0`、esbuild（devDep）钉精确 `0.28.2`，第三方声明见 `THIRD_PARTY_NOTICES.md` |
 | JDK | 17（本机 Temurin 17.0.21） | Gradle 8.2.1 wrapper、AGP 8.2.1 |
 | Android SDK | platform 34 + build-tools 34.0.0 + platform-tools | 路径写在 `android/local.properties` 的 `sdk.dir`（该文件不进 git，换机器重写） |
 | debug keystore（固定签名） | `~/workspace/toolchain/debug.keystore`（权限 600，不进 git；或环境变量 `SUPER_AGENT_DEBUG_KEYSTORE` 指向它） | 缺失时构建显式失败（不自动生成新证书）；丢失且无副本 = 证书不可再生、已装包无法 `install -r` 升级，见 [`docs/apk-build.md`](docs/apk-build.md)「签名固定」 |
@@ -340,7 +341,8 @@ App 连接配置支持三种地址形态（另有 loopback 仅供开发，手机
 
 ```bash
 npm install                 # 首次或依赖变更时
-npm run build               # src/ + assets/ + 模型 -> dist/（CSS 合并为 bundle.css）
+npm run build               # src/ + assets/ + 模型 -> dist/（CSS 合并为 bundle.css；
+                            # pi-agent 模块 esbuild 打包进整图指纹，体积/Node 内置门禁在构建内）
 npm run dev                 # 本地预览 dist/，http://127.0.0.1:5173（先 build）
 npm test                    # 门禁全链：node --test tests/*.test.mjs（833 条）+ smoke 守门
                             # + e2e-gate（E2E 唯一门禁：自带 build+15 步+热区量测）

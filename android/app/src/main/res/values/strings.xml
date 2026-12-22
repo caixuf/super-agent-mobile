@@ -4,4 +4,6 @@
     <string name="title_activity_main">小桃</string>
     <string name="package_name">top.caixuf.superagent</string>
     <string name="custom_url_scheme">top.caixuf.superagent</string>
+    <string name="phone_control_label">小桃操控</string>
+    <string name="phone_control_desc">开启后，小桃经你同意可替你点按、滑动、填表（全程可见、悬浮钮可急停；支付/密码/验证码页自动停手）。</string>
 </resources>

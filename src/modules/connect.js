@@ -683,7 +683,8 @@ export function createConnect(deps = {}) {
     if (depth !== undefined) params.set('depth', String(depth));
     if (scope !== undefined) params.set('scope', String(scope));
     const body = await getJson(`/api/memories/recall?${params.toString()}`, opts);
-    const list = extractList(body, ['items', 'results', 'memories', 'data']);
+    // 真主机形状（2026-12-22 联调实证）：图谱式 {seeds:[id],nodes:[{statement,...}],edges}
+    const list = extractList(body, ['items', 'results', 'memories', 'data', 'nodes']);
     if (!list) {
       const e = makeError(CONNECT_ERR.BAD_RESPONSE, '主机召回结果形状无法识别', { detail: 'bad-recall-shape' });
       noteFailure(generation, e);

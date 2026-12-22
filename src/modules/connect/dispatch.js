@@ -103,11 +103,14 @@ export function createDispatch(ctx) {
     if (totalChars > 200_000) {
       throw makeError(CONNECT_ERR.BAD_RESPONSE, '派单内容过长（>200k 字符）', { detail: 'invalid-messages' });
     }
-    const conversation_id = typeof conversationId === 'string' && conversationId
-      ? conversationId : randomId('client') // 通用客户端前缀，不绑 mobile 叙事（后端零特供）;
+    // 真主机契约（2026-12-22 联调实证）：conversation_id 为空时主机
+    // ensure_primary_conversation 自动建主会话；自造随机 id 反而 404
+    // conversation not found。未指定就省略字段，主机回 X-Conversation-Id。
+    let conversation_id = typeof conversationId === 'string' && conversationId
+      ? conversationId : '';
     const useModel = typeof model === 'string' && model ? model : ctx.getCfg().model;
     const body = {
-      conversation_id,
+      ...(conversation_id ? { conversation_id } : {}),
       messages: msgs.map((m) => ({ role: m.role, content: m.content })),
       ...(useModel ? { model: useModel } : {}), // 未知时省略，不发 null 赌主机容错
     };
@@ -259,6 +262,8 @@ export function createDispatch(ctx) {
         err.partial = accText;
         throw err;
       }
+      const hostCid = res.headers?.get?.('x-conversation-id');
+      if (hostCid) conversation_id = String(hostCid).slice(0, 200);
       armIdle();
       // SSE 增量解析：容忍 \r\n、多行 data:、注释/keepalive、event: 类型行。
       // 行切分走 providers 单源 SseLineBuffer（R12-1）：旧 buffer+=chunk

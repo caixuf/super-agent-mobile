@@ -22,6 +22,7 @@ export function mountMessageBubble(el, props = {}) {
     at: props.at || Date.now(),
     status: props.status || 'done',
     footnote: props.footnote || '',
+    capsulePhase: props.capsulePhase || '',
     avatarSrc: props.avatarSrc || '',
     avatarAlt: props.avatarAlt || '',
   };
@@ -30,6 +31,10 @@ export function mountMessageBubble(el, props = {}) {
   let destroyed = false;
 
   el.classList.add('message-bubble', `message-bubble--${state.role}`);
+  if (state.capsulePhase) {
+    el.classList.add('message-bubble--capsule');
+    el.dataset.capsulePhase = state.capsulePhase;
+  }
   el.setAttribute('role', 'article');
   el.setAttribute('aria-label', state.role === 'user' ? '我发送的消息' : '助理回复');
 
@@ -236,6 +241,12 @@ export function mountMessageBubble(el, props = {}) {
       if (next.text !== undefined) state.text = next.text;
       if (next.status !== undefined) state.status = next.status;
       if (next.footnote !== undefined) state.footnote = next.footnote || '';
+      if (next.capsulePhase !== undefined) {
+        state.capsulePhase = next.capsulePhase || '';
+        el.classList.toggle('message-bubble--capsule', !!state.capsulePhase);
+        if (state.capsulePhase) el.dataset.capsulePhase = state.capsulePhase;
+        else delete el.dataset.capsulePhase;
+      }
       if (next.avatarSrc !== undefined) state.avatarSrc = next.avatarSrc || '';
       if (next.avatarAlt !== undefined) state.avatarAlt = next.avatarAlt || '';
       if (next.at !== undefined) state.at = next.at;

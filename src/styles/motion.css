@@ -441,3 +441,7 @@ button.m-press-icon:active {
   22%  { opacity: 0.95; }
   100% { opacity: 0; transform: translateY(-64px) rotate(45deg) scale(1.05); }
 }
+/* 形象状态联动（工具层） */
+@keyframes avatar-breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes avatar-attention { 0%,100% { transform: translateY(0); } 30% { transform: translateY(-3px); } 60% { transform: translateY(1px); } }
+@keyframes avatar-happy { 0% { transform: scale(1); } 40% { transform: scale(1.14) rotate(-3deg); } 100% { transform: scale(1); } }
