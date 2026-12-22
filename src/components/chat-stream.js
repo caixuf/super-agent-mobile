@@ -1259,9 +1259,8 @@ export function mountChatStream(el, props = {}) {
     setBusy(true);
     lastReplyText = '';
     try {
-      await runAssistant(text);
-      await drainPendingQueue();
       await runAssistant(text || '看看这张图', { imageIds });
+      await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
     }
@@ -1285,9 +1284,8 @@ export function mountChatStream(el, props = {}) {
     lastReplyText = '';
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
-      await runAssistant(userText, { skipRules: true });
-      await drainPendingQueue();
       await runAssistant(userText, { skipRules: true, imageIds });
+      await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
     }

@@ -304,7 +304,7 @@ export function mountComposer(el, props = {}) {
     }
     // busy 时是插话：装配层据 chatBusy 转 steerOrQueue，composer
     // 不假装已生效，气泡/脚注由 chat-stream 明说排队状态。
-    if (onSend) onSend(text || '看看这张图', images);
+    if (onSend) onSend(text || '看看这张图', images, { busy: state.busy });
     return true;
   }
 

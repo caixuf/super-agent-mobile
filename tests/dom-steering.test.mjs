@@ -32,7 +32,7 @@ test('composer busy 态：无字 spinner、有字变插话钮可发', () => {
   const mount = document.querySelector('#composerMount');
   const sent = [];
   const handle = mountComposer(mount, {
-    theme: 'xiaotao', busy: true, onSend: (t, meta) => sent.push([t, meta]),
+    theme: 'xiaotao', busy: true, onSend: (t, images, meta) => sent.push([t, meta]),
   });
   const textarea = mount.querySelector('textarea');
   const sendBtn = mount.querySelector('.composer__send');
