@@ -119,19 +119,20 @@ test('回复文案按情绪粗分：夸奖/想念/日常', () => {
     replyText('xiaotao', '今天天气不错', 'companion', 0));
 });
 
-test('升级 pending 庆祝：闸满顺延，次日补发不丢', () => {
+test('升级 pending 庆祝：重要事件当天发（绕每日自动一条，仍受间隔闸）', () => {
   const st = memStorage();
   let now = T0;
   const mm = createMoments({ storage: st, now: () => now });
   assert.equal(mm.maybeAuto({ personaId: 'xiaotao' }).ok, true); // 今日自动已发
   mm.queueCelebrate('xiaotao', '心动');
-  now += 9 * H;
+  now += 1 * H; // 间隔闸内顺延不丢
   assert.equal(mm.maybeAuto({ personaId: 'xiaotao', mode: 'companion' }).ok, false);
   assert.ok(mm.snapshot().pendingCelebrate);
-  now = new Date(2026, 11, 23, 10, 0).getTime();
+  now += 2 * H; // 过 2 小时间隔，重要事件当天补发
   const r = mm.maybeAuto({ personaId: 'xiaotao', mode: 'companion' });
   assert.equal(r.ok, true);
   assert.equal(r.post.kind, 'celebrate');
+  assert.equal(r.post.trigger, 'intimacy-level');
   assert.match(r.post.text, /心动/);
   assert.equal(mm.snapshot().pendingCelebrate, null);
 });

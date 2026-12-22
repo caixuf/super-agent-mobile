@@ -15,7 +15,7 @@ import { clearTraces as securityClearTraces, secureStore, privateModeGateState }
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
-import { createMoments } from '../modules/moments.js';
+import { createMoments, scenePrompt } from '../modules/moments.js';
 import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
@@ -275,9 +275,74 @@ export function createAssembly(ctx) {
       privateMode: !!llm.privateMode || !!llm.privateModeUnknown,
     };
   };
+  // 场景生图（默认开、设置可关、约 ¥0.143/张）：发帖先落预设图，
+  // 后台按场景+人设一致性 prompt 走用户 MiniMax H3-Image 生成，
+  // 成功回填、失败明说 fallback 保预设图；私密/不支持不调用不扣费。
+  let sceneGenBusy = false;
+  async function maybeSceneImage(post) {
+    if (!post || sceneGenBusy || clearing) return;
+    const snap = moments.snapshot();
+    if (!snap.sceneImage || llm.privateMode || llm.privateModeUnknown) return;
+    const cfg = { ...(llm?.cfg || {}), privateMode: !!llm.privateMode };
+    if (!imageGenCapability(cfg).supported || !cfg.key) return;
+    sceneGenBusy = true;
+    moments.markGenerating(post.id);
+    try {
+      const a = avatarStore.currentAssistant();
+      const referenceImages = post.personaId === a.presetId
+        && typeof a.src === 'string' && a.src.startsWith('data:image/') ? [a.src] : [];
+      const r = await generateAvatarImages({
+        cfg, count: 1, aspectRatio: '4:3', referenceImages,
+        prompt: scenePrompt(post.personaId, post.scene,
+          { kind: post.kind, mode: avatarStore.getIntimacy() }),
+      });
+      const raw = r.images?.[0]?.dataUrl || '';
+      const compressed = raw ? await compressGenerated(raw).catch(() => raw) : '';
+      moments.attachSceneImage(post.id, compressed,
+        compressed ? 'generated' : 'fallback');
+    } catch (e) {
+      moments.attachSceneImage(post.id, '', 'fallback');
+      console.warn('[app] 朋友圈场景生图失败，回落预设图', e?.message || e);
+    } finally {
+      sceneGenBusy = false;
+      refreshAll();
+    }
+  }
+  const afterMomentPost = (r) => {
+    if (r?.ok && r.post) { void maybeSceneImage(r.post); refreshAll(); }
+    return r;
+  };
+  // 触发探测：情绪高点 / 纪念日（记忆事实日期命中）/ 日程节点
+  // （提醒 30 分钟内）；任务完成与亲密度升级走事件入队。
+  function detectMomentEvent() {
+    const a = avatarStore.currentAssistant();
+    try {
+      const today = new Date();
+      const md = `${today.getMonth() + 1}月${today.getDate()}日`;
+      const hit = (memory.list?.() || []).find(i =>
+        /纪念日|生日/.test(i.text || '') && (i.text || '').includes(md));
+      if (hit) return { type: 'anniversary', title: '今天是个值得纪念的日子' };
+    } catch { /* 记忆读不到不编纪念日 */ }
+    try {
+      const due = (secretary.listReminders?.() || [])
+        .map(r => ({ title: r.title, at: r.nextFire }))
+        .filter(r => Number.isFinite(r.at) && r.at > Date.now()
+          && r.at <= Date.now() + 30 * 60e3)
+        .sort((x, y) => x.at - y.at)[0];
+      if (due) return { type: 'schedule', title: `「${due.title}」快开始啦` };
+    } catch { /* 秘书未 load 无日程信号 */ }
+    try {
+      const s = emotion.snapshot(a.presetId || 'xiaotao');
+      if (s.mood === 'happy' && s.pleasure >= 0.55) {
+        return { type: 'emotion-high', mood: s.moodLabel };
+      }
+    } catch { /* 情绪读不到不触发 */ }
+    return null;
+  }
   const momentsApi = {
     snapshot: () => moments.snapshot(),
     setAuto: on => moments.setAuto(on),
+    setSceneImage: on => moments.setSceneImage(on),
     toggleLike: id => moments.toggleLike(id),
     comment: (id, text) => clearing
       ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再评论。' }
@@ -285,15 +350,24 @@ export function createAssembly(ctx) {
     remove: id => moments.remove(id),
     postNow: () => clearing
       ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
-      : moments.post({ ...momentsCtx(), source: 'manual' }),
-    maybeAuto: () => clearing ? { ok: false, reason: 'clearing' } : moments.maybeAuto(momentsCtx()),
+      : afterMomentPost(moments.post({ ...momentsCtx(), source: 'manual' })),
+    maybeAuto: () => {
+      if (clearing) return { ok: false, reason: 'clearing' };
+      let mood = '';
+      try {
+        mood = emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel;
+      } catch { /* 情绪读不到场景按类型选 */ }
+      return afterMomentPost(moments.maybeAuto({
+        ...momentsCtx(), event: detectMomentEvent(), mood,
+      }));
+    },
     markSeen: () => moments.markSeen(),
   };
   // 私密态确证（llm 水合）后补发当前形象动态：启动时 unknown 闸
   // 挡住的首条不在朋友圈留下旧形象署名顶在最前。
   try {
     llm.ready?.then(() => {
-      try { moments.maybeAuto(momentsCtx()); refreshAll(); } catch { /* 不挡启动 */ }
+      try { momentsApi.maybeAuto(); refreshAll(); } catch { /* 不挡启动 */ }
     });
   } catch { /* ready 缺失走进屏/回前台补发 */ }
   const chatToolExecutor = createChatToolExecutor({
@@ -341,7 +415,7 @@ export function createAssembly(ctx) {
     moments: {
       post: ({ kind, text }) => clearing
         ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
-        : moments.post({ ...momentsCtx(), kind, text, source: 'chat' }),
+        : afterMomentPost(moments.post({ ...momentsCtx(), kind, text, source: 'chat' })),
     },
     readClipboard: async () => {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
@@ -437,7 +511,14 @@ export function createAssembly(ctx) {
         ? t.tasks.find(x => x.status === 'done' && prevStatus.get(x.id) !== 'done')
         : null;
       hostCache = { tasks: t.tasks, pending: p.tasks, at: Date.now() };
-      if (justDone) evaluateCare({ id: justDone.id, title: justDone.title, status: 'done' });
+      if (justDone) {
+        evaluateCare({ id: justDone.id, title: justDone.title, status: 'done' });
+        try {
+          moments.queueEvent(avatarStore.currentAssistant().presetId,
+            'task-done', `「${String(justDone.title || '一件事').slice(0, 40)}」办完啦`);
+          momentsApi.maybeAuto();
+        } catch { /* 朋友圈事件失败不挡任务刷新 */ }
+      }
       // 需要你推送（App 内）：新出现的待拍板项即时通知，不等用户进连接页
       if (fresh.length && hadCache) {
         toast(`主机有 ${fresh.length} 件事需要你：${String(fresh[0].title || '待确认').slice(0, 40)}`,
@@ -683,7 +764,7 @@ export function createAssembly(ctx) {
   }
   async function onForeground() {
     refreshAll();
-    try { moments.maybeAuto(momentsCtx()); } catch { /* 自动发失败不挡回前台 */ }
+    try { momentsApi.maybeAuto(); } catch { /* 自动发失败不挡回前台 */ }
     try { secretary.tick(); } catch (e) { console.warn('[app] secretary tick 失败', e); }
     await drainSecretaryNow();
     maybeGovernNow();
