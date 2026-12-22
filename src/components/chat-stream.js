@@ -116,6 +116,9 @@ export function mountChatStream(el, props = {}) {
   let generation = 0; // clear/destroy 后旧流回调作废
   let abortCtl = null;
   let destroyed = false;
+  // 本轮助理回复正文（语音朗读回传用）：assistantReply 与流式
+  // 落点统一记这里，send() 返回它；无回复回 ''，不编造。
+  let lastReplyText = '';
   let saveTimer = 0;
 
   el.classList.add('chat-stream');
@@ -446,6 +449,7 @@ export function mountChatStream(el, props = {}) {
   }
 
   function assistantReply(text, { footnote = '', status = 'done', retryText = '' } = {}) {
+    lastReplyText = String(text || '');
     const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText });
     maybeScroll();
     save(true);
@@ -729,6 +733,7 @@ export function mountChatStream(el, props = {}) {
       const finalText = String(full || acc || '').trim();
       if (!finalText) throw new Error('模型返回了空内容');
       out.text = finalText;
+      lastReplyText = finalText;
       out.status = 'done';
       out.retryText = '';
       // 记住失败必须脚注明说（R3 P1）：模型口头说「记下了」不算数，
@@ -818,6 +823,7 @@ export function mountChatStream(el, props = {}) {
         out.status = 'error';
         out.retryText = userText;
       }
+      lastReplyText = out.text;
       syncView(out);
       save(true);
       maybeScroll();
@@ -839,12 +845,14 @@ export function mountChatStream(el, props = {}) {
     scrollToBottom(true);
     save(true);
     setBusy(true);
+    lastReplyText = '';
     try {
       await runAssistant(text);
     } finally {
       if (!destroyed) setBusy(false);
     }
-    return true;
+    // 返回本轮回复正文（语音朗读回传）；没发出（busy/空）回 false。
+    return lastReplyText || true;
   }
 
   async function retry(errorId) {
@@ -856,13 +864,14 @@ export function mountChatStream(el, props = {}) {
     stick = true;
     downBtn.hidden = true;
     setBusy(true);
+    lastReplyText = '';
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
       await runAssistant(userText, { skipRules: true });
     } finally {
       if (!destroyed) setBusy(false);
     }
-    return true;
+    return lastReplyText || true;
   }
 
   renderAll();

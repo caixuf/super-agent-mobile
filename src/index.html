@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="components/chat-stream.css">
 <link rel="stylesheet" href="components/message-bubble.css">
 <link rel="stylesheet" href="components/composer.css">
+<link rel="stylesheet" href="app/voice-ui.css">
 <link rel="stylesheet" href="components/memory-panel.css">
 <link rel="stylesheet" href="components/memory-item.css">
 <link rel="stylesheet" href="components/memory-health.css">
@@ -49,6 +50,8 @@
   <main id="screen-user-avatar" class="screen" data-route="user-avatar" aria-label="我的头像" tabindex="-1" hidden></main>
 
   <footer id="footerMount">
+    <!-- 语音 spike：按住说话 sheet 的锚点（voice-ui.js 把浮层挂到 .phone） -->
+    <div id="voiceMount"></div>
     <div id="composerMount"></div>
     <nav id="tabbarMount" aria-label="主导航"></nav>
   </footer>

@@ -1,0 +1,840 @@
+// voice — 语音核心层（voice-spike 子任务 A，2026-12-22）
+// 纯 JS 状态机 + 模型下载编排 + 音色映射 + 原生桥契约 + RMS
+// 律动，不碰 DOM、不碰 android/、不碰 UI；原生推理（sherpa-onnx
+// Zipformer ASR / Kokoro TTS / Silero VAD）在原生线，JS 只通过
+// Capacitor 插件 Voice 与之对话（与 HttpStream 同风格：
+// addListener('voiceEvent') 事件流 + 方法调用）。
+//
+// 诚实口径（与全仓一致）：
+// - Web/无原生插件时明说不可用（voice/native-unavailable），
+//   绝不假装能听能说；UI 据此隐藏/置灰语音入口并显示人话原因。
+// - 模型未下载齐时明说缺哪个、还差多少 MB，不假成功、不静默
+//   降级成「听不见」；下载走原生层断点续传，JS 只编排状态。
+// - 模型清单的体积是约数（approxBytes），sha256 未钉版前为
+//   null 并明说「未钉校验和」；原生线真机下载实测后回填钉版，
+//   在此之前校验只做体积/文件齐全性，不冒充完整性校验。
+//
+// 错误码：本地 VOICE_ERR（'voice/*'），尚未登记进 errors.js
+// 冻结契约表（改表须协调者批准）；登记前 SaError.code 仍可
+// 分类，UI 按 code 分支不受影响。
+
+import { SaError } from './errors.js';
+
+export const VOICE_ERR = Object.freeze({
+  NATIVE_UNAVAILABLE: 'voice/native-unavailable',
+  MODELS_MISSING: 'voice/models-missing',
+  METERED_NETWORK: 'voice/metered-network',
+  DOWNLOAD_FAILED: 'voice/download-failed',
+  VERIFY_FAILED: 'voice/verify-failed',
+  BAD_TRANSITION: 'voice/bad-transition',
+  MIC_DENIED: 'voice/mic-denied',
+  ASR_FAILED: 'voice/asr-failed',
+  TTS_FAILED: 'voice/tts-failed',
+});
+
+// ----------------------------------------------------------------
+// ① 语音状态机
+// ----------------------------------------------------------------
+
+export const VOICE_STATES = Object.freeze(['idle', 'listening', 'thinking', 'speaking']);
+
+// VAD 判停：说话后连续静音达到此时长即判一句说完（任务钉 450ms）。
+export const VAD_SILENCE_MS = 450;
+// 一直没开口的超时：进 listening 后这么久没检测到语音，回 idle
+// 并明说原因，避免麦克风开着假装在听。
+export const LISTEN_NO_SPEECH_TIMEOUT_MS = 8000;
+// 单句最长聆听：防 VAD 一直误判有声把一句拖无限长。
+export const LISTEN_MAX_MS = 60000;
+// 打断（barge-in）：speaking 中检测到用户语音持续达到此时长才
+// 打断，太短会被咳嗽/回声误触发；speaking 头部一小段时间内
+// 忽略 VAD（TTS 起播回声最容易在这时被麦克风拾到）。
+export const BARGE_IN_MIN_SPEECH_MS = 180;
+export const BARGE_IN_ECHO_GUARD_MS = 350;
+
+// avatar-stage 状态集是 idle|thinking|speaking|happy（无
+// listening）。联动接口：语音态 -> 形象态；listening 映射 idle
+// 并以 listening 标志单独暴露，UI 线据此加「耳朵竖起/声波」
+// 类，不在本层发明形象状态。happy 是情绪叠加态，语音层不产生、
+// 只透传调用方传入的 happy 标志（且 speaking/thinking 优先，
+// 说话时不切开心图打断律动）。
+export function deriveAvatarState(voiceState, { happy = false } = {}) {
+  switch (voiceState) {
+    case 'speaking': return 'speaking';
+    case 'thinking': return 'thinking';
+    case 'listening':
+    case 'idle': return happy ? 'happy' : 'idle';
+    default:
+      throw new RangeError(
+        `voice: deriveAvatarState 不认识的语音状态 ${JSON.stringify(voiceState)}`);
+  }
+}
+
+export function deriveAvatarView(snapshot, opts = {}) {
+  const state = deriveAvatarState(snapshot.state, opts);
+  return {
+    state,
+    listening: snapshot.state === 'listening',
+    // 说话律动强度 0..1（RMS 平滑后），UI 写 CSS 变量驱动缩放/光晕。
+    level: snapshot.state === 'speaking' ? snapshot.level : 0,
+    // 聆听时用户音量 0..1，UI 可画声波条；非聆听恒 0 不残留。
+    inputLevel: snapshot.state === 'listening' ? snapshot.inputLevel : 0,
+  };
+}
+
+// createVoiceSession：单轮/连续对话状态机。
+// 依赖注入（便于单测与原生线接线）：
+//   bridge   原生桥（可为 null = Web 环境，startListening 明说不可用）
+//   now      时钟，默认 Date.now
+//   schedule(fn, ms) -> cancelFn，默认 setTimeout 包装
+//   onEvent  事件回调 {type, ...}：state/partial/utterance-end/
+//            barge-in/no-speech/timeout/error/speaking-end
+//   continuous  speaking 结束后自动回 listening（免手连续对话）
+export function createVoiceSession({
+  bridge = null,
+  now = () => Date.now(),
+  schedule = (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+  onEvent = () => {},
+  vadSilenceMs = VAD_SILENCE_MS,
+  noSpeechTimeoutMs = LISTEN_NO_SPEECH_TIMEOUT_MS,
+  listenMaxMs = LISTEN_MAX_MS,
+  bargeInMinSpeechMs = BARGE_IN_MIN_SPEECH_MS,
+  bargeInEchoGuardMs = BARGE_IN_ECHO_GUARD_MS,
+  continuous = false,
+} = {}) {
+  let state = 'idle';
+  let level = 0; // TTS 输出律动 0..1
+  let inputLevel = 0; // 麦克风输入 0..1
+  let partialText = '';
+  let heardSpeech = false; // 本句是否已检测到语音
+  let silenceSince = null; // 当前静音段起点（ms）
+  let listenStartedAt = 0;
+  let speakingStartedAt = 0;
+  let bargeSpeechSince = null; // speaking 中用户语音段起点
+  let cancelTimers = [];
+  const subs = new Set();
+
+  const snapshot = () => ({
+    state, level, inputLevel, partialText, heardSpeech, continuous,
+  });
+  function emit(ev) {
+    try { onEvent(ev); } catch (e) { console.error('[voice] onEvent failed', e); }
+  }
+  function notify() {
+    const snap = snapshot();
+    for (const fn of [...subs]) {
+      try { fn(snap); } catch (e) { console.error('[voice] subscriber failed', e); }
+    }
+  }
+  function clearTimers() {
+    for (const cancel of cancelTimers) { try { cancel(); } catch { /* 已触发 */ } }
+    cancelTimers = [];
+  }
+  function later(ms, fn) { cancelTimers.push(schedule(fn, ms)); }
+
+  function setState(next, reason = '') {
+    const prev = state;
+    state = next;
+    if (next !== 'speaking') level = 0;
+    if (next !== 'listening') inputLevel = 0;
+    emit({ type: 'state', state: next, prev, reason });
+    notify();
+  }
+  function badTransition(action) {
+    return new SaError(VOICE_ERR.BAD_TRANSITION,
+      `现在是「${state}」状态，不能${action}`);
+  }
+
+  function armListenTimers() {
+    clearTimers();
+    // 无语音超时：只在本句还没开口时生效，开口后由判停/上限管。
+    later(noSpeechTimeoutMs, () => {
+      if (state !== 'listening' || heardSpeech) return;
+      clearTimers();
+      setState('idle', 'no-speech');
+      emit({ type: 'no-speech' });
+    });
+    later(listenMaxMs, () => {
+      if (state !== 'listening') return;
+      endUtterance('max-duration');
+    });
+  }
+
+  function endUtterance(reason) {
+    clearTimers();
+    const text = partialText;
+    partialText = '';
+    silenceSince = null;
+    setState('thinking', reason);
+    emit({ type: 'utterance-end', reason, partialText: text });
+  }
+
+  const api = {
+    getSnapshot: snapshot,
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    get state() { return state; },
+
+    // idle -> listening。桥不在场/模型未齐由调用方先查
+    // readiness；这里再守一道桥存在性，Web 环境明说不可用。
+    startListening() {
+      if (state !== 'idle') throw badTransition('开始聆听');
+      if (!bridge) {
+        throw new SaError(VOICE_ERR.NATIVE_UNAVAILABLE,
+          '这个环境没有语音原生能力（网页版听不了也说不了），请在 App 里用语音');
+      }
+      heardSpeech = false;
+      partialText = '';
+      silenceSince = null;
+      bargeSpeechSince = null;
+      listenStartedAt = now();
+      setState('listening', 'user');
+      armListenTimers();
+      return snapshot();
+    },
+
+    // VAD 帧输入（原生 Silero VAD 事件转发）：speech 布尔 +
+    // 可选 rms。listening 中驱动判停；speaking 中驱动打断；
+    // 其它状态忽略（迟到帧不该搅乱状态机），返回是否被消费。
+    feedVad({ speech, rms = null, at = now() } = {}) {
+      if (typeof speech !== 'boolean') {
+        throw new TypeError('voice.feedVad 需要 { speech: boolean }');
+      }
+      if (rms != null) {
+        const lv = levelFromRms(rms);
+        if (state === 'listening') inputLevel = lv;
+      }
+      if (state === 'listening') {
+        if (speech) {
+          heardSpeech = true;
+          silenceSince = null;
+          notify();
+          return true;
+        }
+        if (!heardSpeech) return true; // 还没开口，静音不判停（无语音超时管）
+        if (silenceSince == null) {
+          silenceSince = at;
+          // 判停定时器：静音持续满 vadSilenceMs 且中途没再开口
+          // 才收句；feedVad 的时间戳路径与定时器路径共用同一
+          // silenceSince，开口即清零使定时器失效。
+          const since = silenceSince;
+          later(vadSilenceMs, () => {
+            if (state === 'listening' && silenceSince === since) {
+              endUtterance('vad-silence');
+            }
+          });
+          return true;
+        }
+        if (at - silenceSince >= vadSilenceMs) endUtterance('vad-silence');
+        return true;
+      }
+      if (state === 'speaking') {
+        if (!speech) { bargeSpeechSince = null; return true; }
+        if (at - speakingStartedAt < bargeInEchoGuardMs) return true; // 起播回声窗
+        if (bargeSpeechSince == null) bargeSpeechSince = at;
+        if (at - bargeSpeechSince >= bargeInMinSpeechMs) api.bargeIn();
+        return true;
+      }
+      return false;
+    },
+
+    // ASR 中间结果（listening 中）：只更新展示文本，不判停——
+    // 判停归 VAD，文本稳定与否不冒充说完。
+    feedPartial(text) {
+      if (state !== 'listening') return false;
+      partialText = String(text ?? '');
+      if (partialText) heardSpeech = true;
+      emit({ type: 'partial', text: partialText });
+      notify();
+      return true;
+    },
+
+    // ASR 最终结果先于 VAD 判停到达（原生端点检测）：直接收句。
+    feedFinal(text) {
+      if (state !== 'listening') return false;
+      partialText = String(text ?? '');
+      endUtterance('asr-final');
+      return true;
+    },
+
+    // thinking -> speaking（TTS 首帧音频就绪时调用）。
+    beginSpeaking() {
+      if (state !== 'thinking' && state !== 'idle') throw badTransition('开始说话');
+      clearTimers();
+      speakingStartedAt = now();
+      bargeSpeechSince = null;
+      setState('speaking', 'tts-start');
+      return snapshot();
+    },
+
+    // TTS 播完：continuous 回 listening 继续听，否则回 idle。
+    speakingDone() {
+      if (state !== 'speaking') return false;
+      emit({ type: 'speaking-end' });
+      if (continuous) {
+        heardSpeech = false;
+        partialText = '';
+        silenceSince = null;
+        listenStartedAt = now();
+        setState('listening', 'continuous');
+        armListenTimers();
+      } else {
+        setState('idle', 'tts-done');
+      }
+      return true;
+    },
+
+    // 打断：speaking -> listening，通知原生停播。用户手动点
+    // 「打断」与 VAD barge-in 共用此入口。
+    bargeIn() {
+      if (state !== 'speaking') return false;
+      try { bridge?.stopSpeaking?.(); } catch { /* 原生已停 */ }
+      heardSpeech = true; // 打断即已开口，不再走无语音超时
+      partialText = '';
+      silenceSince = null;
+      bargeSpeechSince = null;
+      listenStartedAt = now();
+      setState('listening', 'barge-in');
+      emit({ type: 'barge-in' });
+      armListenTimers();
+      return true;
+    },
+
+    // TTS 输出电平（原生播放回调 RMS）：驱动说话律动。
+    feedOutputRms(rms) {
+      if (state !== 'speaking') return false;
+      level = smoother.push(rms);
+      notify();
+      return true;
+    },
+
+    // 任意状态取消回 idle（用户关语音/页面切走）。停播停听
+    // 都通知原生，失败不拦 JS 侧收尾。
+    cancel(reason = 'user') {
+      clearTimers();
+      if (state === 'speaking') { try { bridge?.stopSpeaking?.(); } catch { /* 已停 */ } }
+      if (state === 'listening') { try { bridge?.stopListening?.(); } catch { /* 已停 */ } }
+      partialText = '';
+      silenceSince = null;
+      bargeSpeechSince = null;
+      if (state !== 'idle') setState('idle', reason);
+      return snapshot();
+    },
+
+    // 原生错误转发：收回 idle 并明说，不停在假状态里。
+    fail(err) {
+      clearTimers();
+      const e = err instanceof SaError ? err
+        : new SaError(VOICE_ERR.ASR_FAILED, String(err?.message || err || '语音出错了'));
+      if (state !== 'idle') setState('idle', 'error');
+      emit({ type: 'error', error: e });
+      return e;
+    },
+  };
+
+  const smoother = createLevelSmoother();
+  return api;
+}
+
+// ----------------------------------------------------------------
+// ⑤ RMS 能量 -> 说话律动
+// ----------------------------------------------------------------
+
+// Float32/普通数组采样 -> RMS（0..1 量级，非法输入回 0 不抛，
+// 电平是展示量不是业务量，坏帧不该炸状态机）。
+export function rmsOf(samples) {
+  if (!samples || typeof samples.length !== 'number' || samples.length === 0) return 0;
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = Number(samples[i]);
+    if (Number.isFinite(v)) { sum += v * v; n += 1; }
+  }
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
+// RMS -> 0..1 律动强度：dB 域映射，floor 以下视为静音，ceil
+// 以上封顶。人声 RMS 常见 -40..-12 dBFS，默认窗 [-45,-12]。
+export function levelFromRms(rms, { floorDb = -45, ceilDb = -12 } = {}) {
+  const v = Number(rms);
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  const db = 20 * Math.log10(v);
+  const t = (db - floorDb) / (ceilDb - floorDb);
+  return Math.min(1, Math.max(0, t));
+}
+
+// 平滑器：attack 快（跟上音节起音）、release 慢（不抖），
+// 输出 level 及可直接写 CSS 的 scale/glow 建议值（UI 线可
+// 不用，只取 level 自己映射）。
+export function createLevelSmoother({ attack = 0.55, release = 0.18 } = {}) {
+  let level = 0;
+  return {
+    push(rms) {
+      const target = levelFromRms(rms);
+      const k = target > level ? attack : release;
+      level += (target - level) * k;
+      if (level < 0.001) level = 0;
+      return level;
+    },
+    decay() { // 无新帧时逐帧衰减（UI rAF 或定时器调用）
+      level *= (1 - release);
+      if (level < 0.001) level = 0;
+      return level;
+    },
+    reset() { level = 0; },
+    get level() { return level; },
+    // 律动参数投影：缩放 1..1.045、光晕强度 0..1。
+    motion() {
+      return { level, scale: 1 + level * 0.045, glow: level };
+    },
+  };
+}
+
+// ----------------------------------------------------------------
+// ③ 七形象音色映射（Kokoro sherpa 版）
+// ----------------------------------------------------------------
+// 核实（2026-12-22 查 sherpa-onnx scripts/kokoro/v1.0/run.sh
+// 与 Kokoro-82M VOICES）：中文女声只有 4 个——zf_xiaobei
+// （东北话）、zf_xiaoni、zf_xiaoxiao、zf_xiaoyi；voices.bin
+// 按 run.sh 顺序打包，sid 为其下标（jf_alpha=37 与外部记载
+// 吻合）：zf_xiaobei=45、zf_xiaoni=46、zf_xiaoxiao=47、
+// zf_xiaoyi=48。七形象必然复用音色，靠 speed/pitch 拉开
+// 区分度；zf_xiaobei 是东北腔，七形象人设都不沾，故不用。
+// pitch 说明：Kokoro 本身无音调参数，pitch 是原生播放层
+// 变调倍率（resample/WSOLA 由原生线实现）；原生未实现前
+// pitch 只作参数透传，不冒充已生效——真机试听后回调本表。
+// speed 是 sherpa OfflineTts 的 speed 参数（1.0 正常）。
+
+export const KOKORO_ZH_FEMALE_VOICES = Object.freeze([
+  Object.freeze({ voice: 'zf_xiaobei', sid: 45, note: '东北话，七形象不用' }),
+  Object.freeze({ voice: 'zf_xiaoni', sid: 46, note: '清亮' }),
+  Object.freeze({ voice: 'zf_xiaoxiao', sid: 47, note: '甜润' }),
+  Object.freeze({ voice: 'zf_xiaoyi', sid: 48, note: '沉稳' }),
+]);
+
+// presetId 与 avatar.js ASSISTANT_PRESETS 同源（xiaotao/lanjie/
+// tu-er/xiao-emo/qingchun/shuangxu/nuanjie），改形象 id 须同步。
+export const PERSONA_VOICES = Object.freeze({
+  xiaotao: Object.freeze({ // 小桃 甜妹
+    name: '小桃', voice: 'zf_xiaoxiao', sid: 47, speed: 1.05, pitch: 1.06,
+    note: '甜润底色 + 略快略高，灵动小秘书',
+  }),
+  lanjie: Object.freeze({ // 澜姐 御姐
+    name: '澜姐', voice: 'zf_xiaoyi', sid: 48, speed: 0.94, pitch: 0.92,
+    note: '沉稳底色 + 慢半拍压低，从容有气场',
+  }),
+  'tu-er': Object.freeze({ // 绒绒 兔耳软萌
+    name: '绒绒', voice: 'zf_xiaoni', sid: 46, speed: 1.12, pitch: 1.15,
+    note: '清亮底色 + 快而高，蹦蹦跳跳',
+  }),
+  'xiao-emo': Object.freeze({ // 夜魅 小恶魔
+    name: '夜魅', voice: 'zf_xiaoyi', sid: 48, speed: 0.90, pitch: 0.88,
+    note: '与澜姐同底色但更慢更低，魅惑拖尾',
+  }),
+  qingchun: Object.freeze({ // 晴晴 清纯日常
+    name: '晴晴', voice: 'zf_xiaoxiao', sid: 47, speed: 0.98, pitch: 1.00,
+    note: '与小桃同底色但原速原调，邻家自然',
+  }),
+  shuangxu: Object.freeze({ // 霜序 冷艳科技
+    name: '霜序', voice: 'zf_xiaoni', sid: 46, speed: 1.00, pitch: 0.95,
+    note: '清亮底色压一点调，冷静精准',
+  }),
+  nuanjie: Object.freeze({ // 暖姐 治愈
+    name: '暖姐', voice: 'zf_xiaoyi', sid: 48, speed: 0.96, pitch: 0.97,
+    note: '沉稳底色微慢，温柔耐心',
+  }),
+});
+
+export const DEFAULT_PERSONA_VOICE_ID = 'xiaotao';
+
+// 未知形象（custom/generated 跟随预设，理论上不会传未知 id）
+// 回落小桃并明说 fallback，不静默装作配了专属音色。
+export function voiceForPersona(presetId) {
+  const hit = PERSONA_VOICES[presetId];
+  if (hit) return { presetId, ...hit, fallback: false };
+  return {
+    presetId: DEFAULT_PERSONA_VOICE_ID,
+    ...PERSONA_VOICES[DEFAULT_PERSONA_VOICE_ID],
+    fallback: true,
+  };
+}
+
+// ----------------------------------------------------------------
+// ② 模型按需下载清单与管理器
+// ----------------------------------------------------------------
+// 体积为任务简报/上游文件页约数（approxBytes），下载进度以
+// 原生回报的 totalBytes 为准，约数只用于下载前的人话提示
+// （「约 190MB，建议 Wi-Fi」），不拿约数当校验标准。
+// sha256: null = 未钉版（明说），原生线实测后回填；钉版前
+// verify 只查文件齐全 + 体积落在合理区间。
+
+const MB = 1024 * 1024;
+
+export const VOICE_MODELS = Object.freeze([
+  Object.freeze({
+    id: 'vad-silero',
+    kind: 'vad',
+    label: '语音活动检测（Silero VAD）',
+    approxBytes: 2 * MB,
+    archive: 'silero_vad.onnx',
+    files: Object.freeze(['silero_vad.onnx']),
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
+    sha256: null,
+    requiredFor: Object.freeze(['listening', 'barge-in']),
+  }),
+  Object.freeze({
+    id: 'asr-zipformer-zh-int8',
+    kind: 'asr',
+    label: '语音识别（Zipformer 中文 int8）',
+    approxBytes: 42 * MB,
+    archive: 'sherpa-onnx-streaming-zipformer-zh-int8.tar.bz2',
+    files: Object.freeze([
+      'encoder.int8.onnx', 'decoder.onnx', 'joiner.int8.onnx', 'tokens.txt',
+    ]),
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8.tar.bz2',
+    sha256: null,
+    requiredFor: Object.freeze(['listening']),
+  }),
+  Object.freeze({
+    id: 'tts-kokoro-int8-multi-lang-v1_0',
+    kind: 'tts',
+    label: '语音合成（Kokoro int8 多语言 v1.0）',
+    // model.int8.onnx ~114MB + voices.bin ~28MB + lexicon/espeak
+    // 数据，解包约 190MB；下载包约 110-140MB 区间，取中值提示。
+    approxBytes: 125 * MB,
+    archive: 'kokoro-int8-multi-lang-v1_0.tar.bz2',
+    files: Object.freeze([
+      'model.int8.onnx', 'voices.bin', 'tokens.txt',
+      'lexicon-zh.txt', 'lexicon-us-en.txt', 'lexicon-gb-en.txt',
+      'phone-zh.fst', 'date-zh.fst', 'number-zh.fst', 'espeak-ng-data',
+    ]),
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2',
+    sha256: null,
+    requiredFor: Object.freeze(['speaking']),
+  }),
+]);
+
+export const voiceModelById = (id) => VOICE_MODELS.find(m => m.id === id) || null;
+
+export function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < MB) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 * MB) return `${(n / MB).toFixed(n < 10 * MB ? 1 : 0)} MB`;
+  return `${(n / (1024 * MB)).toFixed(2)} GB`;
+}
+
+export const totalApproxBytes = (models = VOICE_MODELS) =>
+  models.reduce((s, m) => s + m.approxBytes, 0);
+
+// 计量网络（蜂窝）且待下体积超过阈值时应先提示用户确认；
+// Wi-Fi/未知网络不拦（未知不冒充 Wi-Fi，只是不拦，文案另说）。
+export const METERED_WARN_BYTES = 20 * MB;
+export function shouldWarnMetered(networkType, pendingBytes) {
+  return networkType === 'cellular' && pendingBytes > METERED_WARN_BYTES;
+}
+
+// 就绪判定（纯函数）：statusMap: { [modelId]: 'ready'|其它 }。
+// 缺模型时给人话降级文案：能听不能说/能说不能听分开说清，
+// 不笼统报「语音不可用」。
+export function voiceReadiness(statusMap = {}) {
+  const missing = VOICE_MODELS.filter(m => statusMap[m.id] !== 'ready');
+  const missingKinds = new Set(missing.map(m => m.kind));
+  const canListen = !missingKinds.has('asr') && !missingKinds.has('vad');
+  const canSpeak = !missingKinds.has('tts');
+  let message = '';
+  if (!missing.length) message = '语音模型已就绪';
+  else if (!canListen && !canSpeak) {
+    message = `语音模型还没下载（约 ${formatBytes(totalApproxBytes(missing))}），`
+      + '下载后才能用语音聊天；现在可以先打字';
+  } else if (!canListen) {
+    message = '识别模型还没下载，现在听不了你说话，但可以朗读回复；'
+      + `补下载约 ${formatBytes(totalApproxBytes(missing))} 后就能语音输入`;
+  } else {
+    message = '合成模型还没下载，现在能听你说话，但回复只能看文字；'
+      + `补下载约 ${formatBytes(totalApproxBytes(missing))} 后就能出声`;
+  }
+  return {
+    ready: missing.length === 0,
+    canListen, canSpeak,
+    missing: missing.map(m => m.id),
+    missingBytes: totalApproxBytes(missing),
+    message,
+  };
+}
+
+// createModelManager：下载编排。原生桥负责真下载（HTTP Range
+// 断点续传、落盘、解包、校验），JS 负责状态机与人话：
+//   bridge.modelStatus() -> { [id]: {state, downloadedBytes, totalBytes} }
+//   bridge.downloadModel({id, url, archive, resume:true})
+//        事件 voiceEvent {kind:'download-progress', id, downloadedBytes, totalBytes}
+//        完成 resolve {id, bytes}；失败 reject（已下部分保留供续传）
+//   bridge.cancelDownload({id})
+//   bridge.verifyModel({id, files, sha256}) -> {ok, detail}
+// 无桥（Web）时 ensure() 明说不可用，不假装在下载。
+export function createModelManager({
+  bridge = null,
+  onEvent = () => {},
+} = {}) {
+  // id -> {state: missing|downloading|verifying|ready|failed|paused,
+  //         downloadedBytes, totalBytes, error}
+  const entries = new Map(VOICE_MODELS.map(m => [m.id, {
+    state: 'missing', downloadedBytes: 0, totalBytes: m.approxBytes, error: '',
+  }]));
+  const subs = new Set();
+  let listenerHandle = null;
+  let ensuring = null; // 并发 ensure 合并为同一次
+
+  const snapshot = () => Object.fromEntries(
+    [...entries].map(([id, e]) => [id, { ...e }]));
+  function notify() {
+    const snap = snapshot();
+    for (const fn of [...subs]) {
+      try { fn(snap); } catch (e) { console.error('[voice] model subscriber failed', e); }
+    }
+  }
+  function emit(ev) {
+    try { onEvent(ev); } catch (e) { console.error('[voice] model onEvent failed', e); }
+  }
+  function patch(id, p) {
+    const e = entries.get(id);
+    if (!e) return;
+    Object.assign(e, p);
+    notify();
+  }
+
+  async function attachProgressListener() {
+    if (!bridge?.addListener || listenerHandle) return;
+    listenerHandle = await bridge.addListener('voiceEvent', (ev) => {
+      if (!ev || ev.kind !== 'download-progress' || !entries.has(ev.id)) return;
+      const e = entries.get(ev.id);
+      patch(ev.id, {
+        state: 'downloading',
+        // 续传/乱序事件不许进度倒退
+        downloadedBytes: Math.max(e.downloadedBytes, Number(ev.downloadedBytes) || 0),
+        totalBytes: Number(ev.totalBytes) || e.totalBytes,
+      });
+      emit({ type: 'download-progress', id: ev.id, ...entries.get(ev.id) });
+    });
+  }
+
+  const api = {
+    getSnapshot: snapshot,
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    readiness() {
+      const map = {};
+      for (const [id, e] of entries) map[id] = e.state;
+      return voiceReadiness(map);
+    },
+
+    // 与原生对账：已下载/半成品状态以原生落盘为准，JS 内存
+    // 态只是投影（App 重启后靠这个恢复进度，续传才成立）。
+    async refresh() {
+      if (!bridge) return api.readiness();
+      const status = await bridge.modelStatus();
+      for (const m of VOICE_MODELS) {
+        const s = status?.[m.id];
+        if (!s) continue;
+        patch(m.id, {
+          state: ['ready', 'paused', 'missing', 'failed'].includes(s.state)
+            ? s.state : 'missing',
+          downloadedBytes: Number(s.downloadedBytes) || 0,
+          totalBytes: Number(s.totalBytes) || m.approxBytes,
+          error: '',
+        });
+      }
+      return api.readiness();
+    },
+
+    // 确保模型齐全。networkType: 'wifi'|'cellular'|'unknown'；
+    // 蜂窝且体积大且未 allowMetered 时不下载、返回需确认
+    // （ok:false, reason:'metered'），UI 弹人话确认后再带
+    // allowMetered:true 重调。下载顺序 VAD->ASR->TTS（先小
+    // 后大，先能听后能说，中断也有部分能力且明说）。
+    ensure({ networkType = 'unknown', allowMetered = false } = {}) {
+      if (ensuring) return ensuring;
+      ensuring = (async () => {
+        if (!bridge) {
+          throw new SaError(VOICE_ERR.NATIVE_UNAVAILABLE,
+            '这个环境没有语音原生能力，模型下载只能在 App 里进行');
+        }
+        await api.refresh();
+        const pending = VOICE_MODELS.filter(m => entries.get(m.id).state !== 'ready');
+        if (!pending.length) return { ok: true, readiness: api.readiness() };
+        const pendingBytes = pending.reduce((s, m) => {
+          const e = entries.get(m.id);
+          return s + Math.max(0, (e.totalBytes || m.approxBytes) - e.downloadedBytes);
+        }, 0);
+        if (!allowMetered && shouldWarnMetered(networkType, pendingBytes)) {
+          return {
+            ok: false,
+            reason: 'metered',
+            pendingBytes,
+            message: `语音模型还差约 ${formatBytes(pendingBytes)} 没下载，`
+              + '现在是移动网络，建议连 Wi-Fi 再下；确定要用流量下载吗？',
+            readiness: api.readiness(),
+          };
+        }
+        await attachProgressListener();
+        for (const m of pending) {
+          const e = entries.get(m.id);
+          patch(m.id, { state: 'downloading', error: '' });
+          emit({ type: 'download-start', id: m.id, resumeFrom: e.downloadedBytes });
+          try {
+            // resume:true 恒传：原生据已落盘字节 Range 续传，
+            // 无半成品时等价全新下载，JS 不猜原生盘面。
+            // eslint-disable-next-line no-await-in-loop
+            const done = await bridge.downloadModel({
+              id: m.id, url: m.url, archive: m.archive, resume: true,
+            });
+            patch(m.id, {
+              state: 'verifying',
+              downloadedBytes: Number(done?.bytes) || entries.get(m.id).downloadedBytes,
+            });
+            // eslint-disable-next-line no-await-in-loop
+            const verdict = await bridge.verifyModel({
+              id: m.id, files: [...m.files], sha256: m.sha256,
+            });
+            if (!verdict?.ok) {
+              throw new SaError(VOICE_ERR.VERIFY_FAILED,
+                `「${m.label}」下载完校验没过（${verdict?.detail || '文件不完整'}），`
+                + '已下载的部分保留着，重新下载会接着传');
+            }
+            patch(m.id, { state: 'ready', error: '' });
+            emit({ type: 'download-done', id: m.id });
+          } catch (err) {
+            const e2 = err instanceof SaError ? err
+              : new SaError(VOICE_ERR.DOWNLOAD_FAILED,
+                `「${m.label}」没下载完（${err?.message || err}），`
+                + '已下载的部分保留着，连上网后重新下载会接着传',
+                { retryable: true, cause: err });
+            patch(m.id, { state: 'failed', error: e2.message });
+            emit({ type: 'download-failed', id: m.id, error: e2 });
+            // 一个失败即停：后面的大模型在同等网络下大概率也
+            // 失败，先把人话原因交回 UI，不连环报错刷屏。
+            return { ok: false, reason: 'failed', error: e2, readiness: api.readiness() };
+          }
+        }
+        return { ok: true, readiness: api.readiness() };
+      })().finally(() => { ensuring = null; });
+      return ensuring;
+    },
+
+    async cancel(id) {
+      if (!bridge || !entries.has(id)) return false;
+      try { await bridge.cancelDownload({ id }); } catch { /* 原生已停 */ }
+      if (entries.get(id).state === 'downloading') {
+        patch(id, { state: 'paused' }); // 半成品保留，可续传
+      }
+      return true;
+    },
+
+    dispose() {
+      try { listenerHandle?.remove?.(); } catch { /* 已移除 */ }
+      listenerHandle = null;
+      subs.clear();
+    },
+  };
+  return api;
+}
+
+// ----------------------------------------------------------------
+// ④ 原生桥接口契约（与 HttpStream 同风格）
+// ----------------------------------------------------------------
+// 插件名 Voice，Capacitor.Plugins.Voice。方法（均返回 Promise）：
+//   prepare({asrDir, ttsDir, vadPath})   加载模型（下载就绪后）
+//   startListening({vadSilenceMs})       开麦 + VAD + ASR 流式
+//   stopListening()
+//   speak({text, voice, sid, speed, pitch})  合成并播放一句
+//   stopSpeaking()                       立即停播（打断用）
+//   modelStatus() / downloadModel({id,url,archive,resume})
+//   cancelDownload({id}) / verifyModel({id,files,sha256})
+//   addListener('voiceEvent', fn) -> {remove()}
+// 事件 voiceEvent（带 kind 字段，与 httpEvent 同构）：
+//   {kind:'vad', speech, rms}            VAD 帧
+//   {kind:'partial', text}               ASR 中间结果
+//   {kind:'final', text}                 ASR 最终结果
+//   {kind:'level', rms}                  TTS 播放电平（律动）
+//   {kind:'tts-end'}                     一句播完
+//   {kind:'download-progress', id, downloadedBytes, totalBytes}
+//   {kind:'error', code, message}        code 对齐 VOICE_ERR
+// 原生线实现时以本契约为准；JS 侧只认方法齐全性，不猜版本。
+
+export const VOICE_BRIDGE_METHODS = Object.freeze([
+  'prepare', 'startListening', 'stopListening', 'speak', 'stopSpeaking',
+  'modelStatus', 'downloadModel', 'cancelDownload', 'verifyModel',
+  'addListener',
+]);
+
+export function validateVoicePlugin(plugin) {
+  if (!plugin) return { ok: false, missing: [...VOICE_BRIDGE_METHODS] };
+  const missing = VOICE_BRIDGE_METHODS.filter(m => typeof plugin[m] !== 'function');
+  return { ok: missing.length === 0, missing };
+}
+
+// 运行时探测（仿 nativeFetchOrNull）：真机/模拟器 Capacitor
+// 桥在场且 Voice 插件方法齐全才返回桥；浏览器/单测返回
+// null，调用方走人话降级，不冒充桥面。
+export function voiceBridgeOrNull(env = globalThis) {
+  try {
+    const cap = env.Capacitor;
+    const plugin = cap?.Plugins?.Voice;
+    if (!validateVoicePlugin(plugin).ok) return null;
+    const native = typeof cap.isNativePlatform === 'function'
+      ? !!cap.isNativePlatform() : true;
+    if (!native) return null;
+    return plugin;
+  } catch {
+    return null;
+  }
+}
+
+// 通道人话标签（仿 transportLabel 单源口径）。
+export function voiceTransportLabel(bridge) {
+  return bridge ? '原生语音（端侧识别与合成）' : '无语音通道（网页版不支持）';
+}
+
+// 把原生 voiceEvent 接到状态机：单点分发，UI/装配层只调
+// 这一个函数，不各写一份事件映射漂移。返回解绑函数。
+export function wireVoiceEvents(bridge, session, { onFinal = () => {} } = {}) {
+  if (!bridge?.addListener) {
+    throw new SaError(VOICE_ERR.NATIVE_UNAVAILABLE,
+      '这个环境没有语音原生能力，无法接语音事件');
+  }
+  let handle = null;
+  let disposed = false;
+  const ready = bridge.addListener('voiceEvent', (ev) => {
+    if (!ev || disposed) return;
+    switch (ev.kind) {
+      case 'vad':
+        session.feedVad({ speech: !!ev.speech, rms: ev.rms });
+        break;
+      case 'partial':
+        session.feedPartial(ev.text);
+        break;
+      case 'final': {
+        const text = String(ev.text ?? '');
+        if (session.feedFinal(text)) onFinal(text);
+        break;
+      }
+      case 'level':
+        session.feedOutputRms(ev.rms);
+        break;
+      case 'tts-end':
+        session.speakingDone();
+        break;
+      case 'error':
+        session.fail(new SaError(
+          Object.values(VOICE_ERR).includes(ev.code) ? ev.code : VOICE_ERR.ASR_FAILED,
+          String(ev.message || '语音出错了')));
+        break;
+      default:
+        break; // download-progress 等归模型管理器，互不干扰
+    }
+  }).then((h) => { handle = h; if (disposed) h?.remove?.(); });
+  return {
+    ready,
+    dispose() {
+      disposed = true;
+      try { handle?.remove?.(); } catch { /* 已移除 */ }
+    },
+  };
+}
