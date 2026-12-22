@@ -6,11 +6,13 @@
 .settings__update-notes {
   margin: 0; padding: var(--space-3, .75rem);
   max-height: 12rem; overflow: auto;
+  scrollbar-width: none; -ms-overflow-style: none;
   border-bottom: 1px solid var(--st-border);
   color: var(--st-muted); font-size: var(--fs-xs, .75rem);
   line-height: 1.6; white-space: pre-wrap; word-break: break-word;
   font-family: inherit;
 }
+.settings__update-notes::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .settings__update-bar {
   height: .375rem; overflow: hidden;
   border-radius: 999px; background: var(--st-accent-softer);
