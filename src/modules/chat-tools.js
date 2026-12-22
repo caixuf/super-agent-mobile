@@ -47,6 +47,8 @@
 import { PERSONAS, PERSONA_IDS, normalizeMode, setIntimacyMode } from './persona.js';
 import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
 import { parseCaptureIntent } from './secretary.js';
+// 回执开场/收尾走大模型预生成微台词，FLAVOR 仅离线兜底（line-gen）
+import { lineGen } from './line-gen.js';
 
 // ---------------------------------------------------------------- 白名单
 export const CHAT_TOOL_NAMES = Object.freeze([
@@ -425,8 +427,11 @@ function receipt(deps, core, { personaId, mode } = {}) {
   const id = CHAT_PRESET_IDS.includes(personaId) ? personaId : cur.id;
   const m = mode ? normalizeMode(mode) : cur.mode;
   const f = FLAVOR[id] || FLAVOR.xiaotao;
-  const close = m === 'companion' ? f.companionClose : '';
-  return `${f.open}${core}${close}`;
+  const seed = new Date().getDate();
+  const open = lineGen.microLine(id, m, 'flavorOpen', f.open, seed).text;
+  const close = m === 'companion'
+    ? lineGen.microLine(id, m, 'flavorClose', f.companionClose, seed).text : '';
+  return `${open}${core}${close}`;
 }
 
 function personaName(id) {

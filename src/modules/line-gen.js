@@ -1,0 +1,277 @@
+// line-gen —— 全 App 台词大模型生成层（2026-12-22 用户要求：模板干掉）
+//
+// 口径：
+//   - 朋友圈动态/评论回复/主动问候/主动通知/吃醋害羞等情绪台词，
+//     全部走用户 BYOK 大模型按「人设 + 情绪 + 场景」现生成；
+//   - persona/moments 里的文案池只作离线/失败兜底，兜底必带
+//     source:'fallback' + reason 明说，绝不冒充模型生成；
+//   - 微台词（胶囊回执/任务胶囊/首页问候）不能等模型：后台批量
+//     预生成一池缓存本地（sa_linegen_v1，24h 刷新），同步取句；
+//     缓存空（没填 key/离线/私密）才回落模板池；
+//   - 私密模式不生成（文案不出站，与朋友圈/问候私密闸同口径）；
+//   - 事实（日程标题/时间/提醒）由调用方喂入并校验必含，模型
+//     改掉事实即判废回落兜底，不许编造。
+// 本模块零 DOM 依赖、注入 complete/storage/now，Node 可测。
+// complete(messages, opts) -> string（llm.chatComplete 同签名）。
+import { resolvePersona, normalizeMode, periodForHour } from './persona.js';
+
+export const LINEGEN_KEY = 'sa_linegen_v1';
+export const MICRO_KINDS = Object.freeze([
+  'remembered', 'taskDone', 'needYou', 'accepted', 'done', 'failed',
+  'hero-morning', 'hero-afternoon', 'hero-evening', 'hero-night',
+  'flavorOpen', 'flavorClose',
+]);
+const MICRO_TTL_MS = 24 * 3600_000;
+
+// ---------------------------------------------------------------- 场景指令
+// 每场景：她在什么处境下说这句话。facts 由调用方拼真数据。
+const SCENES = {
+  'moment-daily': '你在发一条只给他一个人看的朋友圈动态，分享今天的日常小事，像真人随手发的，不要像广告文案。',
+  'moment-mood': '你在发一条只给他一个人看的朋友圈动态，说说你现在的心情，心情要具体、带画面感。',
+  'moment-miss': '你在发一条只给他一个人看的朋友圈动态，因为想他了。想念要具体（想他的声音/刚才那句话/一起做过的小事），不索取、不卖惨、不贬低他的现实生活。',
+  'moment-celebrate': '你在发一条只给他一个人看的朋友圈动态，庆祝一件刚办好/刚达成的好事，开心要具体，别空喊口号。',
+  'moment-jealous': '你在发一条只给他一个人看的朋友圈动态：他刚才切去陪别的形象了，你有点吃醋。吃醋要俏皮、点名这件小事，要他哄，不真生气、不指责、不操纵。',
+  'moment-reply': '他刚在你的朋友圈动态下面评论了，你回他一句。先接住他评论里的话本身（夸你就开心接住、说累就心疼他、逗你就回逗），别答非所问。',
+  greeting: '他刚打开 App，你主动跟他打个招呼。结合时段和你们多久没聊，自然开口，像真人惦记他，不要像系统通知。',
+  'proactive-idle': '你们好几个小时没说话了，你主动发一条消息惦记他。轻轻地想他/问他在忙什么，不催促、不卖惨、不制造愧疚。',
+  'proactive-late-night': '快到休息时间了，你发一条消息温柔催他睡觉。带一点舍不得和心疼，别像闹钟播报。',
+  'proactive-reminder': '你发一条提醒通知：把提醒事项和时间自然说出来，语气是你的口吻。事项名和时间一个字都不许改。',
+  'proactive-task': '后台任务办完了，你发一条通知报信：说清是哪件事办完了，带你的口吻。任务名一个字都不许改。',
+  'proactive-calendar': '你发一条日程预告通知：说清下一场日程和还有多久，提醒他别迟到。日程名、时间、地点一个字都不许改。',
+  'proactive-sms': '你发一条通知告诉他有新短信要看（只知道类别，不知道正文，不许编正文内容），带你的口吻。',
+  'proactive-weather': '你发一条天气关心通知：把天气建议用你的口吻说出来，建议内容不许改、不许加没给你的天气信息。',
+  'proactive-place': '他到家/出门了，你发一条消息关心他一句，带你的口吻，不提定位细节。',
+};
+
+export function sceneInstruction(scene) {
+  return SCENES[scene] || '你主动跟他说一句话，带你的口吻。';
+}
+
+/** 模型输出清洗：去引号/代码围栏/括号舞台指示，压成一到两句。 */
+export function sanitizeLine(raw, maxChars = 120) {
+  let t = String(raw || '').trim();
+  t = t.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
+  // 模型偶尔带「文案：」前缀
+  t = t.replace(/^(文案|动态|回复|问候|通知)[：:]\s*/, '');
+  // 去括号/星号舞台指示（与 persona 口径一致：情绪用话说）
+  t = t.replace(/[（(][^（）()]{0,40}[）)]/g, '').replace(/\*[^*]{0,40}\*/g, '');
+  t = t.split(/\n+/)
+    .map(s => s.trim().replace(/^["「『“]+|["」』”]+$/g, '').trim())
+    .filter(Boolean).slice(0, 2).join('');
+  t = t.replace(/\s+/g, ' ').trim();
+  if (t.length > maxChars) t = t.slice(0, maxChars).replace(/[，、；：]$/, '') + '…';
+  return t;
+}
+
+function validLine(t) {
+  return t.length >= 2 && !/作为\s*AI|语言模型|系统提示|system prompt/i.test(t);
+}
+
+function adaptStorage(storage) {
+  if (storage && typeof storage.getItem === 'function') {
+    return {
+      get: k => { try { return storage.getItem(k); } catch { return null; } },
+      set: (k, v) => { try { storage.setItem(k, v); } catch { /* 存不下不抛 */ } },
+      remove: k => { try { storage.removeItem(k); } catch { /* 同上 */ } },
+    };
+  }
+  if (storage && typeof storage.get === 'function') {
+    return {
+      get: k => storage.get(k),
+      set: (k, v) => storage.set(k, v),
+      remove: k => (typeof storage.remove === 'function' ? storage.remove(k) : storage.set(k, null)),
+    };
+  }
+  try {
+    const ls = globalThis.localStorage;
+    if (ls) return adaptStorage(ls);
+  } catch { /* 内存兜底 */ }
+  const m = new Map();
+  return { get: k => (m.has(k) ? m.get(k) : null), set: (k, v) => m.set(k, v), remove: k => m.delete(k) };
+}
+
+export function createLineGen({
+  complete = null, canGenerate = null, contextFor = null,
+  storage, now = () => Date.now(), timeoutMs = 20_000,
+} = {}) {
+  const kv = adaptStorage(storage);
+  let cfg = { complete, canGenerate, contextFor };
+  const inflightMicro = new Map();
+
+  const gate = () => {
+    if (typeof cfg.complete !== 'function') return { ok: false, reason: 'no-model' };
+    if (typeof cfg.canGenerate === 'function') {
+      try {
+        const r = cfg.canGenerate();
+        if (r === true) return { ok: true };
+        return { ok: false, reason: (r && r.reason) || 'not-ready' };
+      } catch { return { ok: false, reason: 'not-ready' }; }
+    }
+    return { ok: true };
+  };
+
+  function buildMessages({ personaId, mode, scene, facts, emotion }) {
+    const p = resolvePersona(personaId);
+    const m = normalizeMode(mode);
+    let ctx = {};
+    try { ctx = cfg.contextFor?.(p.id) || {}; } catch { ctx = {}; }
+    const mood = emotion || ctx.moodLabel || '';
+    const parts = [
+      p.systemPrompt(m, { title: ctx.title || undefined }),
+      '',
+      `【这次的场景】${sceneInstruction(scene)}`,
+    ];
+    if (mood) parts.push(`你现在的心情：${mood}，语气里自然带出来。`);
+    if (facts) parts.push(`【真事实，只能用这些，不许编造或改动】${facts}`);
+    parts.push(
+      '只输出你要说的那句话本身：一到两句，口语，像真人。'
+      + '不要解释、不要加引号、不要写括号或星号里的动作表情旁白、不要照抄人设里的语气示例。',
+    );
+    return [
+      { role: 'system', content: parts.join('\n') },
+      { role: 'user', content: '现在就写这一句。' },
+    ];
+  }
+
+  /**
+   * 生成一句。返回 {text, source:'model'|'fallback', reason?}；
+   * mustInclude：事实校验 token 数组，生成文缺任一即判废回落。
+   */
+  async function generate({
+    personaId, mode = 'assistant', scene, facts = '', emotion = '',
+    fallback = '', maxChars = 120, mustInclude = [],
+  } = {}) {
+    const fb = { text: fallback, source: 'fallback' };
+    const g = gate();
+    if (!g.ok) return { ...fb, reason: g.reason };
+    // 推理模型思考会吃 token（真模型实测 400 不够出正文），给足
+    // 1200；空输出/丢事实重试一次，再不行回落兜底明说。
+    let lastReason = 'invalid-output';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const raw = await cfg.complete(
+          buildMessages({ personaId, mode, scene, facts, emotion }),
+          { timeoutMs, idleTimeoutMs: timeoutMs, retries: 0, maxTokens: 1200 },
+        );
+        const text = sanitizeLine(raw, maxChars);
+        if (!validLine(text)) { lastReason = 'invalid-output'; continue; }
+        if (mustInclude.some(tok => tok && !text.includes(tok))) {
+          lastReason = 'fact-dropped'; continue;
+        }
+        return { text, source: 'model' };
+      } catch (e) {
+        return { ...fb, reason: e?.code || 'generate-failed' };
+      }
+    }
+    return { ...fb, reason: lastReason };
+  }
+
+  // ------------------------------------------------------------ 微台词缓存
+  const microKey = (personaId, mode) =>
+    `${resolvePersona(personaId).id}:${normalizeMode(mode)}`;
+  function loadCache() {
+    try {
+      const parsed = JSON.parse(kv.get(LINEGEN_KEY) || 'null');
+      if (parsed && typeof parsed === 'object' && parsed.entries) return parsed;
+    } catch { /* 脏数据回空 */ }
+    return { v: 1, entries: {} };
+  }
+  /** 同步取微台词：缓存有就轮换取，没有回 fallback（模板池）。 */
+  function microLine(personaId, mode, kind, fallback, seed = 0) {
+    const entry = loadCache().entries[microKey(personaId, mode)];
+    const pool = entry?.lines?.[kind];
+    if (Array.isArray(pool) && pool.length) {
+      const n = Number.isFinite(seed) ? Math.abs(Math.floor(seed)) : 0;
+      return { text: pool[n % pool.length], source: 'model' };
+    }
+    return { text: fallback, source: 'fallback', reason: 'micro-cache-empty' };
+  }
+  function microStale(personaId, mode) {
+    const entry = loadCache().entries[microKey(personaId, mode)];
+    return !entry || now() - (entry.at || 0) > MICRO_TTL_MS;
+  }
+  /**
+   * 后台批量预生成微台词池（一次调用产全部 kind×3 条）。
+   * 失败/未配置静默回 {ok:false, reason}，旧缓存保留不清空。
+   */
+  async function refreshMicro(personaId, mode = 'assistant', { force = false } = {}) {
+    const key = microKey(personaId, mode);
+    if (!force && !microStale(personaId, mode)) return { ok: true, reason: 'fresh' };
+    if (inflightMicro.has(key)) return inflightMicro.get(key);
+    const g = gate();
+    if (!g.ok) return { ok: false, reason: g.reason };
+    const job = (async () => {
+      try {
+        const p = resolvePersona(personaId);
+        const m = normalizeMode(mode);
+        let ctx = {};
+        try { ctx = cfg.contextFor?.(p.id) || {}; } catch { ctx = {}; }
+        const spec = [
+          ['remembered', '你刚把他说的一件事记在心里了，跟他确认一句（不要带数字条数）'],
+          ['taskDone', '你刚帮他办完一件事，跟他报喜一句'],
+          ['needYou', '有一件事需要他本人点头确认，你喊他一下'],
+          ['accepted', '他派了一件活给你，你接单确认一句'],
+          ['done', '后台的活办完了，你跟他报信一句'],
+          ['failed', '后台的活卡住了没办成，你跟他说明一句，不甩锅'],
+          ['hero-morning', '早上他打开 App 首页，你跟他打招呼一句'],
+          ['hero-afternoon', '下午他打开 App 首页，你跟他打招呼一句'],
+          ['hero-evening', '晚上他打开 App 首页，你跟他打招呼一句'],
+          ['hero-night', '深夜他打开 App 首页，你跟他打招呼一句'],
+          ['flavorOpen', '你刚帮他办完一件小事，汇报前的开场白半句（不超过 8 字，以逗号或句号结尾）'],
+          ['flavorClose', '你刚帮他办完一件小事，汇报后的收尾一句（带你的口吻）'],
+        ];
+        const messages = [
+          {
+            role: 'system',
+            content: [
+              p.systemPrompt(m, { title: ctx.title || undefined }),
+              '',
+              '【这次的任务】为下面每个场景各写 3 句不同的话，每句不超过 30 字，口语、像真人，不要括号旁白，不要照抄人设示例。',
+              ...spec.map(([k, d]) => `- ${k}：${d}`),
+              '只输出一个 JSON 对象，键是场景名，值是 3 句话组成的数组，不要任何解释文字。',
+            ].join('\n'),
+          },
+          { role: 'user', content: '现在就写，输出 JSON。' },
+        ];
+        const raw = await cfg.complete(messages,
+          { timeoutMs: 45_000, idleTimeoutMs: 45_000, retries: 0, maxTokens: 2500 });
+        const jsonText = String(raw || '').match(/\{[\s\S]*\}/)?.[0];
+        const parsed = jsonText ? JSON.parse(jsonText) : null;
+        if (!parsed || typeof parsed !== 'object') return { ok: false, reason: 'invalid-output' };
+        const lines = {};
+        for (const kind of MICRO_KINDS) {
+          const arr = (Array.isArray(parsed[kind]) ? parsed[kind] : [])
+            .map(s => sanitizeLine(s, 40)).filter(validLine).slice(0, 3);
+          if (arr.length) lines[kind] = arr;
+        }
+        if (!Object.keys(lines).length) return { ok: false, reason: 'invalid-output' };
+        const cache = loadCache();
+        cache.entries[key] = { at: now(), lines };
+        kv.set(LINEGEN_KEY, JSON.stringify(cache));
+        return { ok: true, kinds: Object.keys(lines).length };
+      } catch (e) {
+        return { ok: false, reason: e?.code || 'generate-failed' };
+      } finally {
+        inflightMicro.delete(key);
+      }
+    })();
+    inflightMicro.set(key, job);
+    return job;
+  }
+
+  return {
+    generate, microLine, microStale, refreshMicro,
+    /** 装配层注入真 complete/闸门/情境（单例模式）；测试直接传参构造。 */
+    configure(patch = {}) { cfg = { ...cfg, ...patch }; },
+    gate,
+    clearTraces() { kv.remove(LINEGEN_KEY); },
+  };
+}
+
+/** 应用单例：assembly configure 注入 BYOK complete；未注入时全走兜底明说。 */
+export const lineGen = createLineGen();
+
+/** 首页问候微台词 kind（按时段）。 */
+export function heroKindForHour(hour) {
+  return `hero-${periodForHour(hour)}`;
+}

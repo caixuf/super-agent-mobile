@@ -88,5 +88,7 @@ test('没授权情境不编造：无 context 时只有时段问候', () => {
   const d = g.evaluate({ now: at(9), persona: 'qingchun', mode: 'assistant' });
   assert.equal(d.greet, true);
   assert.doesNotMatch(d.body, /日程|天气|降温|分钟/);
-  assert.deepEqual(d.chips, []);
+  // 同步路径=离线兜底文案，chips 明说不冒充模型生成
+  assert.deepEqual(d.chips, ['离线文案']);
+  assert.equal(d.source, 'fallback');
 });

@@ -9,8 +9,10 @@
 // bot 为中心（docs/bot-centered.md）：问候账（上次问候/时段/日上限/
 // 日志）按 bot 分账——小桃早上问候过不挡澜姐开口；lastSeenAt 是
 // App 在场打点（用户级）全局一份。旧版平铺状态迁移归默认 bot。
-// 文案人设口吻：时段问候走 persona greetingFor（双档），久未聊走
-// miss 句池；情境句只拼一句最要紧的（日程 > 提醒 > 天气），
+// 文案走 BYOK 大模型按人设+情绪+场景现生成（line-gen 注入
+// generateLine，evaluateAsync）；persona 问候/miss 句池只作离线/
+// 失败兜底，兜底在 decision.source 明说 + chips 标「离线文案」。
+// 情境事实句（日程/提醒/天气）确定性拼接不经模型改写防改数，
 // 其余情境以小字 chips 呈现，不编造没读到的数据。
 import { greetingFor, normalizeMode, periodForHour, pickLine, resolvePersona } from './persona.js';
 
@@ -84,7 +86,7 @@ function composeContext({ now, context, reminders, emotionMood, idleMs }) {
   return { sentence, chips: chips.slice(0, 3) };
 }
 
-export function createGreeting({ storage, now = () => Date.now() } = {}) {
+export function createGreeting({ storage, now = () => Date.now(), generateLine = null } = {}) {
   const kv = adaptStorage(storage
     ?? (typeof localStorage !== 'undefined' ? localStorage : undefined));
 
@@ -146,12 +148,45 @@ export function createGreeting({ storage, now = () => Date.now() } = {}) {
       saveState(s);
     },
     /**
-     * 进 App/回前台评估：input {persona, mode, context, reminders,
-     * emotionMood, lastChatAt, trigger:'boot'|'foreground'}
-     * 返回 {greet, reason, title?, body?, chips?, period?}；
+     * 进 App/回前台评估（同步兜底路径）：input {persona, mode,
+     * context, reminders, emotionMood, lastChatAt, trigger}
+     * 返回 {greet, reason, title?, body?, chips?, period?, source?}；
      * greet 时已记账（频率闸），调用方只负责展示卡片。
+     * 模型生成走 evaluateAsync。
      */
     evaluate(input = {}) {
+      const d = this.decide(input);
+      if (!d.greet) return d;
+      return this.commit(d, d.fallbackBody, 'fallback');
+    },
+    /**
+     * 评估（模型生成路径）：先 decide 过闸（闸住不浪费模型调用），
+     * 大模型写问候句，情境事实句确定性拼接；失败回落兜底明说。
+     */
+    async evaluateAsync(input = {}) {
+      const d = this.decide(input);
+      if (!d.greet) return d;
+      if (typeof generateLine !== 'function') {
+        return this.commit(d, d.fallbackBody, 'fallback');
+      }
+      const gen = await generateLine({
+        personaId: d.personaId, mode: d.mode, scene: 'greeting',
+        emotion: input.emotionMood || '',
+        facts: [
+          `时段：${d.period}`,
+          d.idleMs >= 3600e3 ? `你们约 ${Math.floor(d.idleMs / 3600e3)} 小时没聊了` : '你们刚聊过不久',
+          d.reason === 'first' ? '这是你第一次主动跟他打招呼' : '',
+        ].filter(Boolean).join('；'),
+        fallback: d.fallbackGreeting,
+        maxChars: 90,
+      });
+      const body = d.sentence
+        ? `${gen.text}${/[。！？…]$/.test(gen.text) ? '' : '。'}${d.sentence}`
+        : gen.text;
+      return this.commit(d, body, gen.source);
+    },
+    /** 过闸判定（不记问候账）：greet 时产出 commit 所需全部上下文。 */
+    decide(input = {}) {
       const at = Number.isFinite(input.now) ? input.now : now();
       const state = loadState();
       const { bot } = botOf(state, input.persona);
@@ -186,28 +221,42 @@ export function createGreeting({ storage, now = () => Date.now() } = {}) {
       const p = resolvePersona(input.persona);
       const mode = normalizeMode(input.mode);
       const seed = new Date(at).getDate() * 10 + new Date(at).getHours();
-      let body;
+      let greeting;
       if (idleMs >= 8 * 3600e3 && mode === 'companion') {
-        body = pickLine(p, 'miss', seed) || greetingFor(p, new Date(at).getHours(), mode);
+        greeting = pickLine(p, 'miss', seed) || greetingFor(p, new Date(at).getHours(), mode);
       } else {
-        body = greetingFor(p, new Date(at).getHours(), mode);
-        if (idleMs >= 8 * 3600e3) body = `好久不见。${body}`;
+        greeting = greetingFor(p, new Date(at).getHours(), mode);
+        if (idleMs >= 8 * 3600e3) greeting = `好久不见。${greeting}`;
       }
       const { sentence, chips } = composeContext({
         now: at, context: input.context, reminders: input.reminders,
         emotionMood: input.emotionMood, idleMs,
       });
-      if (sentence) body = `${body}${body.endsWith('。') || body.endsWith('！') ? '' : '。'}${sentence}`;
-
-      bot.lastGreetAt = at;
-      bot.greetPeriods = [...new Set([...bot.greetPeriods, period])];
+      const fallbackBody = sentence
+        ? `${greeting}${greeting.endsWith('。') || greeting.endsWith('！') ? '' : '。'}${sentence}`
+        : greeting;
+      return {
+        greet: true, at, period, idleMs, chips, sentence,
+        personaId: p.id, mode, title: p.name,
+        fallbackGreeting: greeting, fallbackBody,
+        reason: firstEver ? 'first' : longAway ? 'long-away' : 'new-period',
+        trigger: input.trigger || 'boot',
+        _state: state, _bot: bot,
+      };
+    },
+    /** 记账并产出展示决策；source 明说模型/兜底，兜底 chips 标注。 */
+    commit(d, body, source) {
+      const { _state: state, _bot: bot } = d;
+      bot.lastGreetAt = d.at;
+      bot.greetPeriods = [...new Set([...bot.greetPeriods, d.period])];
       bot.countToday += 1;
-      bot.log = [...bot.log, { at, period, trigger: input.trigger || 'boot', body }].slice(-20);
+      bot.log = [...bot.log,
+        { at: d.at, period: d.period, trigger: d.trigger, body, source }].slice(-20);
       saveState(state);
       return {
-        greet: true,
-        reason: firstEver ? 'first' : longAway ? 'long-away' : 'new-period',
-        title: p.name, body, chips, period,
+        greet: true, reason: d.reason, title: d.title, body,
+        chips: source === 'fallback' ? [...d.chips, '离线文案'].slice(0, 4) : d.chips,
+        period: d.period, source,
       };
     },
     clearTraces() {

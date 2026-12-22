@@ -5,8 +5,11 @@
 // 动态只存本地可删；聊天可触发发一条（chat-tools post_moment）。
 //
 // 口径：
-//   - 文案本地人设模板生成，不依赖模型：不填 key/离线也能发，
-//     不冒充模型生成。配图默认她主动发+场景生图自动（2026-12-22
+//   - 文案走 BYOK 大模型按人设+情绪+场景现生成（line-gen 注入
+//     generateLine，postAsync/maybeAutoAsync/commentAsync）；
+//     本地文案池只作离线/失败兜底，兜底落 textSource:'fallback'
+//     明说，不冒充模型生成。同步 post/maybeAuto/comment 是兜底
+//     路径（无注入/私密/指定文案时用）。配图默认她主动发+场景生图自动（2026-12-22
 //     拍板）：场景池按情绪/类型选，装配层走用户 MiniMax H3-Image
 //     约 ¥0.143/张，设置可关+费用明示，失败回落预设形象图明说。
 //   - 触发：日常时段 + 情绪高点/任务完成/纪念日/亲密度升级/
@@ -271,6 +274,9 @@ function sanitizePost(raw) {
       id: String(c.id || ''),
       author: c.author === 'her' ? 'her' : 'user',
       text: c.text.trim().slice(0, MOMENTS_LIMITS.commentMax),
+      // 她的回复来源明说：model=大模型生成，fallback=离线兜底文案
+      source: c.author === 'her'
+        ? (c.source === 'model' ? 'model' : 'fallback') : '',
       at: Number(c.at) || createdAt,
     })) : [];
   return {
@@ -278,6 +284,9 @@ function sanitizePost(raw) {
     personaId: PERSONAS[raw.personaId] ? raw.personaId : 'xiaotao',
     kind: MOMENT_KINDS.includes(raw.kind) ? raw.kind : 'daily',
     source: ['auto', 'chat', 'manual'].includes(raw.source) ? raw.source : 'auto',
+    // 文案来源明说：model=大模型生成，chat=聊天里指定，fallback=离线兜底
+    textSource: ['model', 'chat', 'fallback'].includes(raw.textSource)
+      ? raw.textSource : 'fallback',
     text,
     image: typeof raw.image === 'string' && !raw.image.startsWith('data:') ? raw.image.slice(0, 500) : '',
     imageRef: raw.imageRef === 'current' || (typeof raw.image === 'string' && raw.image.startsWith('data:')) ? 'current' : '',
@@ -297,7 +306,7 @@ function sanitizePost(raw) {
 let uidSeq = 0;
 const uid = now => `m${now.toString(36)}${(++uidSeq).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-export function createMoments({ storage, now = () => Date.now(), onGain = null } = {}) {
+export function createMoments({ storage, now = () => Date.now(), onGain = null, generateLine = null } = {}) {
   const kv = adaptStorage(storage);
   let state = null;
 
@@ -450,13 +459,25 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     return { ok: true };
   }
 
-  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', trigger = '' }) {
+  // 离线兜底文案：种子取句 + 躲最近 5 条防复读（仅兜底路径用）。
+  function fallbackMomentText(personaId, kind, mode, ts) {
+    const recent = new Set(load().posts.slice(0, 5).map(p => p.text));
+    let seed = Math.floor(ts / 86400_000) + load().dayCount.total;
+    let body = momentText(personaId, kind, mode, seed);
+    for (let i = 0; i < 8 && recent.has(body); i++) {
+      body = momentText(personaId, kind, mode, ++seed);
+    }
+    return body;
+  }
+
+  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', trigger = '', textSource = 'fallback' }) {
     const s = load();
     const p = resolvePersona(personaId);
     const post = {
       id: uid(ts), personaId: p.id,
       kind: MOMENT_KINDS.includes(kind) ? kind : 'daily',
-      source, text: String(text).trim().slice(0, MOMENTS_LIMITS.textMax),
+      source, textSource,
+      text: String(text).trim().slice(0, MOMENTS_LIMITS.textMax),
       image: typeof image === 'string' && !image.startsWith('data:') ? image : '',
       imageRef: typeof image === 'string' && image.startsWith('data:') ? 'current' : '',
       imageData: '', scene: MOMENT_SCENES[scene] ? scene : '',
@@ -543,11 +564,14 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     },
 
     /**
-     * 发一条。source: auto|chat|manual；text 缺省按 kind 模板生成。
+     * 发一条（同步兜底路径）。source: auto|chat|manual；text 缺省
+     * 按 kind 取离线兜底文案池并标 textSource:'fallback' 明说；
+     * 指定 text 时 textSource 缺省 'chat'。模型生成走 postAsync。
      * 返回 {ok, post?, reason?, message}，闸住/私密明说不假成功。
      */
     post({ personaId, mode = 'assistant', kind = 'daily', text = '', image = '',
-      source = 'manual', privateMode = false, trigger = '', mood = '' } = {}) {
+      source = 'manual', privateMode = false, trigger = '', mood = '',
+      textSource = '' } = {}) {
       const ts = now();
       if (privateMode) {
         return { ok: false, reason: 'private', message: '私密模式开着，她不发动态。关掉私密模式再发。' };
@@ -557,34 +581,57 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       const effKind = normalizeMode(mode) !== 'companion' && (kind === 'miss' || kind === 'mood')
         ? 'daily' : kind;
       let body = String(text || '').trim();
-      if (!body) {
-        const recent = new Set(load().posts.slice(0, 5).map(p => p.text));
-        let seed = Math.floor(ts / 86400_000) + load().dayCount.total;
-        body = momentText(personaId, effKind, mode, seed);
-        for (let i = 0; i < 8 && recent.has(body); i++) {
-          body = momentText(personaId, effKind, mode, ++seed);
-        }
-      }
+      const effTextSource = textSource || (body ? 'chat' : 'fallback');
+      if (!body) body = fallbackMomentText(personaId, effKind, mode, ts);
       const snap = snapshotState();
       const scene = sceneForMoment({
         kind: effKind, mood, period: periodForHour(new Date(ts).getHours()),
         seed: Math.floor(ts / 3600_000),
       });
-      const post = doPost({ personaId, mode, kind: effKind, text: body, image, source, ts, scene, trigger });
+      const post = doPost({ personaId, mode, kind: effKind, text: body, image, source, ts, scene, trigger, textSource: effTextSource });
       if (!saveOrRollback(snap)) {
         return { ok: false, reason: 'storage-full', message: '手机存储满了，这条没存上，删几条旧动态再试。' };
       }
-      return { ok: true, post };
+      return { ok: true, post, textSource: effTextSource };
     },
 
     /**
-     * 自动发检查（开 App/回前台/进朋友圈屏时调）：pending 庆祝优先，
-     * 否则按时段选类型。闸住静默返回 {ok:false, reason} 不打扰。
+     * 发一条（模型生成路径）：先过闸再调 BYOK 大模型按人设+情绪+
+     * 场景写文案，失败/离线/没填 key 回落兜底池并明说来源。
+     * 指定 text（聊天里她已写好）不重复生成。
      */
-    maybeAuto({ personaId, mode = 'assistant', image = '', privateMode = false,
+    async postAsync(args = {}) {
+      const { personaId, mode = 'assistant', kind = 'daily', text = '',
+        source = 'manual', privateMode = false, trigger = '', mood = '',
+        facts = '' } = args;
+      if (privateMode || String(text || '').trim() || typeof generateLine !== 'function') {
+        return this.post(args);
+      }
+      const ts = now();
+      const g = gate(source, ts, resolvePersona(personaId).id, trigger);
+      if (!g.ok) return g;
+      const effKind = normalizeMode(mode) !== 'companion' && (kind === 'miss' || kind === 'mood')
+        ? 'daily' : kind;
+      const scene = trigger === 'jealous' ? 'moment-jealous' : `moment-${effKind}`;
+      const gen = await generateLine({
+        personaId, mode, scene, emotion: mood,
+        facts: [facts, `时段：${periodForHour(new Date(ts).getHours())}`,
+          trigger ? `触发原因：${trigger}` : ''].filter(Boolean).join('；'),
+        fallback: fallbackMomentText(personaId, effKind, mode, ts),
+        maxChars: 140,
+      });
+      return this.post({ ...args, text: gen.text, textSource: gen.source });
+    },
+
+    /**
+     * 自动发计划（只读不落盘）：选事件/庆祝/时段类型，产出
+     * {postArgs, scene, facts, fallbackText, onResult} 或 {none}。
+     * 同步 maybeAuto 与模型版 maybeAutoAsync 共用同一计划口径。
+     */
+    planAuto({ personaId, mode = 'assistant', image = '', privateMode = false,
       event = null, mood = '' } = {}) {
       const ts = now();
-      if (privateMode) return { ok: false, reason: 'private' };
+      if (privateMode) return { none: { ok: false, reason: 'private' } };
       const s = load();
       // 事件触发（情绪高点/任务完成/纪念日/日程节点）：同日同类去重，
       // 闸住入队顺延不丢；重要事件绕每日自动一条（gate 内口径）。
@@ -593,47 +640,108 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         const evPersona = PERSONAS[ev.personaId] ? ev.personaId : personaId;
         const key = `${evPersona}:${ev.type}`;
         if (s.eventKeys[key] === dayKey(ts)) {
-          if (!event) { s.pendingEvents.shift(); save(); }
-          return { ok: false, reason: 'event-deduped' };
+          return { none: { ok: false, reason: 'event-deduped' },
+            onNone: () => { if (!event) { s.pendingEvents.shift(); save(); } } };
         }
         const kind = ev.type === 'emotion-high' || ev.type === 'jealous' ? 'mood'
           : ev.type === 'miss' ? 'miss' : 'celebrate';
-        const r = this.post({
-          personaId: evPersona, mode, kind, source: 'auto', privateMode,
-          image: evPersona === personaId ? image : '',
-          trigger: ev.type, mood: ev.mood || mood,
-          text: ev.type === 'jealous'
-            ? (resolvePersona(evPersona).lines.jealous?.[Math.floor(ts / 3600_000) % 3] || '')
-            : ev.title ? `${momentText(evPersona, kind, mode, Math.floor(ts / 86400_000))}（${ev.title}）` : '',
-        });
-        if (r.ok) {
-          s.eventKeys[key] = dayKey(ts);
-          if (!event) s.pendingEvents.shift();
-          save();
-        } else if (event && r.reason !== 'auto-off') {
-          this.queueEvent(evPersona, ev.type, ev.title || '');
-        }
-        return r;
+        const fallbackText = ev.type === 'jealous'
+          ? (resolvePersona(evPersona).lines.jealous?.[Math.floor(ts / 3600_000) % 3] || '')
+          : ev.title ? `${momentText(evPersona, kind, mode, Math.floor(ts / 86400_000))}（${ev.title}）` : '';
+        return {
+          postArgs: {
+            personaId: evPersona, mode, kind, source: 'auto', privateMode,
+            image: evPersona === personaId ? image : '',
+            trigger: ev.type, mood: ev.mood || mood, text: fallbackText, textSource: 'fallback',
+          },
+          scene: ev.type === 'jealous' ? 'moment-jealous' : `moment-${kind}`,
+          facts: ev.title ? `事件：${ev.title}` : `事件类型：${ev.type}`,
+          fallbackText,
+          onResult: (r) => {
+            if (r.ok) {
+              s.eventKeys[key] = dayKey(ts);
+              if (!event) s.pendingEvents.shift();
+              save();
+            } else if (event && r.reason !== 'auto-off') {
+              this.queueEvent(evPersona, ev.type, ev.title || '');
+            }
+          },
+        };
       }
       if (s.pendingCelebrates.length) {
         const pc = s.pendingCelebrates[0];
-        const r = this.post({
-          // 庆祝动态署名是升级的人设，配图不得串当前形象的图
-          personaId: pc.personaId, mode, kind: 'celebrate',
-          image: pc.personaId === personaId ? image : '',
-          source: 'auto', privateMode, trigger: 'intimacy-level',
-          text: pc.levelName
-            ? `${momentText(pc.personaId, 'celebrate', mode, Math.floor(ts / 86400_000))}（亲密度到「${pc.levelName}」啦）`
-            : '',
-        });
-        if (r.ok) { s.pendingCelebrates.shift(); s.pendingCelebrate = s.pendingCelebrates[0] || null; save(); }
-        return r;
+        const fallbackText = pc.levelName
+          ? `${momentText(pc.personaId, 'celebrate', mode, Math.floor(ts / 86400_000))}（亲密度到「${pc.levelName}」啦）`
+          : '';
+        return {
+          postArgs: {
+            // 庆祝动态署名是升级的人设，配图不得串当前形象的图
+            personaId: pc.personaId, mode, kind: 'celebrate',
+            image: pc.personaId === personaId ? image : '',
+            source: 'auto', privateMode, trigger: 'intimacy-level',
+            text: fallbackText, textSource: 'fallback',
+          },
+          scene: 'moment-celebrate',
+          facts: pc.levelName ? `你们的亲密度刚升到「${pc.levelName}」` : '你们的关系刚升了一级',
+          fallbackText,
+          onResult: (r) => {
+            if (r.ok) { s.pendingCelebrates.shift(); s.pendingCelebrate = s.pendingCelebrates[0] || null; save(); }
+          },
+        };
       }
       const period = periodForHour(new Date(ts).getHours());
       const kind = period === 'morning' ? 'daily'
         : period === 'afternoon' ? 'mood'
         : normalizeMode(mode) === 'companion' ? 'miss' : 'daily';
-      return this.post({ personaId, mode, kind, image, source: 'auto', privateMode, mood });
+      return {
+        postArgs: { personaId, mode, kind, image, source: 'auto', privateMode, mood },
+        scene: `moment-${kind}`,
+        facts: `时段：${period}`,
+        fallbackText: '',
+        onResult: () => {},
+      };
+    },
+
+    /**
+     * 自动发检查（同步兜底路径）：计划后直接发，文案走兜底池明说。
+     * 闸住静默返回 {ok:false, reason} 不打扰。
+     */
+    maybeAuto(args = {}) {
+      const plan = this.planAuto(args);
+      if (plan.none) { plan.onNone?.(); return plan.none; }
+      const r = this.post(plan.postArgs);
+      plan.onResult(r);
+      return r;
+    },
+
+    /**
+     * 自动发检查（模型生成路径）：计划 → 过闸预检（闸住不浪费
+     * 模型调用）→ 大模型写文案 → 落盘；失败回落兜底池明说来源。
+     */
+    async maybeAutoAsync(args = {}) {
+      const plan = this.planAuto(args);
+      if (plan.none) { plan.onNone?.(); return plan.none; }
+      const { postArgs } = plan;
+      if (typeof generateLine !== 'function') {
+        const r = this.post(postArgs);
+        plan.onResult(r);
+        return r;
+      }
+      const ts = now();
+      const g = gate(postArgs.source, ts, resolvePersona(postArgs.personaId).id, postArgs.trigger);
+      if (!g.ok) { plan.onResult(g); return g; }
+      const effKind = normalizeMode(postArgs.mode) !== 'companion'
+        && (postArgs.kind === 'miss' || postArgs.kind === 'mood') ? 'daily' : postArgs.kind;
+      const gen = await generateLine({
+        personaId: postArgs.personaId, mode: postArgs.mode,
+        scene: plan.scene, facts: plan.facts, emotion: postArgs.mood || '',
+        fallback: plan.fallbackText
+          || fallbackMomentText(postArgs.personaId, effKind, postArgs.mode, ts),
+        maxChars: 140,
+      });
+      const r = this.post({ ...postArgs, text: gen.text, textSource: gen.source });
+      plan.onResult(r);
+      return r;
     },
 
     /** 重要事件入队（任务完成/纪念日等，闸内顺延补发，同日同类去重）。 */
@@ -683,7 +791,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
      * 评论 + 她即时回复。私密模式：你的评论存本地，她不回（明说）。
      * 返回 {ok, post, reply?, gained, message?}。
      */
-    comment(id, text, { mode = 'assistant', privateMode = false } = {}) {
+    comment(id, text, { mode = 'assistant', privateMode = false, replyOverride = null } = {}) {
       const s = load();
       const post = s.posts.find(p => p.id === id);
       if (!post) return { ok: false, reason: 'not-found', message: '这条动态已经不在了。' };
@@ -697,7 +805,10 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       if (!privateMode) {
         reply = {
           id: uid(ts + 1), author: 'her',
-          text: replyText(post.personaId, body, mode, post.comments.length + Math.floor(ts / 3600_000)),
+          // 模型生成回复经 replyOverride 注入；缺省走离线兜底池明说
+          text: replyOverride?.text
+            || replyText(post.personaId, body, mode, post.comments.length + Math.floor(ts / 3600_000)),
+          source: replyOverride?.source === 'model' ? 'model' : 'fallback',
           at: ts,
         };
         post.comments = [...post.comments, reply].slice(-MOMENTS_LIMITS.maxComments);
@@ -715,6 +826,29 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
         ok: true, post, reply, gained,
         message: privateMode ? '私密模式开着，她先不回你。' : '',
       };
+    },
+
+    /**
+     * 评论 + 她模型回复：大模型按人设+动态原文+他的评论现回一句，
+     * 失败/离线回落兜底池并在 reply.source 明说。私密不生成不回。
+     */
+    async commentAsync(id, text, { mode = 'assistant', privateMode = false, mood = '' } = {}) {
+      const post = load().posts.find(p => p.id === id);
+      const body = String(text || '').trim();
+      if (!post || !body || privateMode || typeof generateLine !== 'function') {
+        return this.comment(id, text, { mode, privateMode });
+      }
+      const gen = await generateLine({
+        personaId: post.personaId, mode, scene: 'moment-reply', emotion: mood,
+        facts: `你刚发的动态：「${post.text}」；他的评论：「${body.slice(0, 200)}」`,
+        fallback: replyText(post.personaId, body, mode,
+          post.comments.length + Math.floor(now() / 3600_000)),
+        maxChars: 100,
+      });
+      return this.comment(id, text, {
+        mode, privateMode,
+        replyOverride: { text: gen.text, source: gen.source },
+      });
     },
 
     remove(id) {

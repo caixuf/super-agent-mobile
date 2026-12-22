@@ -11,6 +11,8 @@
 // 登记为不可调用，模型看不到、校验明说未实现，不假成功。
 
 import { PHONE_TOOLS } from './phone-control.js';
+// 胶囊台词大模型预生成缓存优先，本地句池仅离线兜底（line-gen）
+import { lineGen } from './line-gen.js';
 
 export const TOOL_LAYER_VERSION = 1;
 export const QUEUE_KEY = 'sa_tool_queue_v1';
@@ -256,11 +258,14 @@ done: ['办完了', '已落地', '处理完毕'],
 failed: ['没办成，我在看', '碰壁了', '这件卡住了'],
 },
 };
-function pickLine(kind, title, personaName = '小桃') {
+function pickLine(kind, title, personaName = '小桃', personaId = '', mode = 'assistant') {
 const pool = (personaName === '小桃' ? LINES.xiaotao : LINES.nova)[kind];
 let h = 0;
 for (const ch of String(title)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-return pool[h % pool.length];
+const fallback = pool[h % pool.length];
+// 大模型预生成微台词（按人设+档位缓存）优先；没缓存才用兜底句池
+const id = personaId || (personaName === '小桃' ? 'xiaotao' : 'lanjie');
+return lineGen.microLine(id, mode, kind, fallback, h).text;
 }
 // 后端原文清洗：去掉主机注入的记忆召回日志头（[mem] … recalled N memories），
 // 这种英文日志腔不端给用户；正文一字不动。
@@ -270,7 +275,7 @@ return String(text || '').replace(/^\[mem\][^\n]*?recalled \d+ memories\s*/, '')
 const DONE = new Set(['done', 'completed', 'complete', 'success', 'succeeded']);
 const FAILED = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled', 'aborted']);
 
-export function capsuleFromTask(task, { personaName = '小桃'} = {}) {
+export function capsuleFromTask(task, { personaName = '小桃', personaId = '', mode = 'assistant'} = {}) {
 const status = String(task?.status || 'unknown').toLowerCase();
 const needsYou = task?.needs_you === true
 || ['waiting', 'pending', 'blocked', 'needs-input', 'awaiting', 'needs-you', 'needs_you', 'waiting-confirm', 'confirm'].includes(status);
@@ -283,10 +288,10 @@ const detail = String(task?.detail || task?.description || task?.summary || '').
 const pct = typeof task?.progress === 'number'
 ? ` ${Math.round(Math.min(1, Math.max(0, task.progress)) * 100)}%`: '';
 const line = {
-running: `${pickLine('accepted', title, personaName)}：${title}${pct}`,
+running: `${pickLine('accepted', title, personaName, personaId, mode)}：${title}${pct}`,
 'needs-you': `需要你确认：${title}${detail ? `（${detail}）` : '（详情在连接页/电脑上）'}`,
-done: `${pickLine('done', title, personaName)}：${title}`,
-failed: `${pickLine('failed', title, personaName)}：${title}`,
+done: `${pickLine('done', title, personaName, personaId, mode)}：${title}`,
+failed: `${pickLine('failed', title, personaName, personaId, mode)}：${title}`,
 }[phase];
 return {
 id: String(task?.id || ''), title, status, phase,
@@ -295,10 +300,10 @@ line, needsYou, detail,
 };
 }
 
-export function translateDispatchEvent(ev, { personaName = '小桃'} = {}) {
+export function translateDispatchEvent(ev, { personaName = '小桃', personaId = '', mode = 'assistant'} = {}) {
 if (!ev || typeof ev!== 'object') return null;
 if (ev.kind === 'card' && ev.card) {
-const cap = capsuleFromTask(ev.card, { personaName});
+const cap = capsuleFromTask(ev.card, { personaName, personaId, mode });
 return { phase: cap.phase, capsule: cap, avatar: avatarForPhase(cap.phase)};
 }
 if (ev.kind === 'error') {
@@ -344,6 +349,11 @@ const connect = deps.connect;
 if (!connect) throw new TypeError('createToolLayer 需要 connect');
 const now = deps.now || Date.now;
 const personaNameOf = () => (typeof deps.personaName === 'function' ? deps.personaName() : (deps.personaName || '小桃'));
+const personaCtxOf = () => ({
+personaName: personaNameOf(),
+personaId: typeof deps.personaId === 'function' ? deps.personaId() : (deps.personaId || ''),
+mode: typeof deps.personaMode === 'function' ? deps.personaMode() : (deps.personaMode || 'assistant'),
+});
 const storage = deps.storage || {
 get: (k) => { try { return globalThis.localStorage?.getItem(k)?? null;} catch { return null;}},
 set: (k, v) => { try { globalThis.localStorage?.setItem(k, v);} catch { /* 明说靠返回值 */}},
@@ -394,7 +404,7 @@ function startDispatch(localId, args, { fromQueue = false} = {}) {
 const title = args.title || args.task.slice(0, 40);
 const capsule = {
 id: localId, title, status: 'running', phase: 'running',
-progress: null, line: `${pickLine('accepted', title, personaNameOf())}：${title}`, needsYou: false,
+progress: null, line: `${pickLine('accepted', title, personaCtxOf().personaName, personaCtxOf().personaId, personaCtxOf().mode)}：${title}`, needsYou: false,
 };
 active.set(localId, capsule);
 emit({ type: 'accepted', capsule, avatar: 'busy'});
@@ -405,7 +415,7 @@ try {
 const res = await connect.dispatch({
 text: args.task,
 onEvent: (ev) => {
-const r = translateDispatchEvent(ev, { personaName: personaNameOf() });
+const r = translateDispatchEvent(ev, personaCtxOf());
 if (r?.capsule) {
 sawCard = true;
 const merged = {...r.capsule, id: r.capsule.id || localId, localId};
@@ -418,7 +428,7 @@ emit({ type: 'progress',...r, capsule: active.get(localId)});
 },
 });
 const cards = res?.cards || [];
-const phases = cards.map((c) => capsuleFromTask(c, { personaName: personaNameOf() }).phase);
+const phases = cards.map((c) => capsuleFromTask(c, personaCtxOf()).phase);
 const lastCard = cards[phases.indexOf('needs-you')] || cards[cards.length - 1];
 const lastPhase = phases.includes('needs-you') ? 'needs-you'
 : phases.some((x) => x === 'running' || x === 'queued') ? 'running'
@@ -427,7 +437,7 @@ const lastPhase = phases.includes('needs-you') ? 'needs-you'
 if (lastPhase === 'needs-you') {
 active.delete(localId);
 emit({ type: 'needs-you', avatar: 'attention',
-capsule: { ...capsuleFromTask(lastCard, { personaName: personaNameOf() }), id: localId },
+capsule: { ...capsuleFromTask(lastCard, personaCtxOf()), id: localId },
 rawText: cleanRawText(res?.text).slice(0, 20000), cards });
 return { ok: true, phase: 'needs-you', text: res?.text || '' };
 }
@@ -443,13 +453,13 @@ const cardFailed = lastPhase === 'failed' || (sawError && lastPhase !== 'needs-y
 if (cardFailed || (!cards.length && !String(res?.text || '').trim())) {
 active.delete(localId);
 emit({ type: 'failed', avatar: 'sorry',
-capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title, personaNameOf())}：${title}`, needsYou: false },
+capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title, personaCtxOf().personaName, personaCtxOf().personaId, personaCtxOf().mode)}：${title}`, needsYou: false },
 rawText: cleanRawText(res?.text).slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
 return { ok: false, phase: 'failed', text: res?.text || '' };
 }
 const doneCap = {
 ...(active.get(localId) || { id: localId, title, progress: null, needsYou: false }),
-phase: 'done', status: 'done', line: `${pickLine('done', title, personaNameOf())}：${title}`,
+phase: 'done', status: 'done', line: `${pickLine('done', title, personaCtxOf().personaName, personaCtxOf().personaId, personaCtxOf().mode)}：${title}`,
 };
 active.delete(localId);
 emit({
@@ -501,7 +511,7 @@ try {
 if (tool.name === 'delegate_task') return await delegate(args);
 if (tool.name === 'task_status') {
 const { tasks} = await connect.listTasks();
-const caps = tasks.map((t) => capsuleFromTask(t, { personaName: personaNameOf() }));
+const caps = tasks.map((t) => capsuleFromTask(t, personaCtxOf()));
 const picked = args.id? caps.filter((c) => c.id === args.id): caps.slice(0, 10);
 return {
 ok: true, capsules: picked,
@@ -512,7 +522,7 @@ forModel: picked.length
 }
 if (tool.name === 'needs_you') {
 const { tasks} = await connect.pendingTasks();
-const caps = tasks.map((t) => capsuleFromTask(t, { personaName: personaNameOf() }));
+const caps = tasks.map((t) => capsuleFromTask(t, personaCtxOf()));
 return {
 ok: true, capsules: caps,
 forModel: caps.length
