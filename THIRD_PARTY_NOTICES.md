@@ -12,8 +12,12 @@ on the app's own BYOK/native-bridge layer via a custom `streamFn`.
 pi-agent-core's runtime dependencies `@earendil-works/pi-ai` and
 `@earendil-works/pi-schema` (both 1.11.0) are not direct
 dependencies of this app; tree-shaking pulls in only the small
-transcript/validation helpers the loop itself imports. Their
-licenses are reproduced below together with pi-agent-core's.
+pi-ai transcript/validation helpers the loop itself imports.
+pi-schema itself is not bundled: the build aliases it to the
+app's own lightweight validator (`src/modules/pi-schema-lite.js`),
+and the build fails if pi-schema code enters the bundle. The
+pi-schema license is reproduced below for completeness since it
+remains a transitive dependency in `node_modules`.
 
 ### MIT License — pi-agent-core, pi-ai
 

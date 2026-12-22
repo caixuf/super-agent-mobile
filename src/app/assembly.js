@@ -365,7 +365,16 @@ export function createAssembly(ctx) {
 
   async function sendText(text) {
     const value = String(text || '').trim();
-    if (!value || store.get().chatBusy) return;
+    if (!value) return;
+    if (store.get().chatBusy) {
+      // 生成中插话（composer busy 态/抽屉快捷提问）：转 chat
+      // steering/排队，气泡即时上屏脚注明说，不再静默丢弃。
+      getShell().navigate('chat');
+      const chat = handles.chat || (await ensureComponent('chat'));
+      if (chat?.steerOrQueue?.(value)) return;
+      toast('正在生成中，这条没发出去，等这条回完再发', { type: 'error' });
+      return;
+    }
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {

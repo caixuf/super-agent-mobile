@@ -4,12 +4,17 @@
 // 联动/BYOK 双协议与原生桥全部自研保留：自定义 streamFn 接现有
 // llm.chatWithTools（HttpStream 原生桥绕 CORS），不走 pi-ai 供应商
 // 实现、不在浏览器 fetch 直连供应商。pi-ai/pi-coding-agent 不作直接
-// 依赖引入；pi-agent-core 1.11.0 的运行时传递依赖（pi-ai 的
-// transcript/validation 小件 + pi-schema 校验器）由 esbuild
-// tree-shaking 只打循环所需子集进 bundle，实测见 docs/tool-layer.md。
+// 依赖引入；pi-agent-core 1.11.0 的运行时传递依赖里 pi-ai 只剩
+// transcript/validation 小件进 bundle，pi-schema 完整校验器实测占
+// bundle 66%（55,617B/83,901B），构建时 esbuild alias 到自研轻
+// 校验 pi-schema-lite.js（子集外关键字 fail-closed，执行前
+// tool-layer 还会再验一遍），实测见 docs/tool-layer.md §9。
 // 本文件是唯一 import pi 的模块，构建时整文件被 esbuild 打成单文件
 // bundle（scripts/build.mjs），其余模块保持零依赖指纹图。
 import { Agent } from '@earendil-works/pi-agent-core';
+// pi-schema-lite.js 只作构建 alias 目标内联进本 bundle，不单独
+// 进指纹图（build/smoke 明说排除）；Node 直跑时 pi 用真
+// pi-schema，两条校验路径由 pi-agent.test.mjs 双覆盖防分叉。
 
 export const PI_AGENT_CORE_VERSION = '1.11.0';
 
@@ -140,26 +145,49 @@ function deriveProtocolTools(tools, protocol) {
   }));
 }
 
+// 供应商不支持原生 tools 的会话级缓存（2026-12-22 三席评审）：
+// 按供应商配置键（protocol|provider|base|model，绝不含 key）记，
+// 同一配置后续每条消息直接走 JSON 意图，不再每轮先吃一个 400。
+// 只存内存、进程重启清零（供应商修好 tools 后重启即恢复原生）；
+// 未传 providerKey 的调用方只用实例内标志，不跨实例串账。
+const nativeUnsupportedCache = new Map();
+export function clearNativeUnsupportedCache() {
+  nativeUnsupportedCache.clear();
+}
+function markNativeUnsupported(providerKey) {
+  if (!providerKey) return;
+  nativeUnsupportedCache.set(providerKey, true);
+  while (nativeUnsupportedCache.size > 16) {
+    nativeUnsupportedCache.delete(nativeUnsupportedCache.keys().next().value);
+  }
+}
+
 // 自定义 streamFn：pi 循环 <-> 现有 llm 传输。
 // deps: { chatWithTools, chatStream?, protocol, protocolTools?,
-//         tools, parseJsonIntent?, modelName?, onError? }
+//         tools, parseJsonIntent?, modelName?, onError?,
+//         providerKey?, isAborted? }
 // - 原生 function calling 优先；供应商不支持 tools（400 提及 tool
-//   且零 delta）降级 chatStream + JSON 意图兜底（旧循环同口径）。
+//   且零 delta）降级 chatStream + JSON 意图兜底（旧循环同口径），
+//   并按 providerKey 缓存，后续消息不再试原生吃 400。
 // - JSON 意图只认「上一条是 user」的轮次（首轮/steering/follow-up），
 //   工具结果转述轮不认，防模型复述 JSON 误派。意图形态的文本先
 //   缓冲不发 text_delta，确认意图转 toolCall 不上屏，非意图整段放行。
 // - 失败不抛：编码 error 事件 + stopReason，原始错误经 onError
 //   交回调用方（code/partial 不丢，UI 人话分类不变）。
+// - 中止自持：isAborted()/signal 任一为真时入口直接编码 aborted，
+//   不再发起模型请求——工具阶段 abort 后下一轮不许照常生成，
+//   不能只指望传输层检查已 aborted 的 signal（三席 P1）。
 export function createPiStreamFn(deps = {}) {
   const {
     chatWithTools, chatStream = null, protocol = 'openai',
     tools = [], parseJsonIntent = null, modelName = 'byok', onError = null,
+    providerKey = '', isAborted = null,
   } = deps;
   if (typeof chatWithTools !== 'function') {
     throw new TypeError('createPiStreamFn 需要 chatWithTools');
   }
   const protocolTools = deps.protocolTools || deriveProtocolTools(tools, protocol);
-  let nativeUnsupported = false;
+  let nativeUnsupported = !!(providerKey && nativeUnsupportedCache.get(providerKey));
   let callSeq = 0;
 
   return function piStreamFn(model, context, options = {}) {
@@ -210,11 +238,18 @@ export function createPiStreamFn(deps = {}) {
       held = '';
     };
 
+    const abortedNow = () => !!(options.signal?.aborted
+      || (typeof isAborted === 'function' && isAborted()));
     const run = async () => {
       stream.push({ type: 'start', partial });
       const llmMessages = piMessagesToLlm(messages, protocol);
       let res;
       try {
+        if (abortedNow()) {
+          const e = new Error('已取消本次模型请求');
+          e.code = 'llm/aborted';
+          throw e;
+        }
         if (nativeUnsupported && typeof chatStream === 'function') {
           res = { text: await chatStream(llmMessages, onDelta, { signal: options.signal }), toolCalls: [] };
         } else {
@@ -228,6 +263,7 @@ export function createPiStreamFn(deps = {}) {
               && /tool/i.test(String(e?.message || ''));
             if (!toolUnsupported) throw e;
             nativeUnsupported = true;
+            markNativeUnsupported(providerKey);
             res = { text: await chatStream(llmMessages, onDelta, { signal: options.signal }), toolCalls: [] };
           }
         }
@@ -240,7 +276,7 @@ export function createPiStreamFn(deps = {}) {
             content: partial.content[textIndex].text, partial,
           });
         }
-        const aborted = options.signal?.aborted
+        const aborted = abortedNow()
           || e?.code === 'llm/aborted' || e?.name === 'AbortError';
         const finalMessage = {
           ...partial, content: [...partial.content],
@@ -257,6 +293,29 @@ export function createPiStreamFn(deps = {}) {
         return;
       }
 
+      if (abortedNow()) {
+        // 传输层无视 signal 照常返回时也不许把 toolCall 交给 pi
+        // 执行：中止后派单/工具一律不发生，已生成文本保留为 partial。
+        if (held) { releaseText(held); held = ''; }
+        if (textStarted) {
+          stream.push({
+            type: 'text_end', contentIndex: textIndex,
+            content: partial.content[textIndex].text, partial,
+          });
+        }
+        const e = new Error('已取消本次模型请求');
+        e.code = 'llm/aborted';
+        const finalMessage = {
+          ...partial, content: [...partial.content],
+          stopReason: 'aborted', errorMessage: e.message,
+        };
+        if (typeof onError === 'function') {
+          try { onError(e); } catch { /* 同上 */ }
+        }
+        stream.push({ type: 'error', reason: 'aborted', error: finalMessage });
+        stream.end(finalMessage);
+        return;
+      }
       let calls = Array.isArray(res?.toolCalls) ? res.toolCalls : [];
       const resText = typeof res?.text === 'string' ? res.text : fullText;
       if (!calls.length && intentEligible) {
@@ -314,11 +373,17 @@ export function createPiStreamFn(deps = {}) {
 // 工具循环装配：pi Agent + 自研工具执行器（权限闸/胶囊/队列在
 // executeTool 内，tool-layer 单源）。deps:
 // { chatWithTools, chatStream?, protocol, protocolTools?, tools,
-//   executeTool, parseJsonIntent?, modelName?, onEvent?,
+//   executeTool, parseJsonIntent?, modelName?, onEvent?, providerKey?,
 //   maxTurns=3, maxToolCalls=4, maxDelegateCalls=1 }
 // tools: [{name,label,description,parameters,executionMode?}]
 // delegate 类非幂等工具由注册表标 sequential（整批串行），
 // 只读工具 parallel 并发（pi 默认）。
+// 中止（三席 P1）：适配层自持 aborted 标志穿透工具阶段——pi 的
+// signal 只在模型流/工具准备期被查，工具执行中 abort 后 pi 仍会
+// 跑完工具并进入下一轮。自持标志在 finishTurn 截断下一轮、
+// beforeToolCall 拦截同批后续工具、streamFn 入口拒绝新模型请求；
+// 已执行工具（尤其已派单）留账在 aborted 错误上
+// （executedTools/delegateDispatched），UI 明说不装没派。
 export function createPiToolLoop(deps = {}) {
   const {
     executeTool, tools = [], protocol = 'openai', modelName = 'byok',
@@ -333,6 +398,22 @@ export function createPiToolLoop(deps = {}) {
   let turns = 0;
   let totalCalls = 0;
   let delegateCalls = 0;
+  let aborted = false;
+  let executedTools = [];
+
+  const requestAbort = () => {
+    aborted = true;
+    try { agent?.abort(); } catch { /* 已中止 */ }
+    // 已排队的插话/排队随中止一并作废，不在停止后偷偷续跑
+    try { agent?.clearAllQueues?.(); } catch { /* 同上 */ }
+  };
+  const abortedError = () => {
+    const e = new Error('已取消本次模型请求');
+    e.code = 'llm/aborted';
+    e.executedTools = [...executedTools];
+    e.delegateDispatched = executedTools.includes('delegate_task');
+    return e;
+  };
 
   const agentTools = tools.map((t) => ({
     name: t.name,
@@ -342,6 +423,9 @@ export function createPiToolLoop(deps = {}) {
     ...(t.executionMode ? { executionMode: t.executionMode } : {}),
     execute: async (toolCallId, params) => {
       const r = await executeTool({ id: toolCallId, name: t.name, args: params || {} });
+      // 只记真执行成功/已受理的工具：派单被权限闸拒绝不算已派，
+      // 排队/受理（ok:true）算已派——停止文案据此明说。
+      if (r?.ok) executedTools.push(t.name);
       const text = String(r?.forModel || r?.error || (r?.ok ? '已完成' : '失败'));
       return {
         content: [{ type: 'text', text }],
@@ -354,6 +438,7 @@ export function createPiToolLoop(deps = {}) {
   function buildAgent(systemPrompt, history) {
     const streamFn = createPiStreamFn({
       ...deps, protocol, tools, modelName,
+      isAborted: () => aborted,
       onError: (e) => { lastError = e; },
     });
     return new Agent({
@@ -375,7 +460,10 @@ export function createPiToolLoop(deps = {}) {
       followUpMode: 'one-at-a-time',
       // 不向供应商发 pi 归因（streamFn 本就不走 pi-ai 传输，双保险）
       identity: { attribution: null, client: 'super-agent-mobile' },
-      beforeToolCall: async ({ toolCall }) => {
+      beforeToolCall: async ({ toolCall }, signal) => {
+        if (aborted || signal?.aborted) {
+          return { block: true, terminate: true, reason: '用户已停止生成。' };
+        }
         totalCalls += 1;
         if (totalCalls > maxToolCalls
           || (toolCall.name === 'delegate_task' && delegateCalls >= maxDelegateCalls)) {
@@ -387,7 +475,11 @@ export function createPiToolLoop(deps = {}) {
         if (toolCall.name === 'delegate_task') delegateCalls += 1;
         return undefined;
       },
-      finishTurn: async () => {
+      finishTurn: async (_turn, signal) => {
+        // 工具执行中 abort：工具本身跑完（已派单事实留账），但
+        // 下一轮模型生成必须截断，不许转述/续跑（steering 队列
+        // 已随 requestAbort 清空，中止优先于插话）。
+        if (aborted || signal?.aborted) return { action: 'end' };
         turns += 1;
         // 有 steering/follow-up 排队时不截断：用户插话优先于防打转上限，
         // 计数在插话注入时重置（见 run 的事件处理）。
@@ -420,6 +512,7 @@ export function createPiToolLoop(deps = {}) {
       throw new TypeError('pi 工具循环需要以 user 消息结尾的 messages');
     }
     turns = 0; totalCalls = 0; delegateCalls = 0; lastError = null;
+    aborted = false; executedTools = [];
     agent = buildAgent(systemPrompt, history);
     running = true;
     let acc = '';
@@ -454,7 +547,7 @@ export function createPiToolLoop(deps = {}) {
         toolCallCount += 1;
       }
     });
-    const onExternalAbort = () => { try { agent?.abort(); } catch { /* 已中止 */ } };
+    const onExternalAbort = () => requestAbort();
     if (signal) {
       if (signal.aborted) onExternalAbort();
       else signal.addEventListener?.('abort', onExternalAbort, { once: true });
@@ -466,18 +559,29 @@ export function createPiToolLoop(deps = {}) {
       if (signal) signal.removeEventListener?.('abort', onExternalAbort);
       running = false;
     }
+    if (aborted) {
+      // finishTurn 截断时 pi 不产 error 消息、lastError 可能为空；
+      // 中止必须以 llm/aborted 拒绝并带已执行工具账给 UI 明说。
+      const e = abortedError();
+      if (lastError?.code === 'llm/aborted' && lastError.partial) {
+        e.partial = lastError.partial;
+      }
+      throw e;
+    }
     if (lastError) throw lastError;
     const stateError = agent.state.errorMessage;
     if (stateError) throw new Error(stateError);
     return {
       text: acc || (toolCallCount ? '后台的事我已经处理了，详情看上面的胶囊。' : ''),
       toolCalls: toolCallCount,
+      executedTools: [...executedTools],
+      delegateDispatched: executedTools.includes('delegate_task'),
     };
   }
 
   const queueMessage = (kind, text) => {
     const value = String(text || '').trim();
-    if (!running || !agent || !value) return false;
+    if (!running || !agent || !value || aborted) return false;
     const message = { role: 'user', content: value, timestamp: Date.now() };
     if (kind === 'steer') agent.steer(message);
     else agent.followUp(message);
@@ -488,8 +592,9 @@ export function createPiToolLoop(deps = {}) {
     run,
     steer: (text) => queueMessage('steer', text),
     followUp: (text) => queueMessage('followUp', text),
-    abort() { try { agent?.abort(); } catch { /* 已中止 */ } },
+    abort() { if (running) requestAbort(); },
     get running() { return running; },
+    get aborted() { return aborted; },
     get agent() { return agent; },
   };
 }

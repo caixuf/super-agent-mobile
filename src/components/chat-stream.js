@@ -110,6 +110,12 @@ export function mountChatStream(el, props = {}) {
   let generation = 0; // clear/destroy 后旧流回调作废
   let abortCtl = null;
   let activePiLoop = null; // pi 工具循环（steering/follow-up/中止入口）
+  // 插话分段（2026-12-22 三席评审）：activeRun 跟踪本轮助手气泡
+  // 分段与已排插话；插话气泡即时上屏，pi 注入时切新助手段，
+  // 持久化/history 顺序恒为 user→插话→回复段。pendingQueue 是
+  // 无 pi 循环（纯聊天/循环未起）时的排队，当前条回完续跑。
+  let activeRun = null;
+  let pendingQueue = [];
   let destroyed = false;
   let saveTimer = 0;
 
@@ -311,7 +317,8 @@ export function mountChatStream(el, props = {}) {
                 : `\n\n原文预览：\n${m.capsuleRaw.slice(0, 600)}${m.capsuleRaw.length > 600 ? '\n…（点脚注看全文）' : ''}`);
               syncView(m); save(true);
             }
-            : (m.footnote && onGotoMemory && !m.capsuleId ? () => onGotoMemory() : undefined),
+            : (m.role === 'assistant' && m.footnote && onGotoMemory && !m.capsuleId
+              ? () => onGotoMemory() : undefined),
     };
   }
 
@@ -492,6 +499,66 @@ export function mountChatStream(el, props = {}) {
     }
   }
 
+  // 插话注入点切段：注入前的 delta 留在旧段（插话气泡上方），
+  // 注入后的回复进新段（插话气泡下方）。旧段为空（纯工具轮）
+  // 直接撤掉，不留双 typing 气泡。
+  function onSteerInjected(text) {
+    if (!activeRun || destroyed) return;
+    const entry = activeRun.pendingSteers.find((s) => !s.injected && s.text === text)
+      || activeRun.pendingSteers.find((s) => !s.injected);
+    if (!entry) return;
+    entry.injected = true;
+    entry.msg.footnote = '';
+    syncView(entry.msg);
+    const prev = activeRun.current;
+    if (prev && !prev.text.trim()) {
+      activeRun.segments = activeRun.segments.filter((s) => s !== prev);
+      removeMessage(prev.id);
+    } else if (prev) {
+      prev.status = 'done';
+      prev.retryText = '';
+      syncView(prev);
+    }
+    const seg = addMessage({
+      id: uid(), role: 'assistant', text: '', at: Date.now(),
+      status: 'typing', footnote: '', retryText: activeRun.userText,
+    });
+    activeRun.segments.push(seg);
+    activeRun.current = seg;
+    maybeScroll();
+    save(true);
+  }
+
+  // busy 插话入口（composer 发送钮 busy 态走这里）：pi 循环在跑
+  // 走 steering 下一轮生效；无循环排队当前条回完续跑。气泡即时
+  // 上屏+脚注明说状态，不假装已生效；非 busy 返回 false 由
+  // 调用方走正常 send。
+  function steerOrQueue(raw, kind = 'steer') {
+    const text = String(raw || '').trim().slice(0, MAX_INPUT);
+    if (!text || !busy || destroyed) return false;
+    stick = true;
+    downBtn.hidden = true;
+    const viaPi = kind === 'followUp'
+      ? activePiLoop?.followUp(text) : activePiLoop?.steer(text);
+    const msg = addMessage({
+      id: uid(), role: 'user', text, at: Date.now(), status: 'done',
+      footnote: viaPi
+        ? (kind === 'followUp' ? '排队中 · 这条回完就接' : '插话 · 下一轮生效')
+        : '排队中 · 这条回完就接',
+      retryText: '',
+    });
+    if (viaPi) {
+      // activeRun 与 pi 循环同生共死（循环起前建、收尾后清），
+      // viaPi 为真时必有 activeRun 记账注入切段。
+      activeRun?.pendingSteers.push({ msg, text, injected: false });
+    } else {
+      pendingQueue.push({ msg, text });
+    }
+    scrollToBottom(true);
+    save(true);
+    return true;
+  }
+
   // 工具循环（A 方案 + pi-agent-core 吸收）：循环本体（steering/
   // follow-up 队列、中止、事件流、并行工具、schema 校验）归 pi；
   // 传输走自定义 streamFn 接现有 chatWithTools/chatStream（原生桥
@@ -500,9 +567,10 @@ export function mountChatStream(el, props = {}) {
   // 上限（3 轮/4 调用/派单 1 次）语义与旧手写循环一致，见
   // src/modules/pi-agent.js。
   async function runToolLoop(sys, history, onDelta) {
-    const protocol = (() => {
-      try { return llmModule.effectiveCfg?.protocol || 'openai'; } catch { return 'openai'; }
+    const cfg = (() => {
+      try { return llmModule.effectiveCfg || {}; } catch { return {}; }
     })();
+    const protocol = cfg.protocol || 'openai';
     const loop = createPiToolLoop({
       chatWithTools: deps.chatWithTools,
       chatStream: deps.chatStream,
@@ -511,11 +579,34 @@ export function mountChatStream(el, props = {}) {
       tools: availableToolSchemas(),
       executeTool: (call) => deps.toolLayer.execute(call),
       parseJsonIntent,
-      modelName: (() => {
-        try { return llmModule.effectiveCfg?.model || 'byok'; } catch { return 'byok'; }
-      })(),
+      modelName: cfg.model || 'byok',
+      // 不支持原生 tools 的缓存键：供应商配置身份，绝不含 key
+      providerKey: [protocol, cfg.providerId || cfg.presetId || '',
+        cfg.base || '', cfg.model || ''].join('|'),
+      onEvent: (event) => {
+        if (event.type === 'message_start' && event.message?.role === 'user') {
+          const text = typeof event.message.content === 'string'
+            ? event.message.content
+            : (event.message.content || []).map((p) => p?.text || '').join('');
+          onSteerInjected(text);
+        }
+      },
     });
     activePiLoop = loop;
+    // 循环未起时排队的插话转入 pi steering（气泡已上屏、history
+    // 已排除，注入时切段）；转入失败的留在 pendingQueue 回完续跑。
+    if (pendingQueue.length && activeRun) {
+      const remain = [];
+      for (const item of pendingQueue) {
+        if (loop.steer(item.text)) {
+          item.msg.footnote = '插话 · 下一轮生效';
+          syncView(item.msg);
+          activeRun.pendingSteers.push({ msg: item.msg, text: item.text, injected: false });
+        } else remain.push(item);
+      }
+      pendingQueue = remain;
+      save(true);
+    }
     try {
       const res = await loop.run({
         systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
@@ -731,16 +822,27 @@ export function mountChatStream(el, props = {}) {
           configured: !!deps.connect?.configured,
         })}`
         : '');
+    const queuedIds = new Set(pendingQueue.map((q) => q.msg.id));
     const history = messages
-      // 胶囊原文不进模型历史：后台产物不污染人格上下文（评审 P1）
-      .filter((m) => m.status === 'done' && m.text.trim() && !m.capsuleId)
+      // 胶囊原文不进模型历史：后台产物不污染人格上下文（评审 P1）；
+      // 排队插话气泡也不进本轮 history（pi 注入/回完续跑时才算
+      // 数，进了会与注入消息重复、顺序也错）。
+      .filter((m) => m.status === 'done' && m.text.trim() && !m.capsuleId
+        && !queuedIds.has(m.id))
       .slice(-12)
       .map((m) => ({ role: m.role, content: m.text }));
 
-    const out = addMessage({
+    let out = addMessage({
       id: uid(), role: 'assistant', text: '', at: Date.now(),
       status: 'typing', footnote: '', retryText: userText,
     });
+    activeRun = {
+      userText,
+      segments: [out],
+      current: out,
+      pendingSteers: [],
+      capsuleIdsBefore: new Set(messages.filter((m) => m.capsuleId).map((m) => m.capsuleId)),
+    };
     maybeScroll();
     let acc = '';
     abortCtl = abortSupported ? new AbortController() : null;
@@ -749,9 +851,11 @@ export function mountChatStream(el, props = {}) {
       const onDelta = (d) => {
         if (!alive()) return;
         acc += d;
-        out.text = acc;
-        out.status = 'streaming';
-        syncView(out);
+        const seg = activeRun?.current || out;
+        // pi 轮间分隔换行只对单气泡有意义，新段开头不留空行
+        seg.text += seg.text ? d : d.replace(/^\n+/, '');
+        seg.status = 'streaming';
+        syncView(seg);
         save();
         maybeScroll();
       };
@@ -766,9 +870,45 @@ export function mountChatStream(el, props = {}) {
       if (!alive()) return;
       const finalText = String(full || acc || '').trim();
       if (!finalText) throw new Error('模型返回了空内容');
-      out.text = finalText;
+      // 分段定稿：单段保持旧口径整段 finalText；多段（插话切段）
+      // 逐段 trim、空段撤掉，脚注/抽取落末段，顺序不回填合并。
+      const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
+      if (segments.length === 1) {
+        out.text = finalText;
+      } else {
+        for (const seg of segments) seg.text = seg.text.trim();
+        const kept = segments.filter((s) => s.text);
+        for (const seg of segments) {
+          if (!seg.text) removeMessage(seg.id);
+        }
+        out = kept[kept.length - 1] || out;
+        if (!kept.length) {
+          out = addMessage({
+            id: uid(), role: 'assistant', text: finalText, at: Date.now(),
+            status: 'done', footnote: '', retryText: '',
+          });
+        }
+        if (activeRun) {
+          activeRun.segments = kept.length ? kept : [out];
+          activeRun.current = out;
+        }
+      }
       out.status = 'done';
       out.retryText = '';
+      for (const seg of activeRun?.segments || [out]) {
+        seg.status = 'done';
+        seg.retryText = '';
+        syncView(seg);
+      }
+      // 成功收尾仍未注入的插话（极窄竞态）转排队续跑，不静默丢
+      for (const s of activeRun?.pendingSteers || []) {
+        if (!s.injected) {
+          s.msg.footnote = '排队中 · 这条回完就接';
+          syncView(s.msg);
+          pendingQueue.push({ msg: s.msg, text: s.text });
+        }
+      }
+      if (activeRun) activeRun.pendingSteers = [];
       // 记住失败必须脚注明说（R3 P1）：模型口头说「记下了」不算数，
       // 脚注纠正假成功观感；成功才报已记住。
       if (writePaused) out.footnote = notSavedFootnote(pause);
@@ -842,25 +982,101 @@ export function mountChatStream(el, props = {}) {
       if (!alive()) return;
       const aborted = e?.code === 'llm/aborted' || e?.name === 'AbortError';
       const partial = String(e?.partial || acc || '').trim();
+      const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
+      // 已派单事实（三席 P1）：胶囊已推/派单已受理时，停止文案
+      // 必须明说后台已派出或已排队，不装没派。判据双源：适配层
+      // 错误账 delegateDispatched + 本轮新出现的胶囊气泡。
+      const newCapsules = messages.filter((m) => m.capsuleId
+        && !activeRun?.capsuleIdsBefore?.has(m.capsuleId));
+      const dispatched = !!(e?.delegateDispatched || newCapsules.length);
+      const dispatchedNote = !dispatched ? ''
+        : newCapsules.some((m) => m.capsulePhase === 'queued')
+          ? '后台任务已排队，连上就办（看任务胶囊，可点按取消）'
+          : '后台任务已经派出去了，停止只是不再等转述（看任务胶囊）';
+      if (segments.length > 1) {
+        for (const seg of segments) seg.text = seg.text.trim();
+        const kept = segments.filter((s) => s.text);
+        for (const seg of segments) if (!seg.text) removeMessage(seg.id);
+        out = kept[kept.length - 1] || addMessage({
+          id: uid(), role: 'assistant', text: '', at: Date.now(),
+          status: 'typing', footnote: '', retryText: userText,
+        });
+        if (activeRun) {
+          activeRun.segments = kept.length ? kept : [out];
+          activeRun.current = out;
+        }
+        for (const seg of activeRun?.segments || [out]) {
+          if (seg !== out) { seg.status = 'done'; seg.retryText = ''; syncView(seg); }
+        }
+      }
       if (aborted) {
-        out.text = partial || '已停止生成。';
+        if (segments.length === 1) {
+          out.text = partial
+            ? (dispatchedNote ? `${partial}\n\n（${dispatchedNote}）` : partial)
+            : (dispatchedNote ? `已停止生成。${dispatchedNote}。` : '已停止生成。');
+        } else if (!out.text) {
+          out.text = dispatchedNote ? `已停止生成。${dispatchedNote}。` : '已停止生成。';
+        } else if (dispatchedNote) {
+          out.text = `${out.text}\n\n（${dispatchedNote}）`;
+        }
         out.status = 'done';
         out.footnote = [partial ? '已停止生成 · 以上为已生成部分' : '',
           writePaused ? notSavedFootnote(pause) : ''].filter(Boolean).join(' · ');
         out.retryText = '';
+        // 停止后插话/排队不偷偷续跑，脚注明说没赶上
+        for (const s of activeRun?.pendingSteers || []) {
+          if (!s.injected) {
+            s.msg.footnote = '插话没赶上 · 你已停止，这条没发';
+            syncView(s.msg);
+          }
+        }
+        for (const q of pendingQueue) {
+          q.msg.footnote = '排队没赶上 · 你已停止，这条没发';
+          syncView(q.msg);
+        }
+        pendingQueue = [];
       } else {
         if (writePaused) out.footnote = notSavedFootnote(pause);
-        out.text = partial
-          ? `${partial}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
-          : friendlyError(e);
+        if (segments.length === 1) {
+          out.text = partial
+            ? `${partial}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
+            : friendlyError(e);
+        } else {
+          out.text = out.text
+            ? `${out.text}\n\n（连接中断，以上为已生成部分）\n${friendlyError(e)}`
+            : friendlyError(e);
+        }
+        if (dispatchedNote) out.text = `${out.text}\n\n（${dispatchedNote}）`;
         out.status = 'error';
         out.retryText = userText;
+        // 失败后未注入插话转排队续跑，不静默丢
+        for (const s of activeRun?.pendingSteers || []) {
+          if (!s.injected) {
+            s.msg.footnote = '排队中 · 这条回完就接';
+            syncView(s.msg);
+            pendingQueue.push({ msg: s.msg, text: s.text });
+          }
+        }
       }
+      if (activeRun) activeRun.pendingSteers = [];
       syncView(out);
       save(true);
       maybeScroll();
     } finally {
       abortCtl = null;
+      activeRun = null;
+    }
+  }
+
+  // 排队插话续跑：气泡已在流里，只跑回复段不重复加用户气泡；
+  // busy 全程保持，composer 插话态不断档。
+  async function drainPendingQueue() {
+    while (pendingQueue.length && !destroyed) {
+      const item = pendingQueue.shift();
+      item.msg.footnote = '';
+      syncView(item.msg);
+      save(true);
+      await runAssistant(item.text);
     }
   }
 
@@ -875,6 +1091,7 @@ export function mountChatStream(el, props = {}) {
     setBusy(true);
     try {
       await runAssistant(text);
+      await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
     }
@@ -893,6 +1110,7 @@ export function mountChatStream(el, props = {}) {
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
       await runAssistant(userText, { skipRules: true });
+      await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
     }
@@ -966,6 +1184,8 @@ export function mountChatStream(el, props = {}) {
       generation += 1;
       if (abortCtl) abortCtl.abort();
       activePiLoop?.abort();
+      activeRun = null;
+      pendingQueue = [];
       messages = [];
       stick = true;
       downBtn.hidden = true;
@@ -1018,25 +1238,19 @@ export function mountChatStream(el, props = {}) {
       }
     },
     isBusy: () => busy,
-    // pi steering/follow-up：运行中插话/排队下一件；无运行循环返回 false 不假排队。
-    steer(text) {
-      if (!activePiLoop?.steer(text)) return false;
-      addMessage({ id: uid(), role: 'user', text: String(text).trim(), at: Date.now(), status: 'done', footnote: '', retryText: '' });
-      save(true);
-      return true;
-    },
-    followUp(text) {
-      if (!activePiLoop?.followUp(text)) return false;
-      addMessage({ id: uid(), role: 'user', text: String(text).trim(), at: Date.now(), status: 'done', footnote: '', retryText: '' });
-      save(true);
-      return true;
-    },
+    // busy 插话：pi 循环在跑走 steering/follow-up 下一轮生效并
+    // 切段，无循环排队回完续跑；非 busy 返回 false 走正常 send。
+    steerOrQueue,
+    steer: (text) => steerOrQueue(text, 'steer'),
+    followUp: (text) => steerOrQueue(text, 'followUp'),
     destroy() {
       destroyed = true;
       if (unsubTools) unsubTools();
       generation += 1;
       if (abortCtl) abortCtl.abort();
       activePiLoop?.abort();
+      activeRun = null;
+      pendingQueue = [];
       clearTimeout(saveTimer);
       save(true);
       for (const view of views.values()) view.destroy();

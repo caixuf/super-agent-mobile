@@ -384,3 +384,192 @@ test('胶囊/断连队列语义不丢：pi 派单断连排队，胶囊回执照�
   assert.equal(receipts[0].capsule.phase, 'queued');
   assert.match(receipts[0].capsule.line, /排队中/);
 });
+
+// ---- 2026-12-22 三席评审修复回归 ----
+
+test('工具执行中 abort：delegate 跑完但下一轮不生成，已派单留账', async () => {
+  const executed = [];
+  const tools = [
+    { name: 'delegate_task', label: '派单', description: 'x', executionMode: 'sequential',
+      parameters: { type: 'object', properties: { task: { type: 'string' } }, required: ['task'] } },
+    READ_TOOL,
+  ];
+  const { loop, calls } = scriptedLoop({
+    tools,
+    responses: [
+      { text: '交给我', toolCalls: [
+        { id: 'd', name: 'delegate_task', args: { task: '重活' } },
+        { id: 's', name: 'task_status', args: {} },
+      ] },
+      { text: '不该生成的转述' },
+    ],
+    executeTool: async (c) => {
+      executed.push(c.name);
+      await delay(40); // 工具执行中 abort，工具本身跑完
+      return { ok: true, forModel: '已派' };
+    },
+  });
+  const pending = runOnce(loop);
+  await delay(15);
+  loop.abort();
+  await assert.rejects(pending, (e) => {
+    assert.equal(e.code, 'llm/aborted');
+    assert.equal(e.delegateDispatched, true, '已派单事实留账给 UI 明说');
+    assert.deepEqual(e.executedTools, ['delegate_task']);
+    return true;
+  });
+  assert.equal(calls.length, 1, 'abort 后下一轮模型不许照常生成（传输 mock 无视 signal 也拦）');
+  assert.deepEqual(executed, ['delegate_task'], '同批后续工具被 beforeToolCall 拦截');
+});
+
+test('外部 signal 工具中 abort：同口径截断下一轮', async () => {
+  const { loop, calls } = scriptedLoop({
+    responses: [
+      { toolCalls: [{ id: 'c1', name: 'task_status', args: {} }] },
+      { text: '不该生成' },
+    ],
+    executeTool: async () => { await delay(40); return { ok: true, forModel: '结果' }; },
+  });
+  const ctl = new AbortController();
+  const pending = runOnce(loop, { signal: ctl.signal });
+  await delay(15);
+  ctl.abort();
+  await assert.rejects(pending, (e) => e.code === 'llm/aborted'
+    && e.delegateDispatched === false);
+  assert.equal(calls.length, 1);
+});
+
+test('anthropic 原生工具循环端到端：tool_use/tool_result 合并回喂转述', async () => {
+  const executed = [];
+  const tools = ['task_status', 'needs_you'].map((name) => ({
+    ...READ_TOOL, name, label: name,
+  }));
+  const { loop, calls } = scriptedLoop({
+    protocol: 'anthropic',
+    tools,
+    responses: [
+      { text: '我看看', toolCalls: [
+        { id: 'a', name: 'task_status', args: {} },
+        { id: 'b', name: 'needs_you', args: {} },
+      ] },
+      { text: '都查完了，没事等你' },
+    ],
+    executeTool: async (c) => {
+      executed.push(c.name);
+      return { ok: true, forModel: `${c.name} 结果` };
+    },
+  });
+  const res = await runOnce(loop);
+  assert.equal(res.text, '我看看\n都查完了，没事等你');
+  assert.deepEqual(executed, ['task_status', 'needs_you']);
+  assert.ok(calls[0].opts.tools[0].input_schema, 'anthropic 规格走 input_schema');
+  assert.equal(calls[0].opts.tools[0].input_schema.type, 'object');
+  const second = calls[1].msgs;
+  const assistant = second.find((m) => m.role === 'assistant');
+  assert.deepEqual(assistant.content.filter((b) => b.type === 'tool_use').map((b) => b.id),
+    ['a', 'b']);
+  const toolUser = second.at(-1);
+  assert.equal(toolUser.role, 'user');
+  assert.deepEqual(toolUser.content.map((b) => [b.type, b.tool_use_id]),
+    [['tool_result', 'a'], ['tool_result', 'b']],
+    '连续 toolResult 合并一条 user 多块回喂');
+});
+
+test('nativeUnsupported 按供应商配置缓存：同配置不再吃 400，换配置重试原生', async () => {
+  const { clearNativeUnsupportedCache } = await import('../src/modules/pi-agent.js');
+  clearNativeUnsupportedCache();
+  let nativeCalls = 0;
+  const makeLoop = (providerKey) => createPiToolLoop({
+    protocol: 'openai', tools: availableToolSchemas(), parseJsonIntent,
+    providerKey,
+    executeTool: async () => ({ ok: true, forModel: '没有等确认的事' }),
+    chatWithTools: async () => {
+      nativeCalls += 1;
+      const e = new Error('tools parameter not supported');
+      e.code = 'llm/bad-response'; e.status = 400;
+      throw e;
+    },
+    chatStream: async (msgs, onDelta) => {
+      const last = msgs.at(-1);
+      const text = last?.role === 'tool' ? '没有等你确认的事' : '{"tool":"needs_you","args":{}}';
+      onDelta(text);
+      return text;
+    },
+  });
+  const key = 'openai|prov-x|https://example.invalid|model-x';
+  assert.equal((await runOnce(makeLoop(key))).text, '没有等你确认的事');
+  assert.equal(nativeCalls, 1);
+  // 同一供应商配置的新消息（新 loop 实例）：直接 JSON 意图，不再试原生
+  assert.equal((await runOnce(makeLoop(key))).text, '没有等你确认的事');
+  assert.equal(nativeCalls, 1, '同配置缓存命中，免每轮吃 400');
+  // 换模型/供应商：缓存不串账，重新试原生
+  assert.equal((await runOnce(makeLoop(`${key}-other`))).text, '没有等你确认的事');
+  assert.equal(nativeCalls, 2);
+  clearNativeUnsupportedCache();
+});
+
+test('pi-schema-lite：子集校验/coerce/fail-closed 与注册表 schema 对齐', async () => {
+  const { compile } = await import('../src/modules/pi-schema-lite.js');
+  const recall = availableToolSchemas().find((t) => t.name === 'host_recall');
+  const v = compile(recall.parameters, { coerce: true });
+  assert.deepEqual(v.parse({ query: 'x', limit: '5' }),
+    { ok: true, value: { query: 'x', limit: 5 } }, '数字字符串 coerce');
+  assert.deepEqual(v.parse({ query: 'x', limit: null }),
+    { ok: true, value: { query: 'x' } }, '可选 null 视为未提供');
+  const over = v.parse({ query: 'x', limit: 99 });
+  assert.equal(over.ok, false);
+  assert.equal(over.errors[0].path, '/limit');
+  assert.match(over.errors[0].message, /maximum/);
+  assert.equal(v.parse({ limit: 5 }).ok, false, '缺必填拒绝');
+  assert.equal(v.parse({ query: 'x', bogus: 1 }).ok, false, '未知字段拒绝');
+  assert.equal(v.parse({ query: 'x'.repeat(501) }).ok, false, '超长拒绝');
+  const unsupported = compile(
+    { type: 'string', format: 'email' }, { coerce: true }).parse('a@b.c');
+  assert.equal(unsupported.ok, false, '子集外关键字 fail-closed 不静默放行');
+  assert.match(unsupported.errors[0].message, /unsupported/);
+});
+
+test('bundle alias 瘦身：pi-schema 不进包，轻校验在产物里真拦截', async () => {
+  const buildSrc = readFileSync(new URL('../scripts/build.mjs', import.meta.url), 'utf8');
+  assert.match(buildSrc, /'@earendil-works\/pi-schema':.*pi-schema-lite\.js/,
+    'build 必须 alias pi-schema 到轻校验');
+  assert.match(buildSrc, /pi-schema\\\/.*test\(f\)|pi-schema.*banned|banned.*pi-schema/s,
+    'build 门禁须禁 pi-schema 本体进 bundle');
+  const esbuild = await import('esbuild');
+  const lite = new URL('../src/modules/pi-schema-lite.js', import.meta.url).pathname;
+  const result = await esbuild.build({
+    entryPoints: [new URL('../src/modules/pi-agent.js', import.meta.url).pathname],
+    bundle: true, write: false, format: 'esm', platform: 'browser',
+    target: 'es2022', minify: true, treeShaking: true, charset: 'utf8',
+    legalComments: 'none', metafile: true, logLevel: 'silent',
+    alias: {
+      '@earendil-works/pi-schema': lite,
+      '@earendil-works/pi-schema/formats': lite,
+    },
+  });
+  const inputs = Object.keys(result.metafile.inputs);
+  assert.ok(!inputs.some((f) => f.includes('node_modules/@earendil-works/pi-schema/')),
+    '完整 pi-schema 不进 bundle');
+  const code = result.outputFiles[0].text;
+  assert.ok(Buffer.byteLength(code) < 45_000,
+    `瘦身后 bundle 应远低于旧 83,990B，实测 ${Buffer.byteLength(code)}B`);
+  const mod = await import(
+    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+  let executed = 0;
+  const loop = mod.createPiToolLoop({
+    protocol: 'openai', tools: availableToolSchemas(), parseJsonIntent,
+    executeTool: async () => { executed += 1; return { ok: true, forModel: '不该执行' }; },
+    chatWithTools: async (msgs, onDelta) => {
+      if (msgs.at(-1)?.role === 'tool') {
+        onDelta('参数不对，我换个查法');
+        return { text: '参数不对，我换个查法', toolCalls: [] };
+      }
+      return { text: '', toolCalls: [{ id: 'h', name: 'host_recall', args: { query: 'x', limit: 99 } }] };
+    },
+  });
+  const res = await loop.run({
+    systemPrompt: '你是小桃', messages: [{ role: 'user', content: '查记忆' }],
+  });
+  assert.equal(executed, 0, 'bundle 内轻校验拦截非法参数，不进执行器');
+  assert.equal(res.text, '参数不对，我换个查法');
+});

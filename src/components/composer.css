@@ -151,7 +151,27 @@
   box-shadow: none;
   cursor: default;
 }
-/* 忙碌态：箭头换 spinner，发送钮禁用防重复发送（chatBusy 由 C04 驱动） */
+/* 插话态（busy+有字）：箭头照常可发，右下角「插话」小角标明说
+   这条是插话、下一轮生效，不是普通发送（chatBusy 由 C04 驱动） */
+.composer__steer-tag {
+  display: none;
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent-text, var(--accent));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  pointer-events: none;
+}
+.composer__send.is-steer .composer__steer-tag {
+  display: block;
+}
+/* 忙碌态（busy+无字）：箭头换 spinner 明说在生成 */
 .composer__spinner {
   display: none;
   width: 20px;

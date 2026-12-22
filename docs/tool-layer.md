@@ -79,7 +79,8 @@ auth-failed 不派单引导重新配对。
 - 自动化：`tests/tool-layer.test.mjs` 20 测（注册表/校验/双通道/队列/
   非幂等/形象/llm 双协议流式累积/并发冲队列防双派/sending 残留转
   unknown/cards 全失败不报 done/connect-offline 回队列，零真 key）。
-  全量单测当时 860 条（pi 吸收后 875 条，见 §9）。
+  全量单测当时 860 条（pi 吸收后 875 条，三席修复后 885 条
+  全过，见 §9）。
 - **真主机联调已通**（2026-12-22 家里内测主机本机跑
   `scripts/tool-layer-host-verify.mjs`，token 主机 env 注入不落盘）：
   probe connected 8ms、needs_you/task_status/host_recall（36 条）ok、
@@ -104,19 +105,32 @@ auth-failed 不派单引导重新配对。
 
 - 依赖：只引 `@earendil-works/pi-agent-core` **1.11.0 精确锁定**
   （`package.json` dependencies + lockfile）；pi-ai/pi-coding-agent
-  不作直接依赖、不进供应商实现。须明说：pi-agent-core 1.11.0 的
-  运行时传递依赖含 pi-ai/pi-schema，esbuild tree-shaking 后只剩
-  transcript/validation 小件随循环进 bundle（pi-schema 校验器占
-  大头），供应商 SDK（openai/anthropic/google/aws）与
-  pi-coding-agent 被构建门禁明令禁止混入。MIT 版权声明见
+  不作直接依赖、不进供应商实现。tree-shaking 口径须明说
+  （2026-12-22 三席评审纠正）：吸收初版 bundle 83,990B 里
+  **pi-schema 完整校验器占 55,617B（66%）**，pi-agent-core 本体
+  17,069B、pi-ai transcript/validation 小件 2,635B、自研适配层
+  8,475B——「只打循环所需子集」不等于校验器便宜。瘦身已落地：
+  构建 esbuild alias 把 `@earendil-works/pi-schema` 与
+  `.../formats` 指到自研轻校验 `src/modules/pi-schema-lite.js`
+  （3,994B，只支持注册表扁平 schema 子集：object/string/integer
+  + required/additionalProperties/maxLength/minimum/maximum 等，
+  子集外关键字如 format/$ref **fail-closed 报错**不静默放行；
+  执行前 tool-layer 按注册表再验一遍，轻校验放宽不构成透传
+  通道）。pi-schema 本体进 bundle 即构建红，防 alias 失效静默
+  胖回去；将来工具 schema 用到新关键字须先扩轻校验补测，或撤
+  alias 回完整校验器。供应商 SDK（openai/anthropic/google/aws）
+  与 pi-coding-agent 同样被构建门禁禁止混入。MIT 版权声明见
   `THIRD_PARTY_NOTICES.md`，bundle 头带版权横幅。
 - 适配层 `src/modules/pi-agent.js`（唯一 import pi 的模块）：
   自定义 streamFn 接现有 `llm.chatWithTools`/`chatStream`
   （HttpStream 原生桥绕 CORS，不走浏览器 fetch 直连供应商、
   不发 pi 归因头）；pi transcript 与双协议消息形状互转；
   JSON 意图只认 user 轮次且缓冲不上屏；供应商不支持 tools
-  （400 提及 tool 且零 delta）降级 JSON 意图，后续轮不再试原生；
-  模型错误编码进 pi 事件流但原始 SaError code/partial 透传 UI。
+  （400 提及 tool 且零 delta）降级 JSON 意图，并按供应商配置键
+  （protocol|provider|base|model，绝不含 key）会话级缓存，
+  同配置后续消息直接走 JSON 意图不再每轮吃 400，换配置重试
+  原生，进程重启清零；模型错误编码进 pi 事件流但原始 SaError
+  code/partial 透传 UI。
 - 执行：工具表由注册表 `availableToolSchemas()` 同源生成；
   `delegate_task` 非幂等标 `sequential`（整批串行防双派竞态），
   只读工具 `parallel` 并发、结果按源序回喂。执行仍走
@@ -124,11 +138,21 @@ auth-failed 不派单引导重新配对。
   防打转上限不变：3 轮/4 调用/派单 1 次（beforeToolCall 拦截、
   finishTurn 截断；steering/follow-up 排队时不截断、注入时计数
   重置）。
-- steering/follow-up/中止：聊天 handle 暴露 `steer()`/`followUp()`
-  （无运行循环返回 false 不假排队），停止/清屏/销毁同步
-  `agent.abort()`。**残差**：composer busy 态仍禁发送，用户面
-  插话入口未开（需 UX 设计占位文案与气泡顺序，另线）；队列
-  本体与 handle 已通并有单测。
+- steering/follow-up/中止（2026-12-22 三席 P1 已修）：
+  composer busy 态开插话——无字 spinner 明说生成中、有字发送钮
+  变插话钮（「插话」角标+占位「生成中…插话一句，下一轮就听」），
+  submit 经装配层转 `chat.steerOrQueue()`：pi 循环在跑走
+  steering 下一轮生效，无循环（纯聊天/循环未起）排队回完续跑，
+  都不静默丢。气泡顺序先行解决：插话气泡即时上屏脚注「插话 ·
+  下一轮生效」，pi 注入时切新助手段，持久化与 history 恒为
+  user→助手段→插话→回复段（DOM 真 mount 测断言三处同序）；
+  停止后未注入插话脚注明说「没赶上 · 你已停止，这条没发」，
+  不偷偷续跑。工具执行中中止：适配层自持 aborted 标志穿透
+  工具阶段，finishTurn 截断下一轮、beforeToolCall 拦截同批
+  后续工具、streamFn 入口拒绝新模型请求（不指望传输层查
+  signal）；工具本身跑完，已派单事实经错误账
+  `delegateDispatched`+新胶囊双源判定，停止文案明说「后台任务
+  已经派出去了/已排队」，不装没派。
 - 构建：esbuild **0.28.2 精确锁定**（devDependency）。现有零依赖
   构建最小改造——`scripts/build.mjs` 只把 `modules/pi-agent.js`
   一件 esbuild bundle+tree-shaking+minify 替换转译产物进整图
@@ -136,16 +160,17 @@ auth-failed 不派单引导重新配对。
   版本锁定与已装一致、bundle <200kB、无 Node 内置/全局
   （`node:`/`process.`/`Buffer`/`require(`）、无供应商实现混入，
   任一不过构建红。两次构建产物 sha256 一致（可复现）。
-- 体积实测（2026-12-22 本机）：pi bundle **83,990 B**；
-  dist JS 全量 1,179,242 B（基线 e245382）→ 1,259,716 B，
-  **增量 +80,474 B < 200kB 硬线**。bundle 在无
-  process/Buffer/require 的 vm 沙箱（WebView 形态）真加载并
-  跑通一轮工具循环；模拟器真链截图另线。
-- 验收：新增 `tests/pi-agent.test.mjs` 15 测（版本锁定/streamFn
-  事件流/双协议消息转换/原生循环/JSON 意图不上屏/降级/并行/
-  delegate 串行/steering/follow-up/中止/防打转/schema 校验/
-  错误透传/pi 派单断连胶囊队列）。全量单测 875 条
-  （874 过 + 1 跳，基线 860 条 859 过 + 1 跳，无回归）；
-  smoke PASS（55 模块全可达、157 边对账）。e2e-gate 在私密
-  modeBar 步失败，基线 e245382 同环境同点同败（存量环境问题，
-  非本次回归）；无 APK，verify-apk 未跑（明说）。
+- 体积实测（2026-12-22 本机，三席修复后）：pi bundle
+  **33,555 B**（吸收初版 83,990B，**-50,435B**；构成
+  pi-agent-core 17,044B + 自研适配层 9,663B + 轻校验 3,994B +
+  pi-ai 小件 2,626B + 横幅）；dist JS 全量 1,218,551 B
+  （pi 吸收前基线 e245382 为 1,179,242B，净增量 +39,309B，
+  含插话/中止 UI 代码；吸收初版 1,259,716B，-41,165B），
+  远低于 200kB 硬线。模拟器真链截图另线。
+- 验收：`tests/pi-agent.test.mjs` 21 测（原 15 测 + 工具执行中
+  abort 双路/anthropic 原生循环端到端/nativeUnsupported 配置
+  缓存/轻校验子集与 fail-closed/bundle alias 产物真拦截），
+  `tests/dom-steering.test.mjs` 4 测（composer 插话态/气泡分段
+  三处同序/纯聊天排队续跑/停止明说已派出）。全量单测见 §8
+  更新数；smoke PASS（55 模块全可达、157 边对账）。e2e-gate
+  与 verify-apk 口径同 §8（存量环境问题/无 APK，明说）。

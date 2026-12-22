@@ -171,8 +171,8 @@ token 至少含：`--bg --surface --surface-2 --text --muted --accent --accent-2
 - 验收：双主题气泡 AB（圆角不对称、渐变、对比度）；长文本/换行/纯英文长词不溢出；流式光标帧。
 
 ### C06 输入栏 — `components/composer.js/.css`
-- 职责：textarea 自适应高度（1–4 行）、Enter 发送/Shift+Enter 换行、中文输入法 composition 守卫、发送钮忙碌态、快捷指令弹层（`＋` 真实动作，替代死按钮）、字数上限 2000、placeholder 随主题、键盘安全区。
-- props：`{ theme, busy, onSend(text) }`；方法：`focus()`、`setValue(text)`、`clear()`。
+- 职责：textarea 自适应高度（1–4 行）、Enter 发送/Shift+Enter 换行、中文输入法 composition 守卫、发送钮忙碌/插话态（busy 无字 spinner、busy 有字变插话钮可发，submit 走 steering/排队，见 tool-layer.md §9）、快捷指令弹层（`＋` 真实动作，替代死按钮，busy 时禁）、字数上限 2000、placeholder 随主题（busy 时「生成中…插话一句，下一轮就听」）、键盘安全区。
+- props：`{ theme, busy, onSend(text, {busy}) }`；方法：`focus()`、`setValue(text)`、`clear()`。
 - 后端接口：无。
 - 验收：多行输入截图；忙碌态；小屏不溢出；触控目标 ≥44px。语音钮：无真实现则不出现（禁止假 🎙）。
 

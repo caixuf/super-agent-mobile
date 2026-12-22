@@ -2,6 +2,11 @@
 // props: { theme:'xiaotao'|'nova', busy, placeholder?, maxLength?, onSend(text) }
 // 方法: focus() / setValue(text) / clear() / update({theme,busy,placeholder}) / destroy()
 // 无真语音实现 → 不出现语音钮（契约红线：禁止假 🎙）；＋ 为真实快捷指令弹层。
+// busy 态插话（2026-12-22 三席评审）：生成中不再禁发送——有字时
+// 发送钮变插话钮（箭头+「插话」角标），submit 走 onSend 由装配层
+// 转 chat.steerOrQueue（pi steering 下一轮生效/无循环排队续跑）；
+// 无字时仍 spinner 明说在生成。＋ 快捷指令 busy 时仍禁（预设文案
+// 插话语义怪，用户自己打的字才插话）。
 
 // M4 收敛：图标走 C14 primitives 单份。
 import { icon as primIcon } from './primitives.js';
@@ -73,7 +78,8 @@ export function mountComposer(el, props = {}) {
   sendBtn.type = 'submit';
   sendBtn.className = 'composer__send';
   sendBtn.setAttribute('aria-label', '发送');
-  sendBtn.innerHTML = `${ICON_SEND}<span class="composer__spinner" aria-hidden="true"></span>`;
+  sendBtn.innerHTML = `${ICON_SEND}<span class="composer__spinner" aria-hidden="true"></span>`
+    + '<span class="composer__steer-tag" aria-hidden="true">插话</span>';
 
   form.append(plusBtn, fieldWrap, sendBtn);
 
@@ -109,6 +115,7 @@ export function mountComposer(el, props = {}) {
   el.append(pop, form);
 
   function placeholderText() {
+    if (state.busy) return '生成中…插话一句，下一轮就听';
     return state.placeholder || PLACEHOLDERS[state.theme];
   }
 
@@ -137,12 +144,16 @@ export function mountComposer(el, props = {}) {
     textarea.placeholder = placeholderText();
     const len = textarea.value.length;
     const hasText = textarea.value.trim().length > 0;
-    sendBtn.disabled = state.busy || !hasText;
-    sendBtn.classList.toggle('is-busy', state.busy);
-    sendBtn.setAttribute('aria-label', state.busy ? '正在生成回复' : '发送');
-    sendBtn.setAttribute('aria-busy', state.busy ? 'true' : 'false');
+    const steer = state.busy && hasText;
+    sendBtn.disabled = !hasText;
+    sendBtn.classList.toggle('is-busy', state.busy && !hasText);
+    sendBtn.classList.toggle('is-steer', steer);
+    sendBtn.setAttribute('aria-label',
+      steer ? '插话发送，下一轮生效' : state.busy ? '正在生成回复' : '发送');
+    sendBtn.setAttribute('aria-busy', state.busy && !hasText ? 'true' : 'false');
     plusBtn.disabled = state.busy;
     el.classList.toggle('is-busy', state.busy);
+    el.classList.toggle('is-steer', steer);
     // 字数接近上限才显示计数，避免常驻噪声；上限处变警示色。
     const showCounter = len >= state.maxLength * 0.8;
     counter.hidden = !showCounter;
@@ -155,13 +166,16 @@ export function mountComposer(el, props = {}) {
 
   function submit(raw) {
     const text = String(raw ?? textarea.value).trim().slice(0, state.maxLength);
-    if (!text || state.busy || destroyed) return false;
+    if (!text || destroyed) return false;
+    const busy = state.busy;
     if (raw === undefined) {
       textarea.value = '';
       autosize();
       render();
     }
-    if (onSend) onSend(text);
+    // busy 时是插话：装配层据 chatBusy 转 steerOrQueue，composer
+    // 不假装已生效，气泡/脚注由 chat-stream 明说排队状态。
+    if (onSend) onSend(text, { busy });
     return true;
   }
 
@@ -282,7 +296,7 @@ export function mountComposer(el, props = {}) {
       ro?.disconnect();
       ac.abort();
       el.replaceChildren();
-      el.classList.remove('composer', 'is-busy');
+      el.classList.remove('composer', 'is-busy', 'is-steer');
     },
   };
 }
