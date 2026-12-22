@@ -250,13 +250,13 @@ export function mountHome(root, props) {
       const pill = el('div', 'home-hero__heart-pill');
       pill.setAttribute('aria-label', `亲密度 ${v.levelName} ${v.score}`);
       pill.append(icon('heart', 'home-hero__heart-beat'));
-      pill.append(el('span', 'home-hero__heart-label', `${v.levelName} · 心跳 ${v.score}`));
+      pill.append(el('span', 'home-hero__heart-label', `亲密度 ${v.levelName} · ${v.score}`));
       const bar = el('span', 'home-hero__heart-bar');
       const fill = el('span', 'home-hero__heart-fill');
       fill.style.width = `${Math.round((v.progress || 0) * 100)}%`;
       bar.append(fill); pill.append(bar);
       if (v.title && v.title !== '你') pill.append(el('span', 'home-hero__heart-title', `称呼「${v.title}」`));
-      text.append(pill);
+      sec.append(pill); // 独立锚 hero 左下，不压形象下沿（L6）
       const hearts = el('div', 'home-hero__float-hearts');
       hearts.setAttribute('aria-hidden', 'true');
       for (let i = 0; i < 5; i++) hearts.append(icon('heart', `home-hero__float-heart fh${i}`));
@@ -270,7 +270,8 @@ export function mountHome(root, props) {
     const wrap = el('section', 'home-today-wrap');
     wrap.setAttribute('aria-label', '今天');
     wrap.append(el('h2', 'home-today-h', '今天'));
-    const face = el('div', 'home-today');
+    const quiet = p.counts.needYou === 0 && p.counts.tasksOpen === 0;
+    const face = el('div', `home-today${quiet ? ' home-today--quiet' : ''}`);
     for (const r of todayRows(p)) {
       const b = el('button', `home-today__row m-press-soft${r.tone ? ` home-today__row--${r.tone}` : ''}`);
       b.type = 'button';
@@ -334,6 +335,8 @@ export function mountHome(root, props) {
     root.classList.add('home');
     root.classList.toggle('home--nova', p.theme === 'nova');
     root.classList.toggle('home--xiaotao', p.theme !== 'nova');
+    root.classList.toggle('home--companion', p.intimacyMode === 'companion');
+    root.classList.toggle('home--assistant', p.intimacyMode !== 'companion');
     root.setAttribute('aria-busy', p.state === 'loading' ? 'true' : 'false');
     stageHandle?.destroy?.();
     stageHandle = null;
@@ -380,6 +383,8 @@ export function mountHome(root, props) {
         counts: x.counts, state: x.state, error: x.error, heroSrc: x.heroSrc,
         name: x.copy.name, sub: x.copy.sub, stageSrc: x.stageSrc,
         stageState: x.stageState, stageVideo: x.stageVideo, animate: x.animate,
+        intimacyMode: x.intimacyMode, personaGreeting: x.personaGreeting,
+        intimacyView: x.intimacyView, assistantId: x.assistantId,
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
@@ -397,7 +402,7 @@ export function mountHome(root, props) {
       stageHandle = null;
       root.removeEventListener('click', onClick);
       root.replaceChildren();
-      root.classList.remove('home', 'home--xiaotao', 'home--nova');
+      root.classList.remove('home', 'home--xiaotao', 'home--nova', 'home--companion', 'home--assistant');
     },
   };
 }

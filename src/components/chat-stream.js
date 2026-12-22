@@ -257,13 +257,13 @@ export function mountChatStream(el, props = {}) {
       cards.push({
         kind: 'setup',
         icon: ICON_KEY,
-        title: privateSaved ? '模型已配置 · 私密模式暂停远程与记忆写入' : '还没接模型 API',
+        title: privateSaved ? '模型已配置 · 私密模式暂停远程与记忆写入' : '模型还没配好',
         // 写入暂停时不宣称记记忆正常（R3 P1 明说一致性）
         body: privateSaved
           ? `${pause.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}；已有记忆照常可查，记忆不出手机。配置没有丢，不用重新填 key。`
           : pause.paused
             ? `${String(pause.reason || '').replace(/[，；]记忆写入已暂停$/, '')}，记忆写入已暂停。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
-            : '填好你自己的 key 就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
+            : '配好就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
         cta: onNeedSettings ? (privateSaved ? '去处理' : '去设置') : '',
         onCta: onNeedSettings,
       });
@@ -317,7 +317,7 @@ export function mountChatStream(el, props = {}) {
       ? '模型已配置，私密模式暂停远程与记忆写入；已有记忆照常可查。'
       : state.llmConfigured || state.llmSavedConfigured
         ? '说「记住我喜欢…」我会存进手机本地记忆。'
-        : '说「记住我喜欢…」我会存进手机本地记忆；填好模型 API 就能真聊。';
+        : '说「记住我喜欢…」我会存进手机本地记忆；配好模型就能真聊。';
     const chips = document.createElement('div');
     chips.className = 'chat-stream__chips';
     for (const text of EMPTY_CHIPS) {
@@ -840,12 +840,12 @@ export function mountChatStream(el, props = {}) {
       const local = QUESTION_RE.test(userText) ? await localRecallAnswer(userText) : null;
       if (!alive()) return;
       if (local) {
-        assistantReply(`${local.text}\n（这是从本地记忆里找的；${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '填好模型 API 后我能聊得更自然'}）`, { footnote: local.footnote });
+        assistantReply(`${local.text}\n（这是从本地记忆里找的；${state.llmSavedConfigured && state.privateMode ? '模型已配置，私密模式暂停远程，关掉后我能聊得更自然' : '配好模型后我能聊得更自然'}）`, { footnote: local.footnote });
         return;
       }
       assistantReply(state.llmSavedConfigured && state.privateMode
         ? '模型已配置 · 私密模式暂停远程与记忆写入，配置没有丢。关掉私密模式（我的 → 数据与私密）就能真聊；已有记忆照常可查。'
-        : '我还没接模型 API 呢——点上方「去设置」填你自己的 key 就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
+        : '我还没配好模型呢——点上方「去设置」配好就能真聊。现在我可以先帮你记东西，说「记住…」就行，记忆都在手机本地。');
       return;
     }
 

@@ -347,14 +347,19 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
     return delta;
   };
 
-  function gate(source, ts) {
+  function gate(source, ts, personaId) {
     const s = load();
     const dc = rollDay(ts);
-    const last = Math.min(s.posts[0]?.createdAt || 0, ts);
+    // 频率闸按人设算（真机缺陷 2026-12-22）：小桃今天发过不挡
+    // 切到晴晴后晴晴的首条，否则朋友圈永远停在旧形象署名。
+    const mine = s.posts.filter(p => p.personaId === personaId);
+    const last = Math.min(mine[0]?.createdAt || 0, ts);
+    const autoToday = mine.filter(p => p.source === 'auto'
+      && dayKey(p.createdAt) === dayKey(ts)).length;
     if (source === 'auto') {
       if (!s.cfg.auto) return { ok: false, reason: 'auto-off', message: '自动发动态关着呢，打开开关她才会自己发。' };
       if (isQuiet(ts)) return { ok: false, reason: 'quiet', message: '夜深了，她睡了，明早再发。' };
-      if (dc.auto >= MOMENTS_LIMITS.autoPerDay) {
+      if (autoToday >= MOMENTS_LIMITS.autoPerDay) {
         return { ok: false, reason: 'daily-auto', message: '今天她已经发过一条啦，明天再发，不刷屏。' };
       }
       if (dc.total >= MOMENTS_LIMITS.totalPerDay) {
@@ -428,7 +433,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       if (privateMode) {
         return { ok: false, reason: 'private', message: '私密模式开着，她不发动态。关掉私密模式再发。' };
       }
-      const g = gate(source, ts);
+      const g = gate(source, ts, resolvePersona(personaId).id);
       if (!g.ok) return g;
       const effKind = normalizeMode(mode) !== 'companion' && (kind === 'miss' || kind === 'mood')
         ? 'daily' : kind;
@@ -460,7 +465,9 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
       if (s.pendingCelebrates.length) {
         const pc = s.pendingCelebrates[0];
         const r = this.post({
-          personaId: pc.personaId, mode, kind: 'celebrate', image,
+          // 庆祝动态署名是升级的人设，配图不得串当前形象的图
+          personaId: pc.personaId, mode, kind: 'celebrate',
+          image: pc.personaId === personaId ? image : '',
           source: 'auto', privateMode,
           text: pc.levelName
             ? `${momentText(pc.personaId, 'celebrate', mode, Math.floor(ts / 86400_000))}（亲密度到「${pc.levelName}」啦）`

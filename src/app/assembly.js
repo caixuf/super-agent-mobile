@@ -246,6 +246,13 @@ export function createAssembly(ctx) {
     maybeAuto: () => clearing ? { ok: false, reason: 'clearing' } : moments.maybeAuto(momentsCtx()),
     markSeen: () => moments.markSeen(),
   };
+  // 私密态确证（llm 水合）后补发当前形象动态：启动时 unknown 闸
+  // 挡住的首条不在朋友圈留下旧形象署名顶在最前。
+  try {
+    llm.ready?.then(() => {
+      try { moments.maybeAuto(momentsCtx()); refreshAll(); } catch { /* 不挡启动 */ }
+    });
+  } catch { /* ready 缺失走进屏/回前台补发 */ }
   const chatToolExecutor = createChatToolExecutor({
     avatar: {
       setPreset: id => avatarStore.setPreset(id),

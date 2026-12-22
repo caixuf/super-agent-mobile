@@ -8,7 +8,7 @@ import { deriveAvatarState, avatarEvent } from '../modules/avatar-state.js';
 import { ASSISTANT_PRESETS } from '../modules/avatar.js';
 
 const momentsPersonaMap = () => Object.fromEntries(
-  ASSISTANT_PRESETS.map(p => [p.id, { name: p.name, avatarSrc: p.avatarSrc }]));
+  ASSISTANT_PRESETS.map(p => [p.id, { name: p.name, avatarSrc: p.avatarSrc, heroSrc: p.heroSrc }]));
 
 const HOST_STATUS = {
   queued: 'queued', pending: 'queued', running: 'running', doing: 'running',

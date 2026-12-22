@@ -18,6 +18,7 @@ function normalize(props) {
     privateMode: !!p.privateMode,
     moments: p.moments || null,
     personaMap: p.personaMap || {},
+    currentId: asst.presetId || '',
     toast: typeof p.toast === 'function' ? p.toast : () => {},
     confirmDlg: typeof p.confirmDlg === 'function' ? p.confirmDlg : null,
     onCountsChange: typeof p.onCountsChange === 'function' ? p.onCountsChange : () => {},
@@ -86,8 +87,11 @@ export function mountMoments(root, props = {}) {
 
   function postRow(post) {
     const who = p.personaMap[post.personaId] || {};
-    const authorName = who.name || p.name;
-    const authorSrc = who.avatarSrc || p.avatarSrc;
+    // 历史动态按 post.personaId 署名/头像/配图，不跟当前形象串人设；
+    // personaMap 缺该人设时也不借当前形象的名字头像冒充。
+    const isCurrent = post.personaId === p.currentId;
+    const authorName = who.name || (isCurrent ? p.name : '她');
+    const authorSrc = who.avatarSrc || (isCurrent ? p.avatarSrc : '');
     const art = el('article', 'moments-post');
     if (authorSrc) {
       const ava = el('img', 'moments-post__ava');
@@ -101,7 +105,7 @@ export function mountMoments(root, props = {}) {
     head.append(el('span', 'moments-post__time', fmtWhen(post.createdAt) || ''));
     body.append(head);
     body.append(el('p', 'moments-post__text', post.text));
-    const photoSrc = post.image || (post.imageRef === 'current' ? p.heroSrc : '');
+    const photoSrc = post.image || who.heroSrc || (isCurrent ? p.heroSrc : '');
     if (photoSrc) {
       const img = el('img', 'moments-post__photo');
       img.src = photoSrc; img.alt = `${authorName}的动态配图`;
@@ -279,8 +283,13 @@ export function mountMoments(root, props = {}) {
   return {
     update(nextProps) {
       if (destroyed) return;
+      const prevId = p.currentId;
       props = { ...props, ...nextProps };
       p = normalize(props);
+      // 切形象后补发当前形象的动态（闸内静默），朋友圈跟随当前形象
+      if (p.currentId && p.currentId !== prevId) {
+        try { p.moments?.maybeAuto(); } catch { /* 补发失败不挡看动态 */ }
+      }
       render();
     },
     destroy() {

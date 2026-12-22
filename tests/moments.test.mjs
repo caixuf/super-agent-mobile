@@ -269,3 +269,31 @@ test('否定/疲惫评论不回夸奖句', () => {
   assert.doesNotMatch(replyText('xiaotao', '不好看', 'companion', 0), /被你夸/);
   assert.match(replyText('xiaotao', '今天加班好累', 'companion', 0), /辛苦|累|歇/);
 });
+
+test('切形象不串人设：小桃今日已发不挡晴晴首条，文案/配图跟晴晴', () => {
+  const st = memStorage();
+  let now = T0;
+  const mm = createMoments({ storage: st, now: () => now });
+  assert.equal(mm.maybeAuto({ personaId: 'xiaotao', image: 'assets/xiaotao-card-crop.jpg' }).ok, true);
+  now += 5 * 60_000;
+  const r = mm.maybeAuto({ personaId: 'qingchun', mode: 'companion', image: 'assets/presets/qingchun-hero.jpg' });
+  assert.equal(r.ok, true, '旧形象今日自动条不挡新形象首条');
+  assert.equal(r.post.personaId, 'qingchun');
+  assert.equal(r.post.image, 'assets/presets/qingchun-hero.jpg');
+  assert.doesNotMatch(r.post.text, /桃桃/);
+  assert.equal(mm.list()[0].personaId, 'qingchun', '最新动态署名当前形象');
+  assert.equal(mm.list()[1].personaId, 'xiaotao', '历史动态保留原署名');
+  // 同人设仍受每日自动闸
+  now += 9 * H;
+  assert.equal(mm.maybeAuto({ personaId: 'qingchun' }).reason, 'daily-auto');
+});
+
+test('庆祝动态配图不串当前形象：pending 人设与当前不同则不带当前图', () => {
+  const st = memStorage();
+  const mm = createMoments({ storage: st, now: () => T0 });
+  mm.queueCelebrate('xiaotao', '心动');
+  const r = mm.maybeAuto({ personaId: 'qingchun', image: 'assets/presets/qingchun-hero.jpg' });
+  assert.equal(r.ok, true);
+  assert.equal(r.post.personaId, 'xiaotao');
+  assert.equal(r.post.image, '', '不把晴晴的图配到小桃署名下');
+});
