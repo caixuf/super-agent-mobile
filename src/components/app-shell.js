@@ -23,6 +23,7 @@ export const ROUTES = [
   { key: 'connect', label: '连接主机', icon: 'sparkles', secondary: true },
   { key: 'avatar', label: '换个形象', icon: 'sparkles', secondary: true },
   { key: 'user-avatar', label: '我的头像', icon: 'user', secondary: true },
+  { key: 'moments', label: '她的朋友圈', icon: 'image', secondary: true },
 ];
 const ROUTE_KEYS = ROUTES.map(r => r.key);
 const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
@@ -78,6 +79,7 @@ const PLACEHOLDER = {
   connect: { icon: 'sparkles', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
   avatar: { icon: 'sparkles', title: '形象库正在装配中', body: '形象组件还没到齐，当前形象不受影响。' },
   'user-avatar': { icon: 'user', title: '头像页正在装配中', body: '头像组件还没到齐，当前头像不受影响。' },
+  moments: { icon: 'image', title: '朋友圈正在装配中', body: '朋友圈组件还没到齐，她的动态都还在手机里。' },
 };
 
 export function mountAppShell(root, props) {

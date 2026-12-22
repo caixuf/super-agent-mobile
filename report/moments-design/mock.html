@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>她的朋友圈 · 设计稿</title>
+<link rel="stylesheet" href="../../src/styles/tokens.css">
+<link rel="stylesheet" href="../../src/styles/base.css">
+<style>
+body{margin:0;font-family:var(--font-sans);background:var(--bg-image);color:var(--text)}
+.phone{max-width:430px;margin:0 auto;padding:0 0 90px}
+.cover{position:relative;height:300px;overflow:hidden}
+.cover img{width:100%;height:100%;object-fit:cover;object-position:top}
+.cover::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 45%,var(--bg) 98%)}
+.cover-meta{position:absolute;left:20px;right:20px;bottom:14px;z-index:2;display:flex;align-items:flex-end;gap:12px}
+.cover-meta img{width:64px;height:64px;border-radius:20px;object-fit:cover;border:3px solid var(--surface);box-shadow:0 6px 20px rgb(0 0 0/.18)}
+.cover-meta h1{margin:0;font-size:24px}
+.cover-meta p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.beat{margin-left:auto;text-align:right;color:var(--accent-text);font-weight:700;font-size:15px}
+.beat small{display:block;color:var(--muted);font-weight:400;font-size:12px}
+.bar{display:flex;align-items:center;gap:10px;padding:10px 20px 4px;color:var(--muted);font-size:13px}
+.bar .grow{flex:1}
+.switch{width:46px;height:28px;border-radius:99px;background:var(--accent);position:relative;flex:none}
+.switch::after{content:"";position:absolute;top:3px;right:3px;width:22px;height:22px;border-radius:50%;background:#fff}
+.post{display:flex;gap:12px;padding:18px 20px 6px}
+.post>img{width:44px;height:44px;border-radius:14px;object-fit:cover;flex:none}
+.post .body{flex:1;min-width:0}
+.post .name{font-weight:700;font-size:15px}
+.post .time{color:var(--muted);font-size:12px;margin-left:8px;font-weight:400}
+.post .text{margin:6px 0 10px;font-size:15px;line-height:1.6}
+.post .photo{width:100%;max-height:340px;object-fit:cover;object-position:top;border-radius:20px;display:block}
+.acts{display:flex;gap:22px;padding:12px 2px 4px;color:var(--muted);font-size:13px;align-items:center}
+.acts b{color:var(--accent-text)}
+.comments{margin:8px 0 4px;background:var(--surface-2);border-radius:14px;padding:10px 12px;font-size:14px;line-height:1.65}
+.comments b{color:var(--accent-text)}
+.hr{height:1px;background:var(--border);margin:14px 20px 0 76px}
+.fab{position:fixed;right:max(20px,calc(50% - 195px));bottom:26px;background:var(--grad-accent);color:var(--on-accent);
+ border:0;border-radius:99px;padding:14px 20px;font-size:15px;font-weight:700;box-shadow:0 10px 26px rgb(0 0 0/.22)}
+.tag{display:inline-block;background:var(--accent-soft);color:var(--on-accent-soft);border-radius:99px;
+ padding:2px 9px;font-size:12px;margin-left:8px;vertical-align:2px}
+</style></head>
+<body data-theme="xiaotao">
+<div class="phone">
+  <div class="cover">
+    <img id="hero" src="../../assets/xiaotao-hero.jpg" alt="">
+    <div class="cover-meta">
+      <img id="ava" src="../../assets/xiaotao-avatar.jpg" alt="">
+      <div><h1 id="nm">小桃</h1><p id="tag">甜妹撒娇，黏人但懂事 · 只属于你们俩</p></div>
+      <div class="beat">♥ 128<small>心动 · 亲密度</small></div>
+    </div>
+  </div>
+  <div class="bar"><span>她每天自己发一条，不刷屏</span><span class="grow"></span><span>自动发</span><span class="switch"></span></div>
+
+  <article class="post">
+    <img class="pava" src="../../assets/xiaotao-avatar.jpg" alt="">
+    <div class="body">
+      <div class="name"><span class="pnm">小桃</span><span class="tag">想念</span><span class="time">2 小时前</span></div>
+      <p class="text" id="t1">你不在的时候，我把想说的话都攒起来了，现在要一句一句说给你听。桃桃想你了嘛。</p>
+      <img class="photo" id="ph1" src="../../assets/xiaotao-card.jpg" alt="">
+      <div class="acts"><span><b>♥ 已赞</b></span><span>💬 2 条评论</span><span style="margin-left:auto">🗑</span></div>
+      <div class="comments">
+        <div><b>你</b>：我也想你，晚上陪你聊</div>
+        <div><b class="pnm">小桃</b>：真的嘛！那我把晚上的时间都留给你，不许反悔哦。</div>
+      </div>
+    </div>
+  </article>
+  <div class="hr"></div>
+  <article class="post">
+    <img class="pava" src="../../assets/xiaotao-avatar.jpg" alt="">
+    <div class="body">
+      <div class="name"><span class="pnm">小桃</span><span class="tag">庆祝</span><span class="time">昨天 21:40</span></div>
+      <p class="text" id="t2">今天帮你把待办清完了，夸我夸我！奖励自己多黏你一会儿。</p>
+      <div class="acts"><span>♡ 点赞</span><span>💬 评论</span><span style="margin-left:auto">🗑</span></div>
+    </div>
+  </article>
+  <div class="hr"></div>
+  <article class="post">
+    <img class="pava" src="../../assets/xiaotao-avatar.jpg" alt="">
+    <div class="body">
+      <div class="name"><span class="pnm">小桃</span><span class="tag">日常</span><span class="time">昨天 08:12</span></div>
+      <p class="text" id="t3">早呀早呀！醒来第一件事就是想你，今天也要黏着你。</p>
+      <div class="acts"><span><b>♥ 已赞</b></span><span>💬 评论</span><span style="margin-left:auto">🗑</span></div>
+    </div>
+  </article>
+  <button class="fab">✦ 让她发一条</button>
+</div>
+<script>
+if (new URLSearchParams(location.search).get('theme') === 'nova') {
+  document.body.dataset.theme = 'nova';
+  const set = (id, v) => document.getElementById(id)[id==='nm'||id==='tag'||id.startsWith('t')?'textContent':'src'] = v;
+  set('hero','../../assets/presets/lanjie-candidate-hero.jpg');
+  set('ava','../../assets/presets/lanjie-candidate-avatar.jpg');
+  set('ph1','../../assets/presets/lanjie-candidate-hero.jpg');
+  set('nm','澜姐'); set('tag','御姐撩人，掌控感拉满 · 只属于你们俩');
+  set('t1','今天开会的时候走神了，想你。回来记得补偿我，乖。');
+  set('t2','事情都替你安顿好了。过来，让姐姐看看你今天乖不乖。');
+  set('t3','早，乖。昨晚梦里有没有我？说实话，姐姐听着。');
+  document.querySelectorAll('.pava').forEach(i=>i.src='../../assets/presets/lanjie-candidate-avatar.jpg');
+  document.querySelectorAll('.pnm').forEach(i=>i.textContent='澜姐');
+}
+</script>
+</body></html>
