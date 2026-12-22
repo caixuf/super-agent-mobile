@@ -20,8 +20,8 @@ export function showGreetingCard({ name, avatarSrc, body, chips = [], onTap } = 
     el('span', 'greeting-card__tag', '主动问候'));
   tx.append(head, el('p', 'greeting-card__body', body || ''));
   if (chips.length) {
-    const row = el('div', 'greeting-card__chips');
-    for (const c of chips) row.append(el('span', 'greeting-card__chip', c));
+    const row = el('div', 'greeting-card__facts');
+    for (const c of chips) row.append(el('span', 'greeting-card__fact', c));
     tx.append(row);
   }
   const close = el('button', 'greeting-card__close');
@@ -49,6 +49,6 @@ export function dismissGreetingCard() {
   const { card } = live;
   live = null;
   card.classList.remove('is-in');
-  card.classList.add('is-out');
+  card.classList.add('is-hidden');
   setTimeout(() => card.remove(), 240)?.unref?.();
 }

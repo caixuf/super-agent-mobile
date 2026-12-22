@@ -23,6 +23,7 @@ import {
 import { mountAvatarStage } from './avatar-stage.js';
 import { createProactive } from '../modules/proactive.js';
 import { createGreeting } from '../modules/greeting.js';
+import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -526,6 +527,12 @@ export function mountAvatarPicker(root, props = {}) {
         (on) => {
           greeting.updateSettings({ enabled: on });
           say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
+        }),
+      careToggle('吃醋联动', '每位形象独立聊天线；开后你切去找别人，她可能在朋友圈吃醋发一条（不看你们的私聊）',
+        () => loadJealousy(localStorage).enabled,
+        (on) => {
+          saveJealousy(localStorage, on);
+          say(on ? '吃醋联动开啦，她们会互相惦记' : '已关，各聊各的互不打扰', 'ok');
         }),
       careToggle('让她主动惦记我', '久未聊、提醒、日程、重要短信、天气变化时轻轻叫你',
         () => care.settings().enabled,

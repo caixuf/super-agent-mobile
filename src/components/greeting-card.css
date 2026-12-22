@@ -11,13 +11,12 @@
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-lg, var(--shadow, none));
-  opacity: 0; transform: translateY(.75rem) scale(.98);
+  animation: m-rise-in .24s ease;
   transition: opacity .24s ease, transform .24s ease;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.greeting-card.is-in { opacity: 1; transform: none; }
-.greeting-card.is-out { opacity: 0; transform: translateY(.5rem) scale(.98); }
+.greeting-card.is-hidden { visibility: hidden; transform: translateY(.5rem); }
 .greeting-card__img {
   width: 3rem; height: 3rem; flex: none;
   border-radius: 50%; object-fit: cover;
@@ -32,8 +31,8 @@
   font-size: var(--fs-xs, .75rem); font-weight: 650;
 }
 .greeting-card__body { margin: 0; font-size: var(--fs-s, .875rem); line-height: 1.55; }
-.greeting-card__chips { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .25rem; }
-.greeting-card__chip {
+.greeting-card__facts { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .25rem; }
+.greeting-card__fact {
   padding: .1rem .5rem; border-radius: 99px;
   border: 1px solid var(--border); color: var(--muted);
   font-size: var(--fs-xs, .75rem);

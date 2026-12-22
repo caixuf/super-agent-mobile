@@ -20,6 +20,7 @@ import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
 import { createGreeting } from '../modules/greeting.js';
+import { loadJealousy, loadThread } from '../modules/chat-threads.js';
 import { showGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
@@ -495,7 +496,25 @@ export function createAssembly(ctx) {
       ...(embed.ready === cur.ready && embed.error === cur.error ? {} : { embed }),
     });
   }
-  function refreshAll() { refreshEnv(); refreshCounts(); }
+  // 吃醋联动（默认关）：切走形象且刚聊过，上一位在朋友圈吃醋
+  // 发一条；只感知切换事件，不读对方私密对话。
+  let lastPresetId = avatarStore.currentAssistant().presetId;
+  function checkJealousySwitch() {
+    const cur = avatarStore.currentAssistant().presetId;
+    const prev = lastPresetId;
+    lastPresetId = cur;
+    if (!prev || prev === cur) return;
+    try {
+      if (!loadJealousy(localStorage).enabled) return;
+      if (llm.privateMode || llm.privateModeUnknown) return;
+      const thread = loadThread(localStorage, prev, cur);
+      const lastAt = thread.at(-1)?.at || 0;
+      if (Date.now() - lastAt > 2 * 3600e3) return;
+      moments.queueEvent(prev, 'jealous', '');
+      momentsApi.maybeAuto();
+    } catch { /* 吃醋联动失败不挡切换 */ }
+  }
+  function refreshAll() { checkJealousySwitch(); refreshEnv(); refreshCounts(); }
 
   async function refreshHost() {
     if (hostRefreshing || connect.state !== 'connected') return;

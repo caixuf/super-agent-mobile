@@ -7,8 +7,10 @@
 // 发送编排：本地指令 → 规则抽取落盘 → 相关记忆注入 → 流式 → 模型抽取进候选。
 // 后端可选增强降级：chatStream 三参（AbortSignal）未落地前不显示停止钮、
 // 不假装可取消（契约 §4）；SaError.code/partial 在场时用，不在场按文案兜底。
-// 持久化：localStorage sa_chat_v1，上限 100 条含时间戳；杀进程恢复，
+// 持久化：localStorage sa_chat_v1 v2 按形象分线程（多形象独立会话，
+// 旧 v1 迁移归当前形象），每线上限 100 条含时间戳；杀进程恢复，
 // 中断的 streaming/typing 恢复为 error 可重试（不丢已生成部分）。
+// 私密对话只进本形象上下文；共享事实走全局记忆底座。
 
 import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRulesDetailed } from '../memory.js';
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
@@ -29,7 +31,7 @@ import { readContext, contextGuidance } from '../modules/context-signals.js';
 import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
-const CHAT_KEY = 'sa_chat_v1';
+import { loadThread, saveThread, clearAllThreads } from '../modules/chat-threads.js';
 const MAX_MESSAGES = 100;
 const MAX_INPUT = 2000;
 
@@ -114,7 +116,7 @@ export function mountChatStream(el, props = {}) {
     assistantInitial: props.assistantInitial || '',
     persona: props.persona || '',
     emotionPersonaId: props.emotionPersonaId || (props.theme === 'nova' ? 'lanjie' : 'xiaotao'),
-    presetId: props.assistant?.presetId || (props.theme==='nova'?'lanjie':'xiaotao'),
+    presetId: props.assistant?.presetId || props.emotionPersonaId || (props.theme==='nova'?'lanjie':'xiaotao'),
     intimacyMode: props.intimacy || 'assistant',
     userAvatarSrc: props.userAvatarSrc || '',
     userName: props.userName || '',
@@ -182,11 +184,9 @@ export function mountChatStream(el, props = {}) {
   el.append(scroller, downBtn, stopBtn);
 
   // ---- 持久化 ----
-  function loadMessages() {
+  function loadMessages(personaId = state.presetId) {
     try {
-      const raw = JSON.parse(localStorage.getItem(CHAT_KEY));
-      const arr = Array.isArray(raw) ? raw : raw?.messages;
-      if (!Array.isArray(arr)) return [];
+      const arr = loadThread(localStorage, personaId, state.presetId);
       return arr
         .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
         .slice(-MAX_MESSAGES)
@@ -215,11 +215,11 @@ export function mountChatStream(el, props = {}) {
   function save(immediate = false) {
     const write = () => {
       try {
-        localStorage.setItem(CHAT_KEY, JSON.stringify({ v: 1, messages: messages.slice(-MAX_MESSAGES) }));
+        saveThread(localStorage, state.presetId, messages.slice(-MAX_MESSAGES));
       } catch {
         // 配额不足：砍半重试一次，仍失败明说（console），不假装已持久化。
         try {
-          localStorage.setItem(CHAT_KEY, JSON.stringify({ v: 1, messages: messages.slice(-50) }));
+          saveThread(localStorage, state.presetId, messages.slice(-50));
         } catch (e) {
           console.warn('[chat-stream] 对话持久化失败', e);
         }
@@ -1388,7 +1388,8 @@ export function mountChatStream(el, props = {}) {
       stick = true;
       downBtn.hidden = true;
       renderAll();
-      save(true);
+      clearTimeout(saveTimer);
+      try { clearAllThreads(localStorage); } catch { /* 清痕层另有验证 */ }
     },
     update(next = {}) {
       if (destroyed) return;
@@ -1403,7 +1404,24 @@ export function mountChatStream(el, props = {}) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
       }
-      if (next.assistant?.presetId) state.presetId = next.assistant.presetId;
+      const nextPersona = next.assistant?.presetId || next.emotionPersonaId;
+      if (nextPersona && nextPersona !== state.presetId) {
+        // 换人聊天：旧线先落盘，在飞的流作废，载入新形象自己的线。
+        save(true);
+        generation += 1;
+        if (abortCtl) abortCtl.abort();
+        activePiLoop?.abort();
+        activeRun = null;
+        pendingQueue = [];
+        if (busy) { busy = false; onBusyChange?.(false); }
+        state.presetId = nextPersona;
+        messages = loadMessages(nextPersona);
+        stick = true;
+        downBtn.hidden = true;
+        renderAll();
+        requestAnimationFrame(() => scrollToBottom(false));
+        guideDirty = true; avatarDirty = true;
+      }
       if (next.intimacy) state.intimacyMode = next.intimacy;
       for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName', 'emotionPersonaId']) {
         if (next[k] !== undefined && (next[k] || '') !== state[k]) {

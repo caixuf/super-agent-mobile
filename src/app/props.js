@@ -316,6 +316,7 @@ export function createProps(ctx) {
       case 'chat': return {
         ...base,
         avatarSrc: s.assistant?.src || themeMeta(s.theme).avatarSrc,
+        assistant: s.assistant || null,
         assistantName: s.assistant?.name || '', emotionPersonaId: s.assistant?.presetId || 'xiaotao',
         assistantInitial: s.assistant?.initial || '',
         userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',

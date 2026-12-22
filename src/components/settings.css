@@ -664,11 +664,7 @@
    带色块（情感焦点），其余安静。44px 热区（ui_ux_pro_max §2）。 */
 .settings__view { display: grid; align-content: start; }
 .settings__view[hidden] { display: none !important; }
-.settings__view:not([hidden]) { animation: settings-view-in .22s ease both; }
-@keyframes settings-view-in {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
-}
+.settings__view:not([hidden]) { animation: m-rise-in .22s ease both; }
 .settings__me { padding-top: var(--space-2, .5rem); }
 .settings__profile-row--user { border-bottom: 0; min-height: 5.25rem; }
 .settings__profile-row--user .settings__profile-img { width: 4rem; height: 4rem; }

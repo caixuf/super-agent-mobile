@@ -573,13 +573,15 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null }
           if (!event) { s.pendingEvents.shift(); save(); }
           return { ok: false, reason: 'event-deduped' };
         }
-        const kind = ev.type === 'emotion-high' ? 'mood'
+        const kind = ev.type === 'emotion-high' || ev.type === 'jealous' ? 'mood'
           : ev.type === 'miss' ? 'miss' : 'celebrate';
         const r = this.post({
           personaId: evPersona, mode, kind, source: 'auto', privateMode,
           image: evPersona === personaId ? image : '',
           trigger: ev.type, mood: ev.mood || mood,
-          text: ev.title ? `${momentText(evPersona, kind, mode, Math.floor(ts / 86400_000))}（${ev.title}）` : '',
+          text: ev.type === 'jealous'
+            ? (resolvePersona(evPersona).lines.jealous?.[Math.floor(ts / 3600_000) % 3] || '')
+            : ev.title ? `${momentText(evPersona, kind, mode, Math.floor(ts / 86400_000))}（${ev.title}）` : '',
         });
         if (r.ok) {
           s.eventKeys[key] = dayKey(ts);

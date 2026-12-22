@@ -24,7 +24,8 @@ const memoryStub = {
   recall: async () => [],
 };
 function persisted() {
-  return JSON.parse(dom.localStorage.getItem('sa_chat_v1')).messages;
+  const raw = JSON.parse(dom.localStorage.getItem('sa_chat_v1'));
+  return raw.messages || Object.values(raw.threads || {}).flat();
 }
 
 test('composer busy 态：无字 spinner、有字变插话钮可发', () => {
