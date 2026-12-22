@@ -913,7 +913,7 @@ export function mountChatStream(el, props = {}) {
         }
       } catch { ctxGuide = ''; }
     }
-    const sys = effectiveSystemPrompt(meta().persona) + ctxGuide
+    const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId) + ctxGuide
       + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
       + (recalled.length
         ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`

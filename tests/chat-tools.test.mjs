@@ -324,7 +324,7 @@ test('亲密度 storage 形态落盘（persona.js 契约）', async () => {
   const ex = createChatToolExecutor({ avatar: {}, persona: { storage } });
   const r = await ex.execute(parseChatIntent('切到暧昧模式'));
   assert.equal(r.ok, true);
-  assert.equal(m.get('sa_intimacy_mode'), 'companion');
+  assert.deepEqual(JSON.parse(m.get('sa_intimacy_mode')), { v: 2, modes: { xiaotao: 'companion' } });
 });
 
 test('dep 抛错被收成回执，不向上抛', async () => {

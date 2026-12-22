@@ -837,17 +837,20 @@ export function mountSettings(root, props) {
   const promptStatus = el('p', 'settings__hint');
   promptStatus.setAttribute('role', 'status');
   function paintPrompt() {
-    const override = getSystemPromptOverride();
-    promptInput.value = effectiveSystemPrompt(avatarStore.personaPrompt());
+    // bot 为中心：提示词覆盖按形象分账，这里编的是当前形象那份
+    const botId = avatarStore.currentAssistant().presetId;
+    const botName = avatarStore.currentAssistant().name;
+    const override = getSystemPromptOverride(undefined, botId);
+    promptInput.value = effectiveSystemPrompt(avatarStore.personaPrompt(), undefined, botId);
     promptStatus.textContent = override.trim()
-      ? '当前是你的自定义版（人设不再随形象自动变，恢复默认可跟随）。'
-      : '当前是出厂默认版（人设随当前形象与相处模式）。';
+      ? `当前是${botName}的自定义版（只对她生效，其他形象不受影响；恢复默认可跟随人设）。`
+      : `当前是出厂默认版（人设随${botName}与相处模式；改了只对她生效）。`;
   }
   const promptSave = el('button', 'settings__prompt-btn m-press', '保存提示词');
   promptSave.type = 'button';
   promptSave.addEventListener('click', () => {
     try {
-      const saved = setSystemPromptOverride(promptInput.value);
+      const saved = setSystemPromptOverride(promptInput.value, undefined, avatarStore.currentAssistant().presetId);
       paintPrompt();
       promptStatus.textContent = saved.trim()
         ? '已保存，之后聊天按你的提示词来。' : '已恢复默认提示词。';
@@ -856,7 +859,7 @@ export function mountSettings(root, props) {
   const promptReset = el('button', 'settings__prompt-btn m-press-soft', '恢复默认');
   promptReset.type = 'button';
   promptReset.addEventListener('click', () => {
-    resetSystemPrompt();
+    resetSystemPrompt(undefined, avatarStore.currentAssistant().presetId);
     promptInput.value = defaultSystemPrompt(avatarStore.personaPrompt());
     paintPrompt();
     promptStatus.textContent = '已恢复出厂默认提示词。';

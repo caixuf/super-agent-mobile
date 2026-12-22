@@ -130,7 +130,8 @@ test('亲密程度：默认 assistant，companion 落 sa_intimacy_mode 并进人
   assert.equal(store.getIntimacy(), 'assistant');
   assert.doesNotMatch(store.personaPrompt(), /暧昧陪伴/);
   store.setIntimacy('companion');
-  assert.equal(storage._map.get(INTIMACY_STORAGE_KEY), 'companion');
+  assert.deepEqual(JSON.parse(storage._map.get(INTIMACY_STORAGE_KEY)),
+    { v: 2, modes: { xiaotao: 'companion' } }); // 模式归当前 bot
   assert.match(store.personaPrompt(), /暧昧陪伴/);
   const reloaded = createAvatarStore({ storage });
   assert.equal(reloaded.getIntimacy(), 'companion');

@@ -38,5 +38,8 @@ test('切换形象即切换提示词，自定义人设可覆盖可恢复', () =>
   assert.match(store.personaPrompt(), /专属助理/);
   store.setPersonaText('');
   assert.match(store.personaPrompt(), /绒绒/);
+  // bot 为中心：暧昧档是小桃的，绒绒默认助理档；给她单独开才有撒娇回执
+  assert.equal(store.getIntimacy(), 'assistant');
+  store.setIntimacy('companion');
   assert.match(store.receipt('remembered', 1), /记住啦/);
 });

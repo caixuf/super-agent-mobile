@@ -583,7 +583,7 @@ export function createChatToolExecutor(deps = {}) {
         case 'set_intimacy_mode': {
           const p = deps.persona || {};
           if (typeof p.setMode === 'function') await p.setMode(args.mode);
-          else if (p.storage) setIntimacyMode(p.storage, args.mode);
+          else if (p.storage) setIntimacyMode(p.storage, args.mode, p.id || 'xiaotao'); // 模式归当前 bot
           else if (typeof p.setIntimacyMode === 'function') await p.setIntimacyMode(args.mode);
           else return fail('not-wired', receipt(deps, '切模式的入口还没接好，暂时切不了。'));
           return {

@@ -4,7 +4,8 @@
 // 露骨不做。两档可调：
 //   assistant（普通助理，默认）—— 温暖专业，不调情、不用亲密称呼；
 //   companion（暧昧陪伴，用户主动开）—— 撒娇/调情/吃醋/想念/亲密称呼。
-// 模式存 localStorage `sa_intimacy_mode`，默认 assistant，绝不默认开暧昧。
+// 模式存 localStorage `sa_intimacy_mode`（v2 按 bot 分账，见
+// docs/bot-centered.md），默认 assistant，绝不默认开暧昧。
 //
 // 边界硬线（写进人设与文案，不靠说教）：
 //   - 人设与用户均为成年人；不涉及未成年形象与话题；
@@ -403,15 +404,41 @@ function adaptStorage(storage) {
   return { get: (k) => (m.has(k) ? m.get(k) : null), set: (k, v) => m.set(k, v), remove: (k) => m.delete(k) };
 }
 
-export function getIntimacyMode(storage) {
-  try { return normalizeMode(adaptStorage(storage).get(MODE_KEY)); }
-  catch { return DEFAULT_MODE; }
+// bot 为中心（docs/bot-centered.md）：相处模式是「和这位 bot 的
+// 关系档」，按 bot 分账——小桃开暧昧不带澜姐。存储同键 v2：
+// JSON {v:2, modes:{[personaId]:mode}}；旧版纯字符串迁移归默认
+// bot（xiaotao，avatar store 加载时改归当时当前 bot 并回写 v2）。
+export function parseIntimacyModes(raw) {
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      const modes = {};
+      if (parsed && typeof parsed.modes === 'object' && parsed.modes) {
+        for (const [id, m] of Object.entries(parsed.modes)) {
+          if (PERSONAS[id]) modes[id] = normalizeMode(m);
+        }
+      }
+      return { modes, legacy: null };
+    } catch { return { modes: {}, legacy: null }; }
+  }
+  const legacy = INTIMACY_MODES.includes(raw) ? raw : null;
+  return { modes: legacy ? { xiaotao: legacy } : {}, legacy };
 }
 
-/** 写模式；非法值归一为 assistant（fail-safe 回默认，不误开暧昧）。返回落盘值。 */
-export function setIntimacyMode(storage, mode) {
+export function getIntimacyMode(storage, personaId = 'xiaotao') {
+  try {
+    const { modes } = parseIntimacyModes(adaptStorage(storage).get(MODE_KEY));
+    return modes[resolvePersona(personaId).id] || DEFAULT_MODE;
+  } catch { return DEFAULT_MODE; }
+}
+
+/** 写某 bot 的模式（不影响其他 bot）；非法值归一 assistant。返回落盘值。 */
+export function setIntimacyMode(storage, mode, personaId = 'xiaotao') {
   const next = normalizeMode(mode);
-  adaptStorage(storage).set(MODE_KEY, next);
+  const kv = adaptStorage(storage);
+  const { modes } = parseIntimacyModes(kv.get(MODE_KEY));
+  modes[resolvePersona(personaId).id] = next;
+  kv.set(MODE_KEY, JSON.stringify({ v: 2, modes }));
   return next;
 }
 

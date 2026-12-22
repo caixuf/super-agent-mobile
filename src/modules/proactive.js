@@ -11,6 +11,10 @@
 //             无原生桥时回落 App 内 toast 口径由调用方处理，本模块
 //             只产决策并记审计账（log 上限 50，可查）。
 //
+// bot 为中心（docs/bot-centered.md）：久未聊/未响应退避/想念·催睡
+// 去重/投递日志按 bot 分账——跟小桃聊不算理过澜姐。提醒/日程/短信/
+// 天气/位置/任务是共享能力信号，去重全局一份（通知过一次不换人重发）；
+// 每日上限与最小间隔是用户级防打扰闸，全局一份。设置是用户偏好，全局。
 // 边界：不操纵情感依赖——文案只惦记/提醒，不贬低现实关系、
 // 不索取、不阻止离开；用户随时可关总开关/分信号，清痕删两键。
 // 纯逻辑 + 注入 storage/now，Node 可测；通知投递注入 deliver。
@@ -246,25 +250,47 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     try { return normalizeSettings(JSON.parse(kv.get(PROACTIVE_SETTINGS_KEY) || 'null')); }
     catch { return normalizeSettings(null); }
   }
+  // 状态 v2：全局防打扰账 {sentDate,sentToday,lastSentAt,sentKeys(共享信号),
+  // pendingTasks} + bots:{[personaId]:{lastChatAt,idleStreak,sentKeys,log}}
+  const emptyBot = () => ({ lastChatAt: 0, idleStreak: 0, sentKeys: [], log: [] });
+  const normBot = (b) => (b && typeof b === 'object' ? {
+    lastChatAt: Number.isFinite(b.lastChatAt) ? b.lastChatAt : 0,
+    idleStreak: Number.isFinite(b.idleStreak) ? b.idleStreak : 0,
+    sentKeys: Array.isArray(b.sentKeys) ? b.sentKeys.filter((k) => typeof k === 'string') : [],
+    log: Array.isArray(b.log) ? b.log.slice(-50) : [],
+  } : emptyBot());
+  const BOT_KEY_SIGNALS = new Set(['idle', 'late-night']); // bot 自有信号，去重归 bot
   function loadState() {
+    const base = { v: 2, lastSentAt: 0, sentDate: '', sentToday: 0,
+      sentKeys: [], pendingTasks: [], bots: {} };
     try {
       const s = JSON.parse(kv.get(PROACTIVE_STATE_KEY) || 'null');
       if (s && typeof s === 'object') {
-        return {
-          lastChatAt: Number.isFinite(s.lastChatAt) ? s.lastChatAt : 0,
-          lastSentAt: Number.isFinite(s.lastSentAt) ? s.lastSentAt : 0,
-          sentDate: typeof s.sentDate === 'string' ? s.sentDate : '',
-          sentToday: Number.isFinite(s.sentToday) ? s.sentToday : 0,
-          sentKeys: Array.isArray(s.sentKeys) ? s.sentKeys.filter((k) => typeof k === 'string') : [],
-          log: Array.isArray(s.log) ? s.log.slice(-50) : [],
-          pendingTasks: Array.isArray(s.pendingTasks) ? s.pendingTasks.slice(-10) : [],
-          idleStreak: Number.isFinite(s.idleStreak) ? s.idleStreak : 0,
-        };
+        base.lastSentAt = Number.isFinite(s.lastSentAt) ? s.lastSentAt : 0;
+        base.sentDate = typeof s.sentDate === 'string' ? s.sentDate : '';
+        base.sentToday = Number.isFinite(s.sentToday) ? s.sentToday : 0;
+        base.sentKeys = Array.isArray(s.sentKeys)
+          ? s.sentKeys.filter((k) => typeof k === 'string') : [];
+        base.pendingTasks = Array.isArray(s.pendingTasks) ? s.pendingTasks.slice(-10) : [];
+        if (s.bots && typeof s.bots === 'object') {
+          for (const [id, b] of Object.entries(s.bots)) base.bots[id] = normBot(b);
+        } else if (Number.isFinite(s.lastChatAt) || Array.isArray(s.log)) {
+          // 旧平铺账迁移归默认 bot；共享去重键留全局，bot 自有键进她的账
+          const bot = normBot(s);
+          bot.sentKeys = base.sentKeys.filter((k) => /^(idle|late-night):/.test(k));
+          base.sentKeys = base.sentKeys.filter((k) => !/^(idle|late-night):/.test(k));
+          base.bots.xiaotao = bot;
+        }
       }
     } catch { /* 脏数据回默认 */ }
-    return { lastChatAt: 0, lastSentAt: 0, sentDate: '', sentToday: 0, sentKeys: [], log: [], pendingTasks: [], idleStreak: 0 };
+    return base;
   }
   function saveState(s) { kv.set(PROACTIVE_STATE_KEY, JSON.stringify(s)); }
+  const botOf = (state, personaId) => {
+    const id = resolvePersona(personaId).id;
+    if (!state.bots[id]) state.bots[id] = emptyBot();
+    return { id, bot: state.bots[id] };
+  };
 
   return {
     settings: loadSettings,
@@ -274,14 +300,21 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       kv.set(PROACTIVE_SETTINGS_KEY, JSON.stringify(next));
       return next;
     },
-    /** 聊天活动打点：久未聊与深夜情境的信号源。 */
-    noteChat(at = now()) {
+    /** 聊天活动打点（归当前 bot）：久未聊与深夜情境的信号源。 */
+    noteChat(at = now(), personaId = 'xiaotao') {
       const s = loadState();
-      s.lastChatAt = at;
-      s.idleStreak = 0; // 回来了，未响应退避清零
+      const { bot } = botOf(s, personaId);
+      bot.lastChatAt = at;
+      bot.idleStreak = 0; // 回来了，她的未响应退避清零（不替别人清）
       saveState(s);
     },
-    state: loadState,
+    /** 某 bot 视图：她的 lastChatAt/idleStreak/log + 全局防打扰账。 */
+    state(personaId = 'xiaotao') {
+      const s = loadState();
+      const bot = normBot(s.bots[resolvePersona(personaId).id]);
+      return { ...s, ...bot,
+        sentKeys: [...s.sentKeys, ...bot.sentKeys] };
+    },
     /**
      * 评估一轮：input {reminders, taskEvent, persona, mode}
      * 返回决策 {send, signal?, title?, body?, reason}；send 时已投递
@@ -299,8 +332,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         saveState(state);
       }
       if (!settings.enabled) return { send: false, reason: 'disabled' };
+      const { id: botId, bot } = botOf(state, input.persona);
       const today = dateKey(at);
-      if (state.sentDate !== today) { state.sentDate = today; state.sentToday = 0; state.sentKeys = []; }
+      if (state.sentDate !== today) {
+        state.sentDate = today; state.sentToday = 0; state.sentKeys = [];
+        for (const b of Object.values(state.bots)) b.sentKeys = [];
+      }
 
       const queuedTask = state.pendingTasks.length
         ? { id: state.pendingTasks.map((t) => t.id).join('+'),
@@ -310,8 +347,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
             status: 'done' }
         : null;
       const candidates = collectSignals(
-        { now: at, lastChatAt: state.lastChatAt, reminders: input.reminders,
-          taskEvent: queuedTask, idleStreak: state.idleStreak, context: input.context },
+        { now: at, lastChatAt: bot.lastChatAt, reminders: input.reminders,
+          taskEvent: queuedTask, idleStreak: bot.idleStreak, context: input.context },
         settings,
       ).filter((c) => settings.signals[c.signal])
         // 前台抑制：人就在 App 里，idle/催睡不发系统通知砸脸
@@ -322,7 +359,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         return { send: false, reason: 'quiet-hours', signal: candidates[0].signal };
       }
       // 逐候选过闸：最高优先级被去重不堵死低优先级
-      const pick = candidates.find((c) => !state.sentKeys.includes(c.key));
+      const seenKeys = new Set([...state.sentKeys, ...bot.sentKeys]);
+      const pick = candidates.find((c) => !seenKeys.has(c.key));
       if (!pick) return { send: false, reason: 'deduped', signal: candidates[0].signal };
       // 高价值信号（提醒/日历）不被低价值的间隔/配额顶掉：
       // 豁免 min-gap，每日上限放宽 +2（仍受静默与去重约束）。
@@ -344,16 +382,22 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         try { delivered = await deliver({ signal: pick.signal, title, body }) || 'ok'; }
         catch { return { send: false, reason: 'deliver-failed', signal: pick.signal }; }
       }
-      // 竞态合并：投递期间 noteChat 可能已落盘，重读取 lastChatAt 最大值
+      // 竞态合并：投递期间 noteChat 可能已落盘，重读取该 bot lastChatAt 最大值
       const fresh = loadState();
+      const freshBot = botOf(fresh, botId).bot;
       fresh.sentDate = today;
       fresh.sentToday = (fresh.sentDate === state.sentDate ? Math.max(fresh.sentToday, state.sentToday) : state.sentToday) + 1;
-      fresh.sentKeys = [...new Set([...(fresh.sentDate === today ? fresh.sentKeys : []), ...state.sentKeys, pick.key])];
+      if (BOT_KEY_SIGNALS.has(pick.signal)) {
+        freshBot.sentKeys = [...new Set([...freshBot.sentKeys, ...bot.sentKeys, pick.key])];
+      } else {
+        fresh.sentKeys = [...new Set([...(fresh.sentDate === today ? fresh.sentKeys : []), ...state.sentKeys, pick.key])];
+      }
       fresh.lastSentAt = at;
-      fresh.lastChatAt = Math.max(fresh.lastChatAt, state.lastChatAt);
+      freshBot.lastChatAt = Math.max(freshBot.lastChatAt, bot.lastChatAt);
       if (pick.signal === 'task') fresh.pendingTasks = [];
-      if (pick.signal === 'idle') fresh.idleStreak = (fresh.idleStreak || 0) + 1;
-      fresh.log = [...fresh.log, { at, signal: pick.signal, title, body, delivered }].slice(-50);
+      if (pick.signal === 'idle') freshBot.idleStreak = (freshBot.idleStreak || 0) + 1;
+      freshBot.log = [...freshBot.log,
+        { at, personaId: botId, signal: pick.signal, title, body, delivered }].slice(-50);
       saveState(fresh);
       return { send: true, signal: pick.signal, title, body, delivered, reason: 'sent' };
     },
@@ -367,13 +411,14 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       const settings = loadSettings();
       if (!settings.enabled) return null;
       const state = loadState();
+      const { bot } = botOf(state, input.persona);
       if (state.sentDate === dateKey(at) && state.sentToday >= settings.dailyCap) return null;
       const options = [];
-      if (settings.signals.idle && state.lastChatAt > 0) {
-        const threshold = settings.idleAfterMs * Math.min(3, 1 + state.idleStreak);
-        const fireAt = Math.max(at + 60e3, state.lastChatAt + threshold);
+      if (settings.signals.idle && bot.lastChatAt > 0) {
+        const threshold = settings.idleAfterMs * Math.min(3, 1 + bot.idleStreak);
+        const fireAt = Math.max(at + 60e3, bot.lastChatAt + threshold);
         if (!inQuietHours(new Date(fireAt).getHours(), settings)
-          && !state.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
+          && !bot.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
           options.push({ signal: 'idle', fireAt });
         }
       }
@@ -382,8 +427,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const fire = new Date(d.getFullYear(), d.getMonth(), d.getDate(),
           settings.quietStart - 1, 30).getTime();
         const fireAt = fire > at ? fire : fire + 24 * 3600e3;
-        if (state.lastChatAt && at - state.lastChatAt < 3 * 3600e3
-          && !state.sentKeys.includes(`late-night:${dateKey(fireAt)}`)) {
+        if (bot.lastChatAt && at - bot.lastChatAt < 3 * 3600e3
+          && !bot.sentKeys.includes(`late-night:${dateKey(fireAt)}`)) {
           options.push({ signal: 'late-night', fireAt });
         }
       }
