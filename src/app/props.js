@@ -3,6 +3,7 @@
 // 新闭包恒判脏（M3）；数据部分每次 propsFor 现算，由 update-router 签名去重。
 import { themeMeta } from '../components/app-shell.js';
 import { readLocalTasks, localTaskItems, setLocalTaskDone } from './counts.js';
+import { emotion } from '../modules/emotion.js';
 
 const HOST_STATUS = {
   queued: 'queued', pending: 'queued', running: 'running', doing: 'running',
@@ -276,14 +277,15 @@ export function createProps(ctx) {
         ...base,
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
-        stageState: s.chatBusy ? 'thinking' : 'idle',
+        stageState: s.chatBusy ? 'thinking'
+          : (() => { try { return emotion.snapshot(s.assistant?.presetId || 'xiaotao').avatarState; } catch { return 'idle'; } })(),
         animate: s.animationEnabled !== false,
         onGoto: cb.goto, onRetry: cb.refreshAll,
       };
       case 'chat': return {
         ...base,
         avatarSrc: s.assistant?.src || themeMeta(s.theme).avatarSrc,
-        assistantName: s.assistant?.name || '',
+        assistantName: s.assistant?.name || '', emotionPersonaId: s.assistant?.presetId || 'xiaotao',
         assistantInitial: s.assistant?.initial || '',
         userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
         llmConfigured: s.llmConfigured,
