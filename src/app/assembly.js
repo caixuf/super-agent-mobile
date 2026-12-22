@@ -7,11 +7,12 @@ import { createProps, ROUTE_DEPS } from './props.js';
 import { createUpdateRouter, editingInScreen } from './update-router.js';
 import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
-import { clearTraces as securityClearTraces, secureStore } from '../modules/security.js';
+import { clearTraces as securityClearTraces, secureStore, privateModeGateState } from '../modules/security.js';
 import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
+import { readContext } from '../modules/context-signals.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
@@ -66,14 +67,29 @@ export function createAssembly(ctx) {
   async function evaluateCare(taskEvent = null) {
     if (careEvaluating || !proactive.settings().enabled) return null;
     careEvaluating = true;
+    await drainSecretaryNow(); // 先收围栏/捕获事件，位置情境才有新事件
     try {
       let reminders = [];
       try {
         reminders = (secretary.listReminders?.() || [])
           .map(r => ({ id: r.id, title: r.title, at: r.nextFire, status: r.status }));
       } catch { /* 秘书未 load 时本轮无提醒信号，不编造 */ }
+      // 本地情境四路（日历/短信/天气/位置）：权限没给的路 status 明说、
+      // 不产信号；读失败不拦评估（其余信号照常）。
+      let context = null;
+      const privGate = (() => { try { return privateModeGateState().state !== 'off'; } catch { return true; } })();
+      try {
+        if (privGate) throw new Error('private-mode');
+        const sig = proactive.settings().signals;
+        context = await readContext({
+          native: globalThis.Capacitor?.Plugins?.Secretary,
+          sources: { calendar: sig.calendar, sms: sig.sms, weather: sig.weather, place: sig.place },
+          geofences: secretary.listGeofences?.() || [],
+          lastPlaceEvent: secretary.lastPlaceEvent?.() || null,
+        });
+      } catch { context = null; }
       const decision = await proactive.evaluate({
-        reminders, taskEvent,
+        reminders, taskEvent, context,
         foreground: typeof document !== 'undefined' && !document.hidden,
         persona: avatarStore.currentAssistant().presetId,
         mode: avatarStore.getIntimacy(),

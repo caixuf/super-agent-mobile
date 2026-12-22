@@ -16,6 +16,8 @@ import { memoryWritePauseInfo, isMemoryAutoRemember } from '../modules/llm.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
+import { readContext, contextGuidance } from '../modules/context-signals.js';
+import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
@@ -686,7 +688,30 @@ export function mountChatStream(el, props = {}) {
     if (!alive()) return;
     const autoRemember = (() => { try { return isMemoryAutoRemember(); } catch { return true; } })();
     const justSaved = ruledSaved ? ruled : [];
-    const sys = effectiveSystemPrompt(meta().persona)
+    // 本地情境感知（日历/短信摘要/天气/位置标签）：10 分钟缓存；
+    // 私密模式不读不拼；短信只类别计数、位置只标签（context-signals 硬线）。
+    let ctxGuide = '';
+    if (!state.privateMode) {
+      try {
+        const cache = globalThis.__saContextCache;
+        if (cache && Date.now() - cache.at < 10 * 60e3) ctxGuide = cache.guide;
+        else {
+          // 与主动惦记同一份逐项开关：没开的路绝不读（同意语义一致）；
+          // 800ms 超时截断，情境读取永不拖住发送。
+          const sig = createProactive().settings().signals;
+          const snap = await Promise.race([
+            readContext({
+              native: globalThis.Capacitor?.Plugins?.Secretary,
+              sources: { calendar: sig.calendar, sms: sig.sms, weather: sig.weather, place: sig.place },
+            }),
+            new Promise((r) => setTimeout(() => r(null), 800)),
+          ]);
+          ctxGuide = snap ? contextGuidance(snap) : '';
+          if (snap) globalThis.__saContextCache = { at: Date.now(), guide: ctxGuide };
+        }
+      } catch { ctxGuide = ''; }
+    }
+    const sys = effectiveSystemPrompt(meta().persona) + ctxGuide
       + (recalled.length
         ? `\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n${recalled.map((i) => `- ${stripMemoryPrefix(i.text)}`).join('\n')}`
         : '')

@@ -19,13 +19,19 @@ import { normalizeMode, proactiveLine, resolvePersona } from './persona.js';
 export const PROACTIVE_SETTINGS_KEY = 'sa_proactive_v1';
 export const PROACTIVE_STATE_KEY = 'sa_proactive_state_v1';
 
-export const PROACTIVE_SIGNALS = Object.freeze(['idle', 'reminder', 'task', 'late-night']);
-// 审议优先级：要办的事 > 后台结果 > 催睡 > 想念
-const PRIORITY = Object.freeze({ reminder: 0, task: 1, 'late-night': 2, idle: 3 });
+export const PROACTIVE_SIGNALS = Object.freeze(
+  ['idle', 'reminder', 'task', 'late-night', 'calendar', 'sms', 'weather', 'place']);
+// 审议优先级：要办的事 > 日程 > 重要短信 > 后台结果 > 天气/位置 > 催睡 > 想念
+const PRIORITY = Object.freeze({
+  reminder: 0, calendar: 1, sms: 2, task: 3, weather: 4, place: 5, 'late-night': 6, idle: 7,
+});
 
 export const PROACTIVE_DEFAULTS = Object.freeze({
   enabled: false, // 默认关，用户主动开（与 persona PROACTIVE_DEFAULT_ENABLED 同口径）
-  signals: Object.freeze({ idle: true, reminder: true, task: true, 'late-night': true }),
+  // 情境四路（日历/短信/天气/位置）默认关：涉及本地数据读取，
+  // 必须用户逐项主动开并授权，老用户升级不静默新增。
+  signals: Object.freeze({ idle: true, reminder: true, task: true, 'late-night': true,
+    calendar: false, sms: false, weather: false, place: false }),
   quietStart: 23, // 深夜静默 23:00–07:00（late-night 催睡在静默前 22:30 窗口发）
   quietEnd: 7,
   dailyCap: 3,
@@ -57,7 +63,10 @@ export function normalizeSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const signals = {};
   for (const id of PROACTIVE_SIGNALS) {
-    signals[id] = s.signals?.[id] !== false; // 缺省开，总开关才是主闸
+    // 原四路缺省开（总开关是主闸）；情境四路缺省关（读本地数据须逐项同意）
+    signals[id] = PROACTIVE_DEFAULTS.signals[id]
+      ? s.signals?.[id] !== false
+      : s.signals?.[id] === true;
   }
   return {
     enabled: s.enabled === true,
@@ -120,6 +129,44 @@ function copyFor(signal, ctx) {
       const line = proactiveLine(p.id, mode, 22, seed) || '不早了，早点休息';
       return { title: name, body: line };
     }
+    case 'calendar': {
+      const n = ctx.calendar?.next;
+      const t = n?.title || '下一场日程';
+      const mins = Number.isFinite(n?.minutesUntil) ? n.minutesUntil : null;
+      const when = mins === null ? '快开始了' : mins <= 5 ? '马上开始' : `还有 ${mins} 分钟`;
+      return {
+        title: `${name}提醒你`,
+        body: mode === 'companion'
+          ? `「${t}」${when}啦，别迟到哦${n?.location ? `，在${n.location}` : ''}`
+          : `「${t}」${when}${n?.location ? `，地点 ${n.location}` : ''}`,
+      };
+    }
+    case 'sms': {
+      const c = ctx.sms?.counts || {};
+      const bits = [];
+      if (c.express) bits.push('快递到了');
+      if (c.important) bits.push('有重要短信');
+      if (c.bill) bits.push('有账单短信');
+      if (c.travel) bits.push('有出行短信');
+      return {
+        title: `${name}给你报个信`,
+        body: mode === 'companion'
+          ? `${bits.join('、') || '有新短信'}，记得看一眼哦`
+          : `${bits.join('、') || '有新短信'}，在短信里查看`,
+      };
+    }
+    case 'weather': {
+      return { title: name, body: ctx.weather?.advice || '出门前看一眼天气' };
+    }
+    case 'place': {
+      const pl = ctx.place || {};
+      const body = pl.place === 'home'
+        ? (mode === 'companion' ? '到家啦，今天辛苦了，先歇会儿' : '到家了，今天辛苦了')
+        : pl.place === 'commute'
+          ? (mode === 'companion' ? '出门啦，路上小心，我陪着你' : '已出发，路上注意安全')
+          : '位置变了，有事喊我';
+      return { title: name, body };
+    }
     default:
       return { title: name, body: '' };
   }
@@ -128,7 +175,7 @@ function copyFor(signal, ctx) {
 // ---------------------------------------------------------------- 信号源
 // 每路信号产出候选 {signal, key, ctx} 或 null；key 用于同日去重。
 function collectSignals(input, settings) {
-  const { now, lastChatAt, reminders = [], taskEvent = null, idleStreak = 0 } = input;
+  const { now, lastChatAt, reminders = [], taskEvent = null, idleStreak = 0, context = null } = input;
   const hour = new Date(now).getHours();
   const out = [];
 
@@ -139,6 +186,33 @@ function collectSignals(input, settings) {
     .filter((r) => r.at > now + 5 * 60 * 1000 && r.at <= now + 30 * 60 * 1000)
     .sort((a, b) => a.at - b.at)[0];
   if (due) out.push({ signal: 'reminder', key: `reminder:${due.id || ''}:${due.at}`, reminder: due });
+
+  // 本地情境四路（context-signals 快照）：日历/短信/天气/位置。
+  // 只消费摘要（短信无正文、位置无坐标），权限没给时 status 非 ok 不产信号。
+  const ctxSnap = context && typeof context === 'object' ? context : null;
+  if (ctxSnap?.calendar?.status === 'ok' && ctxSnap.calendar.next) {
+    const n = ctxSnap.calendar.next;
+    // 下一场 15–60 分钟内预告（太早不打扰，临场归日历自身提醒）
+    if (n.minutesUntil >= 15 && n.minutesUntil <= 60) {
+      out.push({ signal: 'calendar', key: `calendar:${n.id || n.title}:${n.begin}`, calendar: ctxSnap.calendar });
+    }
+  }
+  if (ctxSnap?.sms?.status === 'ok' && ctxSnap.sms.alert) {
+    const stamp = Math.max(ctxSnap.sms.latestImportantAt || 0, ctxSnap.sms.latestExpressAt || 0);
+    out.push({ signal: 'sms', key: `sms:${stamp}`, sms: ctxSnap.sms });
+  }
+  if (ctxSnap?.weather?.status === 'ok' && ctxSnap.weather.advice) {
+    // 天气建议只在白天出门时段（7–10 点）或降水当下；同日一次
+    const advice = ctxSnap.weather.advice;
+    if ((hour >= 7 && hour < 10) || /带伞|下雨|雨/.test(advice)) {
+      out.push({ signal: 'weather', key: `weather:${dateKey(now)}:${advice.slice(0, 12)}`, weather: ctxSnap.weather });
+    }
+  }
+  if (ctxSnap?.place?.status === 'ok' && ctxSnap.place.since
+    && now - ctxSnap.place.since < 20 * 60e3
+    && (ctxSnap.place.place === 'home' || ctxSnap.place.place === 'commute')) {
+    out.push({ signal: 'place', key: `place:${ctxSnap.place.place}:${ctxSnap.place.since}`, place: ctxSnap.place });
+  }
 
   // 后台任务完成：事件驱动，调用方在任务终态时喂进来
   if (taskEvent && taskEvent.status === 'done') {
@@ -237,29 +311,33 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         : null;
       const candidates = collectSignals(
         { now: at, lastChatAt: state.lastChatAt, reminders: input.reminders,
-          taskEvent: queuedTask, idleStreak: state.idleStreak },
+          taskEvent: queuedTask, idleStreak: state.idleStreak, context: input.context },
         settings,
       ).filter((c) => settings.signals[c.signal])
         // 前台抑制：人就在 App 里，idle/催睡不发系统通知砸脸
-        .filter((c) => !(input.foreground && (c.signal === 'idle' || c.signal === 'late-night')))
+        .filter((c) => !(input.foreground && ['idle', 'late-night', 'weather', 'place', 'sms'].includes(c.signal)))
         .sort((a, b) => PRIORITY[a.signal] - PRIORITY[b.signal]);
       if (!candidates.length) return { send: false, reason: 'no-signal' };
       if (inQuietHours(new Date(at).getHours(), settings)) {
         return { send: false, reason: 'quiet-hours', signal: candidates[0].signal };
       }
-      if (state.sentToday >= settings.dailyCap) {
-        return { send: false, reason: 'daily-cap', signal: candidates[0].signal };
-      }
-      if (state.lastSentAt && at - state.lastSentAt < settings.minGapMs) {
-        return { send: false, reason: 'min-gap', signal: candidates[0].signal };
-      }
       // 逐候选过闸：最高优先级被去重不堵死低优先级
       const pick = candidates.find((c) => !state.sentKeys.includes(c.key));
       if (!pick) return { send: false, reason: 'deduped', signal: candidates[0].signal };
+      // 高价值信号（提醒/日历）不被低价值的间隔/配额顶掉：
+      // 豁免 min-gap，每日上限放宽 +2（仍受静默与去重约束）。
+      const highValue = pick.signal === 'reminder' || pick.signal === 'calendar';
+      if (state.sentToday >= settings.dailyCap + (highValue ? 2 : 0)) {
+        return { send: false, reason: 'daily-cap', signal: pick.signal };
+      }
+      if (!highValue && state.lastSentAt && at - state.lastSentAt < settings.minGapMs) {
+        return { send: false, reason: 'min-gap', signal: pick.signal };
+      }
 
       const { title, body } = copyFor(pick.signal, {
         persona: input.persona, mode: input.mode, now: at,
         reminder: pick.reminder, task: pick.task, seed: input.seed,
+        calendar: pick.calendar, sms: pick.sms, weather: pick.weather, place: pick.place,
       });
       let delivered = 'none';
       if (deliver) {
