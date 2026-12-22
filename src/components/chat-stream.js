@@ -539,9 +539,9 @@ export function mountChatStream(el, props = {}) {
     if (onBusyChange) onBusyChange(busy);
   }
 
-  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [] } = {}) {
+  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [] } = {}) {
     lastReplyText = String(text || '');
-    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds });
+    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds });
     maybeScroll();
     save(true);
     return m;
@@ -762,7 +762,25 @@ export function mountChatStream(el, props = {}) {
       }
       if (destroyed) return;
       if (!alive() && state.presetId === presetBefore) return;
-      if (receipt != null) { assistantReply(String(receipt)); return; }
+      if (receipt != null) {
+        // 带图回执（她发照片）：图落本地图片仓（与用户发图同仓，
+        // 可删/淘汰明说），气泡真显图；存不进明说，不假装发了。
+        if (typeof receipt === 'object' && Array.isArray(receipt.images)) {
+          const imageIds = [];
+          let saveFailed = false;
+          for (const d of receipt.images.slice(0, 4)) {
+            try { imageIds.push(deps.visionStore.put(d).id); }
+            catch { saveFailed = true; }
+          }
+          assistantReply(String(receipt.text || '')
+            + (saveFailed && !imageIds.length
+              ? '（照片生成了但没存进手机本地存储，删点旧图再让我发一次。）' : ''),
+          { imageIds });
+          return;
+        }
+        assistantReply(String(receipt));
+        return;
+      }
     }
 
     // 2) 规则抽取先落盘（不依赖模型）。疑问句不抽，避免「我喜欢喝什么？」被存成记忆。

@@ -33,6 +33,9 @@
 //   deps.persona  { getCurrent?()->{id,mode} | current | {id,mode},
 //                   setPersona?(id), setMode?(mode), storage? }
 //                 storage 形态时用 persona.js setIntimacyMode 落盘
+//   deps.photo    { referenceImages?()->[dataUrl]|Promise<[dataUrl]> }
+//                 send_photo 人设一致性参考图（当前形象）；缺失则
+//                 只靠人设身份描述生图，不假装一致
 //   deps.confirm  可选 async (info)->bool，生成类确认闸
 //   deps.setTheme / deps.setAnimationEnabled / deps.setUserName
 //                 可选顶层注入（avatar 上没有时兜底）
@@ -65,9 +68,10 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'capture_note',        // 记事 {text}
   'read_clipboard',      // 读剪贴板 {}（用户主动说才读）
   'post_moment',         // 发朋友圈动态 {kind, text?}（她的朋友圈）
+  'send_photo',          // 她发照片 {scene?, count}（确认闸，生图真发聊天）
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
-const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar']);
+const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar', 'send_photo']);
 
 export const CHAT_TOOL_LIMITS = Object.freeze({
   nameMax: 12,
@@ -77,6 +81,8 @@ export const CHAT_TOOL_LIMITS = Object.freeze({
   countMax: 10,
   defaultAvatarCount: 4, // 一套四状态（idle/thinking/speaking/happy）
   defaultUserAvatarCount: 1,
+  photoCountMax: 4, // 一次最多发 4 张（控费；要更多再说一次）
+  sceneMax: 120,
   confidenceThreshold: 0.7,
 });
 
@@ -140,15 +146,15 @@ function isGuarded(t) {
   // 明确拒绝被指挥 / 否定指令
   if (/不是让你|没让你|谁让你|我没说|我可没说/u.test(t)) return true;
   // 假设与过去叙述
-  if (/^(如果|假如|要是|万一)/u.test(t) || /(如果|假如|要是).{0,12}(换|切|生成|改)/u.test(t)) return true;
-  if (/(昨天|之前|上次|刚才|已经|早就).{0,10}(换|切|生成|改).{0,6}(了|过|成|好)/u.test(t)) return true;
+  if (/^(如果|假如|要是|万一)/u.test(t) || /(如果|假如|要是).{0,12}(换|切|生成|改|发|拍)/u.test(t)) return true;
+  if (/(昨天|之前|上次|刚才|已经|早就).{0,10}(换|切|生成|改|发|拍).{0,6}(了|过|成|好)/u.test(t)) return true;
   if (/(换过|生成过|试过|用过).{0,6}(御姐|小桃|甜妹|霜序|暖姐|形象|主题)/u.test(t)) return true;
   // 讨论话题而非下指令
-  if (/(聊聊|说说|讲讲|讨论|介绍一下|科普).{0,10}(御姐|甜妹|霜序|暖姐|形象|人设|暧昧|主题)/u.test(t)) return true;
+  if (/(聊聊|说说|讲讲|讨论|介绍一下|科普).{0,10}(御姐|甜妹|霜序|暖姐|形象|人设|暧昧|主题|照片|自拍)/u.test(t)) return true;
   if (/换个话题|换话题|转移话题/u.test(t)) return true;
   // 疑问/征求意见：礼貌请求形除外
-  const politeRequest = /^(能不能|可不可以|可以|能|麻烦|请|帮我|给我|帮忙)/u.test(t)
-    && /(换|切|生成|画|改|开|关|变成)/u.test(t);
+  const politeRequest = /^你?(能不能|可不可以|可以|能|麻烦|请|帮我|给我|帮忙)/u.test(t)
+    && /(换|切|生成|画|改|开|关|变成|发|拍)/u.test(t);
   if (!politeRequest) {
     if (/[？?]$/u.test(t) || /吗[？?]?$/u.test(t)) return true;
     if (/你觉得|你认为|好看吗|喜欢吗|怎么样|为什么|是什么|什么意思|哪个好|哪一个好|哪种好|会不会|有没有/u.test(t)) return true;
@@ -158,7 +164,7 @@ function isGuarded(t) {
   // 否定动作（不要换/别切/不想生成…）；「别暧昧了」「不要动画」
   // 这类否定即指令的形态由匹配器先行处理，不进这里（见 parse 顺序）。
   // 画须带量词/成（画一个/画成），免得「不要动画」的画字误伤
-  if (/(不要|别|不用|不想|不许|禁止|停止|无需).{0,3}(换|切|生成|画(?:一个|个|一张|张|成)|改名|变成|开启|打开)/u.test(t)) return true;
+  if (/(不要|别|不用|不想|不许|禁止|停止|无需).{0,3}(换|切|生成|画(?:一个|个|一张|张|成)|改名|变成|开启|打开|发(?:一|1|两|2)?(?:张|个)?(?:照片|自拍|相片|图)|拍(?:一|1|两|2)?(?:张|个)?(?:照片|自拍|相片))/u.test(t)) return true;
   return false;
 }
 
@@ -177,7 +183,7 @@ export function parseChatIntent(text) {
   if (!t || t.length > 120) return null; // 超长多半是聊天里带关键词，不猜
   // 礼貌请求形句尾的「吗」剥掉再匹配（能不能/可以+动作+吗=请求；
   // 动作+吗 如「换成御姐吗」是征求意见，防护里仍拦）
-  if (/^(能不能|可不可以|可以|能)/u.test(t)) t = t.replace(/吗[？?]?$/u, '');
+  if (/^你?(能不能|可不可以|可以|能)/u.test(t)) t = t.replace(/吗[？?]?$/u, '');
 
   // 否定即指令的两种形态先于防护（别暧昧了=切回普通；不要动画=关动画），
   // 但仍要过引用/疑问防护：借 isGuarded 的子集检查。
@@ -224,6 +230,30 @@ export function parseChatIntent(text) {
     }
     return null;
   }
+
+  // ---- 她发照片（2026-12-23 真机缺陷：说「发一张照片」她回
+  // 「拍不了发不了」——本地指令没这条、模型只能口头拒绝。命中即
+  // 走 MiniMax 生图真发图进聊天，确认闸+费用明示在执行器。）
+  // 形态：发一张照片 / 发张自拍给我 / 你发你的照片给我看看 /
+  // 能发一张照片吗 / 发一张穿红裙的照片 / 发张照片，在海边 /
+  // 拍一张你穿旗袍的照片 / 给我看看你的照片。
+  m = t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(.+?)的(?:照片|自拍|相片)(?:给我|给我看看|看看|看一下)?(?:吧|呀|呗)?$/u)
+    || t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(?:你的|你自己的)?(?:照片|自拍|相片|图片|图)(?:给我|给我看看|看看|看一下)?(?:[，,：:]\s*(.+))?(?:吧|呀|呗)?$/u)
+    || t.match(/^(?:给我)?看看你的?(?:照片|自拍|相片|样子)(?:吧|呀)?$/u);
+  if (m) {
+    let scene = cleanDescription(m[1] || '');
+    // 「你的/你自己的」不是场景；「我/我的照片」是用户自己的图，不猜
+    if (/^(你|你的|你自己|你自己的)$/u.test(scene)) scene = '';
+    if (/^(我|我的|本人|自己)$/u.test(scene)) return null;
+    if (/朋友圈|动态/u.test(scene)) return null;
+    scene = scene.replace(/^你(?=穿|在|戴|拿|抱|坐|站|躺|笑)/u, '');
+    const count = Math.min(parseCount(t, 1), CHAT_TOOL_LIMITS.photoCountMax);
+    return intent('send_photo',
+      { ...(scene ? { scene: scene.slice(0, CHAT_TOOL_LIMITS.sceneMax) } : {}), count }, 0.95);
+  }
+  // 提到照片但没说清发不发（如「发照片到朋友圈」）不猜，交正常
+  // 聊天——朋友圈有自己的指令，别把照片误发进聊天。
+  if (/(?:照片|自拍)/u.test(t) && /(?:发|拍|来一?张)/u.test(t)) return null;
 
   // ---- 生成助理形象
   m = t.match(/(?:生成|画|做|设计|创作)(?:\d+|[一二两三四五六七八九十])?\s*(?:张|个|幅)?\s*(.+?)(?:的)?(?:形象|头像|样子|立绘|人设图)$/u)
@@ -383,6 +413,15 @@ function validateArgs(tool, args) {
       if (/[\u0000-\u001f\u007f]/u.test(name)) return null;
       return { name };
     }
+    case 'send_photo': {
+      const scene = typeof a.scene === 'string' ? a.scene.trim() : '';
+      if (scene.length > CHAT_TOOL_LIMITS.sceneMax
+        || /[\u0000-\u001f\u007f]/u.test(scene)) return null;
+      const count = a.count === undefined ? 1 : a.count;
+      if (!Number.isInteger(count) || count < 1
+        || count > CHAT_TOOL_LIMITS.photoCountMax) return null;
+      return { ...(scene ? { scene } : {}), count };
+    }
     case 'generate_avatar':
     case 'generate_user_avatar': {
       const description = typeof a.description === 'string' ? a.description.trim() : '';
@@ -535,11 +574,88 @@ export function createChatToolExecutor(deps = {}) {
     return { ok: true, receipt: receipt(deps, core), costCny: result.costCny ?? costCny };
   }
 
+  // 她发照片：确认闸（费用明示）→ 当前形象参考图（人设一致，
+  // edits 通道）→ MiniMax 生图 → 图片 dataUrl 随回执返回，
+  // 聊天层落本地图片仓进气泡。失败人话明说卡在哪、是否可能
+  // 已扣费（image-gen 错误文案自带），绝不回「拍不了」。
+  async function executeSendPhoto(args, confirmed) {
+    const { generate, cfg, estimate, capability } = imageGenParts(deps);
+    if (!generate) {
+      return fail('not-wired', receipt(deps, '发照片的生图还没接好，这张没发成。'));
+    }
+    if (capability) {
+      let cap = null;
+      try { cap = capability(cfg); } catch { cap = null; }
+      if (cap && cap.supported === false) {
+        return fail('not-supported',
+          receipt(deps, `照片现在发不了：${String(cap.reason || '当前供应商不支持生图').slice(0, 140)}`));
+      }
+    }
+    const costCny = estimate(args.count);
+    if (confirmed !== true) {
+      const info = { tool: 'send_photo', args, count: args.count, costCny };
+      if (typeof deps.confirm === 'function') {
+        let yes = false;
+        try { yes = await deps.confirm(info); } catch { yes = false; }
+        if (!yes) {
+          return fail('cancelled', receipt(deps, '好，那就不发了，一分钱没花。想看的时候再跟我说。'),
+            { cancelled: true });
+        }
+      } else {
+        return fail('needs-confirm',
+          receipt(deps, `给你发 ${args.count} 张照片，约 ¥${costCny}（MiniMax 生图按张估算，实际以供应商账单为准）。确认发吗？`),
+          { needsConfirm: true, pending: { tool: 'send_photo', args, count: args.count, costCny } });
+      }
+    }
+    const cur = currentPersona(deps);
+    const persona = PERSONAS[cur.id] || {};
+    let referenceImages = [];
+    try {
+      const refs = await deps.photo?.referenceImages?.();
+      if (Array.isArray(refs)) {
+        referenceImages = refs.filter((r) => typeof r === 'string'
+          && /^data:image\//.test(r)).slice(0, 1);
+      }
+    } catch { referenceImages = []; /* 参考图读不到靠身份描述，不拦发图 */ }
+    const scene = args.scene ? `，${args.scene}` : '，日常自拍感，笑得自然';
+    const prompt = `${persona.identity || '成年女性'}，${personaName(cur.id)}本人${scene}，`
+      + (referenceImages.length
+        ? '与参考图同一人、同一张脸、同一发型，'
+        : '')
+      + '成年女性，半身像，正面看镜头，手机自拍视角，真实照片质感，'
+      + '光线自然，画面干净无文字无水印';
+    let result;
+    try {
+      result = await generate({
+        cfg, prompt, count: args.count, referenceImages, aspectRatio: '3:4',
+      });
+    } catch (e) {
+      const msg = String(e?.message || '生成失败').slice(0, 160);
+      return fail(e?.kind || 'generate-failed',
+        receipt(deps, `照片没发成：${msg}`));
+    }
+    const images = (Array.isArray(result?.images) ? result.images : [])
+      .map((i) => (typeof i === 'string' ? i : i?.dataUrl))
+      .filter((d) => typeof d === 'string' && d.startsWith('data:image/'));
+    if (!images.length) {
+      return fail('bad-shape', receipt(deps, '照片生成结果不对劲，没拿到图片，这张先不发了。'));
+    }
+    const paid = result.costCny ?? costCny;
+    return {
+      ok: true,
+      receipt: receipt(deps,
+        `照片发你啦，就是我现在的样子${args.scene ? `（${args.scene}）` : ''}，好看吗？`
+        + `（MiniMax 生图 ${images.length} 张，约 ¥${paid}，只存你手机本地）`),
+      images,
+      costCny: paid,
+    };
+  }
+
   async function execute(intent) {
     const tool = intent?.tool;
     if (!TOOL_SET.has(tool)) {
       return fail('unknown-tool',
-        receipt(deps, '这个操作我做不了，我只能帮你换形象、生成形象/头像、换主题和语气、切模式、改昵称、开关动画。'));
+        receipt(deps, '这个操作我做不了，我只能帮你换形象、发照片、生成形象/头像、换主题和语气、切模式、改昵称、开关动画。'));
     }
     const args = validateArgs(tool, intent.args);
     if (!args) {
@@ -684,6 +800,8 @@ export function createChatToolExecutor(deps = {}) {
         case 'generate_avatar':
         case 'generate_user_avatar':
           return executeGenerate(tool, args, intent.confirmed);
+        case 'send_photo':
+          return executeSendPhoto(args, intent.confirmed);
         default:
           return fail('unknown-tool', receipt(deps, '这个操作我做不了。'));
       }

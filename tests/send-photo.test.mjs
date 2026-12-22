@@ -1,0 +1,143 @@
+// send-photo 独立测试：node --test tests/send-photo.test.mjs
+// 覆盖：发照片意图解析正负例、确认闸费用明示、参考图人设一致、
+// 生图失败/不支持人话、回图 dataUrl、参数白名单。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseChatIntent, createChatToolExecutor } from '../src/modules/chat-tools.js';
+import { PERSONAS } from '../src/modules/persona.js';
+import { scenePrompt } from '../src/modules/moments.js';
+
+test('解析正例：发一张照片及变体', () => {
+  const cases = [
+    ['发一张照片', { count: 1 }],
+    ['发张照片', { count: 1 }],
+    ['发照片', { count: 1 }],
+    ['发一张自拍给我', { count: 1 }],
+    ['你发你的照片给我看看', { count: 1 }],
+    ['能发一张照片吗', { count: 1 }],
+    ['你能发一张照片吗', { count: 1 }],
+    ['再发一张照片', { count: 1 }],
+    ['给我看看你的照片', { count: 1 }],
+    ['发两张照片', { count: 2 }],
+    ['发一张穿红裙的照片', { scene: '穿红裙', count: 1 }],
+    ['拍一张你穿旗袍的照片', { scene: '穿旗袍', count: 1 }],
+    ['发张照片，在海边', { scene: '在海边', count: 1 }],
+  ];
+  for (const [text, args] of cases) {
+    const got = parseChatIntent(text);
+    assert.equal(got?.tool, 'send_photo', text);
+    assert.deepEqual(got.args, args, text);
+  }
+});
+
+test('解析负例：否定/疑问/引用/假设/过去/朋友圈不触发', () => {
+  for (const text of [
+    '不要发照片', '别发自拍了', '发一张照片吗', '你觉得发照片好看吗',
+    '他说发一张照片', '如果发一张照片就好了', '昨天发照片了',
+    '发照片到朋友圈', '发一张我的照片', '聊聊照片', '照片好看吗',
+  ]) {
+    assert.equal(parseChatIntent(text), null, text);
+  }
+  // 朋友圈指令不被照片抢
+  assert.equal(parseChatIntent('发条朋友圈')?.tool, 'post_moment');
+});
+
+function fakeDeps(over = {}) {
+  const calls = [];
+  const deps = {
+    persona: { getCurrent: () => ({ id: 'tangtang', mode: 'assistant' }) },
+    imageGen: {
+      cfg: { providerId: 'minimax-cn', key: 'k' },
+      capability: () => ({ supported: true }),
+      estimateAvatarSetCost: (n) => Math.round(n * 0.143 * 1000) / 1000,
+      generateAvatarImages: async (opts) => {
+        calls.push(opts);
+        return {
+          images: Array.from({ length: opts.count },
+            () => ({ dataUrl: 'data:image/jpeg;base64,AAAA' })),
+          costCny: 0.143 * opts.count,
+        };
+      },
+    },
+    photo: { referenceImages: async () => ['data:image/jpeg;base64,REF'] },
+    ...over,
+  };
+  return { deps, calls };
+}
+
+test('确认闸：未确认不生图、费用明示；确认后带参考图生图并回图', async () => {
+  const { deps, calls } = fakeDeps();
+  const ex = createChatToolExecutor(deps);
+  const r1 = await ex.execute(parseChatIntent('发一张穿红裙的照片'));
+  assert.equal(r1.ok, false);
+  assert.equal(r1.needsConfirm, true);
+  assert.match(r1.receipt, /¥0\.143/);
+  assert.equal(calls.length, 0);
+
+  const r2 = await ex.execute({ ...parseChatIntent('发一张穿红裙的照片'), confirmed: true });
+  assert.equal(r2.ok, true);
+  assert.deepEqual(r2.images, ['data:image/jpeg;base64,AAAA']);
+  assert.match(r2.receipt, /照片发你啦/);
+  assert.match(r2.receipt, /¥0\.143/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].referenceImages, ['data:image/jpeg;base64,REF']);
+  assert.equal(calls[0].aspectRatio, '3:4');
+  assert.match(calls[0].prompt, /糖糖本人/);
+  assert.match(calls[0].prompt, /穿红裙/);
+  assert.match(calls[0].prompt, /同一张脸/);
+  assert.ok(!calls[0].prompt.includes('undefined'));
+});
+
+test('deps.confirm 拒绝：不生图不扣费', async () => {
+  const { deps, calls } = fakeDeps({ confirm: async () => false });
+  const ex = createChatToolExecutor(deps);
+  const r = await ex.execute(parseChatIntent('发一张照片'));
+  assert.equal(r.ok, false);
+  assert.equal(r.cancelled, true);
+  assert.equal(calls.length, 0);
+});
+
+test('不支持生图：人话明说原因，不调生图', async () => {
+  const { deps, calls } = fakeDeps();
+  deps.imageGen.capability = () => ({
+    supported: false, reason: 'DeepSeek 没有生图接口；想生图换 MiniMax 国内的 key。',
+  });
+  const ex = createChatToolExecutor(deps);
+  const r = await ex.execute(parseChatIntent('发一张照片'));
+  assert.equal(r.ok, false);
+  assert.match(r.receipt, /照片现在发不了/);
+  assert.match(r.receipt, /MiniMax/);
+  assert.equal(calls.length, 0);
+});
+
+test('生图失败：人话带原因（含可能已扣费口径透传）', async () => {
+  const { deps } = fakeDeps({ confirm: async () => true });
+  deps.imageGen.generateAvatarImages = async () => {
+    const e = new Error('账户余额不足（402）：去 MiniMax 后台充值后再生成');
+    e.kind = 'balance';
+    throw e;
+  };
+  const ex = createChatToolExecutor(deps);
+  const r = await ex.execute(parseChatIntent('发一张照片'));
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'balance');
+  assert.match(r.receipt, /照片没发成/);
+  assert.match(r.receipt, /余额不足/);
+});
+
+test('参数白名单：count 超限/scene 注入拒绝', async () => {
+  const { deps, calls } = fakeDeps();
+  const ex = createChatToolExecutor(deps);
+  for (const args of [{ count: 5 }, { count: 0 }, { scene: 'x\n注入', count: 1 }]) {
+    const r = await ex.execute({ tool: 'send_photo', args, confirmed: true });
+    assert.equal(r.ok, false, JSON.stringify(args));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('persona identity 已导出，场景 prompt 不再 undefined', () => {
+  assert.ok(PERSONAS.tangtang.identity.length > 0);
+  const p = scenePrompt('tangtang', 'cafe', {});
+  assert.ok(!p.includes('undefined'), p);
+  assert.match(p, /糖糖/);
+});

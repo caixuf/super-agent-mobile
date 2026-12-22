@@ -486,6 +486,47 @@ export function createAssembly(ctx) {
       try { momentsApi.maybeAuto(); refreshMicroLines(); refreshAll(); } catch { /* 不挡启动 */ }
     });
   } catch { /* ready 缺失走进屏/回前台补发 */ }
+  // 生图 cfg 选源：当前聊天模型不支持生图（如本地 glimmer）时，
+  // 从已保存模型档案里找 MiniMax 国内的 key 生图——发照片不该
+  // 因为聊天切了本地模型就哑火。私密模式照常 fail-closed，
+  // 费用确认弹窗明示走 MiniMax。找不到才回当前 cfg 明说原因。
+  const imageGenCfg = () => {
+    const cfg = { ...(llm?.cfg || {}) };
+    if (typeof llm?.privateMode === 'boolean') cfg.privateMode = llm.privateMode;
+    if (cfg.privateMode) return cfg;
+    if (imageGenCapability(cfg).supported && cfg.key) return cfg;
+    const saved = (Array.isArray(cfg.profiles) ? cfg.profiles : [])
+      .find((p) => p?.key && imageGenCapability(p).supported);
+    return saved ? { ...saved, privateMode: false } : cfg;
+  };
+  // 她发照片的人设一致性参考图：当前形象图转 dataUrl（生成图
+  // 本就是 dataUrl；预设图是 assets 路径，fetch 本地资产转码，
+  // 按 src 缓存）。读不到回 []，执行器靠身份描述生图不拦。
+  let photoRefCache = { src: '', dataUrl: '' };
+  const photoReferenceImages = async () => {
+    const a = avatarStore.currentAssistant();
+    const src = a.heroSrc || a.src || '';
+    if (!src) return [];
+    if (src.startsWith('data:image/')) return [src];
+    if (photoRefCache.src === src && photoRefCache.dataUrl) {
+      return [photoRefCache.dataUrl];
+    }
+    try {
+      const blob = await (await fetch(src)).blob();
+      const raw = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result || ''));
+        r.onerror = () => reject(new Error('reference read failed'));
+        r.readAsDataURL(blob);
+      });
+      const dataUrl = await compressGenerated(raw).catch(() => raw);
+      if (dataUrl.startsWith('data:image/')) {
+        photoRefCache = { src, dataUrl };
+        return [dataUrl];
+      }
+    } catch { /* 资产读不到不拦发图 */ }
+    return [];
+  };
   const chatToolExecutor = createChatToolExecutor({
     avatar: {
       setPreset: id => avatarStore.setPreset(id),
@@ -521,12 +562,9 @@ export function createAssembly(ctx) {
       generateAvatarImages,
       estimateAvatarSetCost,
       capability: imageGenCapability,
-      get cfg() {
-        const cfg = { ...(llm?.cfg || {}) };
-        if (typeof llm?.privateMode === 'boolean') cfg.privateMode = llm.privateMode;
-        return cfg;
-      },
+      get cfg() { return imageGenCfg(); },
     },
+    photo: { referenceImages: photoReferenceImages },
     secretary,
     moments: {
       post: async ({ kind, text }) => clearing
@@ -537,18 +575,25 @@ export function createAssembly(ctx) {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
       return navigator.clipboard.readText();
     },
-    confirm: info => confirmDialog({
+    confirm: info => confirmDialog(info.tool === 'send_photo' ? {
+      title: '发照片？',
+      body: `走 MiniMax 生图给你发 ${info.count} 张我现在的照片${info.args?.scene ? `（${info.args.scene}）` : ''}，约 ¥${info.costCny}`
+        + '（1K 按张估算，实际以供应商账单为准）。确认后立即生成并计费，照片只存手机本地。',
+      okLabel: '确认发', cancelLabel: '先不发',
+    } : {
       title: '确认生成？',
       body: `生成 ${info.count} 张「${info.args?.description || ''}」，约 ¥${info.costCny}`
         + '（1K 按张估算，实际以供应商账单为准）。确认后立即调用并计费，图片只存手机本地。',
       okLabel: '确认生成', cancelLabel: '先不生成',
     }),
   });
+  // 回执契约：纯文本回 string；带图（send_photo）回
+  // {text, images:[dataUrl]}，聊天层落本地图片仓进气泡。
   const handleChatTool = async (text) => {
     const intent = parseChatIntent(text);
     if (!intent) return null;
     const r = await chatToolExecutor.execute(intent);
-    return r.receipt;
+    return r.images?.length ? { text: r.receipt, images: r.images } : r.receipt;
   };
 
   const propsFor = createProps({

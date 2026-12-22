@@ -366,6 +366,9 @@ export const PERSONAS = Object.freeze(Object.fromEntries(
     id,
     name: p.name,
     tagline: p.tagline,
+    // 形象身份描述（生图 prompt 用）：此前未导出，moments
+    // scenePrompt 拼出「undefined，名字…」（2026-12-23 发照片线抓出）。
+    identity: p.identity || '',
     greeting: Object.freeze({ ...p.greeting }),
     lines: Object.freeze(Object.fromEntries(
       Object.entries(p.lines).map(([k, v]) => [k, Object.freeze([...v])]),
