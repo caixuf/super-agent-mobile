@@ -394,15 +394,25 @@ test('模型清单三件套：VAD/ASR/TTS 体积量级与文件清单', () => {
   const vad = voiceModelById('vad-silero');
   const asr = voiceModelById('asr-zipformer-zh-int8');
   const tts = voiceModelById('tts-kokoro-int8-multi-lang-v1_0');
-  assert.ok(vad.approxBytes <= 3 * 1024 * 1024);
-  assert.ok(asr.approxBytes >= 30 * 1024 * 1024 && asr.approxBytes <= 60 * 1024 * 1024);
-  assert.ok(tts.approxBytes >= 110 * 1024 * 1024 && tts.approxBytes <= 140 * 1024 * 1024);
+  // 2026-12-23 模拟器全链实测钉版：ASR 资产名带日期后缀
+  // （漏后缀上游无此文件、下载必 404），体积/sha256 按上游
+  // 资产实测，不再是约数猜测。
+  assert.equal(vad.approxBytes, 643854);
+  assert.equal(asr.approxBytes, 132634597);
+  assert.equal(tts.approxBytes, 132353410);
+  assert.equal(asr.archive,
+    'sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2');
   for (const m of VOICE_MODELS) {
     assert.ok(m.files.length >= 1 && m.url.startsWith('https://'));
-    assert.equal(m.sha256, null, '未钉版明说 null，不编造校验和');
+    assert.match(m.sha256, /^[0-9a-f]{64}$/, 'sha256 已钉版');
+    // 镜像优先 + GitHub 兜底，两源同文件、sha 对账兜底。
+    assert.equal(m.urls.length, 2);
+    assert.ok(m.urls[0].startsWith('https://gh-proxy.com/https://github.com/'));
+    assert.ok(m.urls[1].startsWith('https://github.com/k2-fsa/sherpa-onnx/'));
+    assert.ok(m.urls.every(u => u.endsWith(m.archive)));
   }
   assert.equal(voiceModelById('nope'), null);
-  assert.ok(totalApproxBytes() > 160 * 1024 * 1024);
+  assert.ok(totalApproxBytes() > 250 * 1024 * 1024);
 });
 
 test('formatBytes / shouldWarnMetered', () => {
@@ -461,7 +471,7 @@ test('ensure 顺序下载 VAD->ASR->TTS，恒带 resume，校验后 ready', asyn
   assert.ok(downloads.every(d => d.resume === true));
   const verifies = bridge.calls.filter(c => c[0] === 'verifyModel').map(c => c[1]);
   assert.equal(verifies.length, 3);
-  assert.ok(verifies.every(v => v.files.length >= 1 && v.sha256 === null));
+  assert.ok(verifies.every(v => v.files.length >= 1 && /^[0-9a-f]{64}$/.test(v.sha256)));
   // 已齐全再 ensure 不重复下载
   const again = await mgr.ensure({ networkType: 'wifi' });
   assert.equal(again.ok, true);
@@ -539,6 +549,23 @@ test('下载失败停在当前模型，明说可续传，后面的不连环下',
   assert.equal(snap['vad-silero'].state, 'ready');
   assert.equal(snap['asr-zipformer-zh-int8'].state, 'failed');
   assert.equal(snap['tts-kokoro-int8-multi-lang-v1_0'].state, 'missing', 'TTS 未被连环下载');
+});
+
+test('首源失败自动换下一源续传，不整单失败', async () => {
+  const bridge = fakeBridge({
+    async downloadModel(o) {
+      bridge.calls.push(['downloadModel', o]);
+      if (o.url.includes('gh-proxy.com')) throw new Error('镜像挂了');
+      return { bytes: 100 };
+    },
+  });
+  const mgr = createModelManager({ bridge });
+  const r = await mgr.ensure({ networkType: 'wifi' });
+  assert.equal(r.ok, true);
+  const downloads = bridge.calls.filter(c => c[0] === 'downloadModel').map(c => c[1]);
+  // 每模型镜像失败后换 GitHub 源成功，共 6 次尝试。
+  assert.equal(downloads.length, 6);
+  assert.ok(downloads.every(d => d.resume === true));
 });
 
 test('校验不过不报 ready，明说校验失败', async () => {

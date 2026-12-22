@@ -18,6 +18,28 @@ import {
 // 浏览器 Network Information API 粗判计量网络：cellular 才拦
 // 大下载确认；wifi/ethernet 放行；读不到回 unknown（不拦、
 // 不冒充 Wi-Fi，口径与 createModelManager 一致）。
+// 朗读切句：原生 Kokoro 整句合成完才回调出声（实测单句
+// RTF 约 2、首音延迟=整句合成时长），长回复整段合成首音
+// 要等十几秒。按句末标点切分逐句送原生，第一句先出声、
+// 后面边播边合成；无标点长句按长度硬切兜底。
+export function splitSpeakSentences(text, maxLen = 60) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const parts = clean.match(/[^。！？!?；;…]+[。！？!?；;…]*/g) || [clean];
+  const out = [];
+  for (const part of parts) {
+    let rest = part.trim();
+    while (rest.length > maxLen) {
+      const cut = Math.max(rest.lastIndexOf('，', maxLen), rest.lastIndexOf(',', maxLen));
+      const at = cut > maxLen / 2 ? cut + 1 : maxLen;
+      out.push(rest.slice(0, at).trim());
+      rest = rest.slice(at).trim();
+    }
+    if (rest) out.push(rest);
+  }
+  return out.filter(Boolean);
+}
+
 export function detectNetworkType(nav = globalThis.navigator) {
   const type = nav?.connection?.type;
   if (type === 'cellular') return 'cellular';
@@ -73,6 +95,7 @@ export function createVoiceFacade({
   let speakLevelCb = null;
   let speakEndCb = null;
   let prepared = null; // prepare 结果缓存（模型下载后失效重备）
+  let speakInterrupted = false; // 切句队列打断标志
 
   wireVoiceEvents(bridge, session, {
     onFinal: (text) => {
@@ -204,14 +227,22 @@ export function createVoiceFacade({
       }
       speakLevelCb = onLevel || null;
       speakEndCb = onEnd || null;
+      speakInterrupted = false;
       session.beginSpeaking();
       try {
-        const r = await bridge.speak({
-          text: String(text || ''),
-          voice: voice.voice, sid: voice.sid,
-          speed: voice.speed, pitch: voice.pitch,
-        });
-        const interrupted = !!r?.interrupted;
+        // 逐句送原生（切句理由见 splitSpeakSentences）：任一
+        // 句被打断即停队列，不再送后面的句子。
+        let interrupted = false;
+        for (const sentence of splitSpeakSentences(text)) {
+          if (speakInterrupted) { interrupted = true; break; }
+          // eslint-disable-next-line no-await-in-loop
+          const r = await bridge.speak({
+            text: sentence,
+            voice: voice.voice, sid: voice.sid,
+            speed: voice.speed, pitch: voice.pitch,
+          });
+          if (r?.interrupted || speakInterrupted) { interrupted = true; break; }
+        }
         if (!interrupted) {
           if (session.state === 'speaking') session.speakingDone();
           speakEndCb?.();
@@ -229,6 +260,7 @@ export function createVoiceFacade({
     // 打断：停播 + 状态机回 idle。thinking 态也调得（回复
     // 还没回来就打断时，UI 不再朗读，聊天请求本身不取消）。
     stopSpeaking() {
+      speakInterrupted = true;
       try { bridge.stopSpeaking(); } catch { /* 原生已停 */ }
       if (session.state === 'speaking') session.cancel('interrupt');
     },

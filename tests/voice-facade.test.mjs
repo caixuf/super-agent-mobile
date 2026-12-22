@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createVoiceFacade, aggregateModelState, detectNetworkType,
+  createVoiceFacade, aggregateModelState, detectNetworkType, splitSpeakSentences,
 } from '../src/app/voice-facade.js';
 import { VOICE_MODELS } from '../src/modules/voice.js';
 import { adaptVoiceCore, resolveVoiceAdapter } from '../src/app/voice-ui.js';
@@ -167,6 +167,27 @@ test('朗读按形象选音色（澜姐 sid48 慢压），播完 onEnd + 回 idl
   assert.deepEqual(
     { sid: speakCall.sid, speed: speakCall.speed, pitch: speakCall.pitch },
     { sid: 48, speed: 0.94, pitch: 0.92 });
+});
+
+test('朗读切句逐句送原生（首音不等整段合成），打断停队列', async () => {
+  assert.deepEqual(splitSpeakSentences('在呢。刚下班吗？陪你说会儿话！'),
+    ['在呢。', '刚下班吗？', '陪你说会儿话！']);
+  assert.deepEqual(splitSpeakSentences(''), []);
+  assert.ok(splitSpeakSentences('啊'.repeat(130)).every(x => x.length <= 60));
+  const bridge = fakeBridge();
+  const facade = createVoiceFacade({ bridge, getPresetId: () => 'xiaotao' });
+  const r = await facade.speak('第一句。第二句？第三句！', {});
+  assert.equal(r.interrupted, false);
+  assert.deepEqual(bridge.calls.filter(c => c[0] === 'speak').map(c => c[1].text),
+    ['第一句。', '第二句？', '第三句！']);
+  // 首句被打断后后面的句子不再送原生
+  const bridge2 = fakeBridge({
+    async speak(o) { bridge2.calls.push(['speak', o]); return { interrupted: true }; },
+  });
+  const facade2 = createVoiceFacade({ bridge: bridge2, getPresetId: () => 'xiaotao' });
+  const r2 = await facade2.speak('第一句。第二句。', {});
+  assert.equal(r2.interrupted, true);
+  assert.equal(bridge2.calls.filter(c => c[0] === 'speak').length, 1);
 });
 
 test('打断：speaking 中 stopSpeaking 停播回 idle，被打断不调 onEnd', async () => {

@@ -238,3 +238,38 @@ sha256 钉版到 JS 清单，此前校验只查齐全性不冒充完整性。
 - pitch 变调是 playbackRate 近似，听感未验；
   不行就砍 pitch 只留 speed（JS 音色表 pitch 接近 1）。
 - 模型许可原文未逐个核（法务确认项 2），商用分发前必过。
+
+## 模拟器全链实测（2026-12-23，家里 Pixel 6 AVD，v1.3.6 存量包）
+
+结论：**下载链在存量包上是坏的**，三处实锤已修（见
+`report/voice-emu-20261223/REPORT.md`）：
+
+1. ASR 资产名漏日期后缀（上游无
+   `sherpa-onnx-streaming-zipformer-zh-int8.tar.bz2`），
+   真名 `...-zh-int8-2025-06-30.tar.bz2`（132,634,597 B，
+   内含 encoder.int8/decoder/joiner.int8/tokens 与代码预期
+   一致）；清单体积低估近 100 MB（UI 报 169 MB、实际约
+   253 MB）。已按实测钉体积 + 三模型 sha256。
+2. 国内直连 GitHub release 实测约 10 KB/s 并
+   SocketTimeout；镜像 gh-proxy.com 实测 0.55–7 MB/s 且
+   支持 Range。清单改为镜像优先、GitHub 兜底、逐源重试，
+   完整性靠 sha256 对账不靠信任镜像。原生下载/续传/解包/
+   校验/espeak 跳过在模拟器真跑通（三模型落盘、sidecar
+   与钉版 sha 一致、verifyModel 对账通过）。
+3. x86_64 AVD 靠 ndk_translation 跑 arm64 .so 时，
+   `prepare` 加载 sherpa 引擎 SIGSEGV 整进程崩（VAD 单独
+   加载亦崩，fault addr 0x8、翻译层匿名代码段；真机 arm64
+   不受此影响但未验）。模拟器验语音须带 x86_64 .so：
+   `assembleDebug -PsaEmuX86`（opt-in，默认仍 arm64 only，
+   测试包不发版）。
+
+模型链本机真跑（sherpa-onnx Python，同模型同参数）：
+ASR 流式 partial/endpoint final 正常、静音零编造；
+Kokoro sid47 合成 6.28s 音频、TTS→ASR 闭环大意可懂
+（个别词误读）；TTS 整句合成完才出声、RTF 约 2（本机
+1.5 CPU 口径），门面已改按句切分逐句朗读降首音延迟；
+原生 TTS 尾音等待改播放头对账（原短等 50ms 吞尾字）。
+
+仍未验：x86_64 测试包在模拟器的 prepare/开麦/出声
+（测试包传家里机器的通路卡住，见报告交接项）、真机
+arm64 全链、AEC/barge-in、麦克风真人声识别。

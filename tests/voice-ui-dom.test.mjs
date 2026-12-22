@@ -86,7 +86,7 @@ test('真机形状桥全链装配：麦钮注入 composer，未下载模型打�
   const actions = phone.querySelector('.voice-actions');
   const downloadBtn = actions.children.find(b => b.textContent.includes('下载模型'));
   assert.ok(downloadBtn && !downloadBtn.hidden, '下载钮可见');
-  assert.match(downloadBtn.textContent, /169 MB/);
+  assert.match(downloadBtn.textContent, /253 MB/);
   assert.match(phone.querySelector('.voice-guide__desc').textContent, /不上传录音/);
   // 点下载：三模型顺序真下（假桥），完成后进 ready 按住说话
   dom.fire(downloadBtn, 'click', {});
@@ -139,6 +139,11 @@ test('humanVoiceError：按 code 分类、英文技术串换人话、中文细�
   assert.equal(
     humanVoiceError(new Error('「识别模型」没下载完（网络断了），已下载的部分保留着')),
     '「识别模型」没下载完（网络断了），已下载的部分保留着');
+  // 模拟器实测原文：原生超时异常类名不端给用户。
+  const timeoutMsg = humanVoiceError({ code: 'voice/download-failed',
+    message: '「语音活动检测（Silero VAD）」没下载完（模型下载失败：SocketTimeoutException：timeout（已下载的部分保留着可续传））' });
+  assert.match(timeoutMsg, /网络超时/);
+  assert.doesNotMatch(timeoutMsg, /SocketTimeout/);
   assert.doesNotMatch(humanVoiceError({ message: 'Something exploded' }, '再试一次'),
     /exploded/);
 });

@@ -10,9 +10,8 @@
 //   绝不假装能听能说；UI 据此隐藏/置灰语音入口并显示人话原因。
 // - 模型未下载齐时明说缺哪个、还差多少 MB，不假成功、不静默
 //   降级成「听不见」；下载走原生层断点续传，JS 只编排状态。
-// - 模型清单的体积是约数（approxBytes），sha256 未钉版前为
-//   null 并明说「未钉校验和」；原生线真机下载实测后回填钉版，
-//   在此之前校验只做体积/文件齐全性，不冒充完整性校验。
+// - 模型清单体积/sha256 已按上游资产实测钉版（2026-12-23
+//   模拟器全链），校验做文件齐全 + 下载包 sha256 对账。
 //
 // 错误码：本地 VOICE_ERR（'voice/*'），尚未登记进 errors.js
 // 冻结契约表（改表须协调者批准）；登记前 SaError.code 仍可
@@ -464,54 +463,64 @@ export function voiceForPersona(presetId) {
 // ----------------------------------------------------------------
 // ② 模型按需下载清单与管理器
 // ----------------------------------------------------------------
-// 体积为任务简报/上游文件页约数（approxBytes），下载进度以
-// 原生回报的 totalBytes 为准，约数只用于下载前的人话提示
-// （「约 190MB，建议 Wi-Fi」），不拿约数当校验标准。
-// sha256: null = 未钉版（明说），原生线实测后回填；钉版前
-// verify 只查文件齐全 + 体积落在合理区间。
+// 体积/sha256 为 2026-12-23 模拟器全链实测钉版（上游资产页
+// 字节数 + 本地下载实算 sha256，下载包口径；原生 sidecar 同
+// 口径对账）。此前 ASR 文件名漏了日期后缀、上游无此资产，
+// 下载必 404；approxBytes 也低估近 100MB（UI 报 169MB、实
+// 际约 254MB），一并按实测修正。下载进度以原生回报的
+// totalBytes 为准，approxBytes 只用于下载前人话提示。
+//
+// 下载源顺序：国内直连 GitHub release 实测约 10KB/s 且会
+// SocketTimeout（家里模拟器实测），镜像 gh-proxy.com 实测
+// 约 550KB/s 且支持 Range 续传，故镜像优先、GitHub 兜底；
+// 完整性靠钉版 sha256 对账，镜像给错文件校验必失败并换
+// 下一源，不靠信任镜像。urls[0] 与 url 同值（兼容旧读法）。
 
 const MB = 1024 * 1024;
+const GH_MIRROR = 'https://gh-proxy.com/';
+const withMirror = (url) => Object.freeze([GH_MIRROR + url, url]);
 
 export const VOICE_MODELS = Object.freeze([
   Object.freeze({
     id: 'vad-silero',
     kind: 'vad',
     label: '语音活动检测（Silero VAD）',
-    approxBytes: 2 * MB,
+    approxBytes: 643854,
     archive: 'silero_vad.onnx',
     files: Object.freeze(['silero_vad.onnx']),
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
-    sha256: null,
+    url: GH_MIRROR + 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
+    urls: withMirror('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx'),
+    sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',
     requiredFor: Object.freeze(['listening', 'barge-in']),
   }),
   Object.freeze({
     id: 'asr-zipformer-zh-int8',
     kind: 'asr',
     label: '语音识别（Zipformer 中文 int8）',
-    approxBytes: 42 * MB,
-    archive: 'sherpa-onnx-streaming-zipformer-zh-int8.tar.bz2',
+    approxBytes: 132634597,
+    archive: 'sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2',
     files: Object.freeze([
       'encoder.int8.onnx', 'decoder.onnx', 'joiner.int8.onnx', 'tokens.txt',
     ]),
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8.tar.bz2',
-    sha256: null,
+    url: GH_MIRROR + 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2',
+    urls: withMirror('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2'),
+    sha256: '5a2832047ea1f97dd0dc595b816c230c4bafad65cfc0341fa57517cadc50afd0',
     requiredFor: Object.freeze(['listening']),
   }),
   Object.freeze({
     id: 'tts-kokoro-int8-multi-lang-v1_0',
     kind: 'tts',
     label: '语音合成（Kokoro int8 多语言 v1.0）',
-    // model.int8.onnx ~114MB + voices.bin ~28MB + lexicon/espeak
-    // 数据，解包约 190MB；下载包约 110-140MB 区间，取中值提示。
-    approxBytes: 125 * MB,
+    approxBytes: 132353410,
     archive: 'kokoro-int8-multi-lang-v1_0.tar.bz2',
     files: Object.freeze([
       'model.int8.onnx', 'voices.bin', 'tokens.txt',
       'lexicon-zh.txt', 'lexicon-us-en.txt', 'lexicon-gb-en.txt',
       'phone-zh.fst', 'date-zh.fst', 'number-zh.fst', 'espeak-ng-data',
     ]),
-    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2',
-    sha256: null,
+    url: GH_MIRROR + 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2',
+    urls: withMirror('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2'),
+    sha256: '72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653',
     requiredFor: Object.freeze(['speaking']),
   }),
 ]);
@@ -702,40 +711,60 @@ export function createModelManager({
           const e = entries.get(m.id);
           patch(m.id, { state: 'downloading', error: '' });
           emit({ type: 'download-start', id: m.id, resumeFrom: e.downloadedBytes });
-          try {
-            // resume:true 恒传：原生据已落盘字节 Range 续传，
-            // 无半成品时等价全新下载，JS 不猜原生盘面。
-            // eslint-disable-next-line no-await-in-loop
-            const done = await bridge.downloadModel({
-              id: m.id, url: m.url, archive: m.archive, resume: true,
-            });
-            patch(m.id, {
-              state: 'verifying',
-              downloadedBytes: Number(done?.bytes) || entries.get(m.id).downloadedBytes,
-            });
-            // eslint-disable-next-line no-await-in-loop
-            const verdict = await bridge.verifyModel({
-              id: m.id, files: [...m.files], sha256: m.sha256,
-            });
-            if (!verdict?.ok) {
-              throw new SaError(VOICE_ERR.VERIFY_FAILED,
-                `「${m.label}」下载完校验没过（${verdict?.detail || '文件不完整'}），`
-                + '已下载的部分保留着，重新下载会接着传');
+          // 逐源尝试（镜像优先、GitHub 兜底）：源失败或校验
+          // 不过换下一源，半成品 .part 保留、Range 续传接着
+          // 传（各源同文件同字节，sha256 钉版对账兜底）。
+          const sources = m.urls?.length ? m.urls : [m.url];
+          let lastErr = null;
+          let doneOk = false;
+          for (const url of sources) {
+            try {
+              // resume:true 恒传：原生据已落盘字节 Range 续传，
+              // 无半成品时等价全新下载，JS 不猜原生盘面。
+              // eslint-disable-next-line no-await-in-loop
+              const done = await bridge.downloadModel({
+                id: m.id, url, archive: m.archive, resume: true,
+              });
+              patch(m.id, {
+                state: 'verifying',
+                downloadedBytes: Number(done?.bytes) || entries.get(m.id).downloadedBytes,
+              });
+              // eslint-disable-next-line no-await-in-loop
+              const verdict = await bridge.verifyModel({
+                id: m.id, files: [...m.files], sha256: m.sha256,
+              });
+              if (!verdict?.ok) {
+                throw new SaError(VOICE_ERR.VERIFY_FAILED,
+                  `「${m.label}」下载完校验没过（${verdict?.detail || '文件不完整'}）`);
+              }
+              doneOk = true;
+              break;
+            } catch (err) {
+              lastErr = err;
+              patch(m.id, { state: 'downloading', error: '' });
+              emit({ type: 'download-source-failed', id: m.id, url, error: err });
             }
+          }
+          if (doneOk) {
             patch(m.id, { state: 'ready', error: '' });
             emit({ type: 'download-done', id: m.id });
-          } catch (err) {
-            const e2 = err instanceof SaError ? err
-              : new SaError(VOICE_ERR.DOWNLOAD_FAILED,
-                `「${m.label}」没下载完（${err?.message || err}），`
-                + '已下载的部分保留着，连上网后重新下载会接着传',
-                { retryable: true, cause: err });
-            patch(m.id, { state: 'failed', error: e2.message });
-            emit({ type: 'download-failed', id: m.id, error: e2 });
-            // 一个失败即停：后面的大模型在同等网络下大概率也
-            // 失败，先把人话原因交回 UI，不连环报错刷屏。
-            return { ok: false, reason: 'failed', error: e2, readiness: api.readiness() };
+            continue;
           }
+          const err = lastErr;
+          const e2 = err instanceof SaError ? err
+            : new SaError(VOICE_ERR.DOWNLOAD_FAILED,
+              `「${m.label}」没下载完（${err?.message || err}）`,
+              { retryable: true, cause: err });
+          // 续传说明只说一遍：原生文案已带「保留着可续传」
+          // 时不再叠一层（实测错误页出现过两遍同一句话）。
+          if (!/保留|接着传|续传/.test(e2.message)) {
+            e2.message += '，已下载的部分保留着，连上网后重新下载会接着传';
+          }
+          patch(m.id, { state: 'failed', error: e2.message });
+          emit({ type: 'download-failed', id: m.id, error: e2 });
+          // 一个失败即停：后面的大模型在同等网络下大概率也
+          // 失败，先把人话原因交回 UI，不连环报错刷屏。
+          return { ok: false, reason: 'failed', error: e2, readiness: api.readiness() };
         }
         return { ok: true, readiness: api.readiness() };
       })().finally(() => { ensuring = null; });

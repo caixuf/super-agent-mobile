@@ -118,6 +118,9 @@ public class VoicePlugin extends Plugin {
     private final ExecutorService listenExec = Executors.newSingleThreadExecutor(r -> daemon(r, "voice-listen"));
     private final ExecutorService speakExec = Executors.newSingleThreadExecutor(r -> daemon(r, "voice-speak"));
     private final ExecutorService downloadExec = Executors.newSingleThreadExecutor(r -> daemon(r, "voice-download"));
+    // prepare 独立线程：与下载共用单线程时，下载中开语音会让
+    // prepare 排队等整个下载完（ensurePrepared 悬挂无反馈）。
+    private final ExecutorService prepareExec = Executors.newSingleThreadExecutor(r -> daemon(r, "voice-prepare"));
     // ASR/VAD 与 TTS 分锁：合成回调整句占锁会堵死聆听帧
     // （barge-in VAD 失效）；prepare/destroy 按 asr->tts 序双锁。
     private final Object asrLock = new Object();
@@ -201,7 +204,7 @@ public class VoicePlugin extends Plugin {
         }
         final float vadSilenceSec = Math.max(0.1f,
                 call.getInt("vadSilenceMs", 450) / 1000f);
-        downloadExec.execute(() -> {
+        prepareExec.execute(() -> {
             try {
                 File asrDir = resolvePrivateDir(call.getString("asrDir", ""), modelDir(ID_ASR));
                 File ttsDir = resolvePrivateDir(call.getString("ttsDir", ""), modelDir(ID_TTS));
@@ -598,6 +601,8 @@ public class VoicePlugin extends Plugin {
             track.play();
             final AudioTrack playing = track;
             final AtomicBoolean stopFlag = new AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicLong framesWritten =
+                    new java.util.concurrent.atomic.AtomicLong(0);
             // stopSpeaking 通过 currentTrack.pause/flush + speaking
             // 标志通知；回调每句检查，返回 0 停合成。
             synchronized (ttsLock) {
@@ -621,23 +626,29 @@ public class VoicePlugin extends Plugin {
                         if (w < 0) { stopFlag.set(true); return 0; }
                         written += w;
                     }
+                    framesWritten.addAndGet(written);
                     return (speaking.get() && generation == speakGeneration) ? 1 : 0;
                 });
             }
             interrupted = stopFlag.get() || !speaking.get()
                     || generation != speakGeneration;
             if (!interrupted) {
-                // 等缓冲播完再报 tts-end（playbackHeadPosition 对账）。
-                long deadline = System.currentTimeMillis() + 30000;
+                // 等缓冲真播完再报 tts-end：write 阻塞返回只
+                // 代表入队，缓冲（约 1 秒）里最后一截没播完就
+                // cleanupTrack.stop() 会吞尾字。播放头帧数对账
+                // 已写入帧数；pitch 缩放的是播放速率，帧数口径
+                // 不变。超时按音频时长 + 5 秒兜底防死等。
+                long totalFrames = framesWritten.get();
+                long audioMs = sampleRate > 0 ? totalFrames * 1000L / sampleRate : 0;
+                long deadline = System.currentTimeMillis() + audioMs + 5000;
                 while (speaking.get() && !destroyed
+                        && generation == speakGeneration
                         && System.currentTimeMillis() < deadline
-                        && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                    Thread.sleep(50);
-                    // MODE_STREAM 无总帧数可对账时以静默判定不可靠，
-                    // spike 口径：合成回调已全量写入且 write 阻塞
-                    // 返回即近似播完，短等一拍后收尾（真机校准）。
-                    break;
+                        && track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
+                        && (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) < totalFrames) {
+                    Thread.sleep(30);
                 }
+                interrupted = !speaking.get() || generation != speakGeneration;
             }
         } catch (Exception e) {
             if (generation == speakGeneration) speaking.set(false);
@@ -1042,6 +1053,7 @@ public class VoicePlugin extends Plugin {
         listenExec.shutdownNow();
         speakExec.shutdownNow();
         downloadExec.shutdownNow();
+        prepareExec.shutdownNow();
         synchronized (asrLock) {
             synchronized (ttsLock) { releaseEnginesLocked(); }
         }

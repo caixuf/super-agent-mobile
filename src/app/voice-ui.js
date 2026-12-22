@@ -32,7 +32,7 @@ export const VOICE_UI_STATES = Object.freeze([
 
 // 与 modules/voice.js 模型清单对齐的约数：VAD 2MB + ASR 42MB + TTS 125MB。
 // 真核心接入后体积以 getModelState() 回报为准，此值仅 mock 演示用。
-const MOCK_MODEL_BYTES = 169 * 1024 * 1024;
+const MOCK_MODEL_BYTES = 253 * 1024 * 1024; // 与真清单总量同量级（实测约 253MB）
 const MOCK_MODEL_KEY = 'sa_voice_mock_model_v1';
 const HOLD_MS = 240; // 长按阈值：短于此为点按（打开 sheet），达到即开听
 const CANCEL_SLIDE_PX = 72; // 按住上滑超过此距离 = 松开取消
@@ -84,7 +84,13 @@ export function humanVoiceError(e, fallback = '语音出了点问题，再试一
     return '这个安装包还没有语音功能，更新 App 后再试，先打字聊天。';
   }
   if (code === 'voice/download-failed' || code === 'voice/verify-failed') {
-    return /[\u4e00-\u9fff]/.test(msg) ? msg
+    // 原生细节人话化：SocketTimeoutException 这类英文异常名
+    // 不端给用户（模拟器实测错误页原文带异常类名）。
+    const human = msg
+      .replace(/SocketTimeoutException[:：]?\s*timeout/gi, '网络超时')
+      .replace(/UnknownHostException[^）)]*/gi, '网络不通')
+      .replace(/ConnectException[^）)]*/gi, '连不上下载服务器');
+    return /[\u4e00-\u9fff]/.test(human) ? human
       : '模型没下载下来，检查网络后再试，已下载的部分保留着会接着传。';
   }
   if (/[\u4e00-\u9fff]/.test(msg)
@@ -352,6 +358,7 @@ export function mountVoiceUi(anchor, props = {}) {
   let transcript = '';
   let replyText = '';
   let errorText = '';
+  let errorTitle = '没听清';
   let level = 0;
   let levelTarget = 0;
   let cancelArmed = false;
@@ -548,7 +555,7 @@ export function mountVoiceUi(anchor, props = {}) {
       transcriptEl.classList.remove('is-placeholder');
       hint.textContent = '想插话就点打断';
     } else if (state === 'error') {
-      status.textContent = '没听清';
+      status.textContent = errorTitle;
       transcriptEl.textContent = errorText || '刚才没识别到声音，再说一次试试。';
       transcriptEl.classList.remove('is-placeholder');
       hint.textContent = '';
@@ -597,6 +604,7 @@ export function mountVoiceUi(anchor, props = {}) {
       status.textContent = '下载好啦，按住说话';
     } catch (e) {
       if (state !== 'downloading') return; // 用户已取消并离开
+      errorTitle = '下载没完成';
       errorText = humanVoiceError(e, '模型没下载下来，检查网络后再试，打字聊天不受影响。');
       setState('error');
     }
@@ -604,6 +612,7 @@ export function mountVoiceUi(anchor, props = {}) {
 
   async function beginListening() {
     if (props.isBusy?.()) {
+      errorTitle = '稍等一下';
       errorText = '上一条还在回复，等它说完再用语音，或者先打字。';
       setState('error');
       return;
@@ -620,6 +629,7 @@ export function mountVoiceUi(anchor, props = {}) {
         onLevel: (v) => { levelTarget = Math.min(1, Math.max(0, Number(v) || 0)); },
       });
     } catch (e) {
+      errorTitle = '没能开始听';
       errorText = humanVoiceError(e, '没能开始听，可以检查麦克风权限，或先打字。');
       setState('error');
     }
@@ -639,11 +649,13 @@ export function mountVoiceUi(anchor, props = {}) {
       const r = await adapter.stopListening();
       text = String((typeof r === 'string' ? r : r?.text) || text).trim();
     } catch (e) {
+      errorTitle = '没听清';
       errorText = humanVoiceError(e, '识别没完成，再说一次试试。');
       setState('error');
       return;
     }
     if (!text) {
+      errorTitle = '没听清';
       errorText = '刚才没识别到声音，靠近一点再说一次试试。';
       setState('error');
       return;
@@ -656,6 +668,7 @@ export function mountVoiceUi(anchor, props = {}) {
       reply = await props.onTranscript?.(text);
     } catch (e) {
       if (!interrupted) {
+        errorTitle = '没发出去';
         errorText = humanVoiceError(e, '这句没发出去，可以打字重试。');
         setState('error');
       }
@@ -675,6 +688,7 @@ export function mountVoiceUi(anchor, props = {}) {
       });
     } catch (e) {
       if (!interrupted) {
+        errorTitle = '没能读出来';
         errorText = humanVoiceError(e, '回复没能读出来，文字回复已经在聊天里了。');
         setState('error');
       }

@@ -39,8 +39,17 @@ android {
         // voice-spike: sherpa-onnx AAR ships 4 ABIs (58MB); the app
         // targets arm64 phones only, other ABIs would bloat the APK
         // by ~44MB compressed for zero users. See docs/voice-spike.md.
+        // Emulator verification opt-in (-PsaEmuX86): x86_64 AVDs run
+        // arm64 .so via ndk_translation, and onnxruntime SIGSEGVs
+        // there (2026-12-23 measured, prepare crashes the process);
+        // including the AAR's x86_64 .so lets the emulator run voice
+        // natively. Test builds only, never for release packages.
         ndk {
-            abiFilters 'arm64-v8a'
+            if (project.hasProperty('saEmuX86')) {
+                abiFilters 'arm64-v8a', 'x86_64'
+            } else {
+                abiFilters 'arm64-v8a'
+            }
         }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
