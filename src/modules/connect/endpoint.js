@@ -1,9 +1,8 @@
 // M9 connect 子模块：地址形态分类与端点校验（lan/tailscale/domain/loopback）。
 // 拆分自 connect.js（R2 P1-11）；校验复用 M8 validateEndpoint/classifyHost。
-// LAN http 口径（与 M6 llm 本地端点同口径，R2 可靠性席 E9）：JS 层放行 +
-// warning 明说——Android 原生 cleartext 仅放行 localhost，局域网 http 在
-// 真机大概率被原生层直接拦截（不是「可能」），解决路径只有 HTTPS
-// （tailscale serve 自带证书 / 主机 HTTPS 反代）或 Tailscale 地址。
+// LAN http 口径（与 M6 llm 本地端点同口径）：JS 层放行 + warning
+// 明说；Android 原生 cleartext 已放行（2026-12-22 真机缺陷修复），
+// 公网 http 仍由 validateEndpoint 拒绝。
 
 import { validateEndpoint, classifyHost } from '../security.js';
 import { CONNECT_ERR, DOMAIN_TOKEN_MIN } from './constants.js';
@@ -74,10 +73,10 @@ export function validateConnectEndpoint(base, { token, auth = 'bearer', requireT
     warnings.push('127.0.0.1/localhost 在手机上指的是手机自己，不是家里主机；请填局域网或 Tailscale 地址（开发模拟器除外）');
   }
   if (form === 'lan' && v.scheme === 'http') {
-    warnings.push('局域网 http 明文：同网段可嗅探 token 与内容；且 Android 原生 cleartext 策略仅放行 localhost，局域网 http 在真机大概率被原生层直接拦截（浏览器里能通不等于真机能通）。解决路径：tailscale serve 的 https（推荐）、主机配 HTTPS 反代，或改用 Tailscale 地址');
+    warnings.push('局域网 http 明文：同网段可嗅探 token 与内容；家里自用可接受，出门请用 tailscale serve 的 https 或 Tailscale 地址');
   }
   if (form === 'tailscale' && v.scheme === 'http') {
-    warnings.push('Tailscale http：隧道内有 WireGuard 加密，但 Android 原生 cleartext 策略仅放行 localhost，真机大概率被原生层直接拦截。解决路径：tailscale serve 的 https（自带证书，推荐）');
+    warnings.push('Tailscale http：隧道内有 WireGuard 加密，可用；更稳可用 tailscale serve 的 https（自带证书）');
   }
   if (form === 'domain') {
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) {

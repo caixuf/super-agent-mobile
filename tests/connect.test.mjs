@@ -101,7 +101,7 @@ test('validateConnectEndpoint：公网 http 拒、域名弱 token 拒、局域�
   const lan = validateConnectEndpoint('http://192.168.1.10:8765/', { token: TOKEN });
   assert.equal(lan.ok, true);
   assert.equal(lan.normalized, 'http://192.168.1.10:8765');
-  assert.ok(lan.warnings.some((w) => w.includes('cleartext')));
+  assert.ok(lan.warnings.some((w) => w.includes('明文')));
   const loop = validateConnectEndpoint('http://127.0.0.1:8765');
   assert.ok(loop.warnings.some((w) => w.includes('手机自己')));
   assert.equal(validateConnectEndpoint('https://user:pass@agent.example.com', { token: TOKEN }).ok, false);
@@ -850,19 +850,18 @@ test('R2 私密闸 off 确认关闭放行：llm_cfg privateMode=false / 无配�
   }
 });
 
-test('R2 LAN http 明说：真机 cleartext 拦截 + HTTPS/Tailscale 解决路径', () => {
+test('LAN http 明说：原生 cleartext 已放行、明文风险 warning + 出门 HTTPS 路径', () => {
   const lan = validateConnectEndpoint('http://192.168.1.10:8765', { token: TOKEN });
-  assert.equal(lan.ok, true, 'JS 层放行但必须 warning 明说');
-  assert.ok(lan.warnings.some((w) => /cleartext/.test(w) && /真机大概率被原生层直接拦截/.test(w)
-    && /tailscale serve/.test(w) && /HTTPS/.test(w)), `lan warning: ${lan.warnings}`);
+  assert.equal(lan.ok, true, '局域网 http 放行但必须 warning 明说');
+  assert.ok(lan.warnings.some((w) => /明文/.test(w) && /tailscale serve/.test(w)),
+    `lan warning: ${lan.warnings}`);
+  assert.ok(!lan.warnings.some((w) => /被原生层直接拦截/.test(w)), '不再误报真机拦截');
   const ts = validateConnectEndpoint('http://100.101.102.103:8765', { token: TOKEN });
-  assert.ok(ts.warnings.some((w) => /cleartext/.test(w) && /真机大概率被原生层直接拦截/.test(w)
-    && /tailscale serve/.test(w)), `tailscale warning: ${ts.warnings}`);
+  assert.ok(ts.warnings.some((w) => /WireGuard/.test(w)), `tailscale warning: ${ts.warnings}`);
   const guide = deploymentGuide();
-  assert.ok(guide.tiers[0].steps.some((s) => /cleartext/.test(s) && /tailscale serve/.test(s)),
-    '部署引导一档明说 cleartext 拦截与解决路径');
+  assert.ok(guide.tiers[0].steps.some((s) => /局域网地址/.test(s)), '部署引导含局域网地址');
   const diag = diagnoseConnection({ form: 'lan', state: 'offline' });
-  assert.ok(diag.steps.some((s) => /cleartext/.test(s) && /tailscale serve/.test(s)));
+  assert.ok(diag.steps.some((s) => /同一 WiFi/.test(s) && /tailscale serve/.test(s)));
 });
 
 test('R3 P1: 过期 token 水合 ready 不 reject、probe 零出站转 auth-failed', async () => {

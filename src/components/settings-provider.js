@@ -16,7 +16,7 @@
 import { PROVIDERS } from '../llm.js';
 // 注入的 fake store 无 discoverModels 时的纯发现兜底（真 store 走
 // llm.discoverModels 同闸+缓存）；目录/发现逻辑单一真相源在 providers.js。
-import { discoverModels as discoverModelsPure, providerById } from '../modules/providers.js';
+import { discoverModels as discoverModelsPure, providerById, isPrivateBase } from '../modules/providers.js';
 import { transportLabel } from '../modules/native-http.js';
 import { el, bindScrollFade, refreshScrollFade } from './primitives.js';
 
@@ -300,8 +300,9 @@ export function mountProviderSection(deps) {
       return;
     }
     const base = llmBase.input.value.trim().replace(/\/+$/, '');
+    const localBase = isPrivateBase(base);
     const key = currentKeyForDiscovery();
-    if (!base || !key) {
+    if (!base || (!key && !localBase)) {
       // 手动刷新没 key/没地址明说，不做静默死按钮；自动触发不打扰
       if (force) {
         setStatus(statusBox, {
@@ -319,7 +320,7 @@ export function mountProviderSection(deps) {
     // 人话与自动路逐字一致、零出站。只拦 typed key——已保存
     // key（typed 空）照常刷新，不误伤存量短 key 本地端点。
     const typedKey = llmKey.input.value.trim();
-    if (typedKey && key === typedKey && typedKey.length < 8) {
+    if (!localBase && typedKey && key === typedKey && typedKey.length < 8) {
       syncShortKeyFeedback();
       return;
     }
@@ -351,7 +352,7 @@ export function mountProviderSection(deps) {
             { kind: 'private', hint: '本地模型名可手动填。' });
         }
         const r = await discoverModelsPure({
-          base, protocol: pendingProtocol, key,
+          base, protocol: pendingProtocol, key, allowNoKey: localBase,
           fetchImpl: transport === 'injected' ? fetchImpl : undefined,
           signal: discSignal, boundOrigin: boundOrigin || undefined,
         });
@@ -436,7 +437,32 @@ export function mountProviderSection(deps) {
   modelRefreshBtn.addEventListener('click', () => { void runDiscovery(true); }, { signal });
   // base 编辑取消在途发现（旧结果不落缓存不上屏）；防抖 timer 不清，
   // 改址后触发时 boundOrigin 闸零出站明说。
-  llmBase.input.addEventListener('input', () => cancelInflightDiscovery(), { signal });
+  llmBase.input.addEventListener('input', () => {
+    cancelInflightDiscovery();
+    // 双协议自动判定（2026-12-22 真机缺陷）：地址改成局域网/
+    // 本地服务（llama.cpp/Ollama）自动切「自定义（OpenAI 兼容）」，
+    // 不让 Anthropic 协议挂在局域网地址上；明确选了 custom-
+    // anthropic 的不抢。切完防抖自动拉模型列表（免 key）。
+    const base = llmBase.input.value.trim();
+    if (isPrivateBase(base) && pendingPresetId !== 'custom-anthropic'
+      && pendingPresetId !== 'custom-openai') {
+      pendingProtocol = 'openai';
+      pendingPresetId = 'custom-openai';
+      updateBaseHint();
+      setStatus(statusBox, {
+        kind: 'info', title: '已识别为局域网本地服务',
+        detail: '按 OpenAI 兼容协议连接（llama.cpp/Ollama 都是这口径），key 可留空或任意填，模型列表会自动拉。',
+      });
+      onStateChange?.();
+    }
+    if (isPrivateBase(base) && !privateGate()) {
+      if (discoveryTimer) clearTimeout(discoveryTimer);
+      discoveryTimer = later(() => {
+        discoveryTimer = null;
+        if (isPrivateBase(llmBase.input.value.trim())) void runDiscovery(false);
+      }, 900);
+    }
+  }, { signal });
   // 填 key 后自动发现（防抖 900ms，hint 已明说会出站）：选了供应商才
   // 自动拉；key 归属记录切家作废；boundOrigin 捕获填写当刻 origin 验绑定。
   llmKey.input.addEventListener('input', () => {
@@ -450,7 +476,9 @@ export function mountProviderSection(deps) {
     discoveryTimer = later(() => {
       discoveryTimer = null;
       const n = llmKey.input.value.trim().length;
-      if (n >= 8) void runDiscovery(false, boundOrigin);
+      if (n >= 8 || isPrivateBase(llmBase.input.value.trim())) {
+        void runDiscovery(false, boundOrigin);
+      }
       else if (n > 0) {
         // 短 key 不静默（R5 体验 P2）：粘入不到 8 位不触发自动
         // 发现、零出站。反馈与刷新/点供应商路同一收口（R12 体

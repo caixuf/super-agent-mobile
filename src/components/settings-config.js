@@ -18,6 +18,7 @@
 
 import {
   authHeaders, readBodyCapped, cancelResponseBody, MODELS_RESPONSE_MAX_BYTES,
+  isPrivateBase, modelsUrl,
 } from '../modules/providers.js';
 import { transportLabel } from '../modules/native-http.js';
 
@@ -54,14 +55,14 @@ function validateBase(raw, label) {
   return { value, url, warning };
 }
 
-function validateSecret(raw, { label, hasSaved, required }) {
+function validateSecret(raw, { label, hasSaved, required, allowShort = false }) {
   const value = String(raw || '').trim();
   if (!value) {
     if (hasSaved || !required) return { value, keepSaved: hasSaved };
     return { value, error: `${label}还没填` };
   }
   if (/\s/.test(value)) return { value, error: `${label}中间有空格，多半是粘贴时带进来的，删掉再试` };
-  if (value.length < 8) return { value, error: `${label}太短了，不像完整的 Key，检查有没有粘全` };
+  if (value.length < 8 && !allowShort) return { value, error: `${label}太短了，不像完整的 Key，检查有没有粘全` };
   return { value };
 }
 
@@ -276,17 +277,22 @@ export function createConfigState(kind, deps) {
       fields.model.setError(modelErr);
       if (modelErr) errors.push(fields.model);
     }
+    // 局域网本地端点（llama.cpp/Ollama）免 key/任意短 key
+    // （2026-12-22 真机缺陷：填 local 被短 key 闸拦、留空被旧
+    // key 绑定闸拦，家里服务死活连不上）。
+    const localBase = isLlm && !!base.value && isPrivateBase(base.value);
     const secret = validateSecret(fields.secret.input.value, {
       label: S.secretFull,
       hasSaved: state.snapshot.hasSecret,
-      required: isLlm,
+      required: isLlm && !localBase,
+      allowShort: localBase,
     });
     // secret 绑定来源（R4 P0 + R6 P1 孤儿态 + R7 sync 同构）：
     // secret 框留空时已保存的旧 key/token 只许用在已保存的
     // origin——换了 origin、或孤儿态（有 secret 无 base、从未绑
     // 过 origin）都前置拦截要求重填，保存与测试连接同拦，
     // 绝不透传已存 secret 出站/换绑。llm/sync 同口径。
-    if (!secret.error && !secret.value && state.snapshot.hasSecret
+    if (!localBase && !secret.error && !secret.value && state.snapshot.hasSecret
       && base.value
       && (!state.snapshot.base
         || originOf(base.value) !== originOf(state.snapshot.base))) {
@@ -309,13 +315,22 @@ export function createConfigState(kind, deps) {
     }
     // 透传已保存 secret 的唯一时机: 组装保存/测试参数, 不渲染不记录。
     const savedSecret = isLlm ? state.store.cfg?.key : state.store.cfg?.token;
+    // 本地端点留空 key = 真免 key，绝不透传已存远程 key 到局域网；
+    // 协议自动 OpenAI 兼容（明确选 custom-anthropic 除外）。
+    const keepAnthropic = providerSection.presetId === 'custom-anthropic';
     return {
       base: base.value, model, warning: base.warning || '',
-      secret: secret.value || savedSecret || '',
+      secret: secret.value || (localBase ? '' : savedSecret || ''),
       secretTyped: !!secret.value,
-      protocol: isLlm ? providerSection.protocol : 'openai',
-      presetId: isLlm ? providerSection.presetId : '',
-      providerId: isLlm ? providerSection.presetId : '',
+      protocol: isLlm
+        ? (localBase && !keepAnthropic ? 'openai' : providerSection.protocol)
+        : 'openai',
+      presetId: isLlm
+        ? (localBase && !keepAnthropic ? 'custom-openai' : providerSection.presetId)
+        : '',
+      providerId: isLlm
+        ? (localBase && !keepAnthropic ? 'custom-openai' : providerSection.presetId)
+        : '',
     };
   }
 
@@ -517,7 +532,7 @@ export function createConfigState(kind, deps) {
       // Anthropic 协议（MiniMax/DeepSeek 预设）没有 OpenAI 的 /models 口径，
       // 用一条 max_tokens=1 的最小消息真测；OpenAI 兼容走只读 /models。
       const anthropic = isLlm && v.protocol === 'anthropic';
-      const url = v.base + (anthropic ? '/v1/messages' : isLlm ? '/models' : '/api/tasks');
+      const url = anthropic ? `${v.base}/v1/messages` : isLlm ? modelsUrl(v.base) : `${v.base}/api/tasks`;
       // 鉴权头走 authHeaders 单一真相源（CORS 口径见 providers.js）；
       // sync 主机测试保持 Bearer token 口径不变。
       const headers = {

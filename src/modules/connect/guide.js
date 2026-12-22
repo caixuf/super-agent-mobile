@@ -16,7 +16,7 @@ export function deploymentGuide() {
         forms: ['lan', 'tailscale'],
         steps: [
           '在家里电脑部署 super-agent 并启动 Workbench（默认 8765 端口）',
-          '在家用局域网地址连接（如 http://192.168.1.10:8765）；注意局域网 http 在真机大概率被 Android cleartext 策略拦截（仅 localhost 放行），真机优先用 tailscale serve 的 https；主机若只绑 127.0.0.1，需改绑 0.0.0.0 或用 tailscale serve 映射',
+          '在家用局域网地址连接（如 http://192.168.1.10:8765）；主机若只绑 127.0.0.1，需改绑 0.0.0.0 或用 tailscale serve 映射',
           '出门在外：手机和主机都装 Tailscale，用 *.ts.net 地址远程连接（免费档够用）',
           '在主机侧生成配对二维码，App 扫码配对（默认走配对下发的连接密码）；主机未实现配对时才手动填地址+连接密码兜底，借用管理员凭据（admin token）权限过大、泄露等于交出主机管理权，只临时用并在用后轮换',
         ],
@@ -86,11 +86,11 @@ export function diagnoseConnection({ form, state, errorCode, errorDetail, auth }
   if (form === 'lan') {
     causes.push('手机与主机不在同一 Wi-Fi/网段，或路由器开了 AP 隔离');
     causes.push('主机 Workbench 只绑 127.0.0.1:8765（回环），局域网地址连过去被拒——这是已知卡点');
-    causes.push('主机 IP 被 DHCP 换掉、防火墙拦 8765、或 http 被 Android cleartext 策略拦截');
+    causes.push('主机 IP 被 DHCP 换掉、防火墙拦 8765、或手机与主机不在同一网络');
     steps.push('确认手机连家里 Wi-Fi 且与主机同网段');
     steps.push('主机二选一：改绑 0.0.0.0:8765 并放行防火墙；或 tailscale serve 映射 127.0.0.1:8765（推荐，不改绑不暴露公网）');
     steps.push('给主机设固定 IP 或用 mDNS 名（*.local），避免 IP 漂移');
-    steps.push('局域网 http 在真机大概率被 Android cleartext 策略直接拦截（仅 localhost 放行，浏览器能通不算数）：改 https——tailscale serve 自带证书（推荐）或主机 HTTPS 反代，或改用 Tailscale 地址');
+    steps.push('确认手机与主机同一 WiFi、主机服务监听 0.0.0.0、防火墙放行端口；出门用 tailscale serve 的 https');
   } else if (form === 'tailscale') {
     causes.push('手机 Tailscale 未在线，或主机不在 tailnet 在线');
     causes.push('主机未开启 tailscale serve，或 ACL 未放行手机访问');

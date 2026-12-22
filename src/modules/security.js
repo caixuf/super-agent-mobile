@@ -304,9 +304,8 @@ export function classifyHost(hostname) {
  * normalized 去尾斜杠、去 userinfo/query/fragment（base URL 不该带这些，
  * 带了 warning 明说且不把凭据留在 normalized 里被日志带走）。
  * opts: {allowPrivateHttp=true, requireHttps=false}
- * 注意 Android 侧 networkSecurityConfig cleartext 仅 localhost：局域网 http
- * 在 JS 层 ok+warning，但原生层会被拦——用 https 或 Tailscale serve https，
- * 此矛盾为契约冻结口径，集成时向用户明说（见回报残差）。
+ * Android 原生 cleartext 已放行（局域网本地模型服务需要），
+ * 公网 http 的拦截靠本函数：拒绝带 key 出站。
  */
 export function validateEndpoint(url, { allowPrivateHttp = true, requireHttps = false } = {}) {
   const warnings = [];
@@ -337,7 +336,7 @@ export function validateEndpoint(url, { allowPrivateHttp = true, requireHttps = 
     } else if (hostClass === 'loopback') {
       warnings.push('明文 http 仅本机回环，凭据不出设备；仍建议 https');
     } else if ((hostClass === 'private' || hostClass === 'link-local') && allowPrivateHttp) {
-      warnings.push('明文 http 走局域网：同网段可嗅探凭据与内容，建议 https/Tailscale；Android 原生层 cleartext 仅放行 localhost，此端点在真机可能被拦');
+      warnings.push('明文 http 走局域网：同网段可嗅探凭据与内容，家里自用可接受，出门建议 https/Tailscale');
     } else {
       ok = false;
       warnings.push('公网端点禁止明文 http：凭据与内容会被中间人窃取/篡改，请用 https');

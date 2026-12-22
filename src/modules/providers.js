@@ -30,7 +30,7 @@
 // 缓存条目绑 key 指纹（换 key 不吃新鲜缓存掩盖
 // 鉴权失败）、fetchedAt 未来毒化丢弃。key 绑定来源不变量（已存 key
 // 只发已存 origin）在 llm.js 接线层，契约 M11/§9.12。
-import { isSecretLike, validateEndpoint } from './security.js';
+import { isSecretLike, validateEndpoint, classifyHost } from './security.js';
 import { resolveOutboundFetch } from './native-http.js';
 
 // 鉴权头单一真相源（聊天/发现/测试连接共用，CORS 修复
@@ -61,6 +61,29 @@ export function authHeaders({ protocol = 'openai', providerId = '', base = '', k
     };
   }
   return { Authorization: `Bearer ${key}` };
+}
+
+// 私有/局域网端点判定（llama.cpp/Ollama 等本地服务）：loopback/private/
+// link-local（含 Tailscale CGNAT 100.64/10、.local、单标签内网名）。
+export function isPrivateBase(base) {
+  try {
+    return ['loopback', 'private', 'link-local']
+      .includes(classifyHost(new URL(String(base || '').trim()).hostname));
+  } catch { return false; }
+}
+
+// 双协议自动判定（2026-12-22 真机缺陷）：用户在 MiniMax（Anthropic）
+// 名下把地址改成家里局域网 llama.cpp，协议还挂 anthropic → 拉列表/
+// 聊天全错口径。私有地址默认 OpenAI 兼容（llama.cpp/Ollama/vLLM
+// 全是这口径），除非用户明确选了「自定义（Anthropic 兼容）」。
+export function resolveProtocolForBase({ base = '', protocol = 'openai', providerId = '' } = {}) {
+  // 回环尊重显式协议（本机开发代理/mock 可跑任一口径）；局域网/
+  // Tailscale 私有地址才自愈 openai。
+  let hostClass = '';
+  try { hostClass = classifyHost(new URL(String(base || '').trim()).hostname); } catch { /* 非法地址不自愈 */ }
+  if (['private', 'link-local'].includes(hostClass)
+    && providerId !== 'custom-anthropic') return 'openai';
+  return protocol === 'anthropic' ? 'anthropic' : 'openai';
 }
 
 export const PROVIDERS = [
@@ -168,7 +191,7 @@ export const PROVIDERS = [
     protocol: 'openai', base: '',
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
-    note: '其它 OpenAI 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
+    note: '其它 OpenAI 兼容服务，自己填地址；家里 llama.cpp/Ollama 局域网地址填这里，key 可留空或任意填，模型列表自动拉。',
     imageGen: { supported: false, note: '自定义服务生图未适配。' },
     vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },

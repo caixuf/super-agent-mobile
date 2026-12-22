@@ -400,20 +400,20 @@ test('wipeLegacyPlaintext: 直接抹除路径与缺失报告', () => {
 });
 
 // ------------------------------------------------------------ Manifest 与硬编码扫描
-test('AndroidManifest: allowBackup 关、规则引用、cleartext 仅 localhost', () => {
+test('AndroidManifest: allowBackup 关、规则引用、cleartext 放行局域网（JS 拒公网 http）', () => {
   const manifest = readFileSync(join(ROOT, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
   assert.match(manifest, /android:allowBackup="false"/);
   assert.doesNotMatch(manifest, /android:allowBackup="true"/);
   assert.match(manifest, /android:fullBackupContent="@xml\/backup_rules"/);
   assert.match(manifest, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
   assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
-  assert.match(manifest, /android:usesCleartextTraffic="false"/);
+  assert.match(manifest, /android:usesCleartextTraffic="true"/);
 
   const nsc = readFileSync(join(ROOT, 'android/app/src/main/res/xml/network_security_config.xml'), 'utf8');
-  assert.match(nsc, /<base-config cleartextTrafficPermitted="false" \/>/);
-  assert.match(nsc, />localhost</);
-  assert.match(nsc, />127\.0\.0\.1</);
-  assert.doesNotMatch(nsc, /192\.168|10\.0\.|172\.16/, '局域网不放行 cleartext');
+  // 2026-12-22 真机缺陷：局域网 llama.cpp 只有 http，cleartext
+  // 只放 localhost 时真机连不上；domain-config 不支持 CIDR，
+  // base-config 放行，公网 http 由 JS validateEndpoint 拒绝。
+  assert.match(nsc, /<base-config cleartextTrafficPermitted="true" \/>/);
 
   for (const f of ['backup_rules.xml', 'data_extraction_rules.xml']) {
     const xml = readFileSync(join(ROOT, 'android/app/src/main/res/xml', f), 'utf8');

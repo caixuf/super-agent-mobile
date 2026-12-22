@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- M8 安全：明文流量默认全关，仅 localhost/127.0.0.1 回环放行（本机调试/转发）。
-     局域网 http 端点会被原生层拦截——JS validateEndpoint 会 warning 明说，
-     真机请用 https 或 Tailscale serve https。契约 docs/backend-modules-contract.md §M8。 -->
+<!-- 明文流量：放行。理由（2026-12-22 真机缺陷）：家里 llama.cpp/
+     Ollama 局域网服务只有 http，cleartext 只放 localhost 时真机
+     死活连不上。Android domain-config 不支持 CIDR 私有网段枚举，
+     只能 base-config 放行；公网 http 的拦截在 JS 层
+     （security.validateEndpoint：公网 http 拒绝带 key 出站、
+     局域网 http warning 明说），原生层不单独设防。 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

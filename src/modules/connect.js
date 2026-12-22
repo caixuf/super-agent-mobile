@@ -14,10 +14,8 @@
 //   - POST /api/pair 为提案契约，主机未实现：404 显式报错引导手动配置。
 //   - 家里 Workbench 绑 127.0.0.1:8765 时手机直连不通是预期卡点，
 //     解决为改绑或 tailscale serve，diagnose() 给排查清单不冒充已通。
-//   - 局域网 http 在真机大概率被 Android cleartext 策略直接拦截（仅
-//     localhost 放行，原生桥与 WebView fetch 同受 network_security_config
-//     约束）；warning 明说，解决路径 HTTPS（tailscale serve）/
-//     Tailscale 地址（与 M6 llm 本地端点同口径）。
+//   - 局域网 http 原生 cleartext 已放行（2026-12-22），JS 层
+//     warning 明说明文风险；公网 http 仍拒绝。
 //   - 出站通道（迁桥波）：bearer 主路径默认走原生 HttpStream 桥
 //     （与 llm/providers/settings 测试连接同通道，不受主机 CORS 头
 //     约束，消「测试通≠实际通」裂缝）；桥不可用（Web 环境/插件未

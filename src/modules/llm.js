@@ -89,6 +89,7 @@ import {
   discoverModels as discoverModelsPure, DiscoveryError, authHeaders,
   modelsCacheKey, isCacheFresh, sanitizeModelsCache, pickDefaultModel, keyFingerprint,
   MODELS_CACHE_TTL_MS, readBodyCapped, cancelResponseBody, SseLineBuffer,
+  isPrivateBase, resolveProtocolForBase,
 } from './providers.js';
 import { resolveOutboundFetch } from './native-http.js';
 export { PROVIDERS, DEFAULT_PROVIDER_ID, DiscoveryError };
@@ -163,6 +164,21 @@ function normalizeCfg(input, base = {}) {
   if (typeof out.key === 'string' && /^•+$/.test(out.key)) out.key = base.key || '';
   if (typeof out.localKey === 'string' && /^•+$/.test(out.localKey)) out.localKey = base.localKey || '';
   if (out.base) out.base = stripEndpointSuffix(out.base);
+  // 双协议自愈（2026-12-22 真机缺陷）：私有/局域网地址默认 OpenAI
+  // 兼容，用户在 Anthropic 供应商名下改地址不许把 anthropic 协议
+  // 带过去；明确选 custom-anthropic 的尊重。供应商名同步切自定义，
+  // 不让 MiniMax 名下挂局域网地址误导后续发现/缓存身份。
+  if (out.base && resolveProtocolForBase({
+      base: out.base, protocol: out.protocol,
+      providerId: out.providerId || out.presetId,
+    }) === 'openai' && out.protocol === 'anthropic'
+    && out.providerId !== 'custom-anthropic' && out.presetId !== 'custom-anthropic') {
+    out.protocol = 'openai';
+    if (out.providerId !== 'custom-openai') {
+      out.providerId = 'custom-openai';
+      out.presetId = 'custom-openai';
+    }
+  }
   if (out.localBase) out.localBase = stripEndpointSuffix(out.localBase);
   // 只保留已知字段，未知字段不落盘（防把杂物/凭据副本带进安全区）
   return {
@@ -196,8 +212,13 @@ function effectiveCfg() {
     base: cache.privateMode ? (cache.localBase || '') : (cache.base || ''),
     model: (local ? (cache.localModel || cache.model) : cache.model) || '',
     key: local ? (cache.localKey || '') : (cache.privateMode ? '' : (cache.key || '')),
-    // 私密本地端点按 OpenAI 兼容口径（Ollama 等）；远程认配置的 protocol
-    protocol: local ? 'openai' : normalizeProtocol(cache.protocol),
+    // 私密本地端点按 OpenAI 兼容口径（Ollama 等）；远程认配置的
+    // protocol，但私有/局域网 base 自愈 openai（存量坏配置不重存
+    // 也能聊，custom-anthropic 明确选择除外）。
+    protocol: local ? 'openai' : resolveProtocolForBase({
+      base: cache.base, protocol: normalizeProtocol(cache.protocol),
+      providerId: cache.providerId || cache.presetId,
+    }),
     presetId: cache.presetId || '',
     providerId: local ? '' : (cache.providerId || ''),
     privateMode: !!cache.privateMode,
@@ -425,12 +446,16 @@ function resolveDiscoveryTarget({ providerId, base, protocol, key, confirmKeyReu
       ? savedProvider : null);
   const sameOriginAsSaved = !!targetBase && !!cache.base
     && originOf(targetBase) === originOf(cache.base);
-  const targetProtocol = normalizeProtocol(
-    protocol !== undefined ? protocol
-      : (providerChanged ? explicitProvider.protocol
-        : providerByBase(targetBase)?.protocol
-          || (sameOriginAsSaved ? cache.protocol : provider?.protocol)),
-    provider?.protocol || 'openai');
+  const targetProtocol = resolveProtocolForBase({
+    base: targetBase,
+    protocol: normalizeProtocol(
+      protocol !== undefined ? protocol
+        : (providerChanged ? explicitProvider.protocol
+          : providerByBase(targetBase)?.protocol
+            || (sameOriginAsSaved ? cache.protocol : provider?.protocol)),
+      provider?.protocol || 'openai'),
+    providerId: explicitProvider?.id || provider?.id || providerId || '',
+  });
   const typedKey = key !== undefined && typeof key === 'string' ? key.trim() : '';
   let targetKey = '';
   let keyWithheld = false;
@@ -523,14 +548,13 @@ export const llm = {
   get endpointWarnings() {
     const eff = effectiveCfg();
     const warnings = eff.base ? validateEndpointSafe(eff.base).warnings : [];
-    // LAN http 真机 cleartext 明说（P1）：Android networkSecurityConfig 只
-    // 放行 localhost，局域网 http 端点（远程 base 或私密 localBase）在真机
-    // 会被系统拦截——JS 层放行不等于真机能通，提前说清不假装可用。
+    // LAN http 明说：原生 cleartext 已放行（JS 层仍拒公网 http），
+    // 局域网明文同网段可嗅探，风险明说不假装安全。
     for (const [label, url] of [['模型端点', cache.base], ['私密模式本地端点', cache.localBase]]) {
       if (!url) continue;
       const v = validateEndpointSafe(url);
       if (v.scheme === 'http' && v.hostClass && v.hostClass !== 'loopback') {
-        warnings.push(`${label}是局域网明文 http：Android 真机 cleartext 只放行 localhost，此端点在真机将被系统拦截（连不上）；请改 https、Tailscale serve https，或把模型服务跑在本机 localhost`);
+        warnings.push(`${label}是局域网明文 http：同网段可嗅探内容与 key，家里自用可接受，出门请改 https 或 Tailscale`);
       }
     }
     if (gateUnknown) {
@@ -568,6 +592,14 @@ export const llm = {
         && input[keyField].trim() && !/^•+$/.test(input[keyField].trim());
       const reusesSavedKey = cache[keyField] && next[keyField] === cache[keyField]
         && (!typed || !cache[baseField]);
+      // 局域网本地端点免 key：换到私有地址留空保存时直接丢弃
+      // 已存远程 key（不带过去、不拒绝保存），本地服务用不上它。
+      if (baseField === 'base' && reusesSavedKey && next.base
+        && isPrivateBase(next.base)
+        && originOf(next.base) !== originOf(cache.base)) {
+        next.key = '';
+        continue;
+      }
       if (reusesSavedKey
         && next[baseField]
         && originOf(next[baseField]) !== originOf(cache[baseField])
@@ -1581,12 +1613,12 @@ function normalizeAttemptError(e, { abortKind, state, externalSignal }) {
   }
 
   // fetch/reader 的裸异常：断网、DNS、连接重置、半截流都落这里。
-  // 局域网 http 端点在真机被 cleartext 拦截时 fetch 只报 TypeError，
+  // 局域网 http 连不上多半服务没开/IP 变了/不在同一网络，
   // 明说这个可能，不让用户对着「检查网络」干瞪眼（P1）。
   const effBase = effectiveCfg().base;
   const v = effBase ? validateEndpointSafe(effBase) : null;
   const cleartextHint = v?.scheme === 'http' && v.hostClass && v.hostClass !== 'loopback'
-    ? '；该端点是局域网明文 http，Android 真机 cleartext 只放行 localhost，很可能已被系统拦截，请改 https/Tailscale 或本机 localhost'
+    ? '；该端点是局域网地址，确认手机与电脑同一 WiFi、服务开着、IP 没被 DHCP 换掉'
     : '';
   const networkErr = makeError(ERR.LLM_NETWORK,
     `连不上模型 API（${e?.message || e}），检查网络与接口地址${cleartextHint}`,

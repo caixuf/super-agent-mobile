@@ -670,15 +670,16 @@ test('R2 P1: 流式累计大小上限——正文/原始字节超帽中断带 pa
   );
 });
 
-test('R2 P1: LAN http 本地端点明说真机 cleartext 拦截；兜底双真相源已拆', async () => {
+test('LAN http 本地端点明说明文风险（原生已放行）；兜底双真相源已拆', async () => {
   await llm.save({ base: 'https://api.example.com/v1', key: TEST_KEY, model: 'm',
     localBase: 'http://192.168.1.10:11434/v1', localModel: 'ollama', localKey: '' });
-  assert.ok(llm.endpointWarnings.some((w) => /cleartext/.test(w) && /真机/.test(w)),
-    `LAN http 须明说真机拦截: ${llm.endpointWarnings}`);
+  assert.ok(llm.endpointWarnings.some((w) => /明文 http/.test(w) && /嗅探/.test(w)),
+    `LAN http 须明说明文风险: ${llm.endpointWarnings}`);
+  assert.ok(!llm.endpointWarnings.some((w) => /将被系统拦截/.test(w)), '不再误报真机拦截');
   // 换本地端点 origin 须明说 localKey 去留（key 绑定不变量）：显式清空
   await llm.save({ localBase: 'http://127.0.0.1:11434/v1', localKey: '' });
-  assert.ok(!llm.endpointWarnings.some((w) => /cleartext 只放行 localhost，此端点在真机将被/.test(w)),
-    'localhost 不误报拦截');
+  assert.ok(!llm.endpointWarnings.some((w) => /私密模式本地端点是局域网明文/.test(w)),
+    'localhost 不误报局域网明文');
   assert.deepEqual(llm.dependencyFallback, [], '动态兜底已拆，无双真相源');
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/modules/llm.js', import.meta.url), 'utf8');

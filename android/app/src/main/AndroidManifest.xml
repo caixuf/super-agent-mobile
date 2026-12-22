@@ -2,14 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- M8 安全：allowBackup=false + 备份/迁移规则排除记忆库与凭据域；
-         cleartext 默认关、仅 localhost 放行（network_security_config）。
+         cleartext 放行局域网本地模型服务，公网 http 由 JS 层拦截（network_security_config）。
          契约 docs/backend-modules-contract.md §M8。 -->
     <application
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:usesCleartextTraffic="false"
+        android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
