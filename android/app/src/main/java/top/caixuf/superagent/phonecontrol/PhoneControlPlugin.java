@@ -56,6 +56,8 @@ public class PhoneControlPlugin extends Plugin {
             } else if (type != null) {
                 i.setType(type);
             }
+            String category = call.getString("category");
+            if (category != null && !category.isEmpty()) i.addCategory(category);
             String pkg = call.getString("pkg");
             if (pkg != null && !pkg.isEmpty()) i.setPackage(pkg);
             JSObject extras = call.getObject("extras");

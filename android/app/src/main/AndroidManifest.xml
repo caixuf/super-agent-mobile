@@ -151,6 +151,7 @@
          2026-12-21 真机反馈委托路线按钮无反馈，改运行时权限真申请）；
          ACCESS_*_LOCATION=位置提醒，BACKGROUND 单独申请。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

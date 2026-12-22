@@ -74,6 +74,12 @@ export const LINK_CATALOG = Object.freeze({
       if (!/^https?:\/\//i.test(u)) throw new Error('网址只接受 http/https');
       return { action: 'android.intent.action.VIEW', uri: u };
     } },
+  open_app: { label: '打开 App', tier: 'read',
+    build: (p) => {
+      const pkg = String(p.package || '');
+      if (!/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(pkg)) throw new Error('包名格式不对');
+      return { action: 'android.intent.action.MAIN', pkg, category: 'android.intent.category.LAUNCHER' };
+    } },
   share_text: { label: '分享文本', tier: 'prefill',
     build: (p) => ({ action: 'android.intent.action.SEND', type: 'text/plain',
       extras: { 'android.intent.extra.TEXT': String(p.text || '').slice(0, 2000) } }) },
@@ -255,7 +261,9 @@ export function createPhoneControl(deps = {}) {
         forModel: '无障碍服务没开，如实告诉用户去设置开启，不要假装看得到屏幕。' };
     }
     const snap = pruneSnapshot(raw);
-    const stop = hardStopReason(snap);
+    // 硬停在裁剪前全量扫描（裁剪封顶外节点不能漏检）
+    const stop = hardStopReason({ package: raw?.package, nodes: (raw?.nodes || []).map((n) => ({
+      text: n?.password ? '' : (n?.text || ''), desc: n?.desc || '' })) });
     if (stop) {
       audit({ action: 'snapshot', target: snap.package, result: 'hard_stop', basis: stop });
       return { ok: false, hardStop: true, error: stop, forModel: `${stop}。如实告诉用户停在这里，不要尝试绕过。` };
@@ -263,9 +271,17 @@ export function createPhoneControl(deps = {}) {
     return { ok: true, snapshot: snap };
   }
 
-  async function verified(actionName, basis, run) {
+  async function verified(actionName, basis, run, expect = null) {
     const before = await snapshot().catch(() => null);
     if (before && !before.ok && before.hardStop) return before;
+    if (expect && before?.ok) {
+      const still = before.snapshot.nodes.find((n) => n.id === expect.nodeId);
+      const label = still ? (still.text || still.desc || '') : null;
+      if (before.snapshot.package !== expect.package || label !== expect.label) {
+        audit({ action: actionName, basis, result: 'toctou_abort' });
+        return { ok: false, error: '页面已变化，确认的按钮不在了', forModel: '页面变了，我停下重新看，不点旧位置。' };
+      }
+    }
     const res = await run();
     if (session) session.steps += 1;
     const after = await snapshot().catch(() => null);
@@ -315,7 +331,11 @@ export function createPhoneControl(deps = {}) {
         return { ok: true, forModel: `已打开「${built.label}」${built.tier === 'prefill' ? '并预填好，最后一步留给用户点' : ''}${built.hardStopAfterOpen ? '；这是支付页，我到此停手交还用户，不读不点' : ''}。` };
       }
       if (name === 'phone_snapshot') {
+        if (!session && !(await ensureSession(name))) {
+          return { ok: false, error: '用户未同意读屏', forModel: '用户没同意我看屏幕，停下。' };
+        }
         const s = await snapshot();
+        if (s.ok) audit({ action: 'snapshot', target: s.snapshot.package, result: 'ok' });
         if (!s.ok) return s;
         const lines = s.snapshot.nodes.slice(0, 40).map((n) =>
           `- [${n.id}] ${n.text || n.desc || '(无文本)'}${n.clickable ? ' 可点' : ''}${n.editable ? ' 可输入' : ''}`);
@@ -342,7 +362,8 @@ export function createPhoneControl(deps = {}) {
       const nodeLabel = node ? (node.text || node.desc || `节点${node.id}`) : '';
       const irreversible = name === 'phone_tap' && (IRREVERSIBLE_TEXT_RE.test(nodeLabel) || !nodeLabel);
       if (irreversible) {
-        const ok = await askConfirm('这一步不可逆', `将点击「${nodeLabel}」，确认吗？`, 'irreversible');
+        const ctx = pre.snapshot.nodes.slice(0, 6).map((n) => n.text || n.desc).filter(Boolean).join(' / ');
+        const ok = await askConfirm('这一步不可逆', `将点击「${nodeLabel || '无标签按钮'}」。当前页：${ctx}`, 'irreversible');
         audit({ action: name, basis: nodeLabel, confirm: ok ? 'approved' : 'denied', result: ok ? 'pending' : 'cancelled' });
         if (!ok) return { ok: false, error: '用户未确认不可逆动作', forModel: `用户没确认点击「${nodeLabel}」，停在这里，不要换个方式绕。` };
       } else if (!session.confirmedReversible) {
@@ -354,7 +375,8 @@ export function createPhoneControl(deps = {}) {
       if (name === 'phone_tap') {
         if (args.nodeId != null && !node) return { ok: false, error: `快照里没有节点 ${args.nodeId}，先重新看屏幕`, forModel: '节点已失效，先 phone_snapshot 再点。' };
         return await verified('tap', `点击「${nodeLabel || `${args.x},${args.y}`}」`,
-          () => native.tap(node ? { nodeId: node.id, bounds: node.bounds } : { x: args.x, y: args.y }));
+          () => native.tap(node ? { nodeId: node.id, bounds: node.bounds } : { x: args.x, y: args.y }),
+          node ? { package: pre.snapshot.package, nodeId: node.id, label: nodeLabel } : null);
       }
       if (name === 'phone_swipe') {
         return await verified('swipe', '滑动屏幕',
@@ -366,6 +388,8 @@ export function createPhoneControl(deps = {}) {
         if (/^\d{4,8}$/.test(String(args.text).trim()) && /验证码|密码|code/i.test(nodeLabel)) {
           return { ok: false, hardStop: true, error: '验证码/密码不经我手填，交还用户', forModel: '这是验证码/密码输入，停手交还用户。' };
         }
+const okType = await askConfirm('填入这段文字？', `往「${nodeLabel}」填：${String(args.text).slice(0, 120)}（整框替换，未发送）`, 'reversible');
+        if (!okType) return { ok: false, error: '用户未确认填入内容', forModel: '用户没确认填入内容，停下。' };
         return await verified('type', `往「${nodeLabel}」填文本（${String(args.text).length} 字，未发送）`,
           () => native.typeText({ nodeId: node.id, bounds: node.bounds, text: String(args.text) }));
       }
