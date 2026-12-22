@@ -75,7 +75,7 @@ export function createAssembly(ctx) {
   });
   let careEvaluating = false;
   async function evaluateCare(taskEvent = null) {
-    if (careEvaluating || !proactive.settings().enabled) return null;
+    if (careEvaluating || !proactive.settings().enabled || llm.privateMode || llm.privateModeUnknown) return null;
     careEvaluating = true;
     try {
       let reminders = [];
@@ -101,6 +101,7 @@ export function createAssembly(ctx) {
   function scheduleCareWake() {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
     if (!native?.scheduleCare) return;
+    if (llm.privateMode || llm.privateModeUnknown) { native.scheduleCare({ fireAt: 0 }).catch(() => {}); return; }
     try {
       const wake = proactive.nextWake({
         persona: avatarStore.currentAssistant().presetId,
@@ -541,6 +542,8 @@ export function createAssembly(ctx) {
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
       await step('emotion', () => emotion.invalidate());
       await step('moments', () => moments.clearAll());
+      await step('phoneControl', async () => { await phoneControl.stopSession?.('清痕'); phoneControl.clearAudit?.(); });
+      await step('careWake', async () => { await globalThis.Capacitor?.Plugins?.Secretary?.scheduleCare?.({ fireAt: 0 }); });
       hostCache = { tasks: [], pending: [], at: 0 };
       secretaryPerms = null;
       // ④ flush 全部队列（pending 只剩删除类写入）后后端全清+回读验证
@@ -632,7 +635,7 @@ export function createAssembly(ctx) {
       toast('正在生成中，这条没发出去，等这条回完再发', { type: 'error' });
       return null;
     }
-    proactive.noteChat(); scheduleCareWake();
+    if (!llm.privateMode && !llm.privateModeUnknown) { proactive.noteChat(); scheduleCareWake(); }
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {

@@ -300,7 +300,7 @@ export function createPhoneControl(deps = {}) {
   async function ensureSession(actionName) {
     if (session) return true;
     const ok = await askConfirm('让她替你操作手机？',
-      `接下来她会看屏幕并点按/滑动/填表（最多 20 步、3 分钟，全程可见、悬浮钮可急停；支付/密码页自动停手）。`, 'reversible');
+      `接下来她会看屏幕并点按/滑动/填表（最多 20 步、3 分钟，全程可见、悬浮钮可急停；支付/密码页自动停手；屏幕文字会发给你配置的模型 API 理解页面）。`, 'reversible');
     if (!ok) return false;
     startSession({ goal: actionName });
     session.confirmedReversible = true;
@@ -320,7 +320,8 @@ export function createPhoneControl(deps = {}) {
         const built = buildLink(args.link, args.params || {});
         if (!built.ok) return { ok: false, error: built.error, forModel: built.error };
         if (!native?.openLink) return { ok: false, error: '不在安卓端或原生桥未就绪，深链打不开', forModel: '当前环境打不开手机深链，如实告诉用户。' };
-        if (built.hardStopAfterOpen || args.link === 'wechat_scan') {
+        if (built.hardStopAfterOpen || args.link === 'wechat_scan'
+          || (built.spec?.pkg && HARD_STOP_PACKAGE_RE.test(built.spec.pkg))) {
           const ok = await askConfirm(`打开「${built.label}」？`, '打开后交还你操作，她不读不点。', 'irreversible');
           if (!ok) return { ok: false, error: '用户未确认打开', forModel: '用户没确认打开，停下。' };
         }
@@ -334,6 +335,8 @@ export function createPhoneControl(deps = {}) {
         if (!session && !(await ensureSession(name))) {
           return { ok: false, error: '用户未同意读屏', forModel: '用户没同意我看屏幕，停下。' };
         }
+        const sGate = budgetGate(name);
+        if (sGate) { await stopSession('预算耗尽'); return { ok: false, error: sGate, forModel: sGate }; }
         const s = await snapshot();
         if (s.ok) audit({ action: 'snapshot', target: s.snapshot.package, result: 'ok' });
         if (!s.ok) return s;

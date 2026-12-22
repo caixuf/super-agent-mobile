@@ -248,7 +248,7 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
      * 返回 { guidance, tone, tactMode, deltaAffinity, ...snapshot }。
      * guidance 拼在系统提示词之后（不进用户可编辑文本，与记忆注入同口径）。
      */
-    processTurn(personaId, userText, { at = now(), hour } = {}) {
+    processTurn(personaId, userText, { at = now(), hour, mode = 'companion' } = {}) {
       const { key, e } = decayed(personaId, at);
       const tone = analyzeTone(userText);
       const tactMode = detectTactMode(userText);
@@ -300,7 +300,7 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
       if (e.affinity < 0) {
         directives.push(e.affinity < -20 ? '你们最近有点疏远：收起亲昵撒娇，简洁体贴、把事办好慢慢暖回来；绝不拒答、不摆烂、不阴阳怪气。' : '你们还在磨合：亲昵适度、简洁体贴，绝不拒答不降质。');
       } else if (v.tier === 'trusted') {
-        directives.push('你们已经很默契了：语气松弛亲近，可以自然撒娇/调侃，不用客套。');
+        directives.push(mode === 'assistant' ? '你们已经很默契了：语气松弛自然、简洁可靠，不用客套，也不用撒娇。' : '你们已经很默契了：语气松弛亲近，可以自然撒娇/调侃，不用客套。');
       } else if (v.tier === 'familiar') {
         directives.push('你们已经熟悉了：亲和自然，适度亲近。');
       }
@@ -311,7 +311,7 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
       } else if (tone === 'hostile') {
         directives.push('他语气冲：不回怼、不委屈表演，稳稳接住把事办好，简短体贴。');
       } else if (tone === 'praise' && e.affinity >= 0) {
-        directives.push('他刚夸了你：开心地接住，带一点害羞/得意，顺手确认他接下来需要什么。');
+        directives.push(mode === 'assistant' ? '他刚夸了你：自然道谢接住，顺手确认他接下来需要什么。' : '他刚夸了你：开心地接住，带一点害羞/得意，顺手确认他接下来需要什么。');
       } else if (tone === 'casual' && e.affinity >= 0) {
         directives.push('轻松闲聊氛围：自然亲和，可简洁幽默。');
       }

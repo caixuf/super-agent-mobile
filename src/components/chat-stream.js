@@ -801,7 +801,7 @@ export function mountChatStream(el, props = {}) {
     // 私密 fail-closed（privateMode 或 pause 私密/未知一律不更新不留痕）；
     // 重试（skipRules）不重复计情绪。guidance 拼系统提示词之后。
     const emotionTurn = (state.privateMode || pause.kind === 'private' || skipRules) ? null : (() => {
-      try { return emotion.processTurn(state.emotionPersonaId, userText); }
+      try { return emotion.processTurn(state.emotionPersonaId, userText, { mode: state.intimacyMode }); }
       catch (e) { console.warn('[chat-stream] 情绪引擎失败（聊天不受影响）', e); return null; }
     })();
     const emotionFootnote = emotionTurn && emotionTurn.tone === 'praise'
@@ -1249,7 +1249,7 @@ export function mountChatStream(el, props = {}) {
       status: 'done', footnote: '', retryText: '', imageIds,
     });
     const evState = contentEventState(text);
-    if (evState && onAvatarEvent) onAvatarEvent(evState); // 夸她害羞/提别人吃醋
+    if (evState && onAvatarEvent && state.intimacyMode === 'companion') onAvatarEvent(evState); // 暧昧档才害羞/吃醋
     // 亲密度真增长：每轮聊天 +2（私密模式不记，防清痕后残留）
     if (!state.privateMode) {
       try { createIntimacy({}).recordTurn(state.presetId); } catch { /* 记账失败不挡聊天 */ }
