@@ -602,7 +602,7 @@ export function mountSettings(root, props) {
   for (const step of [
     '点下面按钮去无障碍设置，找到「小桃操控」打开；',
     '若提示「受限设置」：先到 设置→应用→小桃→右上角三点→允许受限设置，验锁屏后再回来打开（ColorOS 在应用管理里）；',
-    '回到聊天说「替我打开时钟看看」即可，会话步数有上限，每步有本地审计可查。',
+    '回到聊天说「替我定个明早7点闹钟」或「替我打开设置看看」，她会先弹确认卡开会话（步数有上限、每步本地审计可查）；屏幕文字会发给你配置的模型 API 理解，支付/密码页她自动停手。',
   ]) phoneSteps.append(el('li', null, step));
   const phoneBtnRow = el('div', 'settings__btn-row');
   const phoneOpenBtn = el('button', 'settings__btn settings__btn--primary', '去开无障碍服务');

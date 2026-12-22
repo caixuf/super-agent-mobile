@@ -70,11 +70,13 @@ test('L2 全链：会话确认→点按→验证变化→审计落账', async ()
   assert.ok(pc.audit().some((a) => a.action === 'tap' && a.result === 'verified'));
 });
 
-test('无会话写操作拒绝；预算耗尽自动停', async () => {
+test('无会话写操作先确认开会话，拒绝即停；预算耗尽自动停', async () => {
   const native = fakeNative([settingsPage, wlanPage, settingsPage, wlanPage]);
+  const pcDeny = createPhoneControl({ native, confirm: async () => false,
+    storage: { get: () => null, set: () => {} } });
+  assert.equal((await pcDeny.execute('phone_tap', { nodeId: '0' })).ok, false);
   const pc = createPhoneControl({ native, confirm: async () => true,
     storage: { get: () => null, set: () => {} } });
-  assert.equal((await pc.execute('phone_tap', { nodeId: '0' })).ok, false);
   pc.startSession({ goal: 'x', maxSteps: 1 });
   assert.equal((await pc.execute('phone_tap', { nodeId: '0' })).ok, true);
   const r2 = await pc.execute('phone_tap', { nodeId: '0' });
@@ -136,4 +138,16 @@ test('未启用原生桥明说降级不假成功', async () => {
   const r = await pc.execute('phone_open_link', { link: 'dial', params: { number: '10086' } });
   assert.equal(r.ok, false);
   assert.match(r.forModel, /打不开|如实/);
+});
+
+test('急停熔断含读屏与深链，重新确认才解除', async () => {
+  const native = fakeNative([settingsPage, wlanPage]);
+  let allow = true;
+  const pc = createPhoneControl({ native, confirm: async () => allow,
+    storage: { get: () => null, set: () => {} } });
+  pc.startSession({ goal: 'x' });
+  pc.emergencyStop();
+  assert.equal((await pc.execute('phone_snapshot')).ok, false);
+  allow = false;
+  assert.equal((await pc.execute('phone_open_link', { link: 'dial', params: { number: '10086' } })).ok, false);
 });

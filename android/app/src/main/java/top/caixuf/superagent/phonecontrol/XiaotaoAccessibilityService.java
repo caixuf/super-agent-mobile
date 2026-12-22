@@ -33,6 +33,7 @@ public class XiaotaoAccessibilityService extends AccessibilityService {
     private WindowManager wm;
     private View stopOverlay;
     private View confirmOverlay;
+    private Consumer<Boolean> pendingConfirm;
 
     @Override public void onServiceConnected() { instance = this; }
     @Override public void onInterrupt() { }
@@ -159,7 +160,12 @@ public class XiaotaoAccessibilityService extends AccessibilityService {
     // ------------------------------------------------------------ 悬浮确认
     // 目标 App 前台时 App 内弹窗看不见，不可逆确认走无障碍悬浮层。
     void showConfirm(String title, String detail, Consumer<Boolean> cb) {
-        hideConfirm();
+        hideConfirm(); // 旧确认以拒绝 resolve，不丢回调挂死
+        pendingConfirm = cb;
+        // 60 秒超时自动拒绝
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (pendingConfirm == cb) { hideConfirm(); }
+        }, 60000);
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -173,8 +179,8 @@ public class XiaotaoAccessibilityService extends AccessibilityService {
         row.setOrientation(LinearLayout.HORIZONTAL);
         Button ok = new Button(this); ok.setText("同意");
         Button no = new Button(this); no.setText("不要");
-        ok.setOnClickListener(v -> { hideConfirm(); cb.accept(true); });
-        no.setOnClickListener(v -> { hideConfirm(); cb.accept(false); });
+        ok.setOnClickListener(v -> { pendingConfirm = null; hideConfirm(); cb.accept(true); });
+        no.setOnClickListener(v -> { pendingConfirm = null; hideConfirm(); cb.accept(false); });
         row.addView(no); row.addView(ok);
         box.addView(t); box.addView(d); box.addView(row);
         WindowManager.LayoutParams lp = overlayParams();
@@ -185,6 +191,9 @@ public class XiaotaoAccessibilityService extends AccessibilityService {
     }
 
     void hideConfirm() {
+        Consumer<Boolean> pending = pendingConfirm;
+        pendingConfirm = null;
+        if (pending != null) pending.accept(false); // 撤框=拒绝，Promise 必 resolve
         if (confirmOverlay != null && wm != null) {
             try { wm.removeView(confirmOverlay); } catch (Exception ignored) { }
             confirmOverlay = null;
