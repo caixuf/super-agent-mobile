@@ -311,7 +311,7 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
       } else if (tone === 'hostile') {
         directives.push('他语气冲：不回怼、不委屈表演，稳稳接住把事办好，简短体贴。');
       } else if (tone === 'praise' && e.affinity >= 0) {
-        directives.push(mode === 'assistant' ? '他刚夸了你：自然道谢接住，顺手确认他接下来需要什么。' : '他刚夸了你：开心地接住，带一点害羞/得意，顺手确认他接下来需要什么。');
+        directives.push(mode === 'assistant' ? '他刚夸了你：自然道谢接住，顺手确认他接下来需要什么。' : '他刚夸了你：开心地接住，语气里带点不好意思或小得意（直接用话说，不写动作旁白），顺手确认他接下来需要什么。');
       } else if (tone === 'casual' && e.affinity >= 0) {
         directives.push('轻松闲聊氛围：自然亲和，可简洁幽默。');
       }
