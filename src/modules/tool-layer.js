@@ -242,6 +242,11 @@ let h = 0;
 for (const ch of String(title)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
 return pool[h % pool.length];
 }
+// 后端原文清洗：去掉主机注入的记忆召回日志头（[mem] … recalled N memories），
+// 这种英文日志腔不端给用户；正文一字不动。
+export function cleanRawText(text) {
+return String(text || '').replace(/^\[mem\][^\n]*?recalled \d+ memories\s*/, '');
+}
 const DONE = new Set(['done', 'completed', 'complete', 'success', 'succeeded']);
 const FAILED = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled', 'aborted']);
 
@@ -400,7 +405,7 @@ if (lastPhase === 'needs-you') {
 active.delete(localId);
 emit({ type: 'needs-you', avatar: 'attention',
 capsule: { ...capsuleFromTask(lastCard, { personaName: personaNameOf() }), id: localId },
-rawText: String(res?.text || '').slice(0, 20000), cards });
+rawText: cleanRawText(res?.text).slice(0, 20000), cards });
 return { ok: true, phase: 'needs-you', text: res?.text || '' };
 }
 if (lastPhase === 'running' || lastPhase === 'queued') {
@@ -408,7 +413,7 @@ active.delete(localId);
 emit({ type: 'unknown', avatar: 'sorry',
 capsule: { id: localId, title, status: 'unknown', phase: 'unknown', progress: null,
 line: `后台还在办但连接先结束了，我不假装办完，可以让我查进度核对：${title}`, needsYou: false },
-rawText: String(res?.text || '').slice(0, 20000), cards });
+rawText: cleanRawText(res?.text).slice(0, 20000), cards });
 return { ok: false, phase: 'unknown', text: res?.text || '' };
 }
 const cardFailed = lastPhase === 'failed';
@@ -416,7 +421,7 @@ if (cardFailed || (!cards.length && !String(res?.text || '').trim())) {
 active.delete(localId);
 emit({ type: 'failed', avatar: 'sorry',
 capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title, personaNameOf())}：${title}`, needsYou: false },
-rawText: String(res?.text || '').slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
+rawText: cleanRawText(res?.text).slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
 return { ok: false, phase: 'failed', text: res?.text || '' };
 }
 const doneCap = {
@@ -426,7 +431,7 @@ phase: 'done', status: 'done', line: `${pickLine('done', title, personaNameOf())
 active.delete(localId);
 emit({
 type: 'done', capsule: doneCap, avatar: 'happy',
-rawText: String(res?.text || '').slice(0, 20000),
+rawText: cleanRawText(res?.text).slice(0, 20000),
 cards,
 });
 return { ok: true, phase: 'done', text: res?.text || ''};

@@ -439,3 +439,10 @@ test('修复波4：混合卡聚合终态、存储失效 flush 不重派', async 
   assert.equal(dispatches, 0);
   assert.ok(r.flushed === 0);
 });
+
+test('cleanRawText 去掉主机 [mem] 召回日志头，正文不动', async () => {
+  const { cleanRawText } = await import('../src/modules/tool-layer.js');
+  assert.equal(cleanRawText('[mem] 自研记忆库 — recalled 5 memories工具层模拟器联调成功'), '工具层模拟器联调成功');
+  assert.equal(cleanRawText('正常原文 [mem] 不在开头'), '正常原文 [mem] 不在开头');
+  assert.equal(cleanRawText(''), '');
+});
