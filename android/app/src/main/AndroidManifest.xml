@@ -133,6 +133,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".secretary.CareReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".secretary.BootReceiver"
             android:exported="true">
             <intent-filter>

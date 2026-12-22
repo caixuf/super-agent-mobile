@@ -21,6 +21,7 @@ import {
   imageGenCapability as defaultCapability,
 } from '../modules/image-gen.js';
 import { mountAvatarStage } from './avatar-stage.js';
+import { createProactive } from '../modules/proactive.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -491,6 +492,57 @@ export function mountAvatarPicker(root, props = {}) {
       seg.append(b);
     }
     root.append(seg);
+
+    // 主动关怀（P0-③）：默认关，用户主动开；分信号可关；
+    // 深夜 23:00–07:00 静默、每天最多 3 条、间隔至少 2 小时（proactive 闸门）。
+    root.append(sectionTitle('主动惦记'));
+    const care = props.proactive || createProactive();
+    const careRows = el('div', 'avatar-picker__care');
+    const careToggle = (label, sub, get, set) => {
+      const row = el('button', 'avatar-picker__care-row m-press-soft');
+      row.type = 'button';
+      row.setAttribute('role', 'switch');
+      const paint = () => row.setAttribute('aria-checked', get() ? 'true' : 'false');
+      row.append(el('span', 'avatar-picker__care-text',
+        ''), el('span', 'avatar-picker__care-switch'));
+      row.firstChild.append(el('b', '', label), el('small', '', sub));
+      row.addEventListener('click', async () => { await set(!get()); paint(); });
+      paint();
+      return row;
+    };
+    careRows.append(
+      careToggle('让她主动惦记我', '久未聊、提醒到期、任务办完、深夜催睡时轻轻叫你',
+        () => care.settings().enabled,
+        async (on) => {
+          if (on) {
+            // 开启先要通知权限，没权限明说不假装开着
+            const native = globalThis.Capacitor?.Plugins?.Secretary;
+            if (native?.requestPermission) {
+              try {
+                const r = await native.requestPermission({ id: 'notifications' });
+                if (r?.status && r.status !== 'granted') {
+                  say('通知权限没给，她叫不到你；去系统设置开通知再来', 'error');
+                  return;
+                }
+              } catch { /* 权限桥异常不拦开启，投递时会明说 */ }
+            }
+          }
+          care.updateSettings({ enabled: on });
+          say(on ? '好，她会惦记你了：深夜静默、每天最多 3 条' : '已关，她不会主动打扰', 'ok');
+        }),
+      careToggle('久未聊想念', '超过 8 小时没聊时问候一句',
+        () => care.settings().signals.idle,
+        (on) => care.updateSettings({ signals: { idle: on } })),
+      careToggle('提醒与任务报信', '提醒到点、后台任务办完时报信',
+        () => care.settings().signals.reminder && care.settings().signals.task,
+        (on) => care.updateSettings({ signals: { reminder: on, task: on } })),
+      careToggle('深夜催睡', '22:30 后还聊着时催你休息，23 点后静默',
+        () => care.settings().signals['late-night'],
+        (on) => care.updateSettings({ signals: { 'late-night': on } })),
+    );
+    root.append(careRows);
+    root.append(el('p', 'avatar-picker__hint',
+      '主动通知默认关；开启后深夜 23:00–07:00 静默，每天最多 3 条、间隔至少 2 小时。通知走低打扰渠道，可在系统设置里单独关。'));
   }
 
   // ---------- 用户模式主体 ----------
