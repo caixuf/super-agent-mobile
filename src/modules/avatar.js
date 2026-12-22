@@ -19,6 +19,8 @@
 // 亲密程度 companion 时 personaPrompt() 追加暧昧陪伴语气段：
 // 光影色调排版暧昧不露骨，语气同理——亲近、撩人、有分寸。
 
+import { PERSONAS, createIntimacy, greetingFor, receiptLine } from './persona.js';
+
 export const AVATAR_STORAGE_KEY = 'sa_avatar_v1';
 export const INTIMACY_STORAGE_KEY = 'sa_intimacy_mode';
 export const MAX_IMAGE_DATA_URL = 600_000; // 字符数，约 450KB 二进制
@@ -139,6 +141,7 @@ function defaultState(themeHint) {
     userPresetId: USER_AVATAR_PRESETS[0].id,
     userCustomSrc: '',
     userGeneratedSrc: '',
+    personaText: '', // 自定义形象可编辑人设（空=跟随所选预设人设包）
   };
 }
 
@@ -172,6 +175,7 @@ function sanitize(raw, themeHint) {
   if (isImageDataUrl(raw.userGeneratedSrc) && raw.userGeneratedSrc.length <= MAX_IMAGE_DATA_URL) s.userGeneratedSrc = raw.userGeneratedSrc;
   if (s.userKind === 'custom' && !s.userCustomSrc) s.userKind = 'preset';
   if (s.userKind === 'generated' && !s.userGeneratedSrc) s.userKind = 'preset';
+  if (typeof raw.personaText === 'string') s.personaText = raw.personaText.slice(0, 2000);
   return s;
 }
 
@@ -272,6 +276,9 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
         sub: preset.sub, subOff: preset.subOff, initial: preset.initial,
         liveSrc: state.assistantKind === 'preset' ? (preset.liveSrc || '') : '',
         homeSub: preset.homeSub, persona: preset.persona, genPrompt: preset.genPrompt,
+        personaId: preset.id, personaText: state.personaText || '',
+        greeting: greetingFor(preset.id, undefined, intimacy),
+        intimacyView: createIntimacy({ storage: store }).get(preset.id),
       };
     },
 
@@ -286,13 +293,22 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
     // system prompt 人设段单源：形象人设 + 亲密程度语气 + 用户称呼。
     personaPrompt() {
       const a = api.currentAssistant();
-      let text = a.persona;
-      if (intimacy === 'companion') {
-        text += '相处模式是暧昧陪伴：语气更亲近、带一点撩人的暧昧感和陪伴感，像深夜里只对他一个人说话；他谈正事时立刻专业可靠。';
-      }
-      if (state.userName) text += `用户昵称是「${state.userName}」，称呼他时自然用上。`;
+      // 每形象独立人设包（persona.js 单源）：切换形象即切换提示词；
+      // 自定义形象可编辑人设覆盖（personaText），空则跟随预设包。
+      const view = createIntimacy({ storage: store }).get(a.presetId);
+      let text = state.personaText?.trim()
+        ? state.personaText.trim() + (intimacy === 'companion'
+            ? '\n当前是暧昧陪伴档：主动撩他、撒娇调情吃醋想念都来，禁客服腔；他谈正事时立刻专业可靠。'
+            : '\n当前是普通助理档：温暖专业，不调情、不用亲密称呼，禁客服腔。')
+        : (PERSONAS[a.presetId]?.systemPrompt(intimacy, { title: view.title }) || a.persona);
+      if (state.userName) text += `\n用户昵称是「${state.userName}」，称呼他时自然用上。`;
       return text;
     },
+    setPersonaText(text) {
+      const clean = String(text ?? '').slice(0, 2000);
+      return commit({ ...state, personaText: clean });
+    },
+    receipt(kind, n) { return receiptLine(api.currentAssistant().presetId, kind, intimacy, n); },
 
     getIntimacy: () => intimacy,
     setIntimacy(mode) {

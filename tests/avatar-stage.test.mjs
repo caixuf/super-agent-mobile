@@ -35,7 +35,7 @@ test('mount 默认 idle：骨架分层齐全、src 落正面图层、aria 名默
   assert.equal(root.getAttribute('role'), 'img');
   assert.equal(root.getAttribute('aria-label'), '助手形象');
   for (const layer of ['halo', 'waves', 'ring', 'figure', 'breathe',
-    'blink', 'sheen', 'vignette', 'dots', 'sparkles']) {
+    'blink', 'blush', 'sheen', 'vignette', 'dots', 'sparkles']) {
     assert.ok(el.querySelector(`.avatar-stage__${layer}`), `缺图层 ${layer}`);
   }
   assert.equal(el.querySelectorAll('.avatar-stage__dots i').length, 3);
@@ -222,8 +222,8 @@ test('CSS 纪律：零硬编码色、关键帧只动 transform/opacity、无 blu
   assert.deepEqual(bare.match(/#[0-9a-f]{3,8}\b/gi) ?? [], [],
     '组件 CSS 禁硬编码 hex，颜色走 token');
   assert.ok(!/filter\s*:/.test(bare), '无 filter（大 blur 动画禁入）');
-  assert.ok(!/box-shadow[^;]*;/.test(bare.replace(/box-shadow:\s*var\(--shadow-m\);/, '')),
-    '阴影只许静态 token 一处');
+  assert.ok(!/box-shadow[^;]*;/.test(bare.replace(/box-shadow:\s*(var\(--shadow-m\)|none);/g, '')),
+    '阴影只许静态 token 或 none（arch 去贴纸感）');
   // keyframes 收敛 motion.css 单份（R3 口径），组件 CSS 零私有
   assert.ok(!/@keyframes/.test(bare), '组件 CSS 零私有 keyframes');
   const motion = readFileSync(new URL('../src/styles/motion.css', import.meta.url), 'utf8')

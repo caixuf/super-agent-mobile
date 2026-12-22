@@ -9,7 +9,9 @@
 //     （只留 poster 静帧），播放失败/加载错回落静帧并打
 //     data-video-error 明说，不黑屏不假装在动。
 //     -> { update({ src, state, animate, size, statesSrc }), destroy() }
-//   state ∈ idle | thinking | speaking | happy（非法值抛 RangeError，明说不猜）
+//   state ∈ idle | thinking | speaking | happy | shy | jealous | love
+//   （非法值抛 RangeError，明说不猜）；shape ∈ circle | arch
+//   （arch=拱门沉浸大图，首页/预览用；circle=小圆图，列表/聊天用）
 //   size：数字按 px，字符串原样作 CSS 长度；不传则撑满宿主宽度（正方形）。
 //   statesSrc：可选多状态立绘图集 { idle?, thinking?, speaking?, happy? }，
 //     当前状态有图则优先于 src，换图走双图层交叉淡化；缺图回落 src。
@@ -35,7 +37,9 @@
 //   <link rel="stylesheet" href="components/avatar-stage.css">
 // （排在 tokens.css 之后），集成线负责，本线不碰 index.html。
 
-export const AVATAR_STATES = Object.freeze(['idle', 'thinking', 'speaking', 'happy']);
+import { AVATAR_STATES } from '../modules/avatar-state.js';
+export { AVATAR_STATES };
+export const AVATAR_SHAPES = Object.freeze(['circle', 'arch']);
 
 const CROSSFADE_MS = 360; // 略大于 CSS --dur-3(320ms)，transitionend 先到先收
 
@@ -65,9 +69,15 @@ export function mountAvatarStage(el, props = {}) {
     statesSrc: null,
     alt: undefined,
     videoSrc: '',
+    shape: 'circle',
+    face: null, // 腮红锚点 {top,left,right,intensity} 百分比数，缺省居中
     ...props,
   };
   assertState(p.state);
+  if (!AVATAR_SHAPES.includes(p.shape)) {
+    throw new RangeError(
+      `avatar-stage: shape 必须是 ${AVATAR_SHAPES.join('|')}，收到 ${JSON.stringify(p.shape)}`);
+  }
 
   // ---- DOM 骨架（createElement 拼装，src 走属性赋值不进 innerHTML） ----
   const mk = (tag, cls) => {
@@ -98,11 +108,14 @@ export function mountAvatarStage(el, props = {}) {
   video.setAttribute('playsinline', '');
   video.setAttribute('muted', '');
   const blink = mk('span', 'avatar-stage__blink');
+  const blush = mk('span', 'avatar-stage__blush');
+  blush.append(mk('i'), mk('i'));
   const sheen = mk('span', 'avatar-stage__sheen');
-  breathe.append(imgFront, imgBack, video, blink, sheen);
+  breathe.append(imgFront, imgBack, video, blink, blush, sheen);
   figure.append(breathe);
   const vignette = mk('span', 'avatar-stage__vignette');
-  ring.append(figure, vignette);
+  const fade = mk('span', 'avatar-stage__fade');
+  ring.append(figure, vignette, fade);
   const dots = mk('span', 'avatar-stage__dots');
   dots.append(mk('i'), mk('i'), mk('i'));
   const sparkles = mk('span', 'avatar-stage__sparkles');
@@ -126,11 +139,18 @@ export function mountAvatarStage(el, props = {}) {
   const motionOff = () => p.animate === false || !!reducedQuery?.matches;
 
   function applyChrome() {
-    root.className = `avatar-stage avatar-stage--${p.state}`
+    root.className = `avatar-stage avatar-stage--${p.state} avatar-stage--shape-${p.shape}`
       + (motionOff() ? ' is-static' : '')
       + (doc.hidden ? ' is-paused' : '');
     root.dataset.state = p.state;
+    root.dataset.shape = p.shape;
     root.dataset.motion = motionOff() ? 'static' : 'animated';
+    if (p.face) {
+      if (p.face.top != null) root.style.setProperty('--blush-top', `${p.face.top}%`);
+      if (p.face.left != null) root.style.setProperty('--blush-left', `${p.face.left}%`);
+      if (p.face.right != null) root.style.setProperty('--blush-right', `${p.face.right}%`);
+      if (p.face.intensity != null) root.style.setProperty('--blush-k', String(p.face.intensity));
+    }
     const size = sizeValue(p.size);
     if (size) root.style.setProperty('--avatar-size', size);
     else root.style.removeProperty('--avatar-size');
@@ -304,6 +324,10 @@ export function mountAvatarStage(el, props = {}) {
       if (destroyed) return;
       const next = { ...p, ...patch };
       assertState(next.state);
+      if (!AVATAR_SHAPES.includes(next.shape)) {
+        throw new RangeError(
+          `avatar-stage: shape 必须是 ${AVATAR_SHAPES.join('|')}，收到 ${JSON.stringify(next.shape)}`);
+      }
       p = next;
       applyChrome();
       if (motionOff()) finishFade();

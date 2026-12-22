@@ -84,7 +84,7 @@
 }
 /* 人物层放大 8% 给呼吸/侧头留边，动作再大也不露底 */
 .avatar-stage__breathe {
-  animation: avatar-breathe 4.8s var(--ease-in-out, ease-in-out) infinite alternate;
+  animation: avatar-breathe 4.2s var(--ease-in-out, ease-in-out) infinite alternate;
   will-change: transform;
 }
 
@@ -132,7 +132,7 @@
     transparent 70%);
   opacity: 0;
   transform: scaleY(0.25);
-  animation: avatar-blink 5.2s linear infinite;
+  animation: avatar-blink 5.6s linear infinite;
 }
 
 
@@ -254,17 +254,91 @@
 .avatar-stage--happy .avatar-stage__sparkles > i {
   animation: avatar-sparkle 2.3s var(--ease-out, ease-out) infinite;
 }
-.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(2) { animation-delay: 0.35s; }
-.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(3) { animation-delay: 0.7s; }
-.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(4) { animation-delay: 1.05s; }
-.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(5) { animation-delay: 1.4s; }
-.avatar-stage--happy .avatar-stage__sparkles > i:nth-child(6) { animation-delay: 1.75s; }
+.avatar-stage__sparkles > i:nth-child(2) { animation-delay: 0.35s; }
+.avatar-stage__sparkles > i:nth-child(3) { animation-delay: 0.7s; }
+.avatar-stage__sparkles > i:nth-child(4) { animation-delay: 1.05s; }
+.avatar-stage__sparkles > i:nth-child(5) { animation-delay: 1.4s; }
+.avatar-stage__sparkles > i:nth-child(6) { animation-delay: 1.75s; }
 
 /* 爱心自带 45° 旋转，关键帧 transform 会覆盖它，单独一份带旋转的 */
 .avatar-stage--happy .avatar-stage__sparkles > .is-heart {
   animation-name: avatar-sparkle-heart;
 }
 
+
+/* ---- 活化波：arch 沉浸形 + 害羞/吃醋/心动 + idle 微生活 ---- */
+/* arch：拱门大图，人物不再是小圆照片；比例由宿主 --avatar-ratio 定 */
+.avatar-stage--shape-arch { aspect-ratio: var(--avatar-ratio, 4 / 5); }
+.avatar-stage--shape-arch .avatar-stage__ring {
+  inset: 0;
+  border-radius: 999px 999px var(--radius-l, 1.25rem) var(--radius-l, 1.25rem);
+  border: none;
+  box-shadow: none;
+}
+.avatar-stage--shape-arch .avatar-stage__halo { border-radius: 999px 999px 30% 30%; }
+.avatar-stage--shape-arch .avatar-stage__img,
+.avatar-stage--shape-arch .avatar-stage__video { object-position: 50% 22%; }
+/* 底部渐隐融进页面底色：渐变 overlay（opacity 合成），不用 mask
+   逐帧重栅格化整组（架构评审 P2-3） */
+.avatar-stage__fade { display: none; }
+.avatar-stage--shape-arch .avatar-stage__fade {
+  display: block; position: absolute; inset: auto 0 0 0; height: 22%;
+  background: linear-gradient(to bottom, transparent, var(--bg));
+  pointer-events: none;
+}
+
+/* idle 微生活常驻：头颈漂移（figure 层，与呼吸 breathe 叠加） */
+.avatar-stage--idle .avatar-stage__figure {
+  animation: avatar-idle 11s var(--ease-in-out, ease-in-out) infinite;
+}
+.avatar-stage--shy .avatar-stage__figure {
+  animation: avatar-shy 2.6s var(--ease-in-out, ease-in-out) infinite alternate;
+}
+.avatar-stage--jealous .avatar-stage__figure {
+  animation: avatar-jealous 1.5s var(--ease-in-out, ease-in-out) infinite;
+}
+.avatar-stage--love .avatar-stage__figure {
+  animation: avatar-love 1.6s var(--ease-in-out, ease-in-out) infinite;
+}
+
+/* 腮红：两颊柔光，害羞最浓、心动次之、吃醋偏侧；只动 opacity */
+.avatar-stage__blush {
+  position: absolute; inset: 0; opacity: 0;
+  transition: opacity var(--dur-3, 320ms) var(--ease-out, ease-out);
+}
+.avatar-stage__blush > i {
+  position: absolute; top: var(--blush-top, 34%); width: 26%; height: 12%;
+  border-radius: var(--radius-round);
+  background: radial-gradient(ellipse at 50% 50%,
+    color-mix(in srgb, var(--brand) 62%, transparent) 0%, transparent 70%);
+}
+.avatar-stage__blush > i:first-child { left: var(--blush-left, 9%); }
+.avatar-stage__blush > i:last-child { right: var(--blush-right, 9%); }
+.avatar-stage--shy .avatar-stage__blush { opacity: calc(0.95 * var(--blush-k, 1)); }
+.avatar-stage--love .avatar-stage__blush { opacity: calc(0.7 * var(--blush-k, 1)); }
+.avatar-stage--jealous .avatar-stage__blush { opacity: calc(0.55 * var(--blush-k, 1)); }
+.avatar-stage--happy .avatar-stage__blush { opacity: calc(0.4 * var(--blush-k, 1)); }
+
+/* 心动/害羞共用爱心微粒（happy 同款） */
+.avatar-stage--love .avatar-stage__sparkles,
+.avatar-stage--shy .avatar-stage__sparkles { opacity: 1; }
+.avatar-stage--love .avatar-stage__sparkles > i,
+.avatar-stage--shy .avatar-stage__sparkles > i {
+  animation: avatar-sparkle 2.3s var(--ease-out, ease-out) infinite;
+}
+.avatar-stage--love .avatar-stage__sparkles > .is-heart,
+.avatar-stage--shy .avatar-stage__sparkles > .is-heart {
+  animation-name: avatar-sparkle-heart;
+}
+.avatar-stage--love .avatar-stage__halo,
+.avatar-stage--shy .avatar-stage__halo {
+  background: radial-gradient(circle at 50% 42%,
+    color-mix(in srgb, var(--brand) 52%, transparent) 0%,
+    color-mix(in srgb, var(--brand-2) 30%, transparent) 58%,
+    transparent 82%);
+  animation-duration: 2.6s;
+}
+.avatar-stage--jealous .avatar-stage__halo { animation-duration: 1.6s; }
 
 /* ---- 静帧 / 暂停 / reduced-motion：全关，停在可读终态 ---- */
 .avatar-stage.is-static *,
@@ -276,6 +350,7 @@
 .avatar-stage.is-static .avatar-stage__breathe { transform: scale(1.04); }
 .avatar-stage.is-static .avatar-stage__halo { opacity: 0.8; }
 .avatar-stage.is-static .avatar-stage__dots > i { opacity: 0.8; }
+.avatar-stage.is-static .avatar-stage__sparkles { opacity: 0; }
 .avatar-stage.is-paused *,
 .avatar-stage.is-paused *::before,
 .avatar-stage.is-paused *::after {

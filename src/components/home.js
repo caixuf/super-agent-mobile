@@ -10,7 +10,7 @@
 // 所有动态文本走 textContent; innerHTML 仅用于静态 SVG 图标串(无用户数据)。
 
 import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
-import { mountAvatarStage } from './avatar-stage.js';
+import { mountAvatarStage, AVATAR_STATES } from './avatar-stage.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -47,6 +47,17 @@ function num(v) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+// 腮红锚点按形象脸位（评审：通用百分比在澜姐图上错位到头发）
+const FACE_ANCHORS = {
+  xiaotao: { top: 36, left: 14, right: 14, intensity: 1 },
+  lanjie: { top: 30, left: 30, right: 4, intensity: 0.45 },
+  shuangxu: { top: 32, left: 20, right: 10, intensity: 0.4 },
+  nuanjie: { top: 34, left: 16, right: 12, intensity: 0.7 },
+  'tu-er': { top: 36, left: 14, right: 14, intensity: 1 },
+  'xiao-emo': { top: 34, left: 16, right: 12, intensity: 0.8 },
+  qingchun: { top: 35, left: 15, right: 13, intensity: 0.85 },
+};
+
 function normalize(props) {
   const p = props || {};
   const theme = p.theme === 'nova' ? 'nova' : 'xiaotao';
@@ -77,12 +88,14 @@ function normalize(props) {
   return {
     theme,
     copy,
-    stageSrc: asst?.src || copy.heroSrc,
+    stageSrc: copy.heroSrc, // arch 沉浸大图用 hero 图，头像方裁图会怼脸
     stageVideo: asst?.liveSrc || '',
     animate: p.animate !== false,
-    stageState: ['idle', 'thinking', 'speaking', 'happy'].includes(p.stageState)
-      ? p.stageState : 'idle',
+    stageState: AVATAR_STATES.includes(p.stageState) ? p.stageState : 'idle',
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
+    intimacyMode: p.intimacy === 'companion' ? 'companion' : 'assistant',
+    personaGreeting: asst?.greeting || '',
+    intimacyView: asst?.intimacyView || null,
     dateLabel: typeof p.dateLabel === 'string' && p.dateLabel ? p.dateLabel : dateLabelFor(now),
     counts,
     state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
@@ -90,6 +103,8 @@ function normalize(props) {
     heroSrc: p.heroSrc || copy.heroSrc,
     onGoto: typeof p.onGoto === 'function' ? p.onGoto : () => {},
     onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
+    onAvatarTap: typeof p.onAvatarTap === 'function' ? p.onAvatarTap : null,
+    assistantId: asst?.presetId || '',
   };
 }
 
@@ -119,7 +134,9 @@ function summaryParts(p) {
     return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
       '我会存进本地', { keep: '记忆哦～' }];
   }
-  return ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
+  return p.intimacyMode === 'companion'
+    ? ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想怎么逗我？']
+    : ['我记住了 ', { num: String(counts.memoryActive) }, ' 件事，', { br: true }, '今天想聊点什么？'];
 }
 
 // 「今天」两行：唯一需要用户行动的信息。需要你分项与总数必须对得上
@@ -172,11 +189,21 @@ export function mountHome(root, props) {
     // 活形象舞台（线 C avatar-stage）：呼吸/光影/状态联动，
     // 去面板化后 hero 的唯一视觉主角，不再是卡框里的静态图。
     const stageWrap = el('div', 'home-hero__stage');
-    stageWrap.setAttribute('aria-hidden', 'true');
+    if (p.onAvatarTap) {
+      stageWrap.setAttribute('role', 'button');
+      stageWrap.setAttribute('tabindex', '0');
+      stageWrap.setAttribute('aria-label', `摸摸${p.copy.name}`);
+      stageWrap.addEventListener('click', () => p.onAvatarTap());
+      stageWrap.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onAvatarTap(); }
+      });
+    } else {
+      stageWrap.setAttribute('aria-hidden', 'true');
+    }
     sec.append(stageWrap);
     try {
       stageHandle = mountAvatarStage(stageWrap, {
-        src: p.stageSrc, state: p.stageState, animate: p.animate, alt: '',
+        src: p.stageSrc, state: p.stageState, shape: 'arch', animate: p.animate, alt: '', face: FACE_ANCHORS[p.assistantId] || null,
         videoSrc: p.stageVideo,
       });
     } catch (e) {
@@ -208,7 +235,8 @@ export function mountHome(root, props) {
     nameWrap.append(icon('heart', 'home-hero__heart'));
     h.append(nameWrap);
     text.append(h);
-    text.append(el('p', 'home-hero__sub', p.copy.sub));
+    text.append(el('p', 'home-hero__sub',
+      p.intimacyMode === 'companion' && p.personaGreeting ? p.personaGreeting : p.copy.sub));
     const summary = el('p', 'home-hero__summary');
     for (const tok of summaryParts(p)) {
       if (typeof tok === 'string') summary.append(document.createTextNode(tok));
@@ -217,6 +245,23 @@ export function mountHome(root, props) {
       else summary.append(el('strong', 'home-hero__summary-num', tok.num));
     }
     text.append(summary);
+    if (p.intimacyMode === 'companion' && p.intimacyView) {
+      const v = p.intimacyView;
+      const pill = el('div', 'home-hero__heart-pill');
+      pill.setAttribute('aria-label', `亲密度 ${v.levelName} ${v.score}`);
+      pill.append(icon('heart', 'home-hero__heart-beat'));
+      pill.append(el('span', 'home-hero__heart-label', `${v.levelName} · 心跳 ${v.score}`));
+      const bar = el('span', 'home-hero__heart-bar');
+      const fill = el('span', 'home-hero__heart-fill');
+      fill.style.width = `${Math.round((v.progress || 0) * 100)}%`;
+      bar.append(fill); pill.append(bar);
+      if (v.title && v.title !== '你') pill.append(el('span', 'home-hero__heart-title', `称呼「${v.title}」`));
+      text.append(pill);
+      const hearts = el('div', 'home-hero__float-hearts');
+      hearts.setAttribute('aria-hidden', 'true');
+      for (let i = 0; i < 5; i++) hearts.append(icon('heart', `home-hero__float-heart fh${i}`));
+      sec.append(hearts);
+    }
     sec.append(text);
     return sec;
   }
@@ -338,6 +383,12 @@ export function mountHome(root, props) {
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
+      // 只变形象状态：原地 update 舞台，动画不重启、视频不重载
+      const sigNoState = (x) => sig({ ...x, stageState: '' });
+      if (stageHandle && sigNoState(next) === sigNoState(prev)) {
+        stageHandle.update({ state: next.stageState });
+        return;
+      }
       render();
     },
     destroy() {

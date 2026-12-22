@@ -23,6 +23,8 @@ import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { emotion } from '../modules/emotion.js';
+import { receiptLine, createIntimacy } from '../modules/persona.js';
+import { contentEventState } from '../modules/avatar-state.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
 const CHAT_KEY = 'sa_chat_v1';
@@ -110,6 +112,8 @@ export function mountChatStream(el, props = {}) {
     assistantInitial: props.assistantInitial || '',
     persona: props.persona || '',
     emotionPersonaId: props.emotionPersonaId || (props.theme === 'nova' ? 'lanjie' : 'xiaotao'),
+    presetId: props.assistant?.presetId || (props.theme==='nova'?'lanjie':'xiaotao'),
+    intimacyMode: props.intimacy || 'assistant',
     userAvatarSrc: props.userAvatarSrc || '',
     userName: props.userName || '',
     llmConfigured: !!props.llmConfigured,
@@ -119,7 +123,7 @@ export function mountChatStream(el, props = {}) {
     privateMode: !!props.privateMode,
     online: props.online !== false,
   };
-  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory } = props;
+  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent } = props;
 
   let messages = loadMessages();
   const views = new Map(); // id -> bubble handle
@@ -732,7 +736,7 @@ export function mountChatStream(el, props = {}) {
     const candTotal = () => oc.nearCand + oc.conflictCand + oc.forwardedCand + oc.otherCand;
     const savedFootnote = (suffix = ' · 存在手机本地') => {
       const segs = [
-        oc.remembered ? `已记住 ${oc.remembered} 条` : '',
+        oc.remembered ? receiptLine(state.presetId,'remembered',state.intimacyMode,oc.remembered) : '',
         oc.supersededActive ? '取代了旧说法' : '',
         oc.absorbed > oc.exactDup ? '和已记住的太像，没重复记' : '',
         oc.exactDup ? '已经记着了，没重复记' : '',
@@ -965,6 +969,7 @@ export function mountChatStream(el, props = {}) {
     try {
       const onDelta = (d) => {
         if (!alive()) return;
+        if (!acc && onPhaseChange) onPhaseChange('speaking'); // 首字到达=她开口了
         acc += d;
         const seg = activeRun?.current || out;
         // pi 轮间分隔换行只对单气泡有意义，新段开头不留空行
@@ -1009,6 +1014,7 @@ export function mountChatStream(el, props = {}) {
         }
       }
       out.status = 'done';
+      if (onTurnEnd) onTurnEnd(true); // 真成功才开心，失败/中止不假阳性
       out.retryText = '';
       for (const seg of activeRun?.segments || [out]) {
         seg.status = 'done';
@@ -1098,6 +1104,7 @@ export function mountChatStream(el, props = {}) {
           const seg = [
             activeTotal ? `已记住 ${activeTotal} 条` : '',
             candAdded ? (activeTotal ? `另有 ${candAdded} 条待你确认` : `学到 ${candAdded} 条新记忆 · 待你确认`) : '',
+
           ].filter(Boolean).join(' · ');
           out.footnoteBase = base;
           out.footnote = added
@@ -1196,6 +1203,7 @@ export function mountChatStream(el, props = {}) {
       syncView(out);
       save(true);
       maybeScroll();
+      if (onTurnEnd) onTurnEnd(false);
     } finally {
       abortCtl = null;
       activeRun = null;
@@ -1234,6 +1242,12 @@ export function mountChatStream(el, props = {}) {
       id: uid(), role: 'user', text: text || '看看这张图', at: Date.now(),
       status: 'done', footnote: '', retryText: '', imageIds,
     });
+    const evState = contentEventState(text);
+    if (evState && onAvatarEvent) onAvatarEvent(evState); // 夸她害羞/提别人吃醋
+    // 亲密度真增长：每轮聊天 +2（私密模式不记，防清痕后残留）
+    if (!state.privateMode) {
+      try { createIntimacy({}).recordTurn(state.presetId); } catch { /* 记账失败不挡聊天 */ }
+    }
     scrollToBottom(true);
     save(true);
     setBusy(true);
@@ -1357,6 +1371,8 @@ export function mountChatStream(el, props = {}) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
       }
+      if (next.assistant?.presetId) state.presetId = next.assistant.presetId;
+      if (next.intimacy) state.intimacyMode = next.intimacy;
       for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName', 'emotionPersonaId']) {
         if (next[k] !== undefined && (next[k] || '') !== state[k]) {
           state[k] = next[k] || '';
@@ -1383,6 +1399,9 @@ export function mountChatStream(el, props = {}) {
       if (next.onNeedSettings !== undefined) { onNeedSettings = next.onNeedSettings; guideDirty = true; }
       if (next.onCountsChange !== undefined) onCountsChange = next.onCountsChange;
       if (next.onBusyChange !== undefined) onBusyChange = next.onBusyChange;
+      if (next.onPhaseChange !== undefined) onPhaseChange = next.onPhaseChange;
+      if (next.onTurnEnd !== undefined) onTurnEnd = next.onTurnEnd;
+      if (next.onAvatarEvent !== undefined) onAvatarEvent = next.onAvatarEvent;
       if (next.onGotoMemory !== undefined) {
         onGotoMemory = next.onGotoMemory;
         for (const m of messages) syncView(m);

@@ -11,6 +11,8 @@
 import { iconEl as icon, el, bindScrollFade, refreshScrollFade } from './primitives.js';
 import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
 import { createAppShellDrawer } from './app-shell-drawer.js';
+import { mountAvatarStage } from './avatar-stage.js';
+import { deriveAvatarState } from '../modules/avatar-state.js';
 
 export const ROUTES = [
   { key: 'home', label: '首页', icon: 'home' },
@@ -102,8 +104,10 @@ export function mountAppShell(root, props) {
 
   // ---------- 顶栏 ----------
   const topbar = el('div', 'app-shell__topbar');
-  const avatar = el('img', 'app-shell__avatar');
-  avatar.alt = ''; avatar.width = 46; avatar.height = 46;
+  // 顶栏迷你活脸：聊天页也能看见她思考/说话/开心（评审 P0：
+  // 状态表演必须在用户视线内），circle 形小舞台原地 update。
+  const avatar = el('div', 'app-shell__avatar');
+  let avatarStage = null;
   const who = el('div', 'app-shell__who');
   const nameRow = el('div', 'app-shell__name');
   const nameTx = el('span');
@@ -456,6 +460,15 @@ export function mountAppShell(root, props) {
       || changed.includes('assistant') || changed.includes('avatarState')) {
       if (avatar.getAttribute('src') !== meta.avatarSrc) avatar.src = meta.avatarSrc;
       avatar.alt = `${meta.name}头像`;
+      if (!avatarStage) {
+        try {
+          avatarStage = mountAvatarStage(avatar, {
+            src: meta.avatarSrc, state: 'idle', shape: 'circle', alt: '',
+          });
+        } catch { avatarStage = null; }
+      } else {
+        avatarStage.update({ src: meta.avatarSrc });
+      }
       nameTx.textContent = meta.name;
       // 形象状态联动（A 方案工具层）：忙碌/需要确认/开心/失联时副标题
       // 说人话，待机回默认在线文案；离线仍不宣称在线。
@@ -470,6 +483,12 @@ export function mountAppShell(root, props) {
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
       themeBtn.setAttribute('aria-label', meta.toggleLabel);
+    }
+    if (avatarStage && (!changed || changed.some(k =>
+      ['chatBusy', 'chatSpeaking', 'avatarEvent'].includes(k)))) {
+      avatarStage.update({ state: deriveAvatarState({
+        busy: s.chatBusy, speaking: s.chatSpeaking, event: s.avatarEvent,
+      }) });
     }
     if (!changed || changed.includes('route')) {
       if (tabBtns[s.route]) lastTabRoute = s.route;

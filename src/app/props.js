@@ -4,6 +4,7 @@
 import { themeMeta } from '../components/app-shell.js';
 import { readLocalTasks, localTaskItems, setLocalTaskDone } from './counts.js';
 import { emotion } from '../modules/emotion.js';
+import { deriveAvatarState, avatarEvent } from '../modules/avatar-state.js';
 
 const HOST_STATUS = {
   queued: 'queued', pending: 'queued', running: 'running', doing: 'running',
@@ -29,7 +30,26 @@ export function createProps(ctx) {
     // onAsk 只归壳抽屉快捷提问（app.js 直传 shell），home B 版
     // 已删该 prop，装配层不再给 home 传死 prop（R16 P3）。
     onNeedSettings: () => goto('me'),
-    onBusyChange: busy => store.set({ chatBusy: !!busy }),
+    onBusyChange: busy => store.set({
+      chatBusy: !!busy, ...(busy ? {} : { chatSpeaking: false }),
+    }),
+    onPhaseChange: phase => {
+      if (phase === 'speaking') store.set({ chatSpeaking: true });
+    },
+    // 事件态统一出口：带身份校验的定时清除，旧定时器不误杀新事件
+    onAvatarEvent: state => {
+      const ev = avatarEvent(state, 4000);
+      store.set({ avatarEvent: ev });
+      setTimeout(() => {
+        if (store.get().avatarEvent === ev) store.set({ avatarEvent: null });
+      }, ev.until - Date.now() + 100);
+    },
+    onTurnEnd: ok => { if (ok) cb.onAvatarEvent('happy'); },
+    onAvatarTap: () => {
+      // 点她：害羞与心动交替（摸头钩子）
+      const cur = store.get().avatarEvent?.state;
+      cb.onAvatarEvent(cur === 'shy' ? 'love' : 'shy');
+    },
     onGotoMemory: () => goto('memory'),
     toast: (m, o) => toast(m, o),
     onThemeChange: theme => applyTheme(theme),
@@ -278,10 +298,16 @@ export function createProps(ctx) {
         ...base,
         llmConfigured: s.llmConfigured, llmSavedConfigured: s.llmSavedConfigured,
         privateMode: s.privateMode, modelName: s.modelName,
-        stageState: s.chatBusy ? 'thinking'
-          : (() => { try { return emotion.snapshot(s.assistant?.presetId || 'xiaotao').avatarState; } catch { return 'idle'; } })(),
+        stageState: (() => {
+          const derived = deriveAvatarState({
+            busy: s.chatBusy, speaking: s.chatSpeaking,
+            needYou: (s.counts?.needYou || 0) > 0, event: s.avatarEvent,
+          });
+          if (derived !== 'idle') return derived;
+          try { return emotion.snapshot(s.assistant?.presetId || 'xiaotao').avatarState; } catch { return 'idle'; }
+        })(),
         animate: s.animationEnabled !== false,
-        onGoto: cb.goto, onRetry: cb.refreshAll,
+        onGoto: cb.goto, onRetry: cb.refreshAll, onAvatarTap: cb.onAvatarTap,
       };
       case 'chat': return {
         ...base,
@@ -292,7 +318,7 @@ export function createProps(ctx) {
         llmConfigured: s.llmConfigured,
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
-        onBusyChange: cb.onBusyChange, onGotoMemory: cb.onGotoMemory,
+        onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onTurnEnd: cb.onTurnEnd, onAvatarEvent: cb.onAvatarEvent, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
         deps: { chatStream, chatTool, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
       };
@@ -332,8 +358,8 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'animationEnabled'],
-  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'animationEnabled', 'intimacy'],
+  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
   me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],

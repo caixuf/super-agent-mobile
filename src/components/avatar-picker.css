@@ -421,3 +421,4 @@
 }
 .avatar-picker__care-row[aria-checked="true"] .avatar-picker__care-switch::before { background: var(--accent); }
 .avatar-picker__care-row[aria-checked="true"] .avatar-picker__care-switch::after { transform: translateX(1.25rem); }
+.avatar-picker__persona-input{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--radius-m,12px);background:var(--surface);color:var(--text);padding:.7rem;font:inherit;resize:none}

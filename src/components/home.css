@@ -103,11 +103,11 @@
 /* 活形象舞台：右侧圆形沉浸形象，呼吸/光影由 avatar-stage 引擎驱动 */
 .home-hero__stage {
   position: absolute; z-index: 1;
-  right: -0.5rem; top: 50%;
-  width: min(54%, 20rem);
-  aspect-ratio: 1;
+  right: -1.25rem; top: 50%;
+  width: min(62%, 21rem);
+  aspect-ratio: 4 / 5;
   transform: translateY(-50%);
-  pointer-events: none;
+  pointer-events: auto; cursor: pointer; min-width: 44px; min-height: 44px; -webkit-tap-highlight-color: transparent;
 }
 .home-hero__stage .home-hero__img {
   position: static; width: 100%; height: 100%;
@@ -420,3 +420,21 @@
   .home-today__row, .home-error__retry { transition: none; }
   .home-today__row:active, .home-error__retry:active { transform: none; }
 }
+
+/* 暧昧档：心跳亲密度 + 漂浮爱心 + 形象放大沉浸 */
+.home-hero__heart-pill{display:inline-flex;align-items:center;gap:.4rem;white-space:nowrap;max-width:100%;font-size:.78rem;margin-top:.7rem;padding:.75rem .8rem;min-height:44px;box-sizing:border-box;border-radius:999px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-size:.82rem;font-weight:700}
+.home-hero__heart-beat{width:1rem;height:1rem;fill:var(--accent);stroke:var(--accent);animation:home-heartbeat 1.15s ease-in-out infinite;transform-origin:center}
+.home-hero__heart-bar{width:2rem;flex:none;height:.35rem;border-radius:999px;background:color-mix(in srgb,var(--accent) 22%,transparent);overflow:hidden}
+.home-hero__heart-fill{display:block;height:100%;border-radius:999px;background:var(--accent)}
+.home-hero__heart-title{opacity:.85;font-weight:600}
+.home-hero__float-hearts{position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden}
+.home-hero__float-heart{position:absolute;width:1.1rem;height:1.1rem;fill:color-mix(in srgb,var(--accent) 55%,transparent);stroke:none;opacity:0;animation:home-float-heart 4.6s ease-in infinite}
+.home-hero__float-heart.fh0{right:38%;bottom:12%}.home-hero__float-heart.fh1{right:22%;bottom:8%;animation-delay:.9s;width:.8rem}
+.home-hero__float-heart.fh2{right:48%;bottom:20%;animation-delay:1.8s;width:.7rem}.home-hero__float-heart.fh3{right:14%;bottom:26%;animation-delay:2.6s}
+.home-hero__float-heart.fh4{right:32%;bottom:4%;animation-delay:3.4s;width:.65rem}
+@media (prefers-reduced-motion:reduce){.home-hero__heart-beat,.home-hero__float-heart{animation:none}.home-hero__float-heart{opacity:.35}}
+
+.home-hero__sub{max-width:12.5rem}
+.home-hero__heart-pill{color:var(--text)}
+.home-hero__float-heart.fh0{right:52%}.home-hero__float-heart.fh1{right:8%}
+.home-hero__float-heart.fh2{right:58%}.home-hero__float-heart.fh3{right:4%}.home-hero__float-heart.fh4{right:44%}
