@@ -904,11 +904,11 @@ export function mountChatStream(el, props = {}) {
           connected: deps.connect?.state === 'connected',
           configured: !!deps.connect?.configured,
         })}`
-        : '');
-    const queuedIds = new Set(pendingQueue.map((q) => q.msg.id));
+        : '')
       + (imageIds.length
         ? '\n用户刚发了图片给你看：先以你的人设身份给真实反应（惊讶、馋、调侃、关心），不要罗列画面元素写说明文；结合你记住的他的事自然接话，最后可自然追问一句。但若是截图/票据/报错，立刻切专业模式：结构化提取关键信息、给解法，不嬉皮。'
         : '');
+    const queuedIds = new Set(pendingQueue.map((q) => q.msg.id));
     if (imageIds.length) {
       const vs = deps.visionSupport();
       if (vs.supported === false) {

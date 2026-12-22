@@ -16,7 +16,7 @@ import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../module
 import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { createMoments } from '../modules/moments.js';
-import { createIntimacy } from '../modules/persona.js';
+import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
 import {
@@ -542,6 +542,7 @@ export function createAssembly(ctx) {
       await step('secureStore', () => secureStore._invalidateAfterClear?.());
       await step('emotion', () => emotion.invalidate());
       await step('moments', () => moments.clearAll());
+      await step('avatar', () => { avatarStore.invalidateAfterClear?.(); clearPersonaTraces(); });
       await step('phoneControl', async () => { await phoneControl.stopSession?.('清痕'); phoneControl.clearAudit?.(); });
       await step('careWake', async () => { await globalThis.Capacitor?.Plugins?.Secretary?.scheduleCare?.({ fireAt: 0 }); });
       hostCache = { tasks: [], pending: [], at: 0 };

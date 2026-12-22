@@ -254,6 +254,12 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
 
   const api = {
     getState: snapshot,
+    // 清痕后内存态回默认（不清会 commit 复活旧形象/昵称/暧昧档）
+    invalidateAfterClear() {
+      state = defaultState(themeHint);
+      intimacy = 'assistant';
+      notify();
+    },
     subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
 
     currentAssistant() {
