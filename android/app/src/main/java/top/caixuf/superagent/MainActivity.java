@@ -23,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PhoneControlPlugin.class);
         registerPlugin(VoicePlugin.class);
         registerPlugin(LocalLlmPlugin.class);
+        registerPlugin(AppUpdatePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

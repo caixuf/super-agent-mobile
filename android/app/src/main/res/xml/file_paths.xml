@@ -8,5 +8,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="secretary_photos" path="secretary-photos/" />
     <cache-path name="memory_backup" path="memory-backup/" />
+    <cache-path name="app_updates" path="updates/" />
     <files-path name="secretary_attachments" path="secretary-attachments/" />
 </paths>

@@ -1,0 +1,22 @@
+/* ---------- 版本与更新（app-update） ---------- */
+.settings__update { display: grid; gap: var(--space-3, .75rem); }
+.settings__update-version {
+  margin: 0; font-size: var(--fs-m, 1rem); font-weight: 650;
+}
+.settings__update-notes {
+  margin: 0; padding: var(--space-3, .75rem);
+  max-height: 12rem; overflow: auto;
+  border-bottom: 1px solid var(--st-border);
+  color: var(--st-muted); font-size: var(--fs-xs, .75rem);
+  line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  font-family: inherit;
+}
+.settings__update-bar {
+  height: .375rem; overflow: hidden;
+  border-radius: 999px; background: var(--st-accent-softer);
+}
+.settings__update-bar i {
+  display: block; height: 100%; width: 0;
+  border-radius: inherit; background: var(--st-grad);
+  transition: width .3s ease;
+}

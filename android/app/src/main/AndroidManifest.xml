@@ -187,6 +187,10 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- App 自升级：下载 GitHub Release 新版后拉系统安装器覆盖装
+         （AppUpdate 插件；用户仍须在系统设置允许安装未知应用，
+         且系统确认弹窗由用户点，不静默安装）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 记忆备份导出（Filesystem DOCUMENTS）：仅 Android 9 及以下
          公共 Documents 直写需要，插件 publicStorage 别名读写成对

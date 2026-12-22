@@ -23,6 +23,7 @@ import { mountProviderSection } from './settings-provider.js';
 import { createConfigState } from './settings-config.js';
 import { mountBackupSection } from './settings-backup.js';
 import { mountLocalLlmSection } from './settings-local-llm.js';
+import { mountUpdateSection } from './settings-update.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
 import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
@@ -794,12 +795,13 @@ export function mountSettings(root, props) {
     entryRow('image', 'App 图标', () => showView('app-icon')),
     entryRow('pencil', '系统提示词', () => showView('prompt')),
     entryRow('storage', '本地数据', () => { renderStorage(); showView('storage'); }),
+    entryRow('refresh', '版本与更新', () => { updateSection.refresh(); showView('update'); }),
   ];
   const setSubs = ['小桃粉白 · 澜姐御姐', '供应商 · Key · 模型名', '离线兜底 · 下载后断网也能聊',
     '可选增强 · 连接中心配对',
     '私密模式 · 备份 · 清痕', '提醒 · 权限 · 主动惦记', '无障碍代操作 · 审计',
     '情绪 · 好感度 · 可重置', '桌面图标四款任选', '全文可见 · 可编辑',
-    '记忆与对话都在这台手机'];
+    '记忆与对话都在这台手机', '查新版 · 直接下载安装'];
   setRows.forEach((row, i) => { row.sub.textContent = setSubs[i]; settingsMenu.append(row.btn); });
   storageSubEl = setRows[setRows.length - 1].sub;
   settingsView.append(pageHead('设置', 'me', 'settings'), settingsMenu, cta);
@@ -953,6 +955,9 @@ export function mountSettings(root, props) {
     localLlm: p.localLlm || null, confirmDlg: p.confirmDlg, toast: p.toast,
   });
   const localLlmPage = subPage('local-llm', '本地模型', [localLlmSection.el]);
+  // 版本与更新（app-update）：当前版本 + 查 GitHub Release 自升级。
+  const updateSection = mountUpdateSection({ toast: p.toast });
+  const updatePage = subPage('update', '版本与更新', [updateSection.el]);
 
   function paintProfile() {
     const u = avatarStore.currentUser();
@@ -1002,7 +1007,7 @@ export function mountSettings(root, props) {
   // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
   // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
   root.append(meView, settingsView, themePage, modelPage, localLlmPage, hostPage,
-    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, hero);
+    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, hero);
   root.dataset.meView = 'me';
 
   function goto(route) {
