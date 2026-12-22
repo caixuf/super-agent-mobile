@@ -14,8 +14,9 @@ import { memory as defaultMemory, extractByRulesDetailed as defaultExtractByRule
 import { chatStream as defaultChatStream, extractByLLM as defaultExtractByLLM } from '../llm.js';
 import { memoryWritePauseInfo, isMemoryAutoRemember, llm as llmModule } from '../modules/llm.js';
 import {
-  toolsForProtocol, parseJsonIntent, toolPromptSection,
+  toolsForProtocol, availableToolSchemas, parseJsonIntent, toolPromptSection,
 } from '../modules/tool-layer.js';
+import { createPiToolLoop } from '../modules/pi-agent.js';
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
@@ -108,6 +109,7 @@ export function mountChatStream(el, props = {}) {
   let stick = true; // 是否贴底：用户上翻后不抢滚
   let generation = 0; // clear/destroy 后旧流回调作废
   let abortCtl = null;
+  let activePiLoop = null; // pi 工具循环（steering/follow-up/中止入口）
   let destroyed = false;
   let saveTimer = 0;
 
@@ -436,6 +438,7 @@ export function mountChatStream(el, props = {}) {
     stopBtn.disabled = true;
     stopBtn.textContent = '停止中…';
     abortCtl.abort();
+    activePiLoop?.abort();
   });
 
   function setBusy(next) {
@@ -489,129 +492,38 @@ export function mountChatStream(el, props = {}) {
     }
   }
 
-  // 工具循环（A 方案）：原生工具调用优先，供应商不支持（400 且提及
-  // tool）降级普通聊天+JSON 意图兜底；最多 3 轮防模型打转。
-  // JSON 意图流式闸：回复以 { 或 ``` 开头时先缓冲，确认不是意图再放行，
-  // 免得把 {"tool":...} 刷到用户脸上。
-  async function runToolLoop(sys, history, onDelta, getAcc, setAcc, out) {
+  // 工具循环（A 方案 + pi-agent-core 吸收）：循环本体（steering/
+  // follow-up 队列、中止、事件流、并行工具、schema 校验）归 pi；
+  // 传输走自定义 streamFn 接现有 chatWithTools/chatStream（原生桥
+  // 绕 CORS、BYOK 双协议），执行走 toolLayer.execute（权限闸/胶囊/
+  // 断连队列单源）。原生不支持降级 JSON 意图、意图不上屏、防打转
+  // 上限（3 轮/4 调用/派单 1 次）语义与旧手写循环一致，见
+  // src/modules/pi-agent.js。
+  async function runToolLoop(sys, history, onDelta) {
     const protocol = (() => {
       try { return llmModule.effectiveCfg?.protocol || 'openai'; } catch { return 'openai'; }
     })();
-    const tools = toolsForProtocol(protocol);
-    let msgs = [{ role: 'system', content: sys }, ...history];
-    let lastText = '';
-    let totalCalls = 0;
-    let delegateCount = 0;
-    for (let round = 0; round < 3; round += 1) {
-      let held = '';
-      let gateOpen = round > 0; // 意图只认第 0 轮，后续轮纯转述/原生
-      const gatedDelta = (d) => {
-        if (gateOpen) { onDelta(d); return; }
-        held += d;
-        const t = held.trimStart();
-        if (t.length < 3) return;
-        // 只缓冲疑似意图前缀（{ 或 ```json/{）；普通代码块立即放行不冻屏
-        if (t.startsWith('{')) return;
-        if (t.startsWith('```')) {
-          const rest = t.slice(3);
-          if ('json'.startsWith(rest.trim()) || /^json\s*\{/.test(rest) || rest.trimStart().startsWith('{')) return;
-        }
-        gateOpen = true;
-        onDelta(held);
-        held = '';
-      };
-      let res;
-      try {
-        res = await deps.chatWithTools(msgs, gatedDelta, {
-          signal: abortCtl?.signal, tools,
-        });
-      } catch (e) {
-        const toolUnsupported = round === 0 && !getAcc()
-          && (e?.code === 'llm/bad-response' || e?.status === 400)
-          && /tool/i.test(String(e?.message || ''));
-        if (!toolUnsupported) throw e;
-        // 降级：普通聊天，回复走 JSON 意图解析（提示词已注入约定）。
-        const plain = await deps.chatStream(msgs, gatedDelta, { signal: abortCtl?.signal });
-        res = { text: plain, toolCalls: [] };
-      }
-      lastText = String(res?.text || '');
-      let calls = Array.isArray(res?.toolCalls) ? res.toolCalls : [];
-      let intent = null;
-      if (!calls.length && round === 0) {
-        intent = parseJsonIntent(lastText);
-        if (intent) {
-          calls = [intent];
-          // 意图 JSON 不进展示：gate 未放行时 acc 未污染；已放行
-          // （正文在前 JSON 在后）则从展示文本里 scrub 掉 JSON 段。
-          held = '';
-          if (intent.raw && getAcc().includes(intent.raw)) {
-            const cleaned = getAcc().replace(intent.raw, '').replace(/```(?:json)?\s*```/g, '').trim();
-            setAcc(cleaned);
-            out.text = cleaned;
-            out.status = cleaned ? 'streaming' : 'typing';
-            syncView(out);
-          }
-          lastText = '';
-        } else if (held) {
-          onDelta(held);
-          held = '';
-        }
-      } else if (held) {
-        onDelta(held);
-        held = '';
-      }
-      if (!calls.length) return getAcc() || lastText;
-      // 执行工具（串行，权限闸在 tool-layer 内），结果喂回模型转述。
-      const results = [];
-      for (const call of calls) {
-        totalCalls += 1;
-        if (totalCalls > 4 || (call.name === 'delegate_task' && delegateCount >= 1)) {
-          results.push({ call, r: { ok: false, error: 'call-cap', forModel: '这轮工具调用太多了，我先停一下，告诉用户一次办一件。' } });
-          continue;
-        }
-        if (call.name === 'delegate_task') delegateCount += 1;
-        const r = await deps.toolLayer.execute(call);
-        results.push({ call, r });
-      }
-      const resultText = results.map(({ call, r }) =>
-        `[${call.name}] ${r.forModel || r.error || (r.ok ? '已完成' : '失败')}`).join('\n');
-      if (intent) {
-        msgs = [...msgs,
-          { role: 'assistant', content: '（我去后台办一下）' },
-          { role: 'user', content: `后台工具结果：\n${resultText}\n用你的口吻告诉用户结果，不要提工具名和后台术语。` }];
-      } else if (protocol === 'anthropic') {
-        msgs = [...msgs,
-          {
-            role: 'assistant',
-            content: calls.map((c) => ({
-              type: 'tool_use', id: c.id || `tu_${c.name}`, name: c.name, input: c.args || {},
-            })),
-          },
-          {
-            role: 'user',
-            content: results.map(({ call, r }) => ({
-              type: 'tool_result', tool_use_id: call.id || `tu_${call.name}`,
-              content: r.forModel || r.error || '已完成',
-            })),
-          }];
-      } else {
-        msgs = [...msgs,
-          {
-            role: 'assistant', content: lastText || '',
-            tool_calls: calls.map((c) => ({
-              id: c.id || `call_${c.name}`, type: 'function',
-              function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
-            })),
-          },
-          ...results.map(({ call, r }) => ({
-            role: 'tool', tool_call_id: call.id || `call_${call.name}`,
-            content: r.forModel || r.error || '已完成',
-          }))];
-      }
-      // 下一轮转述与已展示文本之间补换行，避免粘连
-      if (getAcc() && !getAcc().endsWith('\n')) onDelta('\n');
+    const loop = createPiToolLoop({
+      chatWithTools: deps.chatWithTools,
+      chatStream: deps.chatStream,
+      protocol,
+      protocolTools: toolsForProtocol(protocol),
+      tools: availableToolSchemas(),
+      executeTool: (call) => deps.toolLayer.execute(call),
+      parseJsonIntent,
+      modelName: (() => {
+        try { return llmModule.effectiveCfg?.model || 'byok'; } catch { return 'byok'; }
+      })(),
+    });
+    activePiLoop = loop;
+    try {
+      const res = await loop.run({
+        systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
+      });
+      return res.text;
+    } finally {
+      if (activePiLoop === loop) activePiLoop = null;
     }
-    return getAcc() || lastText || '后台的事我已经处理了，详情看上面的胶囊。';
   }
 
   async function runAssistant(userText, { skipRules = false } = {}) {
@@ -845,7 +757,7 @@ export function mountChatStream(el, props = {}) {
       };
       let full;
       if (deps.toolLayer && deps.chatWithTools) {
-        full = await runToolLoop(sys, history, onDelta, () => acc, (v) => { acc = v; }, out);
+        full = await runToolLoop(sys, history, onDelta);
       } else {
         full = abortSupported
           ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1053,6 +965,7 @@ export function mountChatStream(el, props = {}) {
     clear() {
       generation += 1;
       if (abortCtl) abortCtl.abort();
+      activePiLoop?.abort();
       messages = [];
       stick = true;
       downBtn.hidden = true;
@@ -1105,11 +1018,25 @@ export function mountChatStream(el, props = {}) {
       }
     },
     isBusy: () => busy,
+    // pi steering/follow-up：运行中插话/排队下一件；无运行循环返回 false 不假排队。
+    steer(text) {
+      if (!activePiLoop?.steer(text)) return false;
+      addMessage({ id: uid(), role: 'user', text: String(text).trim(), at: Date.now(), status: 'done', footnote: '', retryText: '' });
+      save(true);
+      return true;
+    },
+    followUp(text) {
+      if (!activePiLoop?.followUp(text)) return false;
+      addMessage({ id: uid(), role: 'user', text: String(text).trim(), at: Date.now(), status: 'done', footnote: '', retryText: '' });
+      save(true);
+      return true;
+    },
     destroy() {
       destroyed = true;
       if (unsubTools) unsubTools();
       generation += 1;
       if (abortCtl) abortCtl.abort();
+      activePiLoop?.abort();
       clearTimeout(saveTimer);
       save(true);
       for (const view of views.values()) view.destroy();

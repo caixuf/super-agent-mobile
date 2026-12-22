@@ -47,6 +47,70 @@ for (const f of walkJsEarly('src')) {
   }
   jsOutputs.set(rel, result.outputText);
 }
+// pi-agent-core 打包（2026-12-22 吸收）：唯一 import pi 的模块
+// modules/pi-agent.js 用 esbuild（已声明 devDep，锁精确版本）
+// bundle+tree-shaking+minify 成单文件，替换其转译产物进整图指纹；
+// 其余模块保持零依赖指纹图不变。pi-ai 供应商实现/pi-coding-agent/
+// Node 内置模块进 bundle 即构建失败（自定义 streamFn 接自研传输，
+// pi-ai 只许 transcript/validation 小件随循环进来）。bundle 本体
+// ≥200kB 同样失败（验收增量硬线）。esbuild/ pi 缺失明说失败，
+// 不回退裸 specifier 进包（WebView 无 importmap 必爆）。
+const PI_BUNDLE_REL = 'modules/pi-agent.js';
+let piBundleInfo = null;
+{
+  let esbuild = null;
+  try { esbuild = await import('esbuild'); } catch { /* 下方失败 */ }
+  if (!esbuild) { console.error('build FAIL: esbuild 缺失（已声明 devDep，先 npm install）'); process.exit(1); }
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const locked = pkg.dependencies?.['@earendil-works/pi-agent-core'];
+  if (!/^\d+\.\d+\.\d+$/.test(locked || '')) {
+    console.error(`build FAIL: pi-agent-core 未锁精确版本（package.json: ${locked}）`);
+    process.exit(1);
+  }
+  let installed = null;
+  try {
+    installed = JSON.parse(readFileSync(
+      'node_modules/@earendil-works/pi-agent-core/package.json', 'utf8')).version;
+  } catch { /* 下方失败 */ }
+  if (installed !== locked) {
+    console.error(`build FAIL: pi-agent-core 已装 ${installed} 与锁定 ${locked} 不一致（先 npm install）`);
+    process.exit(1);
+  }
+  let result;
+  try {
+    result = await esbuild.build({
+      entryPoints: [`src/${PI_BUNDLE_REL}`],
+      bundle: true, write: false, format: 'esm', platform: 'browser',
+      target: 'es2022', minify: true, treeShaking: true, charset: 'utf8',
+      legalComments: 'none', metafile: true, logLevel: 'silent',
+      banner: {
+        js: `/* pi-agent-core ${locked} (MIT) Copyright (c) Mario Zechner; `
+          + 'see THIRD_PARTY_NOTICES.md */',
+      },
+    });
+  } catch (e) {
+    console.error('build FAIL: pi bundle 打包失败', e?.message || e);
+    process.exit(1);
+  }
+  const bundleCode = result.outputFiles[0].text;
+  const inputs = Object.keys(result.metafile.inputs);
+  const banned = inputs.filter((f) => /pi-coding-agent|node_modules\/(openai|@anthropic-ai|@google|@aws-sdk|@smithy)\//.test(f));
+  if (banned.length) {
+    console.error('build FAIL: pi bundle 混入供应商实现/pi-coding-agent:', banned.join(', '));
+    process.exit(1);
+  }
+  if (/(?:from|import\()\s*["']node:/.test(bundleCode)
+    || /\bprocess\.|\bBuffer\b|\brequire\(/.test(bundleCode)) {
+    console.error('build FAIL: pi bundle 含 Node 内置模块/全局引用，WebView 形态不可加载');
+    process.exit(1);
+  }
+  if (bytes(bundleCode) >= 200_000) {
+    console.error(`build FAIL: pi bundle ${bytes(bundleCode)}B ≥200kB 硬线`);
+    process.exit(1);
+  }
+  piBundleInfo = { bytes: bytes(bundleCode), inputs: inputs.length, version: locked };
+  jsOutputs.set(PI_BUNDLE_REL, bundleCode);
+}
 // registry mounts 静态对账（R8 工程 P3）：REGISTRY 条目互换
 // （home↔me）时两模块都可达、路径都存在，旧口径 build+smoke
 // 双绿、运行时进屏才爆。转译产物上核 mounts 与目标 export
@@ -178,6 +242,8 @@ console.log(`css bundle: ${cssLinks.length} files ${bytes(cssRaw)}B -> ${bundleN
 console.log(`js: src 全量 ${jsRawBytes}B（modules ${jsByArea.modules || 0}B / components ${jsByArea.components || 0}B / app ${jsByArea.app || 0}B / top ${jsByArea.top || 0}B）`
   + ` -> dist ${jsDistBytes}B（typescript 去注释+diagnostics 门禁，未做变量改名 minify）入口 ${appName} 整图指纹 ${graphHash}`
   + `，${rewritten.size} 模块全改名带指纹、${importEdges} 条 import 边已改写对账`);
+console.log(`pi bundle: pi-agent-core ${piBundleInfo.version} -> ${PI_BUNDLE_REL} ${piBundleInfo.bytes}B`
+  + `（esbuild tree-shaking+minify，${piBundleInfo.inputs} 输入文件，无 Node 内置/供应商实现）`);
 
 // 本地 embedding 运行时 + 模型（预装进 App，离线可用；模型文件不进 git）
 // vendor 已在预检确认齐全：ort 入口改名带指纹（embedding 的动态

@@ -148,6 +148,16 @@ name: t.name, description: t.description, input_schema: jsonSchemaOf(t),
 export function toolsForProtocol(protocol) {
 return protocol === 'anthropic'? toAnthropicTools(): toOpenAITools();
 }
+// pi 循环工具表（同注册表单源）：parameters 为同一 JSON Schema；
+// delegate_task 非幂等标 sequential（整批串行防双派竞态），
+// 只读工具 parallel 并发。权限闸仍在 execute 内，本表只声明形状。
+export function availableToolSchemas() {
+return availableTools().map((t) => ({
+name: t.name, label: t.label, description: t.description,
+parameters: jsonSchemaOf(t), permission: t.permission,
+executionMode: t.name === 'delegate_task'? 'sequential': 'parallel',
+}));
+}
 
 // 原生响应解析（非流式 JSON 形状；流式增量累积在 llm 模块，产出同形状）。
 // 返回 [{id, name, args}]，args 解析失败保留 rawArgs 由校验层拒绝明说。

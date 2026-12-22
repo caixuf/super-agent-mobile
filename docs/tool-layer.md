@@ -33,6 +33,9 @@
   `parseJsonIntent` 解析；解析失败当普通聊天，不假装调用。
   流式闸缓冲以 `{`/围栏开头的回复，确认非意图才放行上屏。
 - 两通道共用同一注册表、同一参数校验与权限闸，差异只在传输格式。
+- 工具循环本体已吸收 pi-agent-core（见 §9）：手写轮次循环退役，
+  双通道语义（原生优先、400 降级 JSON 意图、意图不上屏）由
+  自定义 streamFn 保持不变。
 
 ## 3. 参数校验与权限闸
 
@@ -76,7 +79,7 @@ auth-failed 不派单引导重新配对。
 - 自动化：`tests/tool-layer.test.mjs` 20 测（注册表/校验/双通道/队列/
   非幂等/形象/llm 双协议流式累积/并发冲队列防双派/sending 残留转
   unknown/cards 全失败不报 done/connect-offline 回队列，零真 key）。
-  全量单测 860/860。
+  全量单测当时 860 条（pi 吸收后 875 条，见 §9）。
 - **真主机联调已通**（2026-12-22 家里内测主机本机跑
   `scripts/tool-layer-host-verify.mjs`，token 主机 env 注入不落盘）：
   probe connected 8ms、needs_you/task_status/host_recall（36 条）ok、
@@ -92,3 +95,57 @@ auth-failed 不派单引导重新配对。
 - 模拟器：派单→进度→完成胶囊截图（待模拟器空闲执行），logcat 断言。
 - 评审口径（2026-12-22 用户定）：体验/架构/可玩性三席，
   安全 8.0 兜底守硬伤（未成年/违法/未同意真人肖像三条硬线不变）。
+
+## 9. pi-agent-core 吸收（2026-12-22 用户拍板直接吸收）
+
+分工：**pi 管工具循环**——steering/follow-up 队列、中止、事件流、
+并行工具执行、工具参数 schema 校验；**自研保留**——记忆/人设/
+权限闸/胶囊/断连队列/形象联动/BYOK 双协议+原生桥。
+
+- 依赖：只引 `@earendil-works/pi-agent-core` **1.11.0 精确锁定**
+  （`package.json` dependencies + lockfile）；pi-ai/pi-coding-agent
+  不作直接依赖、不进供应商实现。须明说：pi-agent-core 1.11.0 的
+  运行时传递依赖含 pi-ai/pi-schema，esbuild tree-shaking 后只剩
+  transcript/validation 小件随循环进 bundle（pi-schema 校验器占
+  大头），供应商 SDK（openai/anthropic/google/aws）与
+  pi-coding-agent 被构建门禁明令禁止混入。MIT 版权声明见
+  `THIRD_PARTY_NOTICES.md`，bundle 头带版权横幅。
+- 适配层 `src/modules/pi-agent.js`（唯一 import pi 的模块）：
+  自定义 streamFn 接现有 `llm.chatWithTools`/`chatStream`
+  （HttpStream 原生桥绕 CORS，不走浏览器 fetch 直连供应商、
+  不发 pi 归因头）；pi transcript 与双协议消息形状互转；
+  JSON 意图只认 user 轮次且缓冲不上屏；供应商不支持 tools
+  （400 提及 tool 且零 delta）降级 JSON 意图，后续轮不再试原生；
+  模型错误编码进 pi 事件流但原始 SaError code/partial 透传 UI。
+- 执行：工具表由注册表 `availableToolSchemas()` 同源生成；
+  `delegate_task` 非幂等标 `sequential`（整批串行防双派竞态），
+  只读工具 `parallel` 并发、结果按源序回喂。执行仍走
+  `toolLayer.execute`（权限闸/胶囊/断连队列单源不变）。
+  防打转上限不变：3 轮/4 调用/派单 1 次（beforeToolCall 拦截、
+  finishTurn 截断；steering/follow-up 排队时不截断、注入时计数
+  重置）。
+- steering/follow-up/中止：聊天 handle 暴露 `steer()`/`followUp()`
+  （无运行循环返回 false 不假排队），停止/清屏/销毁同步
+  `agent.abort()`。**残差**：composer busy 态仍禁发送，用户面
+  插话入口未开（需 UX 设计占位文案与气泡顺序，另线）；队列
+  本体与 handle 已通并有单测。
+- 构建：esbuild **0.28.2 精确锁定**（devDependency）。现有零依赖
+  构建最小改造——`scripts/build.mjs` 只把 `modules/pi-agent.js`
+  一件 esbuild bundle+tree-shaking+minify 替换转译产物进整图
+  指纹，其余 54 模块指纹图/改名/smoke 对账不变。构建门禁：
+  版本锁定与已装一致、bundle <200kB、无 Node 内置/全局
+  （`node:`/`process.`/`Buffer`/`require(`）、无供应商实现混入，
+  任一不过构建红。两次构建产物 sha256 一致（可复现）。
+- 体积实测（2026-12-22 本机）：pi bundle **83,990 B**；
+  dist JS 全量 1,179,242 B（基线 e245382）→ 1,259,716 B，
+  **增量 +80,474 B < 200kB 硬线**。bundle 在无
+  process/Buffer/require 的 vm 沙箱（WebView 形态）真加载并
+  跑通一轮工具循环；模拟器真链截图另线。
+- 验收：新增 `tests/pi-agent.test.mjs` 15 测（版本锁定/streamFn
+  事件流/双协议消息转换/原生循环/JSON 意图不上屏/降级/并行/
+  delegate 串行/steering/follow-up/中止/防打转/schema 校验/
+  错误透传/pi 派单断连胶囊队列）。全量单测 875 条
+  （874 过 + 1 跳，基线 860 条 859 过 + 1 跳，无回归）；
+  smoke PASS（55 模块全可达、157 边对账）。e2e-gate 在私密
+  modeBar 步失败，基线 e245382 同环境同点同败（存量环境问题，
+  非本次回归）；无 APK，verify-apk 未跑（明说）。
