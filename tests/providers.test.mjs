@@ -16,7 +16,7 @@ globalThis.localStorage = {
 
 const {
   PROVIDERS, DEFAULT_PROVIDER_ID, providerById, providerByBase,
-  modelsUrl, parseModelsPayload, pickDefaultModel, discoverModels,
+  modelsUrl, parseModelsPayload, pickDefaultModel, discoverModels, authHeaders,
   DiscoveryError, MODELS_CACHE_TTL_MS, sanitizeModelsCache, isCacheFresh,
   keyFingerprint, isUsableModelId, readBodyCapped,
 } = await import('../src/modules/providers.js');
@@ -60,6 +60,12 @@ test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未
   assert.equal(providerById('deepseek').source, 'ccp');
   assert.equal(providerById('kimi-cn').base, 'https://api.moonshot.cn/v1');
   assert.equal(providerById('kimi-cn').verified, false);
+  const go = providerById('opencode-go');
+  assert.equal(go.base, 'https://opencode.ai/zen/go/v1');
+  assert.equal(go.protocol, 'openai');
+  assert.equal(go.verified, false);
+  assert.equal(providerByBase('https://opencode.ai/zen/go/v1', 'openai').id, 'opencode-go');
+  assert.equal(modelsUrl(go.base), 'https://opencode.ai/zen/go/v1/models');
   assert.ok(providerById('custom-openai'));
   assert.ok(providerById('custom-anthropic'));
   // 旧预设 id 别名认供应商
@@ -73,6 +79,29 @@ test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未
     // 用户面 note 禁溯源黑话（R4 体验 P1）：CCP/Hermes/profile/ping/OAuth/协议口/端点
     assert.doesNotMatch(p.note, /CCP|Hermes|profile|ping|OAuth|协议口|端点/, p.id);
   }
+});
+
+test('OpenCode Go：x-opencode-session 稳定头只发 opencode.ai，不串别家', async () => {
+  const h1 = authHeaders({ protocol: 'openai', providerId: 'opencode-go', base: 'https://opencode.ai/zen/go/v1', key: KEY });
+  const h2 = authHeaders({ protocol: 'openai', base: 'https://opencode.ai/zen/go/v1', key: KEY });
+  assert.equal(h1.Authorization, `Bearer ${KEY}`);
+  assert.ok(h1['x-opencode-session']);
+  assert.equal(h1['x-opencode-session'], h2['x-opencode-session'], '同进程稳定');
+  const other = authHeaders({ protocol: 'openai', providerId: 'openai', base: 'https://api.openai.com/v1', key: KEY });
+  assert.equal(other['x-opencode-session'], undefined);
+  // 自动发现同口径：注入 fetch 抓头（真端点 URL 不出站）
+  let seen;
+  const r = await discoverModels({
+    base: 'https://opencode.ai/zen/go/v1', protocol: 'openai', key: KEY,
+    fetchImpl: async (url, init) => {
+      seen = { url, headers: init.headers };
+      return new Response(JSON.stringify({ data: [{ id: 'glm-5.2' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  assert.deepEqual(r.models, ['glm-5.2']);
+  assert.equal(seen.url, 'https://opencode.ai/zen/go/v1/models');
+  assert.equal(seen.headers['x-opencode-session'], h1['x-opencode-session']);
 });
 
 test('modelsUrl：/vN 结尾、裸 base、完整 endpoint 粘贴都不拼双层', () => {

@@ -9,10 +9,12 @@
 //     plugins/model-providers/*/  的 ProviderProfile（base_url/api_mode/
 //     auth_type），本机 hermes-v100 源码实查；未逐家真 key 实测，
 //     verified=false 的条目 UI/文档明说「未实测」，发现失败有手动兜底。
-//   - CCP 里的个人中转（qpcmqam/aiweber/trae 本地）与需额外请求头的
-//     opencode（x-opencode-session）不进内置目录：前者是私人地址不该
-//     随包分发，后者本模块不发额外头、接了也通不了——都走「自定义」
-//     或等额外头支持，README 明说。
+//   - CCP 里的个人中转（qpcmqam/aiweber/trae 本地）不进内置目录：
+//     私人地址不该随包分发，走「自定义」。
+//   - source='official'：OpenCode Go（2026-12-23 用户 Go 订阅需求）：
+//     官方端点 https://opencode.ai/zen/go/v1（OpenAI 兼容），官方
+//     要求带 x-opencode-session 稳定会话头（路由/缓存优化），
+//     authHeaders 已补；未真 key 实测，verified=false 明说。
 //
 // OAuth：Hermes 里 MiniMax/Anthropic/Qwen/Codex 有 OAuth 登录流，但那是
 // 桌面浏览器流程，移动端未接（无回调/令牌保管实现）；本目录一律走
@@ -48,9 +50,26 @@ import { resolveOutboundFetch } from './native-http.js';
 // https://localhost 返回 403，Web 兜底大概率仍挂、原生桥
 // 不受影响，未实测明说）。OpenAI/方舟预检连 Authorization
 // 都不放行，只能靠原生桥，换头救不了。
+// OpenCode Go 官方要求 x-opencode-session：每会话一个稳定 id
+// （路由/提示缓存优化）。只生成随机串、不含设备/账号信息；
+// 本进程内稳定，重启换新——不落盘、不当标识符用。
+let opencodeSessionId = '';
+function opencodeHeaders(providerId, base) {
+  let host = '';
+  try { host = new URL(base).hostname; } catch { host = ''; }
+  if (providerId !== 'opencode-go' && host !== 'opencode.ai') return {};
+  if (!opencodeSessionId) {
+    opencodeSessionId = globalThis.crypto?.randomUUID?.()
+      || `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return { 'x-opencode-session': opencodeSessionId };
+}
+
 export function authHeaders({ protocol = 'openai', providerId = '', base = '', key = '' } = {}) {
   if (!key) return {};
-  if (protocol !== 'anthropic') return { Authorization: `Bearer ${key}` };
+  if (protocol !== 'anthropic') {
+    return { Authorization: `Bearer ${key}`, ...opencodeHeaders(providerId, base) };
+  }
   let host = '';
   try { host = new URL(base).hostname; } catch { host = ''; }
   if (providerId === 'anthropic' || host === 'api.anthropic.com') {
@@ -60,7 +79,7 @@ export function authHeaders({ protocol = 'openai', providerId = '', base = '', k
       'anthropic-dangerous-direct-browser-access': 'true',
     };
   }
-  return { Authorization: `Bearer ${key}` };
+  return { Authorization: `Bearer ${key}`, ...opencodeHeaders(providerId, base) };
 }
 
 // 私有/局域网端点判定（llama.cpp/Ollama 等本地服务）：loopback/private/
@@ -185,6 +204,15 @@ export const PROVIDERS = [
     note: '填 OpenRouter 的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: 'OpenRouter 生图本版未适配（未实测）。' },
     vision: { supported: 'unknown', note: '取决于所选模型是否带 vision，可试发。' },
+  },
+  {
+    id: 'opencode-go', label: 'OpenCode Go', vendor: 'OpenCode',
+    protocol: 'openai', base: 'https://opencode.ai/zen/go/v1',
+    auth: 'api_key', source: 'official', verified: false,
+    fallbackModels: ['glm-5.2', 'deepseek-v4-pro', 'kimi-k2.6'],
+    note: '填 OpenCode Go 订阅的 key（opencode.ai 登录后复制），模型列表自动拉。未实测：列表拉不到可手填模型名；其中 MiniMax/Qwen 系走另一套接口，选了聊不通就换 GLM/Kimi/DeepSeek 系。',
+    imageGen: { supported: false, note: 'OpenCode Go 生图未实测，暂未开放；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: '取决于所选模型是否带视觉，可试发，未实测。' },
   },
   {
     id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',

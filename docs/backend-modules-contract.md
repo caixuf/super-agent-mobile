@@ -525,7 +525,7 @@ key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点�
 - **目录来源标注口径**：每条带 `source`（ccp/hermes/custom）+ `verified`
   布尔；溯源细节只写代码注释，**用户面 note 只留人话**（填哪家的 key、
   国内/国际不通用、未实测），禁止把 CCP/Hermes/profile/ping/OAuth 流等
-  内部词倒给用户；目录共 13 家（命名 11 + 自定义 2）：已实测 2 家
+  内部词倒给用户；目录共 14 家（命名 12 + 自定义 2，含 OpenCode Go）：已实测 2 家
   （MiniMax 国内/DeepSeek，`verified=true`），命名未实测 9 家目录
   按钮带「未实测」角标，自定义 2 家无角标（用户自填地址，无实测
   概念；`verified=false` 不等于带角标）。无内置 key；
