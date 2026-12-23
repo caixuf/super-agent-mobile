@@ -3,6 +3,7 @@ package top.caixuf.superagent;
 import android.Manifest;
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -689,6 +690,49 @@ public class VoicePlugin extends Plugin {
             ev.put("kind", "tts-end");
             emit(ev);
         }
+    }
+
+    /**
+     * audioRoute()：当前媒体出声路由，供 UI 在朗读前明示
+     * 「扬声器外放/走耳机」（隐私出口）。USAGE_MEDIA 在连
+     * 耳机时系统自动走耳机，这里只测不改路由：有线/蓝牙/
+     * USB 耳机在输出设备表里 = headset，否则 speaker；
+     * 测不到回 unknown，UI 明说不编造。听筒不算耳机——
+     * 媒体流不会走听筒，报 speaker 才诚实。
+     */
+    @PluginMethod
+    public void audioRoute(PluginCall call) {
+        JSObject r = new JSObject();
+        try {
+            AudioManager am = (AudioManager) getContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                r.put("route", "unknown");
+                r.put("headset", false);
+                call.resolve(r);
+                return;
+            }
+            boolean headset = false;
+            for (AudioDeviceInfo d
+                    : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                        || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                        || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    headset = true;
+                    break;
+                }
+            }
+            r.put("route", headset ? "headset" : "speaker");
+            r.put("headset", headset);
+        } catch (Throwable e) { // 低版本无 getDevices 等，一律 unknown
+            r.put("route", "unknown");
+            r.put("headset", false);
+        }
+        call.resolve(r);
     }
 
     @PluginMethod

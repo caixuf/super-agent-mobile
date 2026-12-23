@@ -120,6 +120,7 @@ export function createVoiceFacade({
   let prepared = null; // prepare 结果缓存（模型下载后失效重备）
   let speakInterrupted = false; // 切句队列打断标志
   let speakGen = 0; // 朗读世代：新读/停止顶掉旧读，旧队列不再送句
+  let listenGen = 0; // 开听世代：取消/关 sheet 后异步启动回来立即停麦
 
   wireVoiceEvents(bridge, session, {
     onFinal: (text) => {
@@ -135,7 +136,10 @@ export function createVoiceFacade({
   subscribeVoiceEvents(bridge, (ev) => {
     if (!ev) return;
     if (ev.kind === 'vad') levelCb?.(levelFromRms(ev.rms));
-    else if (ev.kind === 'level') speakLevelCb?.(levelFromRms(ev.rms));
+    // 旧读电平不串到新读：回调带世代，过期直接丢。
+    else if (ev.kind === 'level' && speakLevelCb?.gen === speakGen) {
+      speakLevelCb.cb(levelFromRms(ev.rms));
+    }
   });
   session.subscribe((snap) => {
     if (snap.state === 'listening') partialCb?.(snap.partialText);
@@ -198,7 +202,10 @@ export function createVoiceFacade({
     },
 
     async startListening({ onPartial, onLevel } = {}) {
+      const gen = ++listenGen;
       const prep = await ensurePrepared();
+      // 准备途中被取消/关 sheet：不许回来自己开麦。
+      if (gen !== listenGen) return;
       if (!prep?.asrReady) {
         throw new Error('识别模型还没下载好，先下载语音模型再开麦（打字不受影响）');
       }
@@ -210,8 +217,13 @@ export function createVoiceFacade({
       try {
         await bridge.startListening({ vadSilenceMs: VAD_SILENCE_MS });
       } catch (e) {
-        session.fail(e);
+        if (gen === listenGen) session.fail(e);
         throw e;
+      }
+      if (gen !== listenGen) {
+        // 原生开麦在途时被取消：刚开起来立刻停，不留活麦。
+        try { await bridge.stopListening(); } catch { /* 已停 */ }
+        if (session.state === 'listening') session.cancel('stale-start');
       }
     },
 
@@ -232,9 +244,27 @@ export function createVoiceFacade({
     },
 
     cancelListening() {
+      listenGen += 1; // 作废在途开听，回来自停
       finalText = '';
       finalWaiter = null;
+      partialCb = null;
+      levelCb = null;
       session.cancel('user');
+      // session 已 idle 但原生可能刚开麦（启动竞态）：直停原生兜底。
+      try { bridge.stopListening(); } catch { /* 已停 */ }
+    },
+
+    // 当前出声路由：原生 audioRoute 可选方法（旧包没有回
+    // unknown，UI 明说测不到，不编造耳机状态）。
+    async audioRoute() {
+      if (typeof bridge.audioRoute !== 'function') return 'unknown';
+      try {
+        const r = await bridge.audioRoute();
+        const route = typeof r === 'string' ? r : r?.route;
+        if (route === 'headset' || r?.headset === true) return 'headset';
+        if (route === 'speaker') return 'speaker';
+        return 'unknown';
+      } catch { return 'unknown'; }
     },
 
     // 当前形象音色（UI 明示用谁的声音读；未知形象回落小桃
@@ -247,6 +277,9 @@ export function createVoiceFacade({
     // onEnd；被打断/被新一句顶掉不调 onEnd（不冒充播完）。
     // 清洗后无可朗读文字/合成模型未就绪明说失败，不假成功。
     async speak(text, { onLevel, onEnd } = {}) {
+      // 世代在入口同步占位（旧实现 await prepare 后才占位：
+      // 准备途中点停止/新读顶掉，回来照样开口串话）。
+      const gen = ++speakGen;
       const sentences = splitSpeakSentences(text);
       if (!sentences.length) {
         const e = new Error('这条回复没有能朗读的文字（可能只有代码或符号）');
@@ -254,17 +287,17 @@ export function createVoiceFacade({
         throw e;
       }
       const prep = await ensurePrepared();
+      if (gen !== speakGen) return { interrupted: true, voice: null };
       if (!prep?.ttsReady) {
         const e = new Error('合成模型还没下载好，现在只能看文字回复');
         e.code = 'voice/models-missing';
         throw e;
       }
       const voice = voiceForPersona(getPresetId());
-      const gen = ++speakGen;
       if (session.state === 'listening' || session.state === 'speaking') {
         session.cancel('speak'); // 新一句顶掉旧态（原生 speak 同口径）
       }
-      speakLevelCb = onLevel || null;
+      speakLevelCb = onLevel ? { gen, cb: onLevel } : null;
       speakEndCb = onEnd || null;
       speakInterrupted = false;
       session.beginSpeaking();
@@ -308,6 +341,8 @@ export function createVoiceFacade({
     stopSpeaking() {
       speakGen += 1;
       speakInterrupted = true;
+      speakLevelCb = null;
+      speakEndCb = null;
       try { bridge.stopSpeaking(); } catch { /* 原生已停 */ }
       if (session.state === 'speaking') session.cancel('interrupt');
     },

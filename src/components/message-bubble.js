@@ -1,6 +1,9 @@
 // C05 消息气泡 — 纯展示组件（契约 docs/frontend-components-contract.md §3 C05）
 // props: { role:'user'|'assistant', text, at, status:'done'|'streaming'|'typing'|'error',
-//          footnote?, avatarSrc?, avatarAlt?, onRetry?, onCopy?, onFootnote? }
+//          footnote?, avatarSrc?, avatarAlt?, onRetry?, onCopy?, onFootnote?, onSpeak? }
+// 朗读入口（P1）：助理已完成消息带「朗读」钮，onSpeak 注入优先，
+// 缺省走全局语音句柄 __saVoiceUi.speakReply（文字回复也能听）；
+// 语音未准备好明说不假装。朗读会出声，aria 明示扬声器/耳机。
 // update({text,status,footnote,avatarSrc,at}) 供流式增量：只改文本节点
 // 内容，不重建 DOM。用户文本一律走 textContent 原样（契约 §2.3）；
 // 助理回复走 primitives renderInlineMd 单源行内富文本
@@ -27,8 +30,11 @@ export function mountMessageBubble(el, props = {}) {
     avatarAlt: props.avatarAlt || '',
     images: Array.isArray(props.images) ? props.images : [],
   };
-  let { onRetry, onCopy, onFootnote, onDeleteImage } = props;
+  let { onRetry, onCopy, onFootnote, onDeleteImage, onSpeak } = props;
   let copyTimer = 0;
+  let speakTimer = 0;
+  let speakSeq = 0; // 朗读世代：连点/切换消息旧回调不复活
+  let speaking = false;
   let destroyed = false;
 
   el.classList.add('message-bubble', `message-bubble--${state.role}`);
@@ -148,6 +154,51 @@ export function mountMessageBubble(el, props = {}) {
     }, 1600);
   });
 
+  const speakBtn = document.createElement('button');
+  speakBtn.type = 'button';
+  speakBtn.className = 'message-bubble__op message-bubble__speak';
+  speakBtn.innerHTML = '<span>朗读</span>';
+  speakBtn.setAttribute('aria-label', '朗读这条回复（会从扬声器或耳机出声）');
+  speakBtn.addEventListener('click', async () => {
+    const label = speakBtn.querySelector('span');
+    if (speaking) {
+      // 再点停止：世代递增，旧朗读收尾不把按钮状态搅回去。
+      speakSeq += 1;
+      speaking = false;
+      label.textContent = '朗读';
+      try {
+        if (onSpeak?.stop) onSpeak.stop();
+        else globalThis.__saVoiceUi?.stopSpeaking?.();
+      } catch { /* 已停 */ }
+      return;
+    }
+    const seq = ++speakSeq;
+    const speak = typeof onSpeak === 'function' ? onSpeak
+      : globalThis.__saVoiceUi?.speakReply?.bind(globalThis.__saVoiceUi);
+    if (!speak) {
+      label.textContent = '语音还没准备好';
+      clearTimeout(speakTimer);
+      speakTimer = setTimeout(() => { label.textContent = '朗读'; }, 1600);
+      return;
+    }
+    speaking = true;
+    label.textContent = '停止';
+    let ok = false;
+    try {
+      const r = await speak(state.text);
+      ok = r?.ok !== false;
+    } catch { ok = false; }
+    if (destroyed || seq !== speakSeq) return; // 已停/已切换，旧回调不复活
+    speaking = false;
+    label.textContent = ok ? '朗读' : '没读出来';
+    if (!ok) {
+      clearTimeout(speakTimer);
+      speakTimer = setTimeout(() => {
+        if (seq === speakSeq) label.textContent = '朗读';
+      }, 1600);
+    }
+  });
+
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
   retryBtn.className = 'message-bubble__op message-bubble__op--retry';
@@ -162,7 +213,7 @@ export function mountMessageBubble(el, props = {}) {
 
   const ops = document.createElement('span');
   ops.className = 'message-bubble__ops';
-  ops.append(timeEl, copyBtn);
+  ops.append(timeEl, copyBtn, speakBtn);
   meta.append(ops, retryBtn, footnoteEl);
   col.append(bubble, meta);
   el.append(col);
@@ -231,6 +282,10 @@ export function mountMessageBubble(el, props = {}) {
 
     const hasText = !!state.text.trim();
     copyBtn.hidden = !hasText || state.status === 'typing' || state.status === 'streaming';
+    // 朗读只给助理已完成回复（流式/思考/错误态不读半截）；
+    // 与复制同属 meta 操作，长按气泡显现，不占常驻版面。
+    speakBtn.hidden = !(state.role === 'assistant' && hasText
+      && state.status === 'done');
     retryBtn.hidden = !(state.status === 'error' && onRetry);
 
     if (state.footnote) {
@@ -260,7 +315,8 @@ export function mountMessageBubble(el, props = {}) {
       }
       if (state.role === 'assistant') avatarFallback.textContent = state.avatarAlt || '桃';
     }
-    meta.hidden = timeEl.hidden && copyBtn.hidden && retryBtn.hidden && footnoteEl.hidden;
+    meta.hidden = timeEl.hidden && copyBtn.hidden && speakBtn.hidden
+      && retryBtn.hidden && footnoteEl.hidden;
   }
 
   // 复制+时间默认收起减 clutter（R2 P2）：悬停/聚焦由 CSS 显现，
@@ -298,13 +354,16 @@ export function mountMessageBubble(el, props = {}) {
       if (next.onRetry !== undefined) onRetry = next.onRetry;
       if (next.onCopy !== undefined) onCopy = next.onCopy;
       if (next.onFootnote !== undefined) onFootnote = next.onFootnote;
+      if (next.onSpeak !== undefined) onSpeak = next.onSpeak;
       if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
       if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
       render();
     },
     destroy() {
       destroyed = true;
+      speakSeq += 1; // 在途朗读回调不复活已销毁气泡
       clearTimeout(copyTimer);
+      clearTimeout(speakTimer);
       clearTimeout(pressTimer);
       el.replaceChildren();
       el.classList.remove('message-bubble', `message-bubble--${state.role}`);

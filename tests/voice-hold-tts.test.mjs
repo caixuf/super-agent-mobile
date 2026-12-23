@@ -182,7 +182,7 @@ test('误触短按不误发：丢弃回 ready 人话提示，不进报错页', a
   handle.destroy();
 });
 
-test('pointercancel 不直取消：走宽限，超时发送已说内容', async () => {
+test('pointercancel 不自动发：走宽限，超时留草稿待确认', async () => {
   const adapter = fakeAdapter({ finalText: '你好呀' });
   const { phone, handle, sent } = mount(adapter);
   await handle.open();
@@ -192,8 +192,16 @@ test('pointercancel 不直取消：走宽限，超时发送已说内容', async 
   adapter.emitPartial('你好呀');
   dom.fire(hold, 'pointercancel', { pointerId: 1, clientX: 100, clientY: 600 });
   assert.equal(handle.getState(), 'listening', '系统抢指针不整句取消');
+  assert.match(q(phone, '.voice-hint').textContent, /不会自动发/);
   await sleep(GRACE + 120);
-  assert.deepEqual(sent, ['你好呀']);
+  assert.deepEqual(sent, [], '被抢指针绝不自动发送半句');
+  assert.equal(handle.getState(), 'ready');
+  assert.equal(handle.getDraft(), '你好呀', '已识别文字留草稿');
+  assert.match(q(phone, '.voice-status').textContent, /还没发/);
+  assert.equal(q(phone, '.voice-draft-send').hidden, false);
+  dom.fire(q(phone, '.voice-draft-send'), 'click', {});
+  await sleep(80);
+  assert.deepEqual(sent, ['你好呀'], '用户亲手确认才发');
   handle.destroy();
 });
 
