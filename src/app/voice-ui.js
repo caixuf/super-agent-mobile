@@ -609,15 +609,15 @@ const el = (tag, cls, text) => {
  * 句柄另暴露 speakReply(text)/stopSpeaking()/setTtsMode()，
  * 供聊天层将来给任意回复挂手动朗读（本层不侵入气泡组件）。
  *
- * 【给装配层 assembly 的接线点】私密接线二选一（都已实现，
- * 装配只需传，D 线在改 assembly 时接上）：
+ * 【给装配层 assembly 的接线点】私密接线两路都传（都已实现）：
  *   ① props 传 isPrivateMode: () => llm.privateMode ||
  *      llm.privateModeUnknown（每次判定现查，天然最新）；
- *   ② 或句柄 update({ privateMode })：装配初值传一次 +
- *      私密开关每次变化时调用（只在变化时调，重复传 true
- *      不会反复停播）。开启瞬间正在朗读/准备朗读的立即
- *      停播、落盘草稿副本清掉；自动朗读闸 fail-closed。
- *   两者都不传时本层查 security 私密闸单源兜底。
+ *   ② 句柄 update({ privateMode })：私密开关每次变化时调用
+ *      （只在变化时调，重复传 true 不会反复停播）。开启瞬间
+ *      正在朗读/准备朗读的立即停播、落盘草稿副本清掉。
+ *   判定 OR 口径：两路任一 on/unknown 即 fail-closed 不自动
+ *   朗读，一路的 false 不压另一路的 true。两者都不传时本层
+ *   查 security 私密闸单源兜底。
  * 【给 D 线卡面】主动出声停止：__saVoiceUi.stopSpeaking()
  * （sheet 收回 ready）或门面 __saVoice.stopSpeaking()
  * （纯停播），均幂等、准备期有效。
@@ -669,21 +669,33 @@ export function mountVoiceUi(anchor, props = {}) {
   let draftPersisted = false; // 已落盘（私密/未知时 false，UI 明说只留当前页面）
   let audioRoute = 'unknown'; // headset|speaker|unknown（外放明示）
   let sheetGen = 0; // 关 sheet/销毁世代：异步启动回来已关就立即停麦/停播
-  let privateOverride; // update({privateMode}) 注入；undefined=查私密闸单源
-  // 私密态：props.isPrivateMode 注入优先，其次 update 注入，
-  // 缺省查 security 私密闸（llm_cfg.privateMode 单一真相源，
-  // 未知 fail-closed 不自动朗读）。
+  let privateOverride; // update({privateMode}) 注入；undefined=未注入
+  // 私密态 OR 口径（I线 P1）：privateOverride 与现查回调
+  // isPrivateMode 任一 on/unknown 即 fail-closed——override 传
+  // 了 false 不许压过回调的 true（装配两路都接时一路滞后
+  // 另一路先知道，宁可不念不许误念）；回调抛错/回非布尔
+  // 按 unknown。两者都没注入才看挂载初值/私密闸单源。
   function privateState() {
-    try {
-      // update({privateMode}) 是运行时最新值，压过回调与挂载初值
-      // （装配层变化时真传，见 assembly refreshEnv）。
-      if (privateOverride !== undefined) return privateOverride ? 'on' : 'off';
-      if (typeof props.isPrivateMode === 'function') {
-        return props.isPrivateMode() ? 'on' : 'off';
+    const states = [];
+    if (privateOverride !== undefined) {
+      states.push(privateOverride ? 'on' : 'off');
+    }
+    if (typeof props.isPrivateMode === 'function') {
+      try {
+        const v = props.isPrivateMode();
+        states.push(v === true || v === 'on' ? 'on'
+          : v === false || v === 'off' ? 'off' : 'unknown');
+      } catch { states.push('unknown'); }
+    }
+    if (!states.length) {
+      if (props.privateMode !== undefined) {
+        return props.privateMode ? 'on' : 'off';
       }
-      if (props.privateMode !== undefined) return props.privateMode ? 'on' : 'off';
-      return privateModeGateState().state;
-    } catch { return 'unknown'; }
+      try { return privateModeGateState().state; } catch { return 'unknown'; }
+    }
+    if (states.includes('on')) return 'on';
+    if (states.includes('unknown')) return 'unknown';
+    return 'off';
   }
   async function refreshAudioRoute() {
     try {

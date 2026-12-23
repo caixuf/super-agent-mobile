@@ -306,7 +306,11 @@ const ACK_ONLY = new Set(['嗯', '嗯嗯', '哦', '哦哦', '好', '好的', '�
   'ok', 'okay', 'yes', 'no', '哈哈', '哈哈哈', '呵呵', '嘿嘿', '晚安', '早安',
   '谢谢', '辛苦了', '在吗', '在', '来了', '好嘞', '嗯哼', '啊', '呀', '哎']);
 const COMMAND_START = /^(帮我|请帮我|请|给我|麻烦你|打开|关闭|关掉|设置一下|设置|查一下|查查|搜一下|搜索|提醒我|记住|记一下|删掉|删除|发给|打电话给|订一张|订个|买个|买一下|写一[个篇封条]|生成一|画一[张个]|把.+?(打开|关掉|删掉|发给|设置成))/;
-const SENSITIVE_HOOK = /密码|验证码|身份证|银行卡|卡号|私钥|api\s*key|token|secret/i;
+// 指令外壳不只在句首（「明天的纪要帮我整理…」也是纯指令）
+const COMMAND_ANYWHERE = /帮我|请你|麻烦你|拜托你/;
+// 真实处境词：指令外壳里带纠结/难受/累的是话题不是纯指令
+const SITUATION_HOOK = /纠结|睡不着|失眠|难受|不舒服|好累|很累|太累|压力|担心|害怕|焦虑|紧张|难过|想哭|生气|烦躁|头疼|胃疼|生病|复查|梦见/;
+const SENSITIVE_HOOK = /密码|口令|密钥|令牌|手机号|手机号码|验证码|身份证|银行卡|卡号|私钥|api\s*key|token|secret/i;
 
 const normalizeHookText = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const strippedHook = (t) => normalizeHookText(t)
@@ -322,8 +326,11 @@ export function isQualityHookText(raw, { kind = 'topic' } = {}) {
   if (/^(.)\1+$/.test(bare)) return false; // 啊啊啊/哈哈哈式重复
   if (/^[0-9\p{P}\p{S}\s]+$/u.test(bare)) return false; // 纯数字符号（中文不是 \w，别用 \W）
   if (/https?:\/\//i.test(t) || SENSITIVE_HOOK.test(t)) return false;
-  // 纯指令不作钩子；长句带真实处境（纠结/想/累）的是话题不是指令
-  if (COMMAND_START.test(t) && bare.length < 18) return false;
+  // 纯指令不作钩子，长指令同样过滤（I线 P2）：指令外壳无论
+  // 多长、无论句首句中，没有真实处境词就是派活不是话题；
+  // 带纠结/睡不着/难受等处境的长句是指令外壳的话题，保留。
+  if ((COMMAND_START.test(t) || COMMAND_ANYWHERE.test(t))
+    && (bare.length < 18 || !SITUATION_HOOK.test(t))) return false;
   return true;
 }
 

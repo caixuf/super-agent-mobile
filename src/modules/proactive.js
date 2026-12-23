@@ -625,7 +625,29 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         { id: msgId, at, personaId: botId, signal: pick.signal, title, body, delivered, source }].slice(-50);
       fresh.unread = { ...(fresh.unread || {}),
         [botId]: ((fresh.unread || {})[botId] || 0) + 1 };
-      saveState(fresh);
+      // 任务队列合并：入队落盘失败/投递期间新入队的任务不许被
+      // fresh 重读冲掉（本轮报的任务已清，其余保留下轮报）。
+      if (pick.signal !== 'task' && state.pendingTasks.length) {
+        const have = new Set(fresh.pendingTasks.map((t) => t.id));
+        fresh.pendingTasks = [...fresh.pendingTasks,
+          ...state.pendingTasks.filter((t) => !have.has(t.id))].slice(-10);
+      }
+      // 记账落盘回读验证（I线 P2）：存不下不假 send——通知已发
+      // 的明说不一致（装配层 toast），没发的整条拦下；不落流
+      // 不出卡不计未读，账面与用户所见一致。
+      const wrote = saveState(fresh);
+      const persisted = wrote !== false
+        && (loadState().bots[botId]?.log || []).some((e) => e.id === msgId);
+      if (!persisted) {
+        return {
+          send: false, reason: 'persist-failed', signal: pick.signal,
+          id: msgId, personaId: botId, at, title, body, delivered,
+          suppressedAfterDeliver: true,
+          notice: delivered !== 'none'
+            ? '这条主动通知已经发出去了，但记账没存上（存储可能满了），我没把它落进聊天记录，通知和记录对不上是这么回事'
+            : '这条主动刚要发，但记账没存上（存储可能满了），已经拦下，没发也没记账',
+        };
+      }
       return { send: true, id: msgId, personaId: botId, at, harem,
         signal: pick.signal, title, body, delivered, source, reason: 'sent' };
     },
@@ -641,12 +663,17 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     async evaluate(input = {}) {
       const first = await this.evaluateOne(input);
       if (first.send) return first;
+      // 投递途中被抑制（切形象/暂停/私密/记账失败）：通知可能
+      // 已经发出去了，notice 必须原样交回装配层明说，绝不
+      // fallthrough 让被冷落的她再投递一条（双投递+吞 notice）。
+      if (first.suppressedAfterDeliver) return first;
       const settings = loadSettings();
       if (!settings.haremIdle || !settings.signals.idle) return first;
-      if (['disabled', 'paused-today', 'quiet-hours', 'daily-cap',
-        'private', 'min-gap', 'exit-blocked', 'deliver-failed'].includes(first.reason)) {
-        return first;
-      }
+      // fallthrough 白名单（I线 P1）：只有「当前形象没信号/
+      // 已去重」才轮到被冷落的她；superseded/persona-switched/
+      // guard-unknown/private/paused/quiet/cap/min-gap/投递失败
+      // 等一律不双投递——黑名单漏一个 reason 就双发，白名单兜底。
+      if (!['no-signal', 'deduped'].includes(first.reason)) return first;
       const currentId = resolvePersona(input.persona).id;
       const state = loadState();
       const candidates = (Array.isArray(input.harem) ? input.harem : [])
@@ -660,7 +687,11 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const r = await this.evaluateOne({
           ...input, persona: cand.personaId, mode: cand.mode,
           intimacyLevel: cand.intimacyLevel, hook: cand.hook,
-          taskEvent: null, reminders: [], context: null, emotion: null,
+          taskEvent: null, reminders: [], context: null,
+          // 情绪各归各（I线 P2）：当前形象的 emotion/emotionMood
+          // 不许串给她；候选自带才用自带的，没有就空着不编。
+          emotion: cand.emotion ?? null,
+          emotionMood: cand.emotionMood ?? null,
         }, { harem: true });
         if (r.send) return r;
         if (!['no-signal', 'deduped'].includes(r.reason)) return r;
@@ -681,9 +712,14 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       const { id: currentId, bot } = botOf(state, input.persona);
       if (state.sentDate === dateKey(at) && state.sentToday >= settings.dailyCap) return null;
       const options = [];
-      // 触发时刻小抖动防背作息表；落进静默推到静默结束不丢预约
-      const settle = (base, key, maxJitter = 20 * 60e3) =>
-        pushOutOfQuiet(base + jitterMsFor(key, maxJitter), settings);
+      // 触发时刻小抖动防背作息表；落进静默推到静默结束不丢预约，
+      // 推迟后保留同一份抖动（I线 P2）：不许全挤在静默结束
+      // 整点（如 07:00:00）一起响，作息表照样背得出来。
+      const settle = (base, key, maxJitter = 20 * 60e3) => {
+        const jitter = jitterMsFor(key, maxJitter);
+        const pushed = pushOutOfQuiet(base + jitter, settings);
+        return pushed === base + jitter ? pushed : pushed + jitter;
+      };
       if (settings.signals.idle && bot.lastChatAt > 0) {
         const threshold = idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel)
           * Math.min(3, 1 + bot.idleStreak);
@@ -783,15 +819,21 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (!loadSettings().enabled || this.isPausedToday()) return null;
       return { ...wake, body: gen.text, source: gen.source };
     },
-    /** 一键暂停今天（用户级）；跨日自动恢复。预约中的原生关怀由装配层取消。 */
-    /** 返回 {ok, pausedDate}：落盘回读验证，存不下 ok:false 明说。 */
+    /** 一键暂停今天（用户级）；跨日自动恢复。暂停窗内（今天）
+     *  到期的预约账清掉（装配层同步取消原生）；明天及以后才
+     *  到期的预约保留账+原生（暂停跨日自动恢复，不误清明日
+     *  09:00 的预约，I线 P1）。 */
+    /** 返回 {ok, pausedDate, retainedWake}：落盘回读验证。 */
     pauseToday(at = now()) {
       const s = loadState();
       s.pausedDate = dateKey(at);
-      s.pendingWake = null;
+      const d = new Date(at);
+      const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      const retainedWake = !!(s.pendingWake && s.pendingWake.fireAt >= tomorrow);
+      if (!retainedWake) s.pendingWake = null;
       const wrote = saveState(s);
       const ok = wrote !== false && loadState().pausedDate === s.pausedDate;
-      return { ok, pausedDate: s.pausedDate };
+      return { ok, pausedDate: s.pausedDate, retainedWake };
     },
     resumeToday() {
       const s = loadState();
@@ -858,10 +900,29 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         && loadState().pendingWake?.id === s.pendingWake.id;
       return { ...s.pendingWake, persisted };
     },
-    /** 预约取消/被新预约顶掉/私密开启：清掉待触发账（不落流、不计数）。 */
+    /** 预约取消/被新预约顶掉/私密开启：清掉待触发账（不落流、不计数）。
+     *  只许显式取消通路用（原生同步取消）；drain 通路走
+     *  dropFiredWake，未到期不误清。 */
     dropPendingWake() {
       const s = loadState();
       if (s.pendingWake) { s.pendingWake = null; saveState(s); }
+    },
+    /** 待触发预约账原样看（未到期也看）：装配层判断暂停时
+     *  明日预约是否保留、要不要取消原生。 */
+    peekPendingWake() {
+      return loadState().pendingWake;
+    },
+    /**
+     * drain 只 drop 已到期预约（I线 P1）：暂停/私密时到点的
+     * 预约不落流不计数清账；未到期的保留账（原生还 armed，
+     * 暂停跨日恢复/私密关闭后照常触发落流），不误清。
+     * 返回是否真清掉（落盘失败 false，账还在下次再对）。
+     */
+    dropFiredWake(at = now()) {
+      const s = loadState();
+      if (!s.pendingWake || s.pendingWake.fireAt > at) return false;
+      s.pendingWake = null;
+      return saveState(s) !== false;
     },
     /**
      * peek 已到点触发的预约关怀：只看不清账不计数。装配层先
@@ -904,7 +965,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
      *  （通知原生可能已响，落流这步尊重暂停，不事后补塞）。 */
     drainFiredWake(at = now()) {
       if (loadState().pausedDate === dateKey(at)) {
-        this.dropPendingWake();
+        this.dropFiredWake(at); // 只清已到期，未到期保留账不误清
         return null;
       }
       const wake = this.peekFiredWake(at);

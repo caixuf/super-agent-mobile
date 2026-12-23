@@ -22,7 +22,7 @@ import {
 } from '../modules/image-gen.js';
 import { mountAvatarStage } from './avatar-stage.js';
 import { createProactive, formatProactiveLedger } from '../modules/proactive.js';
-import { createGreeting, formatGreetingLedger } from '../modules/greeting.js';
+import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 import { composeIdentityPrompt } from '../modules/identity-anchor.js';
 
@@ -626,12 +626,16 @@ export function mountAvatarPicker(root, props = {}) {
           }
           try {
             await speak('是我，主动找你的时候，我就这样叫你');
-            // 试听是手动点播照念；自动朗读手动档时她主动开口不出声，明说不误导
-            let ttsManual = false;
-            try { ttsManual = localStorage.getItem('sa_voice_tts_mode_v1') === 'manual'; } catch { /* 读不到按自动 */ }
-            say(ttsManual
+            // 试听是手动点播照念；ttsMode fail-closed 同口径
+            // （I线 P2）：手动档/读不出来（垃圾值/读失败）时她
+            // 主动开口不出声，明说不误导，不许读不到按自动。
+            const ttsMode = readTtsMode(localStorage);
+            say(ttsMode === 'manual'
               ? '试听念出来了；但自动朗读现在是手动档，她主动开口时只出文字（卡片会明说），切到自动朗读才会念'
-              : '好，她主动开口时会这样出声叫你（只在 App 前台）', 'ok');
+              : ttsMode === 'unknown'
+                ? '试听念出来了；但朗读模式读不出来（设置可能损坏），她主动开口时先只出文字，去语音里点自动朗读开关重新选一下才会念'
+                : '好，她主动开口时会这样出声叫你（只在 App 前台）',
+            ttsMode === 'auto' ? 'ok' : 'error');
           } catch (e) {
             say(`开关开了，但刚才没念出来：${e?.message || '语音没准备好'}。她主动开口时先出文字`, 'error');
           }
@@ -754,7 +758,8 @@ export function mountAvatarPicker(root, props = {}) {
         const c = wantPause ? care.pauseToday() : care.resumeToday();
         paintLedger();
         let nativeOk = true;
-        if (wantPause) {
+        // 明日预约保留账时不取消原生（与装配层同口径，I线 P1）
+        if (wantPause && !c?.retainedWake) {
           const native = globalThis.Capacitor?.Plugins?.Secretary;
           if (native?.scheduleCare) {
             try { await native.scheduleCare({ fireAt: 0 }); }

@@ -241,7 +241,12 @@ export function createAssembly(ctx) {
     if (!gate.speak) {
       const msg = speakGateMessage(gate);
       if (card && msg) card.setSpeakFailed(msg);
-      else if (!card && gate.reason === 'tts-unknown') toast('朗读模式读不出来（设置可能损坏），这句没出声，文字在聊天里；去语音里点自动朗读开关重新选一下', { type: 'error' });
+      // care 路无卡时（闸不过不出卡）toast 明说为何不出声
+      // （I线 P2 体验/可玩性）：tts-manual/静默/unknown 不许
+      // 静默吞掉，用户开着出声却听不到要知道原因；speak-off
+      // 是用户没开、background toast 也看不见，不打扰。
+      else if (!card && msg && ['tts-manual', 'quiet-hours', 'tts-unknown']
+        .includes(gate.reason)) toast(msg, { type: 'error' });
       return gate;
     }
     const voice = globalThis.__saVoice;
@@ -306,6 +311,28 @@ export function createAssembly(ctx) {
     careTail = Promise.allSettled([careTail, run]).then(() => {});
     return run;
   }
+  // 明日及以后才到期的预约（I线 P1）：暂停今天不误清、不取消
+  // 原生——暂停跨日自动恢复，明日 09:00 的预约照常触发。
+  function retainedWakeAfterToday() {
+    try {
+      const wake = proactive.peekPendingWake?.()
+        || proactive.state?.().pendingWake;
+      if (!wake || !Number.isFinite(wake.fireAt)) return null;
+      const d = new Date();
+      const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      return wake.fireAt >= tomorrow ? wake : null;
+    } catch { return null; }
+  }
+  // drain 只 drop 已到期预约：未到期保留账不误清（暂停/私密同口径）。
+  function dropDueWake() {
+    try {
+      if (typeof proactive.dropFiredWake === 'function') {
+        proactive.dropFiredWake();
+      } else if (proactive.peekFiredWake?.()) {
+        proactive.dropPendingWake();
+      }
+    } catch { /* 清账失败账还在，下次 drain 再对 */ }
+  }
 
   // 一键暂停/恢复今天（问候卡+形象页同一通路）：世代作废在途
   // 生成/预约，暂停直达原生预约取消，落盘/取消失败明说不假成功。
@@ -316,7 +343,10 @@ export function createAssembly(ctx) {
     const c = paused ? proactive.pauseToday() : proactive.resumeToday();
     const ok = g?.ok !== false && c?.ok !== false;
     let nativeOk = true;
-    if (paused) nativeOk = await cancelCareWakeNative();
+    // 明日预约保留：不取消原生（暂停只管今天，跨日自动恢复）
+    if (paused && !retainedWakeAfterToday()) {
+      nativeOk = await cancelCareWakeNative();
+    }
     else void scheduleCareWake().catch(() => {});
     if (announce) {
       if (!ok) {
@@ -348,13 +378,15 @@ export function createAssembly(ctx) {
   // 下次重试并明说，不蒸发不误计数。私密态 fail-closed 丢弃。
   function drainCareWake() {
     try {
-      if (isPrivate()) { proactive.dropPendingWake(); return null; }
+      // 私密/暂停只 drop 已到期预约（I线 P1）：未到期保留账，
+      // 私密关闭/暂停跨日恢复后照常触发落流，不误清明日预约。
+      if (isPrivate()) { dropDueWake(); return null; }
       // 暂停今天查（G线 P1）：暂停期间到点的预约不落流不计数，
       // 账清掉不事后补塞（原生通知可能已响，落流尊重暂停）。
       let paused = false;
       try { paused = greeting.isPausedToday() || proactive.isPausedToday(); }
       catch { paused = true; } // 读异常 fail-closed 不落流
-      if (paused) { proactive.dropPendingWake(); return null; }
+      if (paused) { dropDueWake(); return null; }
       const wake = typeof proactive.peekFiredWake === 'function'
         ? proactive.peekFiredWake() : proactive.drainFiredWake();
       if (!wake) return null;
@@ -493,9 +525,10 @@ export function createAssembly(ctx) {
           targetId && targetId !== personaId ? null : personaId),
       });
       if (decision.suppressedAfterDeliver
-        && decision.delivered && decision.delivered !== 'none') {
-        // 通知已发但途中暂停/私密/切形象：不记账不落流不出卡，
-        // 不一致明说，不假装没发过（G线 P1）。
+        && ((decision.delivered && decision.delivered !== 'none')
+          || decision.reason === 'persist-failed')) {
+        // 通知已发但途中暂停/私密/切形象/记账落盘失败：不记账
+        // 不落流不出卡，不一致明说，不假装没发过（G线 P1/I线 P2）。
         toast(decision.notice
           || '这条主动通知已经发出去了，但你刚暂停/开了私密，我没把它落进聊天记录',
           { type: 'error' });
@@ -570,6 +603,11 @@ export function createAssembly(ctx) {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
     if (!native?.scheduleCare) return { ok: false, reason: 'no-native' };
     if (isPrivate() || greeting.isPausedToday() || proactive.isPausedToday()) {
+      // 暂停（非私密）且明日预约保留：不取消原生不误清账；
+      // 私密无到期日，照常全取消。
+      if (!isPrivate() && retainedWakeAfterToday()) {
+        return { ok: true, retained: true };
+      }
       const ok = await rawCancelCareWakeNative();
       return { ok, cancelled: true };
     }
@@ -588,7 +626,8 @@ export function createAssembly(ctx) {
     const wakePersonaId = wake?.personaId || personaId;
     const guard = exitGuard(epoch, wakePersonaId !== personaId ? null : personaId);
     if (!guard.ok) {
-      if (guard.reason === 'paused-today' || guard.reason === 'private') {
+      if (guard.reason === 'private'
+        || (guard.reason === 'paused-today' && !retainedWakeAfterToday())) {
         await rawCancelCareWakeNative();
       }
       return { ok: false, reason: guard.reason };
@@ -1068,8 +1107,16 @@ export function createAssembly(ctx) {
     // voice-ui 开启瞬间停播+清落盘草稿（isPrivateMode 回调只是
     // 判定现查，停播/清草稿靠这次 update 的跳变触发）。
     if (voiceHandle && voicePrivateSent !== nowPrivate) {
-      voicePrivateSent = nowPrivate;
-      try { voiceHandle.update?.({ privateMode: nowPrivate }); } catch { /* 语音句柄失效不挡刷新 */ }
+      // update 成功后才标记已传（I线 P1）：抛错/无 update 不
+      // 标记，下次 refreshEnv 重试，不许假装已传导致私密
+      // 开启瞬间停播/清草稿永不触发。
+      try {
+        if (typeof voiceHandle.update !== 'function') {
+          throw new Error('voice update unavailable');
+        }
+        voiceHandle.update({ privateMode: nowPrivate });
+        voicePrivateSent = nowPrivate;
+      } catch { /* 本次没传成，voicePrivateSent 不动下次重试 */ }
     }
     const embed = { ready: !!embedState.ready, error: embedState.error || null };
     const cur = store.get().embed;
