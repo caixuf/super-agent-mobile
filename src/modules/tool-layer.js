@@ -349,31 +349,87 @@ happy: '开心', sorry: '委屈但靠谱', offline: '和电脑失联了，先陪
 // ---------------------------------------------------------------- 同任务指纹
 // unknown 防重复派不能只认精确字符串：换空白/标点/大小写、加
 // 「请帮我…谢谢」、把「计算」说成「算一下」都是同一件。归一化：
-// NFKC+小写→去空白标点（算式运算符保留，73+58≠7358）→剥礼貌
-// 前后缀与「再/重新」→同义动词与语气词收敛。归一后相等=同一件
-// （未清账期间一直拦，用户有「算了清账」出口）；近似变体（包含/
-// 编辑距离高相似）只在 24h 时间窗内拦，免得老账误伤正常新任务。
-// 数字序列不同绝不算变体（算73+58≠算73+59），短任务只认归一相等
-// （写周报≠写月报）。
+// NFKC+小写→中文数字归一（一百=100、三点五=3.5、1.5万=15000）→
+// 去空白标点，但语义符号保留：夹在字母数字间的 . : _ # @ 不剥
+// （1.5+2≠15+2、12:30≠1230、v1.4.6≠v146、file_a≠filea），
+// 算式运算符保留（73+58≠7358）→同义动词收敛→剥礼貌前后缀与
+// 「再/重新」。归一后相等=同一件：exact 未清账期间一直拦、不自动
+// 过期——主机可能真办了，自动过期等于放行干两遍；出口明说在
+// dup 文案与胶囊按钮（「确认重派」/「算了清账」），用户随时可清。
+// 近似变体（包含/编辑距离高相似）只在 24h 时间窗内拦，免得老账
+// 误伤正常新任务。变体宁可漏拦不误伤：数字序列不同、单字主体
+// 替换（文件a≠文件b、服务a≠服务b、周报≠月报）或单字主体增删
+// 一律不算变体——主体差一个字就是另一件，换说法靠同义表+exact 拦。
 export const UNKNOWN_DUP_WINDOW_MS = 24 * 60 * 60 * 1000;
-const TASK_PREFIXES = ['麻烦你', '请你', '帮我', '帮忙', '麻烦', '拜托', '劳驾',
+const TASK_PREFIXES = ['麻烦您', '麻烦你', '请您', '请你', '拜托你', '帮个忙',
+'帮我', '帮忙', '麻烦', '拜托', '劳驾', '劳烦', '辛苦你',
 '能不能', '可不可以', '可以', '请', '小桃', '澜姐', '重新', '再', '又', '还是',
 'please', 'couldyou', 'canyou', 'helpme'];
-const TASK_SUFFIXES = ['谢谢你', '谢谢', '拜托了', '麻烦了', 'thankyou', 'thanks'];
+const TASK_SUFFIXES = ['谢谢你', '谢谢', '多谢', '拜托了', '麻烦了', '辛苦了', '辛苦',
+'thankyou', 'thanks'];
 const TASK_SYNONYMS = [
-[/计算|算一下|算一算|求一下/g, '算'],
-[/查看|看一下|看看|查一下|查询/g, '查'],
-[/检查一下/g, '检查'],
-[/修复|修一下|修好/g, '修'],
-[/删除|删掉|删一下/g, '删'],
+[/重命名|改名字|改名/g, '改名'],
+[/重新启动|重启/g, '重启'],
+[/计算|算一算|求一下/g, '算'],
+[/查找|搜索|查看|看看|查询|看/g, '查'],
+[/检查|检测|排查/g, '检查'],
+[/修复|修好/g, '修'],
+[/删除|删掉/g, '删'],
 [/新建|创建|建一个/g, '建'],
-[/编写|写一下/g, '写'],
-[/运行一下|跑一下|跑一遍/g, '跑'],
-[/整理一下/g, '整理'],
+[/撰写|编写|起草/g, '写'],
+[/运行/g, '跑'],
+[/处理|搞定|弄好|解决掉|解决|办好|办妥/g, '处理'],
+[/启动|开启|打开/g, '开'],
+[/关闭|关掉|停掉|停止/g, '关'],
+[/修改|改好/g, '改'],
+[/添加|新增|加上/g, '加'],
+[/复制|拷贝/g, '复制'],
+[/移动|挪动|挪/g, '移'],
+[/更新|升级/g, '更新'],
+[/安装|装上/g, '装'],
 ];
+// 中文数字归一（合理范围：个位到亿、点后小数、阿拉伯+万/亿/千/百）。
+// 一起/一直/一般这类词里的一也会转成 1，但两侧同词同转、不影响相等；
+// 一下/一遍先剥，免得「算一下73」转成「算1下73」。
+const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_SMALL = { 十: 10, 百: 100, 千: 1000 };
+const CN_BIG = { 万: 10000, 亿: 100000000 };
+function parseCnInt(str) {
+let total = 0; let section = 0; let num = null;
+for (const ch of str) {
+if (ch in CN_DIGIT) num = CN_DIGIT[ch];
+else if (ch in CN_SMALL) { section += (num ?? 1) * CN_SMALL[ch]; num = null; }
+else if (ch in CN_BIG) { total += (section + (num ?? 0)) * CN_BIG[ch]; section = 0; num = null; }
+}
+return total + section + (num ?? 0);
+}
+function convertCnNumerals(s) {
+return s.replace(/[零〇一二两三四五六七八九十百千万亿]+(?:点[零〇一二三四五六七八九]+)?/g, (m) => {
+// 单个单位字不转（1.5万的万留给阿拉伯+单位规则，十分的十两侧同留）
+if (/^[十百千万亿]$/.test(m)) return m;
+const [intPart, fracPart] = m.split('点');
+const intVal = parseCnInt(intPart);
+if (!fracPart) return String(intVal);
+const frac = [...fracPart].map((c) => CN_DIGIT[c]).join('');
+return `${intVal}.${frac}`;
+}).replace(/(\d+(?:\.\d+)?)(亿|万|千|百)/g,
+(_, n, u) => String(Math.round(parseFloat(n) * (CN_BIG[u] || CN_SMALL[u]) * 1000) / 1000));
+}
+const SEMANTIC_PLACEHOLDER = { '.': '\uE000', ':': '\uE001', '_': '\uE002', '#': '\uE003', '@': '\uE004' };
 export function normalizeTaskText(text) {
 let s = String(text || '').normalize('NFKC').toLowerCase()
-.replace(/[^\p{L}\p{N}+\-*/=<>%]/gu, '');
+.replace(/一下子|一下|一遍/g, '')
+.replace(/([\p{L}])一\1/gu, '$1'); // 算一算/看一看动词重叠，先于中文数字归一
+s = convertCnNumerals(s)
+.replace(/(?<=\d)加上(?=\d)/g, '+').replace(/(?<=\d)加(?=\d)/g, '+')
+.replace(/(?<=\d)减去(?=\d)/g, '-').replace(/(?<=\d)减(?=\d)/g, '-')
+.replace(/(?<=\d)乘以(?=\d)/g, '*').replace(/(?<=\d)乘(?=\d)/g, '*')
+.replace(/(?<=\d)除以(?=\d)/g, '/');
+// 语义符号只在夹于字母数字间时保留（句末句号/冒号照剥）
+s = s.replace(/(?<=[\p{L}\p{N}])([.:_#@])(?=[\p{L}\p{N}])/gu,
+(_, c) => SEMANTIC_PLACEHOLDER[c])
+.replace(/[^\p{L}\p{N}+\-*/=<>%\uE000-\uE004]/gu, '');
+for (const [c, ph] of Object.entries(SEMANTIC_PLACEHOLDER)) s = s.split(ph).join(c);
 const stripAffixes = () => {
 let changed = true;
 while (changed) {
@@ -386,43 +442,69 @@ if (s.endsWith(p) && s.length > p.length) { s = s.slice(0, -p.length); changed =
 }
 }
 };
-stripAffixes();
 for (const [re, to] of TASK_SYNONYMS) s = s.replace(re, to);
-s = s.replace(/一下子|一下|一遍/g, '')
-.replace(/[的了吧啊呢嘛吗把将]/g, '');
+stripAffixes();
+s = s.replace(/[的了吧啊呢嘛吗把将并和与]/g, '');
+for (const [re, to] of TASK_SYNONYMS) s = s.replace(re, to);
 stripAffixes();
 return s;
 }
 export const taskFingerprint = normalizeTaskText;
 function digitSeq(s) {
-return (s.match(/\d+(?:\.\d+)?/g) || []).join(',');
+return (s.match(/\d+(?:[.:]\d+)*/g) || []).join(',');
 }
-function editRatio(a, b) {
-if (Math.abs(a.length - b.length) > Math.max(a.length, b.length) * 0.2) return 0;
-let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+// 编辑距离 + 差异性质：主体字替换（a↔b、周↔月）或单字主体增删
+// 判「不同任务」；纯功能字增删（并/里/时…）才算换说法变体。
+const FUNCTION_CHARS = new Set([...'并和与里上下中前后时就都也还再又的了把将给到在是为对从向往跟同及或但而若则被让使由以于之其这那']);
+function editDiff(a, b) {
+const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+for (let j = 1; j <= b.length; j++) dp[0][j] = j;
 for (let i = 1; i <= a.length; i++) {
-const cur = [i];
 for (let j = 1; j <= b.length; j++) {
-cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
-prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
 }
-prev = cur;
 }
-return 1 - prev[b.length] / Math.max(a.length, b.length);
+let i = a.length; let j = b.length;
+let contentSub = false; let contentInsDel = 0;
+while (i > 0 || j > 0) {
+if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+&& (a[i - 1] === b[j - 1] || dp[i][j] < dp[i - 1][j] + 1 && dp[i][j] < dp[i][j - 1] + 1)) {
+if (a[i - 1] !== b[j - 1]
+&& /[\p{L}\p{N}]/u.test(a[i - 1]) && /[\p{L}\p{N}]/u.test(b[j - 1])) contentSub = true;
+i -= 1; j -= 1;
+} else if (i > 0 && dp[i][j] === dp[i - 1][j] + 1) {
+if (!FUNCTION_CHARS.has(a[i - 1])) contentInsDel += 1;
+i -= 1;
+} else {
+if (!FUNCTION_CHARS.has(b[j - 1])) contentInsDel += 1;
+j -= 1;
+}
+}
+return {
+ratio: 1 - dp[a.length][b.length] / Math.max(a.length, b.length),
+subjectDiff: contentSub || contentInsDel === 1,
+};
 }
 // 返回 'exact'（归一相等）/ 'variant'（24h 窗内近似变体）/ null。
 export function sameTaskKind(taskText, entry, nowMs = Date.now()) {
 const a = normalizeTaskText(taskText);
-const b = entry?.fingerprint || normalizeTaskText(entry?.args?.task || '');
+// 指纹按当前归一规则从原文重算，不认旧版本落盘的 fingerprint
+// （归一规则升级后旧账指纹会漂移，原文才是真相）。
+const b = entry?.args?.task ? normalizeTaskText(entry.args.task)
+: (entry?.fingerprint || '');
 if (!a || !b) return null;
 if (a === b) return 'exact';
 const at = Number(entry?.at || entry?.dispatchedAt || entry?.queuedAt || 0);
 if (at && nowMs - at > UNKNOWN_DUP_WINDOW_MS) return null;
 if (Math.min(a.length, b.length) < 6) return null;
 if (digitSeq(a) !== digitSeq(b)) return null;
+if (Math.max(a.length, b.length) > 300) return null;
+const diff = editDiff(a, b);
+if (diff.subjectDiff) return null;
 const [short, long] = a.length <= b.length ? [a, b] : [b, a];
 if (long.includes(short) && short.length / long.length >= 0.8) return 'variant';
-if (Math.max(a.length, b.length) <= 300 && editRatio(a, b) >= 0.86) return 'variant';
+if (diff.ratio >= 0.86) return 'variant';
 return null;
 }
 
@@ -481,9 +563,13 @@ return ok;
 // mutator 拿到的是执行那一刻的新鲜账（不是 await 前的快照），
 // 并发 delegate/task_status 清账/cancel/flush 结账不互相覆盖丢账。
 // mutator 须纯函数：入参新鲜账，返回 {queue?, value?}，queue 缺省
-// 表示不落盘；副作用（emit/派单）一律在锁外做，防死锁。落盘前
-// 版本校验：账被外部实例（另一 toolLayer/另一标签页）改过就拿
-// 新账重算 mutator（至多 5 次），不拿旧快照覆盖别人的账。
+// 表示不落盘；副作用（emit/派单）一律在锁外做，防死锁。
+// 跨实例口径（诚实版）：串行保证只覆盖本实例这条链。落盘前版本
+// 校验（账被另一 toolLayer/另一标签页改过就拿新账重算，至多 5 次）
+// 只是尽力检测、不是原子 CAS——校验读与 saveQueue 写之间别的
+// 标签页仍可插队写，极端竞态下后写者覆盖先写者，这条窗口靠
+// localStorage 同步 API 缩到微秒级但没有消除。真原子要 Web Locks
+// 或主机侧账本，本期没做，不假装跨实例不丢账。
 // 返回 {ok, queue, value}；ok=false 即落盘失败/冲突，调用点必须
 // 明说或回滚，不许假成功。
 let queueChain = Promise.resolve();
@@ -527,6 +613,12 @@ function privatePaused() {
 // 私密闸 fail-closed：判定抛错/非布尔一律当暂停（与 connect 同口径）。
 if (typeof deps.isPrivatePaused!== 'function') return false;
 try { return deps.isPrivatePaused()!== false;} catch { return true;}
+}
+// 私密拒绝统一出口：派单/查进度/确认重派/清账与 execute 同源同闸，
+// 拒绝明说、账原样保留、令牌不烧，关掉私密可直接再试。
+function privateRefusal(what) {
+const human = `私密模式开着，${what}先停了：没派单、没查主机、账原样留着，防重复派的闸还在。关掉私密模式再点就行，不用重新确认。`;
+return { ok: false, error: 'private-paused', human, forModel: human };
 }
 
 // 派单执行（异步不阻塞聊天）：受理即回，进度/终态经 onReceipt 推。
@@ -604,17 +696,40 @@ return {
 'private-paused': `私密模式开着，这件的进度对账先停了，状态未明；关掉私密模式让我查进度再对：${title}`,
 }[reason] || `这件状态未明，${tail}：${title}`;
 }
-function emitUnknown(localId, title, reason, { rawText = '', cards = [], hostIds = [] } = {}) {
+// 终态回执先攥手里不 emit（冲9.0 F线 P1-3）：调用方先落账、
+// 落账成功才报终态；落账失败时 done/needs-you 真话照报并附账本
+// 警告，不被 ledger-error 覆盖成「状态未明」，unknown/failed 则
+// 报 ledger-error 明说。杀进程窗口：sending 账派单前已落盘，
+// 终态已知但结账前被杀→重启转 unknown 留账对账，不会重派，
+// 窗口只剩结账这一次 mutateQueue 的时长。
+function unknownResult(localId, title, reason, { rawText = '', cards = [], hostIds = [] } = {}) {
 active.delete(localId);
 const line = unknownLine(reason, title);
-emit({ type: 'unknown', avatar: 'sorry',
+return { ok: false, phase: 'unknown', reason, hostIds, text: rawText || '',
+receipt: { type: 'unknown', avatar: 'sorry',
 capsule: { id: localId, title, status: 'unknown', phase: 'unknown', progress: null,
 line, needsYou: false, unknownReason: reason, hostIds },
-rawText: cleanRawText(rawText).slice(0, 20000) || line, cards });
-return { ok: false, phase: 'unknown', reason, hostIds, text: rawText || '' };
+rawText: cleanRawText(rawText).slice(0, 20000) || line, cards } };
 }
 function startDispatch(localId, args, { fromQueue = false} = {}) {
 const title = args.title || args.task.slice(0, 40);
+// 派发前私密闸（竞态：确认后、真正发出前开了私密）：不受理、
+// 不报 accepted，终态回执交调用方落账（重派则恢复旧账）后再报。
+if (privatePaused()) {
+const human = `私密模式开着，这件没派出去：${title}`;
+return Promise.resolve({ ok: false, phase: 'failed', code: 'gov/rejected',
+notAccepted: true, error: human, sawCard: false, fromQueue,
+// 冲队列途中开私密：回队首保序不丢单，关私密后 flush 再派
+...(fromQueue ? { requeue: true } : {}),
+receipt: fromQueue
+? { type: 'queued', avatar: 'busy', capsule: {
+id: localId, title, status: 'queued', phase: 'queued', progress: null,
+line: `私密模式开着，先排队，关掉私密连上就办：${title}`, needsYou: false } }
+: { type: 'failed', avatar: 'sorry',
+capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null,
+line: human, needsYou: false },
+rawText: human, error: human } });
+}
 const capsule = {
 id: localId, title, status: 'running', phase: 'running',
 progress: null, line: `${pickLine('accepted', title, personaCtxOf().personaName, personaCtxOf().personaId, personaCtxOf().mode)}：${title}`, needsYou: false,
@@ -651,10 +766,10 @@ const lastPhase = phases.includes('needs-you') ? 'needs-you'
 : phases.includes('failed') ? 'failed' : (phases[phases.length - 1] || null);
 if (lastPhase === 'needs-you') {
 active.delete(localId);
-emit({ type: 'needs-you', avatar: 'attention',
+return { ok: true, phase: 'needs-you', text: res?.text || '',
+receipt: { type: 'needs-you', avatar: 'attention',
 capsule: { ...capsuleFromTask(lastCard, personaCtxOf()), id: localId },
-rawText: cleanRawText(res?.text).slice(0, 20000), cards });
-return { ok: true, phase: 'needs-you', text: res?.text || '' };
+rawText: cleanRawText(res?.text).slice(0, 20000), cards } };
 }
 if (lastPhase === 'running' || lastPhase === 'queued') {
 const hostIds = cards.map((c) => String(c?.id || '')).filter(Boolean);
@@ -662,62 +777,59 @@ const rec = await reconcileCapsule(localId, title, cards);
 if (rec.outcome === 'terminal') {
 active.delete(localId);
 const type = rec.cap.phase;
-emit({ type, avatar: avatarForPhase(rec.cap.phase),
+return { ok: type !== 'failed', phase: rec.cap.phase, hostIds, text: res?.text || '',
+receipt: { type, avatar: avatarForPhase(rec.cap.phase),
 capsule: { ...rec.cap, id: localId, title: rec.cap.title || title },
-rawText: cleanRawText(res?.text).slice(0, 20000), cards: rec.tasks });
-return { ok: type !== 'failed', phase: rec.cap.phase, hostIds, text: res?.text || '' };
+rawText: cleanRawText(res?.text).slice(0, 20000), cards: rec.tasks } };
 }
-return emitUnknown(localId, title, rec.outcome,
+return unknownResult(localId, title, rec.outcome,
 { rawText: res?.text || '', cards, hostIds });
 }
 // 流正常关却无卡无文：没有任何受理/结果证据。按非幂等口径落
 // unknown 留账（可能已受理），不报 failed 诱导用户立刻重派干两遍。
 if (!cards.length && !seenCards.size && !sawError
 && !String(res?.text || '').trim()) {
-return emitUnknown(localId, title, 'no-evidence', { cards });
+return unknownResult(localId, title, 'no-evidence', { cards });
 }
 const cardFailed = lastPhase === 'failed' || (sawError && lastPhase !== 'needs-you');
 if (cardFailed) {
 active.delete(localId);
-emit({ type: 'failed', avatar: 'sorry',
+return { ok: false, phase: 'failed', text: res?.text || '',
+receipt: { type: 'failed', avatar: 'sorry',
 capsule: { id: localId, title, status: 'failed', phase: 'failed', progress: null, line: `${pickLine('failed', title, personaCtxOf().personaName, personaCtxOf().personaId, personaCtxOf().mode)}：${title}`, needsYou: false },
-rawText: cleanRawText(res?.text).slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards });
-return { ok: false, phase: 'failed', text: res?.text || '' };
+rawText: cleanRawText(res?.text).slice(0, 20000) || '后台没有返回结果，我不假装办完了', cards } };
 }
 const doneCap = {
 ...(active.get(localId) || { id: localId, title, progress: null, needsYou: false }),
 phase: 'done', status: 'done', line: `${pickLine('done', title, personaCtxOf().personaName, personaCtxOf().personaId, personaCtxOf().mode)}：${title}`,
 };
 active.delete(localId);
-emit({
-type: 'done', capsule: doneCap, avatar: 'happy',
-rawText: cleanRawText(res?.text).slice(0, 20000),
-cards,
-});
-return { ok: true, phase: 'done', text: res?.text || ''};
+return { ok: true, phase: 'done', text: res?.text || '',
+receipt: { type: 'done', capsule: doneCap, avatar: 'happy',
+rawText: cleanRawText(res?.text).slice(0, 20000), cards } };
 } catch (e) {
 const code = e?.code || '';
-// 发出前失败（未配置/鉴权/私密闸）：任务没被受理，可明说重来。
+// 发出前失败（未配置/鉴权/私密闸）：任务没被受理，可明说重来；
+// 重派件由调用方恢复旧 unknown 账，防重复派闸不丢、不报假成功。
 const notAccepted = ['connect/not-configured', 'connect/auth', 'gov/rejected', 'connect/offline', 'connect/busy', 'connect/pairing-expired', 'connect/pairing-invalid', 'connect/pairing-rejected', 'security/insecure-url', 'connect/weak-token', 'connect/endpoint-missing']
 .includes(code);
 if (notAccepted) {
 active.delete(localId);
 if (fromQueue) {
-emit({ type: 'queued', avatar: 'busy', capsule: {
+return { ok: false, phase: 'failed', code, notAccepted: true, error: String(e?.message || e || ''), sawCard, fromQueue, requeue: true,
+receipt: { type: 'queued', avatar: 'busy', capsule: {
 id: localId, title, status: 'queued', phase: 'queued', progress: null,
-line: `排队中，连上就办：${title}`, needsYou: false } });
-return { ok: false, phase: 'failed', code, error: String(e?.message || e || ''), sawCard, fromQueue, requeue: true };
+line: `排队中，连上就办：${title}`, needsYou: false } } };
 }
-emit({
-type: 'failed', avatar: 'sorry',
+return { ok: false, phase: 'failed', code, notAccepted: true, error: String(e?.message || e || ''), sawCard, fromQueue,
+receipt: { type: 'failed', avatar: 'sorry',
 capsule: {
 id: localId, title, status: 'failed', phase: 'failed', progress: null,
-line: `没派出去：${title}`, needsYou: false,
+line: code === 'gov/rejected' ? `私密模式开着，没派出去：${title}` : `没派出去：${title}`, needsYou: false,
 },
 rawText: String(e?.partial || e?.message || e || '').slice(0, 4000),
 error: String(e?.message || e || ''),
-});
-return { ok: false, phase: 'failed', code, error: String(e?.message || e || ''), sawCard, fromQueue};
+} };
 }
 // 已发出后断流/超时：先按流中见过的主机卡 id 对账（主机可能已
 // 办完只是流断了），对到终态落终态；对不到才 unknown 留账，
@@ -729,17 +841,17 @@ const rec = await reconcileCapsule(localId, title, [...seenCards.values()]);
 if (rec.outcome === 'terminal') {
 active.delete(localId);
 const type = rec.cap.phase;
-emit({ type, avatar: avatarForPhase(rec.cap.phase),
+return { ok: type !== 'failed', phase: rec.cap.phase, code, hostIds, text: partial, sawCard, fromQueue,
+receipt: { type, avatar: avatarForPhase(rec.cap.phase),
 capsule: { ...rec.cap, id: localId, title: rec.cap.title || title },
-rawText: cleanRawText(partial).slice(0, 20000), cards: rec.tasks });
-return { ok: type !== 'failed', phase: rec.cap.phase, code, hostIds, text: partial, sawCard, fromQueue };
+rawText: cleanRawText(partial).slice(0, 20000), cards: rec.tasks } };
 }
-const r = emitUnknown(localId, title,
+const r = unknownResult(localId, title,
 rec.outcome === 'unavailable' ? 'stream-broken' : rec.outcome,
 { rawText: partial, cards: [...seenCards.values()], hostIds });
 return { ...r, code, error: String(e?.message || e || ''), sawCard, fromQueue };
 }
-const r = emitUnknown(localId, title, 'stream-broken',
+const r = unknownResult(localId, title, 'stream-broken',
 { rawText: partial, hostIds });
 return { ...r, code, error: String(e?.message || e || ''), sawCard, fromQueue};
 }
@@ -747,13 +859,96 @@ return { ...r, code, error: String(e?.message || e || ''), sawCard, fromQueue};
 return run;
 }
 
-// unknown 账本封顶：只留最近 20 件未明（更旧的已无对账价值，
-// 且同内容重复派闸只认账本内条目，防账本无限膨胀）。
+// unknown 账本封顶：只留最近 20 件未明，防账本无限膨胀。被挤出
+// 的账不再对账、防重复派闸对它们失效——这是真丢账，不许静默：
+// 返回 dropped，调用方落账后发 pruned 胶囊明说哪几件被移出。
 function pruneUnknown(q) {
 const unknowns = q.filter((x) => x.status === 'unknown');
-if (unknowns.length <= 20) return q;
-const drop = new Set(unknowns.slice(0, unknowns.length - 20).map((x) => x.id));
-return q.filter((x) => !drop.has(x.id));
+if (unknowns.length <= 20) return { queue: q, dropped: [] };
+const dropped = unknowns.slice(0, unknowns.length - 20);
+const drop = new Set(dropped.map((x) => x.id));
+return { queue: q.filter((x) => !drop.has(x.id)), dropped };
+}
+function emitPruned(dropped, localId) {
+if (!dropped.length) return;
+const names = dropped.map((x) => `「${x.args.title || x.args.task.slice(0, 40)}」（本地单号 ${x.id}）`).join('、');
+const line = `状态未明账本满了（只留最近 20 件），最旧的 ${dropped.length} 件已移出账本：${names}。它们不再对账、防重复派闸对它们也失效了；主机要是真办过、你再派同内容可能干两遍，要办先确认。`;
+emit({ type: 'unknown-pruned', avatar: 'sorry',
+capsule: { id: `pruned-${localId}-${now().toString(36)}`, title: '状态未明账本已满',
+status: 'pruned', phase: 'pruned', progress: null, line, needsYou: false },
+rawText: line, cards: [] });
+}
+// 结账+报终态（先落账后报）：unknown 留账/排队回队/重派被拒恢复
+// 旧账都在一次 mutateQueue 里落盘，成功后才 emit 终态回执。
+// 落账失败：done/needs-you 是主机确认的真话，照报并附账本警告，
+// 不被 ledger-error 覆盖；unknown/failed 报 ledger-error 明说账
+// 没存上、条目留 sending 重启转未明。返回 {ok, action, pruned}。
+async function settleAndEmit({ localId, title, r, unknownEntry = null,
+retryOld = null, queueItem = null }) {
+const settled = await mutateQueue((q) => {
+let next = q.filter((x) => x.id !== localId);
+let action = 'cleared';
+let pruned = [];
+if (!r.ok && r.phase === 'unknown' && r.code !== 'connect/offline' && unknownEntry) {
+const p = pruneUnknown([...next, unknownEntry]);
+next = p.queue; pruned = p.dropped; action = 'unknown-kept';
+} else if (!r.ok && r.requeue && queueItem) {
+next = [{ ...queueItem, status: 'queued' }, ...next]; // 回队首保序，未受理可后重试
+action = 'requeued';
+} else if (!r.ok && r.code === 'connect/offline' && !queueItem) {
+// 直派竞态未发出：入队不丢单（与提示词口径一致）；排队满则
+// 重派件恢复旧账、新件明说没排上，都不静默丢。
+if (next.filter((x) => x.status === 'queued').length < QUEUE_CAP) {
+next = [...next, { id: localId, args: unknownEntry.args, queuedAt: now(), status: 'queued',
+fingerprint: normalizeTaskText(unknownEntry.args.task) }];
+action = 'requeued';
+} else if (retryOld) {
+if (!next.some((x) => x.id === retryOld.id)) next = [...next, retryOld];
+action = 'retry-restored';
+} else action = 'queue-full';
+} else if (!r.ok && r.notAccepted && retryOld) {
+// 确认重派后派发被拒（私密竞态 gov/rejected 等）：主机没受理，
+// 旧 unknown 账原样恢复，防重复派闸不丢，不报假成功。
+if (!next.some((x) => x.id === retryOld.id)) next = [...next, retryOld];
+action = 'retry-restored';
+}
+return { queue: next, value: { action, pruned } };
+});
+if (!settled.ok) {
+if (r.receipt && (r.receipt.type === 'done' || r.receipt.type === 'needs-you')) {
+const warn = '本地账本没存上（存储满了），这件重启后会转状态未明再对账，别重复派；清一下空间。';
+emit({ ...r.receipt,
+capsule: { ...r.receipt.capsule, line: `${r.receipt.capsule.line}（${warn}）` },
+rawText: `${r.receipt.rawText || ''}\n（${warn}）`.trim() });
+} else {
+emitLedgerError(localId, title,
+`这件的账本没存上（本地存储满了）：${title}。状态先按未明算，别重复派；清一下空间，重启后它会转成状态未明再对账。`);
+}
+return { ok: false, action: 'ledger-failed', pruned: [] };
+}
+const { action, pruned } = settled.value;
+if (action === 'requeued' && !queueItem) {
+emit({ type: 'queued', avatar: 'busy', capsule: {
+id: localId, title, status: 'queued', phase: 'queued', progress: null,
+line: `排队中，连上就办：${title}`, needsYou: false } });
+} else if (action === 'queue-full') {
+emit({ type: 'failed', avatar: 'sorry', capsule: {
+id: localId, title, status: 'failed', phase: 'failed', progress: null,
+line: `没派出去也没排上（排队满了）：${title}`, needsYou: false } });
+} else if (action === 'retry-restored') {
+if (r.receipt) emit(r.receipt); // 新单没派出去，明说
+const oldTitle = retryOld.args.title || retryOld.args.task.slice(0, 40);
+const line = `重派没派出去，旧账已恢复，状态还是未明、防重复派的闸还在：${oldTitle}。关掉私密模式/连上后，点下面按钮再确认重派。`;
+emit({ type: 'unknown', avatar: 'sorry',
+capsule: { id: retryOld.id, title: oldTitle, status: 'unknown', phase: 'unknown',
+progress: null, line, needsYou: false,
+unknownReason: retryOld.reason || 'stream-broken', hostIds: retryOld.hostIds || [] },
+rawText: line, cards: [] });
+} else if (r.receipt) {
+emit(r.receipt);
+}
+emitPruned(pruned, localId);
+return { ok: true, action, pruned };
 }
 const UNKNOWN_REASON_LABEL = {
 'not-found': '主机任务列表里查不到，可能主机没落账',
@@ -768,6 +963,7 @@ const UNKNOWN_REASON_LABEL = {
 // 糊弄「看胶囊」）。unknown 件按主机卡 id 对上终态 → 落胶囊清账；
 // 对不上明说查不到/还在办 + 本地单号 + 不重复派口径。
 async function taskStatus(args) {
+if (privatePaused()) return { ...privateRefusal('查进度'), unknowns: [] };
 const q = loadQueue();
 const unknowns = q.filter((x) => x.status === 'unknown');
 let tasks;
@@ -783,6 +979,9 @@ forModel: `主机任务列表没查成（${msg}），进度没法确认，不要
 : ''),
 };
 }
+// 竞态：查主机途中开了私密——主机结果不落聊天流、不清账，
+// 账原样保留，关掉私密再查会重新对账。
+if (privatePaused()) return { ...privateRefusal('查进度'), unknowns: [] };
 const caps = tasks.map((t) => capsuleFromTask(t, personaCtxOf()));
 const resolved = [];
 const remaining = [];
@@ -800,9 +999,13 @@ else remaining.push({ ...u, hostSeen: mine.length > 0, hostPhase: mcaps[0]?.phas
 // 账还留着，下次查进度再对一次。
 let clearFailed = false;
 if (resolved.length) {
-const cleared = await mutateQueue((fresh) => ({
-queue: fresh.filter((x) => !resolved.some((r) => r.u.id === x.id)),
-}));
+const cleared = await mutateQueue((fresh) => {
+if (privatePaused()) return { value: { privatePaused: true } };
+return { queue: fresh.filter((x) => !resolved.some((r) => r.u.id === x.id)) };
+});
+if (cleared.value?.privatePaused) {
+return { ...privateRefusal('查进度'), unknowns: [] };
+}
 clearFailed = !cleared.ok;
 if (cleared.ok) {
 for (const { u, cap } of resolved) {
@@ -838,7 +1041,7 @@ const title = u.args.title || u.args.task.slice(0, 40);
 const where = u.hostSeen
 ? '主机列表里有它、还在办'
 : '主机任务列表里查不到它（可能主机没落账）';
-lines.push(`- 状态未明：「${title}」（本地单号 ${u.id}，${UNKNOWN_REASON_LABEL[u.reason] || '成因未记录'}；刚对过账，${where}）。不要重复派、不要编结果；用户想重派让他点胶囊「确认重派」按钮，不想等了点「算了清账」，模型自带 retry_unknown_id 会被拒绝。`);
+lines.push(`- 状态未明：「${title}」（本地单号 ${u.id}，${UNKNOWN_REASON_LABEL[u.reason] || '成因未记录'}；刚对过账，${where}）。不要重复派、不要编结果；同内容未清账前会一直拦、不会自动过期，用户想重派让他点胶囊「确认重派」按钮，不想等了点「算了清账」，模型自带 retry_unknown_id 会被拒绝。`);
 }
 if (!wantId) {
 for (const item of freshQueued.slice(0, 10)) {
@@ -870,6 +1073,7 @@ if (tool.name === 'delegate_task') return await delegate(args);
 if (tool.name === 'task_status') return await taskStatus(args);
 if (tool.name === 'needs_you') {
 const { tasks} = await connect.pendingTasks();
+if (privatePaused()) return privateRefusal('查需要确认的事');
 const caps = tasks.map((t) => capsuleFromTask(t, personaCtxOf()));
 return {
 ok: true, capsules: caps,
@@ -880,6 +1084,7 @@ forModel: caps.length
 }
 if (tool.name === 'host_recall') {
 const { items} = await connect.recallHost(args.query, { limit: args.limit || 5});
+if (privatePaused()) return privateRefusal('查主机记忆');
 return {
 ok: true, items,
 forModel: items.length
@@ -902,9 +1107,14 @@ return { ok: false, error: msg, forModel: `后台调用失败：${msg}。如实�
 }
 
 // retry 确认令牌（评审 P1 硬闸）：只能由 UI 点「确认重派」经
-// confirmRetryUnknown 发放，一次性、绑单号、5 分钟过期。模型走
-// execute 永远拿不到令牌，自填 retry_unknown_id 直接拒绝；
-// confirmed 布尔同理不算数。令牌只存内存，不落盘不进模型上下文。
+// confirmRetryUnknown 发放，绑单号、5 分钟过期。模型走 execute
+// 永远拿不到令牌，自填 retry_unknown_id 直接拒绝；confirmed 布尔
+// 同理不算数。令牌只存内存，不落盘不进模型上下文。
+// 烧令牌时机（F线 P1-4）：只在真派/真排队落账成功那一刻烧。
+// 私密/未配置/鉴权/dup/queue-full/retry-not-found/账本存储失败
+// 都不烧，文案明说确认还有效、不用重新确认，5 分钟内可直接再点。
+// 双击同令牌靠账本决策原子性兜底：第一下清旧账入新账，第二下
+// 决策时旧账已不在→retry-not-found 明说，不会双派。
 const retryTokens = new Map(); // unknownId -> {token, expiresAt}
 function issueRetryToken(id) {
 const token = globalThis.crypto?.randomUUID?.()
@@ -912,27 +1122,37 @@ const token = globalThis.crypto?.randomUUID?.()
 retryTokens.set(id, { token, expiresAt: now() + (deps.retryConfirmTtlMs ?? 5 * 60 * 1000) });
 return token;
 }
-function consumeRetryToken(id, token) {
+function peekRetryToken(id, token) {
 const rec = retryTokens.get(id);
 if (!rec || !token || rec.token !== token) return false;
-retryTokens.delete(id); // 一次性：验过即烧，防重放/双击双派
-return rec.expiresAt >= now();
+if (rec.expiresAt < now()) { retryTokens.delete(id); return false; }
+return true;
 }
+function burnRetryToken(id, token) {
+if (peekRetryToken(id, token)) retryTokens.delete(id);
+}
+const tokenKeptNote = '刚才的确认没用掉，5 分钟内不用重新确认，处理好再点一次「确认重派」就行。';
 
 async function delegate(rawArgs, { confirmationToken = '' } = {}) {
-if (!connect.configured) {
-const msg = '还没连上你的电脑，这个我现在办不了。去「连接」里配对/填地址，连上我就能派后台干活。';
-return { ok: false, error: 'not-connected', forModel: msg};
-}
-const st = connect.state;
-if (st === 'auth-failed') {
-const msg = '后台鉴权失败了（token 可能失效），需要重新配对，我先不派，免得白等。';
-return { ok: false, error: 'auth-failed', forModel: msg};
-}
 const args = { ...rawArgs };
 const retryId = args.retry_unknown_id || '';
 delete args.retry_unknown_id;
-if (retryId && !consumeRetryToken(retryId, confirmationToken)) {
+// 私密闸与 execute 同源（retryUnknown 直调 delegate 绕不过）：
+// 全程查——入口、账本决策落盘时、startDispatch 发出前、connect
+// 侧 gov/rejected 兜底。拒绝时账原样保留、令牌不烧。
+if (privatePaused()) return { ...privateRefusal('派单'), unknownId: retryId || undefined };
+if (!connect.configured) {
+const msg = '还没连上你的电脑，这个我现在办不了。去「连接」里配对/填地址，连上我就能派后台干活。'
++ (retryId ? tokenKeptNote : '');
+return { ok: false, error: 'not-connected', forModel: msg, human: msg };
+}
+const st = connect.state;
+if (st === 'auth-failed') {
+const msg = '后台鉴权失败了（token 可能失效），需要重新配对，我先不派，免得白等。'
++ (retryId ? tokenKeptNote : '');
+return { ok: false, error: 'auth-failed', forModel: msg, human: msg };
+}
+if (retryId && !peekRetryToken(retryId, confirmationToken)) {
 const msg = '这件状态未明，重派被客户端拦下了：模型自填 retry_unknown_id 不算用户确认。'
 + '让用户点胶囊上的「确认重派」按钮（或「算了清账」），不要自己重派，免得主机干两遍。';
 return { ok: false, error: 'retry-needs-user-confirm', unknownId: retryId, forModel: msg, human: msg };
@@ -940,14 +1160,18 @@ return { ok: false, error: 'retry-needs-user-confirm', unknownId: retryId, forMo
 // 账本决策+落盘在串行化锁内一次完成：防重复派检查（归一指纹+
 // 变体窗）、清旧账、排队/直派 sending 入账原子化，并发派单
 // 不会双双穿过 dup 闸、不会互相覆盖丢账。派单本身在锁外。
+// 决策时再查私密：入口查完到落盘之间开了私密也不动账。
 const localId = `${st === 'offline' || st === 'connecting' || st === 'pairing' ? 'q' : 'd'}${now().toString(36)}${(seq += 1)}`;
 const decision = await mutateQueue((q) => {
+if (privatePaused()) return { value: { kind: 'private-paused' } };
 const unknowns = q.filter((x) => x.status === 'unknown');
 let effArgs = args;
 let base = q;
+let retryOld = null;
 if (retryId) {
 const u = unknowns.find((x) => x.id === retryId);
 if (!u) return { value: { kind: 'retry-not-found' } };
+retryOld = u;
 effArgs = { ...u.args, task: args.task || u.args.task, title: args.title || u.args.title };
 base = q.filter((x) => x.id !== u.id);
 }
@@ -964,33 +1188,40 @@ if (base.filter((x) => x.status === 'queued').length >= QUEUE_CAP) {
 return { value: { kind: 'queue-full', title } };
 }
 const entry = { id: localId, args: effArgs, queuedAt: now(), status: 'queued', fingerprint };
-return { queue: [...base, entry], value: { kind: 'queued', entry, effArgs, title } };
+return { queue: [...base, entry], value: { kind: 'queued', entry, effArgs, title, retryOld } };
 }
 const entry = { id: localId, args: effArgs, queuedAt: now(), status: 'sending', direct: true, fingerprint };
-return { queue: [...base, entry], value: { kind: 'direct', entry, effArgs, title } };
+return { queue: [...base, entry], value: { kind: 'direct', entry, effArgs, title, retryOld } };
 });
 if (!decision.ok) {
 const msg = '派单账本没存上（本地存储满了），我先不派，免得派出去没人对账。清一下空间再派。'
-+ (retryId ? '刚才的确认已用掉，存好后再点一次「确认重派」。' : '');
++ (retryId ? tokenKeptNote : '');
 return { ok: false, error: 'queue-storage', forModel: msg, human: msg };
 }
 const d = decision.value;
+if (d.kind === 'private-paused') {
+return { ...privateRefusal('派单'), unknownId: retryId || undefined };
+}
 if (d.kind === 'retry-not-found') {
-const msg = `本地账本里没有单号 ${retryId} 的状态未明任务，我先不派。先用 task_status 对账确认单号，不要凭空重派。`;
+const msg = `本地账本里没有单号 ${retryId} 的状态未明任务，我先不派。先用 task_status 对账确认单号，不要凭空重派。${tokenKeptNote}`;
 return { ok: false, error: 'unknown-not-found', forModel: msg, human: msg };
 }
 if (d.kind === 'dup') {
 const variant = d.dupKind === 'variant';
-const msg = variant
+const msg = (variant
 ? `这件说法变了，但和本地单号 ${d.dup.id} 那件状态未明的任务像是同一件，我先不重复派，免得主机干两遍。先用 task_status 对账；用户想重派让他点胶囊「确认重派」，不想等了点「算了清账」。`
-: `这件和本地单号 ${d.dup.id} 那件状态未明的任务是同一件（归一后内容相同），我先不重复派，免得主机干两遍。先用 task_status 对账；用户想重派让他点胶囊「确认重派」，不想等了点「算了清账」。`;
+: `这件和本地单号 ${d.dup.id} 那件状态未明的任务是同一件（归一后内容相同），我先不重复派，免得主机干两遍。先用 task_status 对账；同内容未清账前会一直拦、不会自动过期，用户想重派让他点胶囊「确认重派」，不想等了点「算了清账」。`)
++ (retryId ? tokenKeptNote : '');
 return { ok: false, error: 'unknown-duplicate', unknownId: d.dup.id, dupKind: d.dupKind, forModel: msg, human: msg };
 }
 if (d.kind === 'queue-full') {
-const msg = `排队已经满了（${QUEUE_CAP} 件），先等连上办完再派新的。`;
+const msg = `排队已经满了（${QUEUE_CAP} 件），先等连上办完再派新的。`
++ (retryId ? tokenKeptNote : '');
 return { ok: false, error: 'queue-full', forModel: msg, human: msg };
 }
-const { effArgs, title } = d;
+// 真派/真排队落账成功：此刻才烧令牌。
+if (retryId) burnRetryToken(retryId, confirmationToken);
+const { effArgs, title, retryOld } = d;
 if (d.kind === 'queued') {
 const capsule = {
 id: localId, title, status: 'queued', phase: 'queued', progress: null,
@@ -1000,52 +1231,24 @@ emit({ type: 'queued', capsule, avatar: 'busy'});
 return {
 ok: true, queued: true, capsule, localId,
 forModel: `已排队（后台暂时连不上，连上自动办）：${title}。告诉用户排队中、可以取消。`,
-human: `已排队，连上就办：${title}`,
+human: retryId ? `已提交重派，先排队，连上就办：${title}` : `已排队，连上就办：${title}`,
 };
 }
 // 直派：sending 已在锁内落盘（进程被杀后启动转 unknown 留账），
-// 锁外真派；结账再走串行化变更，落盘失败发 ledger-error 明说，
-// 不假装账清了/留好了。
+// 锁外真派；结账先落账后报终态（settleAndEmit），派发被拒
+// （私密竞态 gov/rejected 等未受理）恢复旧 unknown 账不假成功。
 const dispatchedAt = now();
-void startDispatch(localId, effArgs).then(async (r) => {
-const settled = await mutateQueue((q) => {
-let next = q.filter((x) => x.id !== localId);
-let action = 'cleared';
-if (!r.ok && r.phase === 'unknown' && r.code !== 'connect/offline') {
-next = pruneUnknown([...next, { id: localId, args: effArgs, queuedAt: dispatchedAt, dispatchedAt,
+void startDispatch(localId, effArgs).then((r) => settleAndEmit({
+localId, title, r, retryOld,
+unknownEntry: { id: localId, args: effArgs, queuedAt: dispatchedAt, dispatchedAt,
 status: 'unknown', error: r.error, reason: r.reason || 'stream-broken',
-hostIds: r.hostIds || [], at: now(), fingerprint: normalizeTaskText(effArgs.task) }]);
-action = 'unknown-kept';
-} else if (!r.ok && r.code === 'connect/offline') {
-// 直派竞态未发出：入队不丢单（与提示词口径一致）
-if (next.filter((x) => x.status === 'queued').length < QUEUE_CAP) {
-next = [...next, { id: localId, args: effArgs, queuedAt: now(), status: 'queued',
-fingerprint: normalizeTaskText(effArgs.task) }];
-action = 'requeued';
-} else action = 'queue-full';
-}
-return { queue: next, value: { action } };
-});
-if (!settled.ok) {
-emitLedgerError(localId, title,
-`这件的账本没存上（本地存储满了）：${title}。状态先按未明算，别重复派；清一下空间，重启后它会转成状态未明再对账。`);
-return;
-}
-if (settled.value.action === 'requeued') {
-emit({ type: 'queued', avatar: 'busy', capsule: {
-id: localId, title, status: 'queued', phase: 'queued', progress: null,
-line: `排队中，连上就办：${title}`, needsYou: false } });
-} else if (settled.value.action === 'queue-full') {
-emit({ type: 'failed', avatar: 'sorry', capsule: {
-id: localId, title, status: 'failed', phase: 'failed', progress: null,
-line: `没派出去也没排上（排队满了）：${title}`, needsYou: false } });
-}
-});
+hostIds: r.hostIds || [], at: now(), fingerprint: normalizeTaskText(effArgs.task) },
+}));
 return {
 ok: true, accepted: true, localId,
 capsule: active.get(localId),
 forModel: `已派给后台：${title}（本地单号 ${localId}）。告诉用户交给我了、办好会在聊天里告诉他，聊天可以继续；他问进度就用 task_status 带这个单号查，不要凭记忆答。`,
-human: retryId ? `已确认重派：${title}` : `已派给后台：${title}`,
+human: retryId ? `已提交重派，正在派给后台：${title}` : `已派给后台：${title}`,
 };
 }
 
@@ -1083,21 +1286,15 @@ return { flushed, remaining: loadQueue().length, reason: 'storage-failed' };
 }
 const dispatchedAt = now();
 const r = await startDispatch(item.id, item.args, { fromQueue: true});
-const settled = await mutateQueue((q) => {
-let next = q.filter((x) => x.id !== item.id);
-if (!r.ok && r.phase === 'unknown') {
-next = pruneUnknown([...next, { ...item, status: 'unknown', error: r.error,
+const settled = await settleAndEmit({
+localId: item.id, title: item.args.title || item.args.task.slice(0, 40), r,
+queueItem: item,
+unknownEntry: { ...item, status: 'unknown', error: r.error,
 reason: r.reason || 'stream-broken', hostIds: r.hostIds || [],
 dispatchedAt, at: now(),
-fingerprint: item.fingerprint || normalizeTaskText(item.args.task) }]);
-} else if (!r.ok && r.requeue) {
-next = [{ ...item, status: 'queued' }, ...next]; // 回队首保序，未受理可后重试
-}
-return { queue: next };
+fingerprint: item.fingerprint || normalizeTaskText(item.args.task) },
 });
 if (!settled.ok) {
-emitLedgerError(item.id, item.args.title || item.args.task.slice(0, 40),
-`这件办完后账本没存上（本地存储满了）：${item.args.title || item.args.task.slice(0, 40)}。先停冲队列防重复派，清一下空间，重启后它会转状态未明再对账。`);
 return { flushed, remaining: loadQueue().length, reason: 'storage-failed' };
 }
 if (!r.ok && r.requeue) break;
@@ -1132,11 +1329,14 @@ return { ok: true, human: `已取消排队：${title}` };
 }
 
 async function clearUnknown(id) {
+if (privatePaused()) return privateRefusal('清账');
 const r = await mutateQueue((q) => {
+if (privatePaused()) return { value: { privatePaused: true } };
 const item = q.find((x) => x.id === id && x.status === 'unknown');
 if (!item) return { value: { item: null } };
 return { queue: q.filter((x) => x.id !== id), value: { item } };
 });
+if (r.value?.privatePaused) return privateRefusal('清账');
 const item = r.value?.item;
 if (!item && !r.ok) return { ok: false, error: 'queue-storage', human: '清账没存上（账本冲突/存储满了），账还留着，清一下空间再清。' };
 if (!item) return { ok: false, error: 'unknown-not-found', human: '这件不在状态未明账本里了，可能已经对上账或清过了，我没乱动账。' };
@@ -1155,6 +1355,7 @@ return { ok: true, human: `已清账，不再对这件：${title}。主机要是
 
 // UI 点「确认重派」第一步：发放一次性确认令牌（模型拿不到）。
 function confirmRetryUnknown(id) {
+if (privatePaused()) return privateRefusal('确认重派');
 const u = loadQueue().find((x) => x.id === id && x.status === 'unknown');
 if (!u) return { ok: false, error: 'unknown-not-found', human: '这件不在状态未明账本里了，先查一下进度再说。' };
 return { ok: true, token: issueRetryToken(id),
@@ -1164,6 +1365,7 @@ human: `确认重派「${u.args.title || u.args.task.slice(0, 40)}」？主机�
 // unknown 重派硬闸：只有 UI 确认令牌放行；无令牌/布尔 confirmed/
 // 模型自填一律拒绝明说，绝不派。
 async function retryUnknown(id, { confirmationToken = '' } = {}) {
+if (privatePaused()) return { ...privateRefusal('确认重派'), unknownId: id };
 const u = loadQueue().find((x) => x.id === id && x.status === 'unknown');
 if (!u) return { ok: false, error: 'unknown-not-found',
 human: '这件不在状态未明账本里了，先查一下进度再说。',
@@ -1178,6 +1380,7 @@ return delegate({ ...u.args, retry_unknown_id: id }, { confirmationToken });
 // 胶囊「查进度」：真对账并回人话；对上终态由 taskStatus 落胶囊
 // 清账，这里只补一句人话回执给按钮出口。
 async function checkUnknown(id) {
+if (privatePaused()) return { ...privateRefusal('查进度'), unknowns: [] };
 const entry = loadQueue().find((x) => x.id === id);
 if (entry && entry.status === 'sending') {
 return { ok: false, error: 'ledger-sending',
@@ -1189,6 +1392,7 @@ human: `这件还在排队，连上就办：${entry.args.title || entry.args.tas
 }
 const r = await taskStatus({ id });
 if (!r.ok) {
+if (r.error === 'private-paused') return r; // 私密竞态：结果未落流，账原样保留
 return { ...r, human: `没查成：${r.error}。账还留着，没重复派，连上后再点查进度。` };
 }
 if (r.ledgerClearFailed) {

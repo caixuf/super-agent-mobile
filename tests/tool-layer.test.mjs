@@ -688,13 +688,17 @@ test('P1-3 归一化指纹：空白标点大小写礼貌前缀同义动词收敛
   assert.notEqual(normalizeTaskText('算73+58'), normalizeTaskText('算73+59'));
   assert.notEqual(normalizeTaskText('写周报'), normalizeTaskText('写月报'));
   const entry = { args: { task: '把CI的失败用例全部修好并跑测试' }, at: Date.now() };
-  assert.equal(sameTaskKind('把CI失败用例全部修好跑测试', entry), 'variant');
+  assert.equal(sameTaskKind('把CI失败用例全部修好跑测试', entry), 'exact');
   assert.equal(sameTaskKind('把CI的失败用例全部修好并跑测试', entry), 'exact');
   assert.equal(sameTaskKind('写一份新的周报汇总', entry), null);
-  // 变体只在 24h 窗内拦；归一相等未清账一直拦
-  const old = { ...entry, at: Date.now() - 25 * 3600 * 1000 };
-  assert.equal(sameTaskKind('把CI失败用例全部修好跑测试', old), null);
-  assert.equal(sameTaskKind('把CI的失败用例全部修好并跑测试', old), 'exact');
+  // 变体只在 24h 窗内拦；归一相等未清账一直拦（exact 不自动过期，
+  // 出口是胶囊「确认重派」/「算了清账」，dup 文案明说）
+  const vEntry = { args: { task: '把CI失败用例全部修好跑测试' }, at: Date.now() };
+  assert.equal(sameTaskKind('把CI失败用例全部修好时跑测试', vEntry), 'variant');
+  const old = { ...vEntry, at: Date.now() - 25 * 3600 * 1000 };
+  assert.equal(sameTaskKind('把CI失败用例全部修好时跑测试', old), null);
+  assert.equal(sameTaskKind('把CI的失败用例全部修好并跑测试',
+    { ...entry, at: Date.now() - 25 * 3600 * 1000 }), 'exact');
 });
 
 test('P1-3 变体说法绕不过防重复派；不同任务不误伤', async () => {
@@ -860,7 +864,12 @@ test('P1-2 saveQueue 失败显式：直派结账失败发 ledger-error、flush �
   });
   const f = await layer2.flushQueue();
   assert.equal(f.reason, 'storage-failed');
-  assert.ok(receipts2.some((r) => r.type === 'ledger-error'));
+  // F线口径：先落账后报终态，落账失败不覆盖 done 真话——
+  // done 照报并附账本警告，不被 ledger-error 顶成状态未明
+  const doneR = receipts2.find((r) => r.type === 'done');
+  assert.ok(doneR, 'done 真话照报');
+  assert.match(doneR.capsule.line, /账本没存上/);
+  assert.ok(!receipts2.some((r) => r.type === 'ledger-error'));
   storage2.fail = false;
   await layer2.flushQueue();
   assert.equal(dispatches, 1, '结账失败留 sending，不重派');
@@ -931,4 +940,338 @@ test('P1-4 令牌过期不放行', async () => {
   assert.equal(r.ok, false);
   assert.equal(r.error, 'retry-needs-user-confirm');
   assert.equal(dispatches, 0);
+});
+
+
+// ---------------- 冲9.0 F线：派单私密闸+指纹 ----------------
+const seedUnknowns = (storage, list) => storage.set('sa_tool_queue_v1', JSON.stringify(list));
+const unknownEntry = (id, task, extra = {}) => ({
+  id, args: { task, title: task.slice(0, 40) }, queuedAt: Date.now(),
+  status: 'unknown', reason: 'not-found', hostIds: [], at: Date.now(), ...extra,
+});
+
+test('F线私密闸：三按钮全程 fail-closed，账原样保留、令牌不烧、主机不查', async () => {
+  const storage = memStorage(); seedUnknown(storage);
+  let priv = false; let dispatches = 0; let lists = 0;
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: '131', cards: [{ id: 'h2', status: 'done' }] }; },
+      async listTasks() { lists += 1; return { tasks: [{ id: 'h1', title: '算 73+58', status: 'done' }], count: 1 }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r),
+    isPrivatePaused: () => priv, ...fastReconcile,
+  });
+  const grant = layer.confirmRetryUnknown('u1');
+  assert.equal(grant.ok, true);
+  priv = true;
+  const check = await layer.checkUnknown('u1');
+  assert.equal(check.ok, false); assert.equal(check.error, 'private-paused');
+  assert.match(check.human, /私密模式开着/); assert.match(check.human, /账原样留着/);
+  assert.equal(lists, 0, '私密下不查主机');
+  const grant2 = layer.confirmRetryUnknown('u1');
+  assert.equal(grant2.ok, false); assert.equal(grant2.error, 'private-paused');
+  assert.ok(!grant2.token, '私密下不发令牌');
+  const retry = await layer.retryUnknown('u1', { confirmationToken: grant.token });
+  assert.equal(retry.ok, false); assert.equal(retry.error, 'private-paused');
+  assert.equal(dispatches, 0, '私密下不重派');
+  const clear = await layer.clearUnknown('u1');
+  assert.equal(clear.ok, false); assert.equal(clear.error, 'private-paused');
+  assert.equal(layer.unknownEntries().length, 1, 'unknown 账原样保留');
+  assert.equal(receipts.length, 0, '私密拒绝不落聊天流胶囊');
+  // 防重复派闸不丢：私密下 execute 同内容仍被私密闸拦，关私密后 dup 闸还在
+  priv = false;
+  const dup = await layer.execute({ name: 'delegate_task', args: { task: '算73+58' } });
+  assert.equal(dup.error, 'unknown-duplicate');
+  assert.match(dup.human, /不会自动过期/);
+  assert.match(dup.human, /算了清账/);
+  // 令牌没被私密拒绝烧掉：同一令牌关私密后可直接重派
+  const okRetry = await layer.retryUnknown('u1', { confirmationToken: grant.token });
+  assert.equal(okRetry.ok, true, '私密拒绝不烧令牌');
+  assert.match(okRetry.human, /已提交重派，正在派/);
+  await waitFor(() => dispatches === 1);
+  await waitFor(() => receipts.at(-1)?.type === 'done');
+  assert.equal(layer.unknownEntries().length, 0);
+});
+
+test('F线私密竞态：查进度途中开私密，主机结果不落流不清账', async () => {
+  const storage = memStorage(); seedUnknown(storage);
+  let priv = false; let flipOnce = true;
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async listTasks() {
+        if (flipOnce) { flipOnce = false; priv = true; } // 查主机途中用户开了私密
+        return { tasks: [{ id: 'h1', title: '算 73+58', status: 'done' }], count: 1 };
+      },
+    }),
+    storage, onReceipt: (r) => receipts.push(r),
+    isPrivatePaused: () => priv, ...fastReconcile,
+  });
+  const r = await layer.checkUnknown('u1');
+  assert.equal(r.ok, false); assert.equal(r.error, 'private-paused');
+  assert.match(r.human, /私密模式开着/);
+  assert.equal(receipts.length, 0, '主机 done 结果不落聊天流');
+  assert.equal(layer.unknownEntries().length, 1, '账不清、原样保留');
+  // 关私密再查：重新对账落终态清账
+  priv = false;
+  const again = await layer.checkUnknown('u1');
+  assert.equal(again.ok, true);
+  assert.match(again.human, /对上账了/);
+  assert.equal(layer.unknownEntries().length, 0, '关私密再查清账');
+  assert.ok(receipts.some((r) => r.type === 'done'));
+});
+
+test('F线私密竞态：确认后派发途中被 gov/rejected 拒，旧账恢复不假成功', async () => {
+  const storage = memStorage(); seedUnknown(storage);
+  let mode = 'gov'; let dispatches = 0;
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() {
+        dispatches += 1;
+        if (mode === 'gov') {
+          const e = new Error('私密模式暂停派单'); e.code = 'gov/rejected'; throw e;
+        }
+        return { text: '131', cards: [{ id: 'h2', status: 'done' }] };
+      },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  const grant = layer.confirmRetryUnknown('u1');
+  const r = await layer.retryUnknown('u1', { confirmationToken: grant.token });
+  assert.equal(r.ok, true, '提交时受理');
+  assert.match(r.human, /已提交重派，正在派/, '不先报已重派成功');
+  await waitFor(() => receipts.some((x) => x.type === 'unknown'
+    && /旧账已恢复/.test(x.capsule.line)));
+  assert.equal(dispatches, 1);
+  const restored = layer.unknownEntries();
+  assert.equal(restored.length, 1, '旧 unknown 账恢复');
+  assert.equal(restored[0].id, 'u1');
+  assert.deepEqual(restored[0].hostIds, ['h1'], '主机卡 id 原样');
+  assert.ok(receipts.some((x) => x.type === 'failed' && /没派出去/.test(x.capsule.line)),
+    '新单没派出去明说');
+  // 防重复派闸还在
+  const dup = await layer.execute({ name: 'delegate_task', args: { task: '请算一下73+58' } });
+  assert.equal(dup.error, 'unknown-duplicate');
+  // 再次确认重派可成功
+  mode = 'done';
+  const grant2 = layer.confirmRetryUnknown('u1');
+  const r2 = await layer.retryUnknown('u1', { confirmationToken: grant2.token });
+  assert.equal(r2.ok, true);
+  await waitFor(() => receipts.at(-1)?.type === 'done');
+  assert.equal(layer.unknownEntries().length, 0);
+});
+
+test('F线指纹语料：语义符号/中文数字/同义动词同件，单字主体不同件', () => {
+  const same = [
+    ['算一百加二十三', '算100+23'], ['算一万五千加两百', '算15000+200'],
+    ['算三点五加一', '算3.5+1'], ['备份1.5万条数据到硬盘', '备份15000条数据到硬盘'],
+    ['处理文件a的报错问题', '搞定文件a的报错问题'],
+    ['弄好服务a的启动问题', '解决服务a的启动问题'],
+    ['打开文件a看内容详情', '开启文件a看内容详情'],
+    ['关闭服务a并看日志', '停止服务a并看日志'],
+    ['重新启动服务a看日志', '重启服务a看日志'],
+    ['麻烦您处理一下文件a谢谢', '处理文件a'],
+    ['算一加二', '算1+2'], ['升级到v1.4.6版本', '更新到v1.4.6版本'],
+    ['12:30提醒我开会', '12:30提醒我开会'],
+  ];
+  for (const [a, b] of same) {
+    assert.equal(sameTaskKind(a, { args: { task: b }, at: Date.now() }), 'exact', `${a} = ${b}`);
+  }
+  const diff = [
+    ['算1.5+2的结果是多少', '算15+2的结果是多少'],
+    ['12:30提醒我去开会', '1230提醒我去开会'],
+    ['升级到v1.4.6版本看看', '升级到v146版本看看'],
+    ['把文件a全部备份到移动硬盘', '把文件b全部备份到移动硬盘'],
+    ['重启服务a并看日志输出', '重启服务b并看日志输出'],
+    ['写一份周报汇总给领导看', '写一份月报汇总给领导看'],
+    ['处理文件a的报错问题', '删除文件a的报错问题'],
+    ['打开文件a看内容详情', '关闭文件a看内容详情'],
+    ['算一百加二十三', '算一百零一加二十三'],
+    ['备份file_a到移动硬盘里', '备份filea到移动硬盘里'],
+    ['备份文件a到移动硬盘里', '备份文件a和b到移动硬盘里'],
+  ];
+  for (const [a, b] of diff) {
+    assert.equal(sameTaskKind(a, { args: { task: b }, at: Date.now() }), null, `${a} ≠ ${b}`);
+  }
+});
+
+test('F线终态顺序：先落账后报 done，落账失败 done 附警告不被覆盖', async () => {
+  // 顺序证据：结账落盘那一刻 done 回执还没发
+  const base = memStorage();
+  const events = [];
+  const storage = {
+    get: (k) => base.get(k),
+    set: (k, v) => {
+      const q = JSON.parse(v);
+      events.push(q.some((x) => x.status === 'sending') ? 'set:sending' : 'set:settled');
+      return base.set(k, v);
+    },
+  };
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] }; },
+    }),
+    storage, onReceipt: (r) => events.push(`receipt:${r.type}`), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '顺序件' } });
+  await waitFor(() => events.includes('receipt:done'));
+  assert.ok(events.indexOf('set:settled') < events.indexOf('receipt:done'),
+    `先落账后报终态：${events.join(',')}`);
+
+  // 落账失败：done 真话照报+警告，无 ledger-error 覆盖
+  const base2 = memStorage();
+  const storage2 = failStorage(base2);
+  const receipts2 = [];
+  const layer2 = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { storage2.fail = true; return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] }; },
+    }),
+    storage: storage2, onReceipt: (r) => receipts2.push(r), ...fastReconcile,
+  });
+  await layer2.execute({ name: 'delegate_task', args: { task: '落账失败件' } });
+  await waitFor(() => receipts2.some((r) => r.type === 'done'));
+  const doneR = receipts2.find((r) => r.type === 'done');
+  assert.match(doneR.capsule.line, /账本没存上/);
+  assert.match(doneR.capsule.line, /别重复派/);
+  assert.ok(!receipts2.some((r) => r.type === 'ledger-error'), '不覆盖已报 done');
+  assert.equal(layer2.queue()[0].status, 'sending', '账留 sending 重启转未明');
+});
+
+test('F线令牌不烧：dup/queue-full/retry-not-found/存储失败后同一令牌可再用', async () => {
+  // dup：两件同内容 unknown，重派 u1 被 u2 闸拦，令牌不烧
+  const storage = memStorage();
+  seedUnknowns(storage, [unknownEntry('u1', '算 73+58'), unknownEntry('u2', '计算73+58')]);
+  let dispatches = 0;
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: '131', cards: [{ id: 'h2', status: 'done' }] }; },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage, ...fastReconcile,
+  });
+  const grant = layer.confirmRetryUnknown('u1');
+  const dupR = await layer.retryUnknown('u1', { confirmationToken: grant.token });
+  assert.equal(dupR.ok, false); assert.equal(dupR.error, 'unknown-duplicate');
+  assert.match(dupR.human, /确认没用掉/);
+  assert.equal(dispatches, 0);
+  assert.equal(layer.unknownEntries().length, 2, '两件账都原样保留');
+  await layer.clearUnknown('u2');
+  const okR = await layer.retryUnknown('u1', { confirmationToken: grant.token });
+  assert.equal(okR.ok, true, 'dup 后同一令牌可再用');
+  await waitFor(() => dispatches === 1);
+
+  // queue-full：离线排队满 20，重派被拒令牌不烧，腾位后可再用
+  const storage2 = memStorage();
+  seedUnknowns(storage2, [unknownEntry('u1', '离线重派件'),
+    ...Array.from({ length: 20 }, (_, i) => ({
+      id: `q${i}`, args: { task: `排队件${i}` }, queuedAt: i, status: 'queued',
+    }))]);
+  const layer2 = createToolLayer({
+    connect: fakeConnect({ state: 'offline' }), storage: storage2,
+  });
+  const grant2 = layer2.confirmRetryUnknown('u1');
+  const fullR = await layer2.retryUnknown('u1', { confirmationToken: grant2.token });
+  assert.equal(fullR.ok, false); assert.equal(fullR.error, 'queue-full');
+  assert.match(fullR.human, /确认没用掉/);
+  assert.equal(layer2.unknownEntries().length, 1, '旧账保留');
+  await layer2.cancelQueued('q0');
+  const okR2 = await layer2.retryUnknown('u1', { confirmationToken: grant2.token });
+  assert.equal(okR2.ok, true, 'queue-full 后同一令牌可再用');
+  assert.equal(okR2.queued, true);
+
+  // retry-not-found：账被外部清掉后重派明说，令牌不烧，账回来可再用
+  const storage3 = memStorage(); seedUnknown(storage3);
+  const layer3 = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '131', cards: [{ id: 'h2', status: 'done' }] }; },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage: storage3, ...fastReconcile,
+  });
+  const grant3 = layer3.confirmRetryUnknown('u1');
+  seedUnknowns(storage3, []); // 外部实例清账
+  const nfR = await layer3.retryUnknown('u1', { confirmationToken: grant3.token });
+  assert.equal(nfR.ok, false); assert.equal(nfR.error, 'unknown-not-found');
+  seedUnknown(storage3); // 账恢复（外部实例写回）
+  const okR3 = await layer3.retryUnknown('u1', { confirmationToken: grant3.token });
+  assert.equal(okR3.ok, true, 'retry-not-found 后同一令牌可再用');
+
+  // 存储失败：决策落盘失败令牌不烧，修好后可再用
+  const base4 = memStorage(); seedUnknown(base4);
+  const storage4 = failStorage(base4);
+  const layer4 = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '131', cards: [{ id: 'h2', status: 'done' }] }; },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage: storage4, ...fastReconcile,
+  });
+  const grant4 = layer4.confirmRetryUnknown('u1');
+  storage4.fail = true;
+  const sfR = await layer4.retryUnknown('u1', { confirmationToken: grant4.token });
+  assert.equal(sfR.ok, false); assert.equal(sfR.error, 'queue-storage');
+  assert.match(sfR.human, /确认没用掉/);
+  storage4.fail = false;
+  const okR4 = await layer4.retryUnknown('u1', { confirmationToken: grant4.token });
+  assert.equal(okR4.ok, true, '存储失败后同一令牌可再用');
+});
+
+test('F线 prune 明说：unknown 超 20 挤出最旧件发胶囊明说丢账', async () => {
+  const storage = memStorage();
+  seedUnknowns(storage, Array.from({ length: 20 }, (_, i) =>
+    unknownEntry(`u${i}`, `旧未明件${i}`, { at: Date.now() - (20 - i) * 1000 })));
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '', cards: [] }; }, // no-evidence → unknown
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '新没回音的活' } });
+  await waitFor(() => receipts.some((r) => r.type === 'unknown-pruned'));
+  const pruned = receipts.find((r) => r.type === 'unknown-pruned');
+  assert.match(pruned.capsule.line, /旧未明件0/);
+  assert.match(pruned.capsule.line, /移出账本/);
+  assert.match(pruned.capsule.line, /防重复派闸对它们也失效/);
+  assert.equal(layer.unknownEntries().length, 20);
+  assert.ok(!layer.unknownEntries().some((x) => x.id === 'u0'), '最旧件已挤出');
+  assert.ok(layer.unknownEntries().some((x) => x.args.task === '新没回音的活'));
+});
+
+test('F线 flush 私密竞态：冲队列途中开私密回队首不丢单', async () => {
+  const storage = memStorage();
+  seedUnknowns(storage, [{ id: 'q1', args: { task: '排队件' }, queuedAt: 1, status: 'queued' }]);
+  let privCalls = 0; let priv = false; let dispatches = 0;
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r),
+    // flush 入口查时未开、真正发出前开了私密
+    isPrivatePaused: () => { privCalls += 1; return priv || privCalls > 1; },
+    ...fastReconcile,
+  });
+  const f = await layer.flushQueue();
+  assert.equal(dispatches, 0, '私密下不派');
+  assert.equal(f.remaining, 1, '排队件不丢');
+  assert.equal(layer.queue()[0].status, 'queued', '回队首保序');
+  assert.ok(receipts.some((r) => r.type === 'queued' && /私密模式开着，先排队/.test(r.capsule.line)));
+  privCalls = 0; priv = false;
+  // 关私密后正常冲（判定恢复 false：privCalls 计数重置后首查 false，
+  // startDispatch 查时 privCalls>1 会误判，改用开关）
+  const layer2 = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] }; },
+    }),
+    storage, isPrivatePaused: () => false, ...fastReconcile,
+  });
+  const f2 = await layer2.flushQueue();
+  assert.equal(f2.flushed, 1);
+  assert.equal(dispatches, 1);
+  assert.equal(layer2.queue().length, 0);
 });

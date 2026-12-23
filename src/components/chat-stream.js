@@ -500,37 +500,47 @@ export function mountChatStream(el, props = {}) {
       return;
     }
     const base = m.capsuleLine || m.text.split('\n')[0];
+    const baseLine = m.capsuleLine || '';
+    // 私密拒绝（tool-layer 同源闸）：账原样保留，脚注明说，不冒充查过/派过
+    const failFootnote = (r, fallback) => (r?.error === 'private-paused'
+      ? '私密模式开着 · 账还留着，关掉私密再处理' : fallback);
     m.capsuleActionBusy = true;
     syncView(m);
     try {
       if (action === 'check') {
         const r = await deps.toolLayer.checkUnknown(m.capsuleId);
-        if (m.capsulePhase === 'unknown') {
+        if (m.capsulePhase === 'unknown' && (m.capsuleLine || '') === baseLine) {
           m.text = `${base}\n${r.human || '查过了，还是状态未明，没重复派。'}`;
-          m.footnote = '状态未明 · 刚查过，点下面按钮处理';
+          m.footnote = failFootnote(r, '状态未明 · 刚查过，点下面按钮处理');
         }
       } else if (action === 'retry-confirm') {
         const grant = deps.toolLayer.confirmRetryUnknown(m.capsuleId);
         if (!grant.ok) {
           m.text = `${base}\n${grant.human}`;
-          m.footnote = '状态未明 · 没重派，点下面按钮处理';
+          m.footnote = failFootnote(grant, '状态未明 · 没重派，点下面按钮处理');
         } else {
           const r = await deps.toolLayer.retryUnknown(m.capsuleId,
             { confirmationToken: grant.token });
-          if (r.ok) {
-            m.capsulePhase = 'cleared';
-            m.text = `${base}\n已确认重派，主机可能干两遍，新胶囊在下面。`;
-            m.footnote = '已确认重派';
+          // 回执可能已先到（派发被拒恢复旧账/终态落胶囊）：胶囊行
+          // 已被回执改过就以回执为准，不覆盖成「已重派」假成功。
+          if ((m.capsuleLine || '') !== baseLine) {
+            // 以回执为准，不动文本/阶段
+          } else if (r.ok) {
+            // 只报「已提交、正在派」：派发途中开私密被拒会恢复旧账
+            // 并落 unknown 回执把按钮带回来，不先报已重派。
+            m.capsulePhase = 'running';
+            m.text = `${base}\n已提交重派，正在派给后台，主机可能干两遍；派不出去旧账会恢复，结果看下面新胶囊。`;
+            m.footnote = '重派中 · 结果看下面新胶囊';
           } else {
             m.text = `${base}\n${r.human || r.forModel || '重派没成，账还留着。'}`;
-            m.footnote = '状态未明 · 没重派成，点下面按钮处理';
+            m.footnote = failFootnote(r, '状态未明 · 没重派成，点下面按钮处理');
           }
         }
       } else if (action === 'clear-confirm') {
         const r = await deps.toolLayer.clearUnknown(m.capsuleId);
         if (!r.ok && m.capsulePhase === 'unknown') {
           m.text = `${base}\n${r.human || '清账没成，账还留着。'}`;
-          m.footnote = '状态未明 · 没清成，点下面按钮处理';
+          m.footnote = failFootnote(r, '状态未明 · 没清成，点下面按钮处理');
         }
         // 成功时 tool-layer 回执已把胶囊落 cleared 并写人话。
       }
