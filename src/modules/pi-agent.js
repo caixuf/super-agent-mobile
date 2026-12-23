@@ -463,6 +463,7 @@ export function createPiToolLoop(deps = {}) {
   let turns = 0;
   let totalCalls = 0;
   let delegateCalls = 0;
+  let phoneCalls = 0;
   let aborted = false;
   let executedTools = [];
 
@@ -530,7 +531,9 @@ export function createPiToolLoop(deps = {}) {
           return { block: true, terminate: true, reason: '用户已停止生成。' };
         }
         totalCalls += 1;
-        if (totalCalls > maxToolCalls
+        if (String(toolCall.name).startsWith('phone_')) phoneCalls += 1;
+        const effMaxCalls = phoneCalls ? Math.max(maxToolCalls, 20) : maxToolCalls;
+        if (totalCalls > effMaxCalls
           || (toolCall.name === 'delegate_task' && delegateCalls >= maxDelegateCalls)) {
           return {
             block: true,
@@ -548,7 +551,7 @@ export function createPiToolLoop(deps = {}) {
         turns += 1;
         // 有 steering/follow-up 排队时不截断：用户插话优先于防打转上限，
         // 计数在插话注入时重置（见 run 的事件处理）。
-        if (turns >= maxTurns && !agent?.hasQueuedMessages()) {
+        if (turns >= (phoneCalls ? Math.max(maxTurns, 12) : maxTurns) && !agent?.hasQueuedMessages()) {
           return { action: 'end' };
         }
         return undefined;
@@ -579,7 +582,7 @@ export function createPiToolLoop(deps = {}) {
     if (!history.length || history[history.length - 1].role !== 'user') {
       throw new TypeError('pi 工具循环需要以 user 消息结尾的 messages');
     }
-    turns = 0; totalCalls = 0; delegateCalls = 0; lastError = null;
+    turns = 0; totalCalls = 0; delegateCalls = 0; phoneCalls = 0; lastError = null;
     aborted = false; executedTools = [];
     agent = buildAgent(systemPrompt, history);
     running = true;
@@ -602,7 +605,7 @@ export function createPiToolLoop(deps = {}) {
       }
       if (event.type === 'message_start' && event.message?.role === 'user') {
         // steering/follow-up 注入：新一轮用户意志，防打转计数重置
-        turns = 0; totalCalls = 0; delegateCalls = 0;
+        turns = 0; totalCalls = 0; delegateCalls = 0; phoneCalls = 0;
       } else if (event.type === 'message_update'
         && event.assistantMessageEvent?.type === 'text_delta') {
         emitDelta(event.assistantMessageEvent.delta);

@@ -93,7 +93,17 @@ public class PhoneControlPlugin extends Plugin {
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(chooser);
             } else {
-                getContext().startActivity(i);
+                try {
+                    getContext().startActivity(i);
+                } catch (Exception first) {
+                    // 打开 App：MAIN+LAUNCHER+package 在部分 ROM 解析不到，
+                    // 回落系统启动 Intent（抖音等第三方 App 刷不了的根因之一）。
+                    Intent launch = (pkg != null && !pkg.isEmpty())
+                        ? getContext().getPackageManager().getLaunchIntentForPackage(pkg) : null;
+                    if (launch == null) throw first;
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(launch);
+                }
             }
             call.resolve(new JSObject().put("ok", true));
         } catch (Exception e) {
@@ -122,6 +132,10 @@ public class PhoneControlPlugin extends Plugin {
         }
         JSObject r = new JSObject();
         r.put("package", pkg[0]); r.put("nodes", arr);
+        android.util.DisplayMetrics dm = getContext().getResources().getDisplayMetrics();
+        JSObject screen = new JSObject();
+        screen.put("w", dm.widthPixels); screen.put("h", dm.heightPixels);
+        r.put("screen", screen);
         call.resolve(r);
     }
 

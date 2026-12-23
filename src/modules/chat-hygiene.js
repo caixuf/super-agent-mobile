@@ -129,7 +129,7 @@ return String(text?? '')
 * 不许假成功上屏。正常聊天与报价讨论不动（判据窄：完成宣称+
 * 他的请求语境，或生图计费仿写格式本身）。
 */
-export function guardFakeToolReceipt(text, userText = '') {
+export function guardFakeToolReceipt(text, userText = '', executedTools = []) {
 const s = String(text?? '');
 const u = String(userText?? '');
 if (!s) return s;
@@ -140,6 +140,16 @@ const askedMoments = /朋友圈|动态/.test(u);
 const momentsClaim = /朋友圈.{0,8}(?:发好|发了|发出去|发啦)/.test(s);
 if (askedMoments && momentsClaim && !billingImitation) {
 return '哎，这条朋友圈我没真发出去，刚才那句不算数。你再说一次「发个朋友圈」，我真发到她的朋友圈里。';
+}
+const tools = Array.isArray(executedTools) ? executedTools : [];
+const dispatchClaim = /(?:已派|派给后台|派到后台|交给后台|后台(?:在办|处理中|已经|已)|派单(?:了|成功)|交给我了[^。\n]{0,12}(?:办好|喊你|通知你))/.test(s);
+if (dispatchClaim && !tools.includes('delegate_task')) {
+return '哎，这件我其实没派出去，刚才那句不算数，也没有后台在办。我现在办不了就明说：你再说一次，我能当场办的当场办，要派后台我真派了再告诉你。';
+}
+const phoneClaim = /(?:已打开|打开了|刷了|正在刷|刷好|滑了|点了|替你(?:刷|打开|点))[^。\n]{0,16}(?:抖音|快手|视频|屏幕)?|(?:抖音|视频)[^。\n]{0,10}(?:刷了|刷好|打开了)/.test(s)
+  && /(?:抖音|快手|刷视频|滑动|屏幕|打开)/.test(u);
+if (phoneClaim && !tools.some((t) => String(t).startsWith('phone_'))) {
+return '哎，我刚才没真操作你的手机，那句不算数。无障碍没开或我没调通时我会明说，你再说一次，我当场打开真刷，刷不了就告诉你卡在哪。';
 }
 if (billingImitation || (askedPhoto && photoClaim)) {
 return '哎，这张我没真发出来，刚才那句不算数，也没扣费。你再说一次「再发一张」，我走真生图发你，确认卡会先弹出来。';

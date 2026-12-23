@@ -133,3 +133,13 @@ test('假成功后闸（2026-12-23 P1）：模型仿写生图回执/谎称发好
   setSystemPromptOverride('你是小桃。（不写括号旁白，一条消息说完不分段）', storage);
   assert.ok(effectiveSystemPrompt('人设', storage).includes(STYLE_TAIL));
 });
+
+test('假派单/假刷视频后闸：没真调工具不许说已派已刷，真调了放行', async () => {
+  const { guardFakeToolReceipt } = await import('../src/modules/chat-hygiene.js');
+  assert.match(guardFakeToolReceipt('已派给后台了，办好喊你', '帮我刷抖音', []), /没派出去/);
+  assert.match(guardFakeToolReceipt('抖音打开了，正在刷呢', '刷抖音', []), /没真操作/);
+  assert.equal(guardFakeToolReceipt('已派给后台了，办好喊你', '查代码', ['delegate_task']),
+    '已派给后台了，办好喊你');
+  assert.equal(guardFakeToolReceipt('抖音打开了，刷了3条', '刷抖音', ['phone_open_link', 'phone_swipe']),
+    '抖音打开了，刷了3条');
+});

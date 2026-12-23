@@ -130,7 +130,7 @@ test('注册表：phone 工具进 pi 工具表且串行，参数校验拒未知�
   assert.ok(schemas.every((t) => t.executionMode === 'sequential'));
   assert.equal(validateToolCall('phone_tap', { nodeId: '0', evil: 1 }).ok, false);
   assert.equal(validateToolCall('phone_open_link', { link: 'sms', params: { number: '1' } }).ok, true);
-  assert.equal(validateToolCall('phone_swipe', { x1: 0, y1: 0, x2: 0 }).ok, false);
+  assert.equal(validateToolCall('phone_swipe', { direction: 'up', count: 5 }).ok, true);
 });
 
 test('未启用原生桥明说降级不假成功', async () => {
@@ -203,4 +203,29 @@ test('快照去重无文本容器；签名看 bounds（滑动可验证）', asyn
   const a = { package: 'x', nodes: [{ text: 'Apps', desc: '', bounds: [0, 100, 100, 200] }] };
   const b = { package: 'x', nodes: [{ text: 'Apps', desc: '', bounds: [0, 300, 100, 400] }] };
   assert.notEqual(snapshotSignature(a), snapshotSignature(b));
+});
+
+test('抖音深链+方向连刷：不用猜坐标，count 一次刷多条', async () => {
+  const { computeSwipe } = await import('../src/modules/phone-control.js');
+  assert.equal(buildLink('douyin').spec.pkg, 'com.ss.android.ugc.aweme');
+  assert.deepEqual(computeSwipe('up', { w: 1000, h: 2000 }), { x1: 500, y1: 1560, x2: 500, y2: 560 });
+  const page1 = { package: 'com.ss.android.ugc.aweme', screen: { w: 1080, h: 2400 },
+    nodes: [{ id: 0, text: '视频A', clickable: true, bounds: [0, 0, 1080, 2400] }] };
+  const page2 = { package: 'com.ss.android.ugc.aweme', screen: { w: 1080, h: 2400 },
+    nodes: [{ id: 0, text: '视频B', clickable: true, bounds: [0, 0, 1080, 2400] }] };
+  const native = fakeNative([page1, page2]);
+  const swipes = [];
+  native.swipe = async (a) => { swipes.push(a); return { ok: true }; };
+  const pc = createPhoneControl({ native, confirm: async () => true, sleep: async () => {},
+    storage: { get: () => null, set: () => {} } });
+  pc.startSession({ goal: '刷抖音' });
+  const open = await pc.execute('phone_open_link', { link: 'douyin' });
+  assert.equal(open.ok, true);
+  assert.match(open.forModel, /phone_swipe direction=up/);
+  const r = await pc.execute('phone_swipe', { direction: 'up', count: 3 });
+  assert.equal(r.ok, true);
+  assert.equal(swipes.length, 3);
+  assert.equal(swipes[0].x1, 540);
+  assert.ok(swipes[0].y1 > swipes[0].y2);
+  assert.match(r.forModel, /上滑刷 3 次/);
 });

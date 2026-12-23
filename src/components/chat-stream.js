@@ -845,7 +845,7 @@ export function mountChatStream(el, props = {}) {
       const res = await loop.run({
         systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
       });
-      return res.text;
+      return { text: res.text, executedTools: res.executedTools || [] };
     } finally {
       if (activePiLoop === loop) activePiLoop = null;
     }
@@ -1238,8 +1238,10 @@ export function mountChatStream(el, props = {}) {
         maybeScroll();
       };
       let full;
+      let executedTools = [];
       if (deps.toolLayer && deps.chatWithTools) {
-        full = await runToolLoop(sys, history, onDelta);
+        const loopRes = await runToolLoop(sys, history, onDelta);
+        full = loopRes.text; executedTools = loopRes.executedTools || [];
       } else {
         full = abortSupported
           ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1253,7 +1255,7 @@ export function mountChatStream(el, props = {}) {
       // 给一句人话，不把舞台指示端给用户。假成功后闸先行：模型
       // 路径没真调发照片/朋友圈工具，谎称发好/仿写计费回执换成
       // 明说没真发（2026-12-23 P1）。
-      const finalText = cleanAssistantText(guardFakeToolReceipt(rawFinal, userText))
+      const finalText = cleanAssistantText(guardFakeToolReceipt(rawFinal, userText, executedTools))
         || '嗯，我在听，你继续说。';
       // 分段定稿：单段保持旧口径整段 finalText；多段（插话切段）
       // 逐段 trim、空段撤掉，脚注/抽取落末段，顺序不回填合并。
@@ -1261,7 +1263,7 @@ export function mountChatStream(el, props = {}) {
       if (segments.length === 1) {
         out.text = finalText;
       } else {
-        for (const seg of segments) seg.text = cleanAssistantText(guardFakeToolReceipt(seg.text, userText));
+        for (const seg of segments) seg.text = cleanAssistantText(guardFakeToolReceipt(seg.text, userText, executedTools));
         const kept = segments.filter((s) => s.text);
         for (const seg of segments) {
           if (!seg.text) removeMessage(seg.id);
