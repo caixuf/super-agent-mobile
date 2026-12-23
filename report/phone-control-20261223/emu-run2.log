@@ -1,0 +1,39 @@
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell settings get secure enabled_accessibility_s -> null
+accessibility before: null
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell settings put secure enabled_accessibility_s -> 
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell settings put secure accessibility_enabled 1 -> 
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 forward tcp:9222 localabstract:webview_devtools_r -> 
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell monkey -p top.caixuf.superagent -c android. -> bash arg: -p
+  bash arg: top.caixuf.superagent
+  bash arg: -c
+  bash arg: android.intent.category.LAUNCHER
+  bash arg: 1
+Events injected: 1
+## Network stats: elapsed time=96ms (0ms mobile, 0ms wifi, 96ms not connected)
+args: [-p, top.caixuf.superagent, -c, android.intent.category.LAUNCHER, 1]
+ arg: 
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell cat /proc/net/unix | grep webview_devtools -> 0000000000000000: 00000002 00000000 00010000 0001 01 554325 @webview_devtools_remote_1210
+webview sock: webview_devtools_remote_1210
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 forward tcp:9222 localabstract:webview_devtools_r -> 
+EV object
+EV 51
+EV {'ok': True, 'session': {'goal': 'emu-reverify-20261223', 'targetPackage': '', 'maxSteps': 20, 'maxMs': 180000, 'startedAt': 1798014906697, 'steps': 0, 'confirmedReversible': False}}
+EV {'ok': True, 'forModel': '已打开「显示设置」。'}
+EV {'ok': True, 'error': None, 'pkg': 'com.android.settings', 'n': 16, 'nodes': [{'id': '3', 't': 'Navigate up'}, {'id': '11', 't': 'Make smaller'}, {'id': '13', 't': 'Make larger'}, {'id': '17', 't': 'Make smaller'}, {'id': '19', 't': 'Make larger'}, {'id': '21', 't': 'Bold text'}, {'id': '24', 't': 'High contrast text'}]}
+tap target: {'id': '3', 't': 'Navigate up'}
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 exec-out screencap -p > /tmp/phone-confirm.png; l -> -rw-rw-r-- 1 caixuf caixuf 236383 Dec 23 16:35 /tmp/phone-confirm.png
+confirm box approx: (120, 1070, 958, 1202) screen (1080, 2400)
+agree btn centroid: 665 1063 light px 3176
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell input tap 665 1063 -> 
+EV None
+EV {'ok': False, 'error': '用户未同意操控会话'}
+EV {'ok': False, 'error': '用户未同意操控会话'}
+EV ['session_start:ok', 'open_link:ok', 'snapshot:ok', 'session_stop:ok']
+EV fused
+EV {'ok': False, 'error': '已急停熔断'}
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell dumpsys activity activities | grep -m1 topR -> topResumedActivity=ActivityRecord{9e8efe1 u0 com.android.settings/.SubSettings t55}
+foreground: topResumedActivity=ActivityRecord{9e8efe1 u0 com.android.settings/.SubSettings t55}
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell settings put secure enabled_accessibility_s -> 
+SH /home/caixuf/sam-emu/sdk/platform-tools/adb -s emulator-5554 shell settings get secure enabled_accessibility_s -> null
+accessibility after(restore): null
+DONE
