@@ -216,7 +216,7 @@ export function createAssembly(ctx) {
   let proactiveSpeakStop = null;
   function proactiveSpeakGateNow() {
     let ttsMode = null;
-    try { ttsMode = localStorage.getItem('sa_voice_tts_mode_v1'); } catch { /* 读不到按 auto 缺省口径，speak 开关仍是主闸 */ }
+    try { ttsMode = localStorage.getItem('sa_voice_tts_mode_v1') === 'manual' ? 'manual' : 'auto'; } catch { ttsMode = 'auto'; } // 与 voice-ui loadTtsMode 同口径默认 auto
     return proactiveSpeakGate({
       speakEnabled: greeting.settings().speak,
       ttsMode,
