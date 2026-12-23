@@ -52,6 +52,7 @@ import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
 import { parseCaptureIntent } from './secretary.js';
 // 回执开场/收尾走大模型预生成微台词，FLAVOR 仅离线兜底（line-gen）
 import { lineGen } from './line-gen.js';
+import { composeIdentityPrompt } from './identity-anchor.js';
 
 // ---------------------------------------------------------------- 白名单
 export const CHAT_TOOL_NAMES = Object.freeze([
@@ -614,16 +615,17 @@ export function createChatToolExecutor(deps = {}) {
       const refs = await deps.photo?.referenceImages?.();
       if (Array.isArray(refs)) {
         referenceImages = refs.filter((r) => typeof r === 'string'
-          && /^data:image\//.test(r)).slice(0, 1);
+          && /^data:image\//.test(r)).slice(0, 2);
       }
     } catch { referenceImages = []; /* 参考图读不到靠身份描述，不拦发图 */ }
     const scene = args.scene ? `，${args.scene}` : '，日常自拍感，笑得自然';
-    const prompt = `${persona.identity || '成年女性'}，${personaName(cur.id)}本人${scene}，`
-      + (referenceImages.length
-        ? '与参考图同一人、同一张脸、同一发型，'
-        : '')
+    // 形象固定化：身份子句单源（identity-anchor），双锚参考图
+    // （hero 构图锚 + avatar 脸锚）走 edits 防漂移。
+    const prompt = composeIdentityPrompt(cur.id,
+      `${personaName(cur.id)}本人${scene}，`
       + '成年女性，半身像，正面看镜头，手机自拍视角，真实照片质感，'
-      + '光线自然，画面干净无文字无水印';
+      + '光线自然，画面干净无文字无水印',
+      { hasReference: referenceImages.length > 0 });
     let result;
     try {
       result = await generate({

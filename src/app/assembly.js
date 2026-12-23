@@ -16,6 +16,7 @@ import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../module
 import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { createMoments, scenePrompt } from '../modules/moments.js';
+import { anchorCandidates } from '../modules/identity-anchor.js';
 import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
@@ -393,13 +394,12 @@ export function createAssembly(ctx) {
     sceneGenBusy = true;
     moments.markGenerating(post.id);
     try {
-      const a = avatarStore.currentAssistant();
-      const referenceImages = post.personaId === a.presetId
-        && typeof a.src === 'string' && a.src.startsWith('data:image/') ? [a.src] : [];
+      const referenceImages = await anchorReferenceImages(post.personaId);
       const r = await generateAvatarImages({
         cfg, count: 1, aspectRatio: '4:3', referenceImages,
         prompt: scenePrompt(post.personaId, post.scene,
-          { kind: post.kind, mode: avatarStore.getIntimacy() }),
+          { kind: post.kind, mode: avatarStore.getIntimacy(),
+            hasReference: referenceImages.length > 0 }),
       });
       const raw = r.images?.[0]?.dataUrl || '';
       const compressed = raw ? await compressGenerated(raw).catch(() => raw) : '';
@@ -499,18 +499,16 @@ export function createAssembly(ctx) {
       .find((p) => p?.key && imageGenCapability(p).supported);
     return saved ? { ...saved, privateMode: false } : cfg;
   };
-  // 她发照片的人设一致性参考图：当前形象图转 dataUrl（生成图
-  // 本就是 dataUrl；预设图是 assets 路径，fetch 本地资产转码，
-  // 按 src 缓存）。读不到回 []，执行器靠身份描述生图不拦。
-  let photoRefCache = { src: '', dataUrl: '' };
-  const photoReferenceImages = async () => {
-    const a = avatarStore.currentAssistant();
-    const src = a.heroSrc || a.src || '';
-    if (!src) return [];
-    if (src.startsWith('data:image/')) return [src];
-    if (photoRefCache.src === src && photoRefCache.dataUrl) {
-      return [photoRefCache.dataUrl];
-    }
+  // 形象固定化锚点加载（identity-anchor 单源）：canonical 当前
+  // 形象图 > modern 预设 hero > fallback 预设 avatar，双锚走
+  // edits 防漂移；预设图是 assets 路径，fetch 本地资产转 dataUrl
+  // 并按 src 缓存。读不到的锚跳过，全读不到回 [] 靠身份子句
+  // 描述锚定，不拦生图、不假装一致。发照片与朋友圈场景图共用。
+  const anchorRefCache = new Map();
+  const loadAnchorRef = async (src) => {
+    if (!src) return '';
+    if (src.startsWith('data:image/')) return src;
+    if (anchorRefCache.has(src)) return anchorRefCache.get(src);
     try {
       const blob = await (await fetch(src)).blob();
       const raw = await new Promise((resolve, reject) => {
@@ -521,12 +519,22 @@ export function createAssembly(ctx) {
       });
       const dataUrl = await compressGenerated(raw).catch(() => raw);
       if (dataUrl.startsWith('data:image/')) {
-        photoRefCache = { src, dataUrl };
-        return [dataUrl];
+        anchorRefCache.set(src, dataUrl);
+        return dataUrl;
       }
-    } catch { /* 资产读不到不拦发图 */ }
-    return [];
+    } catch { /* 资产读不到跳过该锚 */ }
+    return '';
   };
+  const anchorReferenceImages = async (personaId) => {
+    const refs = [];
+    for (const src of anchorCandidates(personaId, avatarStore.currentAssistant())) {
+      const dataUrl = await loadAnchorRef(src);
+      if (dataUrl && !refs.includes(dataUrl)) refs.push(dataUrl);
+    }
+    return refs.slice(0, 2);
+  };
+  const photoReferenceImages = async () =>
+    anchorReferenceImages(avatarStore.currentAssistant().presetId);
   const chatToolExecutor = createChatToolExecutor({
     avatar: {
       setPreset: id => avatarStore.setPreset(id),

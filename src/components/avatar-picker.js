@@ -24,6 +24,7 @@ import { mountAvatarStage } from './avatar-stage.js';
 import { createProactive } from '../modules/proactive.js';
 import { createGreeting } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
+import { composeIdentityPrompt } from '../modules/identity-anchor.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -225,10 +226,16 @@ export function mountAvatarPicker(root, props = {}) {
     paintGen();
     say('正在生成，图片回来后自动存进图集…', 'busy');
     try {
-      const prompt = promptInput.value.trim();
       const referenceImages = mode === 'assistant' && refCheck.checked
         ? [store.currentAssistant().src].filter(s => /^data:image\//.test(s))
         : [];
+      // 形象固定化：勾了参考当前形象就前置身份子句（有参考图
+      // 强约束、无参考图描述锚定），防生成新形象时脸漂移。
+      const prompt = mode === 'assistant' && refCheck.checked
+        ? composeIdentityPrompt(store.currentAssistant().presetId,
+          promptInput.value.trim(),
+          { hasReference: referenceImages.length > 0 })
+        : promptInput.value.trim();
       const result = await deps.generate({
         cfg: imageGenCfg(), prompt, referenceImages, count: genCount,
       });

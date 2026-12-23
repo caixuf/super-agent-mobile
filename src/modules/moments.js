@@ -24,6 +24,7 @@
 // 本模块零 DOM 依赖、注入 storage/now，可在 Node 直接测。
 
 import { PERSONAS, resolvePersona, normalizeMode, periodForHour } from './persona.js';
+import { composeIdentityPrompt } from './identity-anchor.js';
 
 export const MOMENTS_KEY = 'sa_moments_v1';
 export const MOMENT_KINDS = Object.freeze(['daily', 'mood', 'miss', 'celebrate']);
@@ -195,14 +196,19 @@ export function sceneForMoment({ kind = 'daily', mood = '', period = '', seed = 
   return ['cafe', 'study', 'seaside'][n % 3];
 }
 /** 场景生图 prompt：人设一致性（identity 单源）+ 场景 + 情绪。 */
-export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assistant' } = {}) {
+export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assistant', hasReference = true } = {}) {
   const p = resolvePersona(personaId);
   const scene = MOMENT_SCENES[sceneId] || MOMENT_SCENES.cafe;
   const moodTx = kind === 'celebrate' ? '开心庆祝的神情'
     : kind === 'miss' ? '带着想念的温柔神情'
       : kind === 'mood' ? '心情很好的神情' : '自然放松的神情';
-  return `${p.identity}，${p.name}，${scene.prompt}，${moodTx}，`
-    + '3D 渲染质感，半身像，构图适合朋友圈配图，画面干净无文字无水印';
+  // 形象固定化：身份子句单源前置（identity-anchor），装配层
+  // 永远带锚点参考图走 edits；读不到参考图时 hasReference=false
+  // 走描述锚定，不假装一致。
+  return composeIdentityPrompt(p.id,
+    `${p.name}本人，${scene.prompt}，${moodTx}，`
+    + '3D 渲染质感，半身像，构图适合朋友圈配图，画面干净无文字无水印',
+    { hasReference });
 }
 
 /** 评论回复文案：按评论情绪粗分夸奖/想念/日常，人设模板即时回。 */
