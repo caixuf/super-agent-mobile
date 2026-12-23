@@ -520,7 +520,8 @@ public class SecretaryPlugin extends Plugin {
                     || granted(android.Manifest.permission.POST_NOTIFICATIONS);
             com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
             r.put("posted", allowed);
-            if (allowed) SecretaryNotifications.postCare(getContext(), id, title, body);
+            if (allowed) SecretaryNotifications.postCare(getContext(), id, title, body,
+                    call.getString("personaId", null));
             call.resolve(r);
         } catch (Exception e) {
             call.reject("postCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
@@ -537,7 +538,8 @@ public class SecretaryPlugin extends Plugin {
                     .setAction(CareReceiver.ACTION_CARE)
                     .putExtra(CareReceiver.EXTRA_ID, call.getString("id", "care"))
                     .putExtra(CareReceiver.EXTRA_TITLE, call.getString("title", ""))
-                    .putExtra(CareReceiver.EXTRA_BODY, call.getString("body", ""));
+                    .putExtra(CareReceiver.EXTRA_BODY, call.getString("body", ""))
+                    .putExtra(CareReceiver.EXTRA_PERSONA_ID, call.getString("personaId", ""));
             int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
                     | (android.os.Build.VERSION.SDK_INT >= 23
                         ? android.app.PendingIntent.FLAG_IMMUTABLE : 0);
@@ -565,6 +567,17 @@ public class SecretaryPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("scheduleCare 失败: " + e.getMessage(), "secretary/native-unavailable", e);
         }
+    }
+
+    /** 通知深链消费：点主动通知进 App 后 JS 回前台取一次目标 bot，
+     *  直达对应聊天并清未读角标；无待消费目标回 personaId=null。 */
+    @PluginMethod
+    public void consumeCareTarget(PluginCall call) {
+        com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+        String personaId = SecretaryNotifications.consumePendingPersona();
+        if (personaId == null) r.put("personaId", org.json.JSONObject.NULL);
+        else r.put("personaId", personaId);
+        call.resolve(r);
     }
 
     // ------------------------------------------------------------ 语音

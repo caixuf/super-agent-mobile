@@ -95,10 +95,32 @@ public final class SecretaryNotifications {
     public static final String CARE_GROUP = "xiaotao_care_group";
     private static final int CARE_SUMMARY_ID = 0x5EC0CA3E;
 
-    /** 小桃主动关怀通知：标题=人设名，正文=惦记文案；点开进 App，无动作按钮。
-     *  id 由 JS 唯一化（care-<bot>-<signal>-<时刻>），同信号多次主动
-     *  各占一条；同组汇总在 ≥2 条未读时出现，写明共几条。 */
+    /** 通知深链 extra：点开直达对应 bot 聊天（MainActivity 捕获暂存，
+     *  JS 回前台经 Secretary.consumeCareTarget 消费一次）。 */
+    public static final String EXTRA_PERSONA_ID = "xiaotao_persona_id";
+    private static volatile String pendingPersonaId = null;
+
+    public static void stashPendingPersona(String personaId) {
+        if (personaId != null && !personaId.isEmpty()) pendingPersonaId = personaId;
+    }
+
+    /** 取出并清掉待消费的深链 bot（只消费一次，重复回前台不重复跳）。 */
+    public static String consumePendingPersona() {
+        String v = pendingPersonaId;
+        pendingPersonaId = null;
+        return v;
+    }
+
     public static void postCare(Context ctx, String id, String title, String body) {
+        postCare(ctx, id, title, body, null);
+    }
+
+    /** 小桃主动关怀通知：标题=人设名，正文=惦记文案；点开直达对应
+     *  bot 聊天（personaId 深链），无动作按钮。id 由 JS 唯一化
+     *  （care-<bot>-<signal>-<时刻>），同信号多次主动各占一条；
+     *  同组汇总在 ≥2 条未读时出现，写明共几条。 */
+    public static void postCare(Context ctx, String id, String title, String body,
+                                String personaId) {
         ensureCareChannel(ctx);
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -106,6 +128,11 @@ public final class SecretaryNotifications {
                 | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         Intent open = new Intent(ctx, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (personaId != null && !personaId.isEmpty()) {
+            open.putExtra(EXTRA_PERSONA_ID, personaId);
+            // data 参与 PendingIntent 区分：不同 bot 通知不串深链目标
+            open.setData(android.net.Uri.parse("xiaotao://care/" + personaId));
+        }
         PendingIntent openPi = PendingIntent.getActivity(ctx, notificationId("care:" + id), open, flags);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(ctx, CARE_CHANNEL_ID) : new Notification.Builder(ctx);

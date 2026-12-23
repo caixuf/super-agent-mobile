@@ -13,6 +13,7 @@ public class CareReceiver extends BroadcastReceiver {
     public static final String EXTRA_ID = "id";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_BODY = "body";
+    public static final String EXTRA_PERSONA_ID = "personaId";
 
     @Override
     public void onReceive(Context ctx, Intent intent) {
@@ -21,6 +22,7 @@ public class CareReceiver extends BroadcastReceiver {
         String body = intent.getStringExtra(EXTRA_BODY);
         if (id == null || body == null || body.isEmpty()) return;
         SecretaryNotifications.postCare(ctx, id,
-                intent.getStringExtra(EXTRA_TITLE), body);
+                intent.getStringExtra(EXTRA_TITLE), body,
+                intent.getStringExtra(EXTRA_PERSONA_ID));
     }
 }

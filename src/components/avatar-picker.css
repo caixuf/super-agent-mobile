@@ -436,3 +436,11 @@
   font-size: var(--fs-s, .875rem); cursor: pointer;
 }
 .avatar-picker__pause-today[aria-pressed="true"] { color: var(--accent-text, var(--accent)); }
+.avatar-picker__tile { position: relative; }
+.avatar-picker__tile-badge {
+  position: absolute; top: .35rem; right: .35rem; z-index: 2;
+  min-width: 1.25rem; height: 1.25rem; padding: 0 .3rem;
+  display: grid; place-items: center; border-radius: 99px;
+  background: var(--danger, var(--accent)); color: #fff;
+  font-size: var(--fs-xs, .75rem); font-style: normal; font-weight: 700;
+}

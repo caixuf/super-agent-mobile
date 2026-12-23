@@ -28,7 +28,7 @@ import { normalizeMode, proactiveLine, resolvePersona } from './persona.js';
 import {
   emotionPeak, inQuietHours, nextTimeContextWindow, timeContext,
 } from './context-signals.js';
-import { humanTime } from './greeting.js';
+import { humanTime, pushOutOfQuiet } from './greeting.js';
 
 export { inQuietHours }; // 静默判定单源在 context-signals，此处转出兼容旧引用
 
@@ -66,14 +66,14 @@ function adaptStorage(storage) {
   if (storage && typeof storage.getItem === 'function') {
     return {
       get: (k) => { try { return storage.getItem(k); } catch { return null; } },
-      set: (k, v) => { try { storage.setItem(k, v); } catch { /* 存不下不抛 */ } },
+      set: (k, v) => { try { storage.setItem(k, v); return true; } catch { return false; } },
       remove: (k) => { try { storage.removeItem(k); } catch { /* 同上 */ } },
     };
   }
   const mem = new Map();
   return {
     get: (k) => (mem.has(k) ? mem.get(k) : null),
-    set: (k, v) => mem.set(k, v),
+    set: (k, v) => { mem.set(k, v); return true; },
     remove: (k) => mem.delete(k),
   };
 }
@@ -103,6 +103,14 @@ export function normalizeSettings(raw) {
     idleAfterMs: Number.isFinite(s.idleAfterMs) && s.idleAfterMs > 0
       ? s.idleAfterMs : PROACTIVE_DEFAULTS.idleAfterMs,
   };
+}
+
+/** 亲密度影响久未聊阈值：心动档（level>=2）5 小时没聊就惦记，
+ *  普通档按设置（默认 8 小时）。退避倍数与静默/上限闸不变。 */
+export function idleAfterForIntimacy(idleAfterMs, intimacyLevel) {
+  const base = Number.isFinite(idleAfterMs) ? idleAfterMs : PROACTIVE_DEFAULTS.idleAfterMs;
+  return Number.isFinite(intimacyLevel) && intimacyLevel >= 2
+    ? Math.round(base * 0.625) : base;
 }
 
 function dateKey(now) {
@@ -365,6 +373,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     const base = { v: 2, lastSentAt: 0, sentDate: '', sentToday: 0,
       sentKeys: [], pendingTasks: [], bots: {},
       pausedDate: '', // 暂停今天（用户级，跨日自动恢复）
+      unread: {}, // 未读主动消息计数（按 bot，读后清；抽屉/形象入口角标）
       pendingWake: null }; // 已预约未触发的原生关怀（触发后回 App 落聊天流）
     try {
       const s = JSON.parse(kv.get(PROACTIVE_STATE_KEY) || 'null');
@@ -376,6 +385,11 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           ? s.sentKeys.filter((k) => typeof k === 'string') : [];
         base.pendingTasks = Array.isArray(s.pendingTasks) ? s.pendingTasks.slice(-10) : [];
         base.pausedDate = typeof s.pausedDate === 'string' ? s.pausedDate : '';
+        if (s.unread && typeof s.unread === 'object') {
+          for (const [id, n] of Object.entries(s.unread)) {
+            if (Number.isFinite(n) && n > 0) base.unread[id] = Math.floor(n);
+          }
+        }
         const pw = s.pendingWake;
         base.pendingWake = pw && typeof pw === 'object'
           && Number.isFinite(pw.fireAt) && typeof pw.body === 'string' && pw.body
@@ -396,7 +410,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     } catch { /* 脏数据回默认 */ }
     return base;
   }
-  function saveState(s) { kv.set(PROACTIVE_STATE_KEY, JSON.stringify(s)); }
+  function saveState(s) { return kv.set(PROACTIVE_STATE_KEY, JSON.stringify(s)); }
   const botOf = (state, personaId) => {
     const id = resolvePersona(personaId).id;
     if (!state.bots[id]) state.bots[id] = emptyBot();
@@ -462,7 +476,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         { now: at, lastChatAt: bot.lastChatAt, reminders: input.reminders,
           taskEvent: queuedTask, idleStreak: bot.idleStreak, context: input.context,
           emotion: input.emotion ?? input.emotionMood },
-        settings,
+        { ...settings,
+          idleAfterMs: idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel) },
       ).filter((c) => settings.signals[c.signal])
         // 前台抑制：人就在 App 里，idle/催睡/情绪/时段走 greeting 卡片，不发系统通知砸脸
         .filter((c) => !(input.foreground && ['idle', 'late-night', 'weather', 'place', 'sms', 'emotion', 'time-context'].includes(c.signal)))
@@ -500,6 +515,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const gen = await generateLine({
           personaId: botId, mode: input.mode,
           scene: `proactive-${pick.signal}`, facts,
+          hook: typeof input.hook === 'string' ? input.hook : '',
+          intimacyLevel: input.intimacyLevel,
           emotion: input.emotion?.moodLabel || input.emotionMood || pick.peak?.label || '',
           fallback: body,
           // 拟人短句：陪伴类信号 ≤60 字，事实类（提醒/日程）留 90
@@ -508,6 +525,17 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         });
         body = gen.text;
         source = gen.source;
+      }
+      // 出口复查（生成 await 期间用户可能开私密/点暂停/切形象/
+      // 关总开关）：任一命中整条作废，不发通知不记账不明说假消息。
+      const guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      if (guard && guard.ok === false) {
+        return { send: false, reason: guard.reason || 'exit-blocked', signal: pick.signal };
+      }
+      const freshGate = loadState();
+      if (!loadSettings().enabled) return { send: false, reason: 'disabled', signal: pick.signal };
+      if (freshGate.pausedDate === dateKey(at)) {
+        return { send: false, reason: 'paused-today', signal: pick.signal };
       }
       // 通知唯一 id：同信号多次主动不互相覆盖（旧版 id=signal 单槽）
       const msgId = `care-${botId}-${pick.signal}-${at}`;
@@ -532,6 +560,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (pick.signal === 'idle') freshBot.idleStreak = (freshBot.idleStreak || 0) + 1;
       freshBot.log = [...freshBot.log,
         { id: msgId, at, personaId: botId, signal: pick.signal, title, body, delivered, source }].slice(-50);
+      fresh.unread = { ...(fresh.unread || {}),
+        [botId]: ((fresh.unread || {})[botId] || 0) + 1 };
       saveState(fresh);
       return { send: true, id: msgId, personaId: botId, at,
         signal: pick.signal, title, body, delivered, source, reason: 'sent' };
@@ -551,7 +581,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (state.sentDate === dateKey(at) && state.sentToday >= settings.dailyCap) return null;
       const options = [];
       if (settings.signals.idle && bot.lastChatAt > 0) {
-        const threshold = settings.idleAfterMs * Math.min(3, 1 + bot.idleStreak);
+        const threshold = idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel)
+          * Math.min(3, 1 + bot.idleStreak);
         const fireAt = Math.max(at + 60e3, bot.lastChatAt + threshold);
         if (!inQuietHours(new Date(fireAt).getHours(), settings)
           && !bot.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
@@ -600,22 +631,32 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       const gen = await generateLine({
         personaId: input.persona, mode: input.mode,
         scene: `proactive-${wake.signal}`, facts,
+        hook: typeof input.hook === 'string' ? input.hook : '',
+        intimacyLevel: input.intimacyLevel,
         fallback: wake.body, maxChars: 90, mustInclude,
       });
+      // 出口复查：生成期间暂停/私密/切形象，预约整条作废不落原生
+      const guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      if (guard && guard.ok === false) return null;
+      if (!loadSettings().enabled || this.isPausedToday()) return null;
       return { ...wake, body: gen.text, source: gen.source };
     },
     /** 一键暂停今天（用户级）；跨日自动恢复。预约中的原生关怀由装配层取消。 */
+    /** 返回 {ok, pausedDate}：落盘回读验证，存不下 ok:false 明说。 */
     pauseToday(at = now()) {
       const s = loadState();
       s.pausedDate = dateKey(at);
       s.pendingWake = null;
-      saveState(s);
-      return s.pausedDate;
+      const wrote = saveState(s);
+      const ok = wrote !== false && loadState().pausedDate === s.pausedDate;
+      return { ok, pausedDate: s.pausedDate };
     },
     resumeToday() {
       const s = loadState();
       s.pausedDate = '';
-      saveState(s);
+      const wrote = saveState(s);
+      const ok = wrote !== false && loadState().pausedDate === '';
+      return { ok, pausedDate: '' };
     },
     isPausedToday(at = now()) {
       return loadState().pausedDate === dateKey(at);
@@ -637,20 +678,16 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       let nextEarliestAt = null;
       if (settings.enabled) {
         if (pausedToday || sentToday >= settings.dailyCap) {
-          nextEarliestAt = tomorrow;
+          // 次日静默结束（07:00）后才可能发，不报午夜假时刻
+          nextEarliestAt = pushOutOfQuiet(tomorrow, settings);
         } else {
-          let earliest = s.lastSentAt ? s.lastSentAt + settings.minGapMs : at;
-          if (quiet) {
-            const endDay = hour >= settings.quietStart ? d.getDate() + 1 : d.getDate();
-            earliest = Math.max(earliest,
-              new Date(d.getFullYear(), d.getMonth(), endDay, settings.quietEnd).getTime());
-          }
-          nextEarliestAt = Math.max(at, earliest);
+          const earliest = s.lastSentAt ? s.lastSentAt + settings.minGapMs : at;
+          nextEarliestAt = pushOutOfQuiet(Math.max(at, earliest), settings);
         }
       }
       return {
         enabled: settings.enabled, pausedToday, sentToday,
-        dailyCap: settings.dailyCap,
+        dailyCap: settings.dailyCap, capScope: 'all-bots', highValueExtra: 2,
         remaining: Math.max(0, settings.dailyCap - sentToday),
         lastSentAt: s.lastSentAt, nextEarliestAt,
         quietStart: settings.quietStart, quietEnd: settings.quietEnd,
@@ -680,14 +717,20 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (s.pendingWake) { s.pendingWake = null; saveState(s); }
     },
     /**
-     * 取出已到点触发的预约关怀（回前台/启动时调用）：清账、
-     * 计入当日通知账+bot 日志，返回 wake 供装配层落聊天流；
-     * 未到点或无预约返回 null。只取一次，重复调用不重复落。
+     * peek 已到点触发的预约关怀：只看不清账不计数。装配层先
+     * 落聊天流，成功才 ackFiredWake 清账计数；落流失败账留着
+     * 下次重试，不蒸发不误计数（ack 顺序守卫）。
      */
-    drainFiredWake(at = now()) {
+    peekFiredWake(at = now()) {
+      const wake = loadState().pendingWake;
+      return wake && wake.fireAt <= at ? wake : null;
+    },
+    /** ack 已落流的预约关怀：清账+计入当日通知账+bot 日志+未读+1。 */
+    ackFiredWake(wakeId, at = now()) {
       const s = loadState();
       const wake = s.pendingWake;
       if (!wake || wake.fireAt > at) return null;
+      if (wakeId && wake.id !== wakeId) return null;
       s.pendingWake = null;
       const { bot } = botOf(s, wake.personaId);
       const fireDate = dateKey(wake.fireAt);
@@ -700,8 +743,34 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       bot.log = [...bot.log, { id: wake.id, at: wake.fireAt,
         personaId: wake.personaId, signal: wake.signal, title: wake.title,
         body: wake.body, delivered: 'native-wake', source: 'scheduled' }].slice(-50);
+      s.unread = { ...(s.unread || {}),
+        [wake.personaId]: ((s.unread || {})[wake.personaId] || 0) + 1 };
       saveState(s);
       return wake;
+    },
+    /** 兼容旧口径：peek+ack 一步（新装配层走 peek→落流→ack）。 */
+    drainFiredWake(at = now()) {
+      const wake = this.peekFiredWake(at);
+      return wake ? this.ackFiredWake(wake.id, at) : null;
+    },
+    /** 未读主动账：noteUnread（问候卡落流）/ unreadCounts / clearUnread（读后清）。 */
+    noteUnread(personaId) {
+      const id = resolvePersona(personaId).id;
+      const s = loadState();
+      s.unread = { ...(s.unread || {}), [id]: ((s.unread || {})[id] || 0) + 1 };
+      saveState(s);
+      return s.unread[id];
+    },
+    unreadCounts() {
+      const byBot = { ...(loadState().unread || {}) };
+      return { byBot, total: Object.values(byBot).reduce((n, v) => n + v, 0) };
+    },
+    clearUnread(personaId) {
+      const s = loadState();
+      if (!s.unread || !Object.keys(s.unread).length) return;
+      if (personaId) delete s.unread[resolvePersona(personaId).id];
+      else s.unread = {};
+      saveState(s);
     },
     /** 私密清痕：删设置+状态两键。 */
     clearTraces() {
@@ -716,11 +785,11 @@ export function formatProactiveLedger(ledger, at = Date.now()) {
   if (!ledger?.enabled) return '主动通知关着';
   const quiet = `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默`;
   if (ledger.pausedToday) {
-    return `主动通知今天已暂停 · 今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条`;
+    return `主动通知今天已暂停 · 今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条（全形象合计）`;
   }
   const next = ledger.nextEarliestAt === null ? ''
     : ledger.nextEarliestAt <= at ? '现在就可能发'
       : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再发`;
-  return [`主动通知今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条`, next, quiet]
-    .filter(Boolean).join(' · ');
+  return [`主动通知今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条（全形象合计，提醒/日程这类要紧事最多多发 2 条）`,
+    next, quiet].filter(Boolean).join(' · ');
 }

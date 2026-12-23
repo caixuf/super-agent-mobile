@@ -49,14 +49,14 @@ function adaptStorage(storage) {
   if (storage && typeof storage.getItem === 'function') {
     return {
       get: (k) => { try { return storage.getItem(k); } catch { return null; } },
-      set: (k, v) => { try { storage.setItem(k, v); } catch { /* 存不下不抛 */ } },
+      set: (k, v) => { try { storage.setItem(k, v); return true; } catch { return false; } },
       remove: (k) => { try { storage.removeItem(k); } catch { /* 同上 */ } },
     };
   }
   const mem = new Map();
   return {
     get: (k) => (mem.has(k) ? mem.get(k) : null),
-    set: (k, v) => mem.set(k, v),
+    set: (k, v) => { mem.set(k, v); return true; },
     remove: (k) => mem.delete(k),
   };
 }
@@ -65,6 +65,23 @@ const dateKey = (now) => {
   const d = new Date(now);
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 };
+
+/** 亲密度影响沉默阈值：心动档（level>=2）冷场 15 分钟她就先开口，
+ *  普通档按设置（默认 25 分钟）。只缩短不拉长，静默/上限闸不变。 */
+export function silenceAfterForIntimacy(silenceAfterMs, intimacyLevel) {
+  const base = Number.isFinite(silenceAfterMs) ? silenceAfterMs : GREETING_DEFAULTS.silenceAfterMs;
+  return Number.isFinite(intimacyLevel) && intimacyLevel >= 2
+    ? Math.round(base * 0.6) : base;
+}
+
+/** nextEarliest 落进静默时段时推到静默结束（次日 quietEnd:00）：
+ *  暂停/上限到明天也不许报 00:00——那还在静默里，她不会开口。 */
+export function pushOutOfQuiet(ts, settings) {
+  const d = new Date(ts);
+  if (!inQuietHours(d.getHours(), settings)) return ts;
+  const endDay = d.getHours() >= settings.quietStart ? d.getDate() + 1 : d.getDate();
+  return new Date(d.getFullYear(), d.getMonth(), endDay, settings.quietEnd).getTime();
+}
 
 export function normalizeGreetingSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -252,6 +269,8 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       const gen = await generateLine({
         personaId: d.personaId, mode: d.mode,
         scene: d.triggerKind === 'silence' ? 'proactive-idle' : 'greeting',
+        hook: typeof input.hook === 'string' ? input.hook : '',
+        intimacyLevel: input.intimacyLevel,
         emotion: input.emotion?.moodLabel || input.emotionMood || d.peak?.label || '',
         facts: [
           d.tc?.hint || `时段：${d.period}`,
@@ -268,6 +287,10 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
         fallback: d.fallbackGreeting,
         maxChars: 60,
       });
+      // 出口复查（生成 await 期间用户可能开私密/点暂停/切形象）：
+      // 装配层 guardExit 逐出口查，拦下不记账不出卡不落流不出声。
+      const guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      if (guard && guard.ok === false) return { greet: false, reason: guard.reason || 'exit-blocked' };
       const body = d.sentence
         ? `${gen.text}${/[。！？…]$/.test(gen.text) ? '' : '。'}${d.sentence}`
         : gen.text;
@@ -304,7 +327,8 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       const tc = timeContext(at);
       const peak = emotionPeak(input.emotion ?? input.emotionMood);
       const silence = silenceContext({
-        now: at, lastChatAt: input.lastChatAt, silenceAfterMs: settings.silenceAfterMs,
+        now: at, lastChatAt: input.lastChatAt,
+        silenceAfterMs: silenceAfterForIntimacy(settings.silenceAfterMs, input.intimacyLevel),
       });
       const trigger = input.trigger || 'boot';
       const presence = ['boot', 'foreground', 'switch'].includes(trigger);
@@ -397,10 +421,31 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
         _state: state, _bot: bot,
       };
     },
-    /** 记账并产出展示决策；source 明说模型/兜底，兜底 chips 标注。 */
+    /**
+     * 记账并产出展示决策；source 明说模型/兜底，兜底 chips 标注。
+     * 出口守卫：decide 到 commit 之间隔着模型生成 await，期间用户
+     * 点的暂停/关总开关必须赢——commit 重读最新状态合并记账，
+     * 绝不用 decide 时的旧快照冲掉途中暂停；已暂停/已关/上限
+     * 已被另一条占满时整条作废不记账（greet:false 明说 reason）。
+     */
     commit(d, body, source) {
-      const { _state: state, _bot: bot } = d;
-      bot.lastGreetAt = d.at;
+      const settings = loadSettings();
+      if (!settings.enabled) return { greet: false, reason: 'disabled' };
+      const state = loadState();
+      if (state.pausedDate === dateKey(d.at)) {
+        return { greet: false, reason: 'paused-today' };
+      }
+      const { bot } = botOf(state, d.personaId);
+      const today = dateKey(d.at);
+      if (bot.greetDate !== today) {
+        bot.greetDate = today; bot.greetPeriods = []; bot.countToday = 0;
+        bot.triggerKeys = [];
+      }
+      if (bot.countToday >= settings.dailyCap) {
+        return { greet: false, reason: 'daily-cap' };
+      }
+      state.lastSeenAt = Math.max(state.lastSeenAt, d.at);
+      bot.lastGreetAt = Math.max(bot.lastGreetAt, d.at);
       bot.greetPeriods = [...new Set([...bot.greetPeriods, d.period])];
       bot.countToday += 1;
       if (d.dedupeKey) bot.triggerKeys = [...new Set([...bot.triggerKeys, d.dedupeKey])];
@@ -419,16 +464,20 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       };
     },
     /** 一键暂停今天（用户级，所有 bot）；跨日自动恢复，不用记得开回来。 */
+    /** 返回 {ok, pausedDate}：落盘后回读验证，存不下 ok:false 明说不假成功。 */
     pauseToday(at = now()) {
       const s = loadState();
       s.pausedDate = dateKey(at);
-      saveState(s);
-      return s.pausedDate;
+      const wrote = saveState(s);
+      const ok = wrote !== false && loadState().pausedDate === s.pausedDate;
+      return { ok, pausedDate: s.pausedDate };
     },
     resumeToday() {
       const s = loadState();
       s.pausedDate = '';
-      saveState(s);
+      const wrote = saveState(s);
+      const ok = wrote !== false && loadState().pausedDate === '';
+      return { ok, pausedDate: '' };
     },
     isPausedToday(at = now()) {
       return loadState().pausedDate === dateKey(at);
@@ -451,26 +500,23 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
         const d = new Date(at);
         return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
       })();
+      // 全形象合计（上限口径明说：dailyCap 按每位形象算，合计另报）
+      const totalToday = Object.values(s.bots)
+        .reduce((n, b) => n + (b.greetDate === today ? b.countToday : 0), 0);
       let nextEarliestAt = null;
       if (settings.enabled) {
         if (pausedToday || countToday >= settings.dailyCap) {
-          nextEarliestAt = tomorrow;
+          // 次日静默结束（07:00）后才可能开口，不报午夜假时刻
+          nextEarliestAt = pushOutOfQuiet(tomorrow, settings);
         } else {
-          let earliest = bot.lastGreetAt
+          const earliest = bot.lastGreetAt
             ? bot.lastGreetAt + settings.triggerGapMs : at;
-          if (quiet) {
-            // 静默结束时刻：晚间静默等次日 quietEnd，凌晨等今日 quietEnd
-            const d = new Date(at);
-            const endDay = hour >= settings.quietStart ? d.getDate() + 1 : d.getDate();
-            earliest = Math.max(earliest,
-              new Date(d.getFullYear(), d.getMonth(), endDay, settings.quietEnd).getTime());
-          }
-          nextEarliestAt = Math.max(at, earliest);
+          nextEarliestAt = pushOutOfQuiet(Math.max(at, earliest), settings);
         }
       }
       return {
-        enabled: settings.enabled, pausedToday, countToday,
-        dailyCap: settings.dailyCap,
+        enabled: settings.enabled, pausedToday, countToday, totalToday,
+        dailyCap: settings.dailyCap, capScope: 'per-bot',
         remaining: Math.max(0, settings.dailyCap - countToday),
         lastGreetAt: bot.lastGreetAt, nextEarliestAt,
         quietStart: settings.quietStart, quietEnd: settings.quietEnd,
@@ -499,16 +545,22 @@ export function humanTime(at, nowAt) {
  * 频率账一行人话（设置/主动卡共用，低密度不堆数）：
  * 「今天她主动了 2/6 次 · 最早今天 15:45 后再开口 · 23:00–07:00 静默」
  */
-export function formatGreetingLedger(ledger, at = Date.now()) {
+export function formatGreetingLedger(ledger, at = Date.now(), { short = false } = {}) {
   if (!ledger?.enabled) return '主动问候关着，她不会先开口';
+  // 卡面简化版：只报今天第几次，账本细节（上限口径/静默/下次）放设置
+  if (short) return `今天她第 ${ledger.countToday} 次主动找你`;
   const quiet = `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默`;
+  const total = Number.isFinite(ledger.totalToday) && ledger.totalToday > ledger.countToday
+    ? `全形象合计 ${ledger.totalToday} 次（上限按每位形象算）` : '';
   if (ledger.pausedToday) {
-    return `今天已暂停主动，明天恢复 · 今天主动了 ${ledger.countToday}/${ledger.dailyCap} 次`;
+    return [`今天已暂停主动，明天 ${String(ledger.quietEnd).padStart(2, '0')}:00 后恢复`,
+      `今天主动了 ${ledger.countToday}/${ledger.dailyCap} 次`, total]
+      .filter(Boolean).join(' · ');
   }
   const next = ledger.nextEarliestAt === null ? ''
     : ledger.nextEarliestAt <= at ? '现在就可能开口'
       : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再开口`;
-  return [`今天她主动了 ${ledger.countToday}/${ledger.dailyCap} 次`, next, quiet]
+  return [`今天她主动了 ${ledger.countToday}/${ledger.dailyCap} 次`, total, next, quiet]
     .filter(Boolean).join(' · ');
 }
 

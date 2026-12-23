@@ -112,7 +112,7 @@ export function createLineGen({
     return { ok: true };
   };
 
-  function buildMessages({ personaId, mode, scene, facts, emotion }) {
+  function buildMessages({ personaId, mode, scene, facts, emotion, hook, intimacyLevel }) {
     const p = resolvePersona(personaId);
     const m = normalizeMode(mode);
     let ctx = {};
@@ -124,7 +124,20 @@ export function createLineGen({
       `【这次的场景】${sceneInstruction(scene)}`,
     ];
     if (mood) parts.push(`你现在的心情：${mood}，语气里自然带出来。`);
+    // 亲密度语气深度：心动档起更亲、更直接，不再客套报平安
+    const level = Number.isFinite(intimacyLevel) ? intimacyLevel : ctx.intimacyLevel;
+    if (Number.isFinite(level) && level >= 2) {
+      parts.push('你们已经很亲近了：语气更黏、更直接，想念和心动的话由你先说，别客套、别只报平安。');
+    } else if (Number.isFinite(level) && level === 1) {
+      parts.push('你们已经熟起来了：语气放松亲近一点，带一点惦记感。');
+    }
     if (facts) parts.push(`【真事实，只能用这些，不许编造或改动】${facts}`);
+    // 内容钩子：最近话题/记住的事，自然带一句证明你记得，别硬凑别复述整句
+    const hookText = typeof hook === 'string'
+      ? hook.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    if (hookText) {
+      parts.push(`【你们最近的事】${hookText}。自然带一句让他知道你记得，别生硬复述、别编没给的细节。`);
+    }
     parts.push(
       '只输出你要说的那句话本身：一到两句，口语，像真人。'
       + '不要解释、不要加引号、不要写括号或星号里的动作表情旁白、不要照抄人设里的语气示例。',
@@ -141,7 +154,7 @@ export function createLineGen({
    */
   async function generate({
     personaId, mode = 'assistant', scene, facts = '', emotion = '',
-    fallback = '', maxChars = 120, mustInclude = [],
+    fallback = '', maxChars = 120, mustInclude = [], hook = '', intimacyLevel,
   } = {}) {
     const fb = { text: fallback, source: 'fallback' };
     const g = gate();
@@ -152,7 +165,7 @@ export function createLineGen({
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const raw = await cfg.complete(
-          buildMessages({ personaId, mode, scene, facts, emotion }),
+          buildMessages({ personaId, mode, scene, facts, emotion, hook, intimacyLevel }),
           { timeoutMs, idleTimeoutMs: timeoutMs, retries: 0, maxTokens: 1200 },
         );
         const text = sanitizeLine(raw, maxChars);

@@ -491,6 +491,10 @@ export function mountAvatarPicker(root, props = {}) {
   let personaInputEl = null; // 自定义人设输入框（按 bot 分账，切 bot 换她的那份）
   let personaForId = '';
   if (mode === 'assistant') {
+    // 未读主动角标数据源（proactive 未读账，读后清归装配层进聊天时）
+    const careEarly = props.proactive || createProactive();
+    let unreadByBot = {};
+    try { unreadByBot = careEarly.unreadCounts().byBot; } catch { unreadByBot = {}; }
     root.append(sectionTitle('预设形象'));
     const grid = el('div', 'avatar-picker__grid');
     grid.setAttribute('role', 'radiogroup');
@@ -509,6 +513,13 @@ export function mountAvatarPicker(root, props = {}) {
       b.append(img, check,
         el('span', 'avatar-picker__tile-name', preset.name),
         el('small', 'avatar-picker__tile-tag', preset.tag));
+      const unread = unreadByBot[preset.id] || 0;
+      if (unread > 0) {
+        const badge = el('i', 'avatar-picker__tile-badge', unread > 99 ? '99+' : String(unread));
+        badge.setAttribute('aria-hidden', 'true');
+        b.append(badge);
+        b.setAttribute('aria-label', `${preset.name}，她主动找了你 ${unread} 次还没看`);
+      }
       b.addEventListener('click', () => {
         try {
           store.setPreset(preset.id);
@@ -554,7 +565,7 @@ export function mountAvatarPicker(root, props = {}) {
     // 主动关怀（P0-③）：默认关，用户主动开；分信号可关；
     // 深夜 23:00–07:00 静默、每天最多 3 条、间隔至少 2 小时（proactive 闸门）。
     root.append(sectionTitle('主动惦记'));
-    const care = props.proactive || createProactive();
+    const care = careEarly;
     const careRows = el('div', 'avatar-picker__care');
     const careToggle = (label, sub, get, set) => {
       const row = el('button', 'avatar-picker__care-row m-press-soft');
@@ -602,11 +613,23 @@ export function mountAvatarPicker(root, props = {}) {
           greeting.updateSettings({ timeContext: on });
           say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
         }),
-      careToggle('主动开口时出声', '默认关；开后她主动找你时会念出来（需自动朗读开着，深夜静默不出声）',
+      careToggle('主动开口时出声', '默认关；只在 App 前台出声（后台只发通知不出声），需自动朗读开着、深夜静默不出声；打开先试听一句',
         () => greeting.settings().speak,
-        (on) => {
+        async (on) => {
           greeting.updateSettings({ speak: on });
-          say(on ? '好，她主动开口时会出声叫你' : '已关，她主动开口只出文字', 'ok');
+          if (!on) { say('已关，她主动开口只出文字', 'ok'); return; }
+          // 试听一句：出声链路当场验证，模型没下好等失败明说不假装能念
+          const speak = globalThis.__saVoice?.speak;
+          if (typeof speak !== 'function') {
+            say('开关开了，但这个安装包还没有语音，她主动开口时只出文字；更新 App 后能出声', 'error');
+            return;
+          }
+          try {
+            await speak('是我，主动找你的时候，我就这样叫你');
+            say('好，她主动开口时会这样出声叫你（只在 App 前台）', 'ok');
+          } catch (e) {
+            say(`开关开了，但刚才没念出来：${e?.message || '语音没准备好'}。她主动开口时先出文字`, 'error');
+          }
         }),
       careToggle('吃醋联动', '每位形象独立聊天线；开后你切去找别人，她可能在朋友圈吃醋发一条（不看你们的私聊）',
         () => loadJealousy(localStorage).enabled,
@@ -683,9 +706,9 @@ export function mountAvatarPicker(root, props = {}) {
           say(on ? '好，到家出门我招呼你（先在秘书里设好位置提醒）' : '已关', 'ok');
         }),
     );
-    root.append(careRows);
-    // 频率账明示 + 一键暂停今天：今天主动几次/上限、最早下次、
-    // 静默时段一行人话；暂停问候卡与主动通知一起停，跨日恢复。
+    // 暂停/恢复 + 频率账提关怀区顶部（先看到能不能停、今天几次，
+    // 再往下是分项开关）。暂停走装配层同一通路事件：世代作废在途
+    // 生成/预约 + 原生预约立即取消；装配层不在场时本地直达原生取消。
     const ledgerLine = el('p', 'avatar-picker__ledger');
     const pauseBtn = el('button', 'avatar-picker__pause-today m-press-soft');
     pauseBtn.type = 'button';
@@ -699,24 +722,52 @@ export function mountAvatarPicker(root, props = {}) {
       pauseBtn.textContent = paused ? '恢复今天的主动' : '暂停今天的主动';
       pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
     };
-    pauseBtn.addEventListener('click', () => {
+    pauseBtn.addEventListener('click', async () => {
       const pid = store.currentAssistant().presetId;
-      if (greeting.ledger(pid).pausedToday || care.ledger().pausedToday) {
-        greeting.resumeToday();
-        care.resumeToday();
-        say('好，今天她又会主动惦记你了', 'ok');
+      const paused = greeting.ledger(pid).pausedToday || care.ledger().pausedToday;
+      const wantPause = !paused;
+      // 同步段：先落暂停态+刷 UI（不让用户等原生往返才看到生效）
+      const detail = { paused: wantPause, handled: false, resultPromise: null };
+      try {
+        const ev = new Event('sa:proactive-pause');
+        ev.detail = detail;
+        (globalThis.window || globalThis).dispatchEvent?.(ev);
+      } catch { /* 事件通路不可用走本地直达 */ }
+      let result;
+      if (detail.handled && detail.resultPromise) {
+        paintLedger();
+        result = await detail.resultPromise;
       } else {
-        greeting.pauseToday();
-        care.pauseToday();
-        // 原生预约取消归装配层下轮评估/回前台收口；JS 闸已即时生效
-        say('好，今天她不再主动找你了，明天自动恢复', 'ok');
+        // 装配层不在场：本地落盘 + 直达原生预约取消，不等下轮评估
+        const g = wantPause ? greeting.pauseToday() : greeting.resumeToday();
+        const c = wantPause ? care.pauseToday() : care.resumeToday();
+        paintLedger();
+        let nativeOk = true;
+        if (wantPause) {
+          const native = globalThis.Capacitor?.Plugins?.Secretary;
+          if (native?.scheduleCare) {
+            try { await native.scheduleCare({ fireAt: 0 }); }
+            catch { nativeOk = false; }
+          }
+        }
+        result = { ok: g?.ok !== false && c?.ok !== false, nativeOk };
       }
       paintLedger();
+      if (!result?.ok) {
+        say(wantPause
+          ? '暂停没存上（存储可能满了），她今天可能还会主动找你，再点一次试试'
+          : '恢复没存上，再点一次试试', 'error');
+      } else if (wantPause && result.nativeOk === false) {
+        say('今天的主动已暂停，但系统里那条预约没取消成，关掉 App 后可能还会收到一条；打开 App 后会再清', 'error');
+      } else {
+        say(wantPause ? '好，今天她不再主动找你了，明天自动恢复'
+          : '好，今天她又会主动惦记你了', 'ok');
+      }
     });
     paintLedger();
-    root.append(ledgerLine, pauseBtn);
+    root.append(pauseBtn, ledgerLine, careRows);
     root.append(el('p', 'avatar-picker__hint',
-      '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
+      '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每位形象每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，全形象合计每天最多 3 条（提醒/日程这类要紧事最多多发 2 条）、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
     root.append(sectionTitle('她的人设'));
     root.append(el('p', 'avatar-picker__hint',

@@ -112,7 +112,9 @@ export function createAppShellDrawer({
         },
       ]],
       ['功能', [
-        { key: 'avatar', icon: 'sparkles', title: '换个形象', sub: `当前 · ${meta.name}`, goto: 'avatar' },
+        { key: 'avatar', icon: 'sparkles', title: '换个形象',
+          sub: c.proactiveUnread > 0 ? `她主动找了你 ${c.proactiveUnread} 次还没看` : `当前 · ${meta.name}`,
+          goto: 'avatar', badge: c.proactiveUnread || 0 },
         { key: 'moments', icon: 'image', title: '她的朋友圈', sub: c.momentsUnread > 0 ? `她发了 ${c.momentsUnread} 条新动态` : '她发的日常 · 只属于你们俩', goto: 'moments', badge: c.momentsUnread || 0 },
         { key: 'secretary', icon: 'bell', title: '贴身秘书', sub: '提醒与捕获', goto: 'secretary' },
         { key: 'settings', icon: 'sliders', title: '模型与同步设置', sub: 'API · 私密模式 · 备份', action: 'settings' },

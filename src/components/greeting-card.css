@@ -66,3 +66,23 @@
   font-size: var(--fs-xs, .75rem); cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
+.greeting-card__speak {
+  display: flex; align-items: center; gap: var(--space-2, .5rem);
+  margin-top: .35rem;
+}
+.greeting-card__speak[hidden] { display: none; }
+.greeting-card__speak-label {
+  flex: 1; min-width: 0; color: var(--accent-text, var(--muted));
+  font-size: var(--fs-xs, .75rem); line-height: 1.4;
+}
+.greeting-card__speak-stop {
+  flex: none; min-height: 2.75rem; padding: .2rem .7rem;
+  border: 1px solid var(--border); border-radius: 99px;
+  background: transparent; color: var(--text);
+  font-size: var(--fs-xs, .75rem); cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.greeting-card__note {
+  margin: .3rem 0 0; color: var(--muted);
+  font-size: var(--fs-xs, .75rem); line-height: 1.4;
+}

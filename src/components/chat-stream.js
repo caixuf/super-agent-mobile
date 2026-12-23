@@ -1712,6 +1712,17 @@ export function mountChatStream(el, props = {}) {
         footnote: '她主动找你的', proactive: true, proactiveKind: kind || '',
       });
       save(true);
+      // 落盘回读验证（冲9.0 D线）：save 内部吞配额失败，存不上
+      // 不许回 added:true 假成功——回滚内存消息，调用方明说+留账重试。
+      let persisted = false;
+      try {
+        persisted = loadThread(localStorage, state.presetId, state.presetId)
+          .some((x) => x.id === id);
+      } catch { persisted = false; }
+      if (!persisted) {
+        removeMessage(id);
+        return { added: false, reason: 'persist-failed' };
+      }
       maybeScroll();
       return { added: true, message: m };
     },

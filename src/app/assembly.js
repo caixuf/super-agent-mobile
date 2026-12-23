@@ -22,7 +22,7 @@ import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
 import { createGreeting, formatGreetingLedger, proactiveSpeakGate } from '../modules/greeting.js';
 import { loadJealousy, loadThread, appendProactiveMessage } from '../modules/chat-threads.js';
-import { showGreetingCard } from '../components/greeting-card.js';
+import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
@@ -83,8 +83,12 @@ export function createAssembly(ctx) {
       let moodLabel = '';
       try { moodLabel = emotion.snapshot(personaId).moodLabel; } catch { /* 读不到不编 */ }
       let title = '';
-      try { title = createIntimacy({}).get(personaId).title; } catch { /* 同上 */ }
-      return { moodLabel, title };
+      let intimacyLevel = 0;
+      try {
+        const v = createIntimacy({}).get(personaId);
+        title = v.title; intimacyLevel = v.level;
+      } catch { /* 同上 */ }
+      return { moodLabel, title, intimacyLevel };
     },
   });
   const generateLine = (args) => lineGen.generate(args);
@@ -96,15 +100,66 @@ export function createAssembly(ctx) {
     } catch { /* 刷新失败保留旧缓存/兜底 */ }
   };
 
+  // ---- 主动出口守卫（冲 9.0 D 线）----
+  // 世代令牌：暂停/开私密/切形象时 ++，在途生成/预约 await 回来
+  // 先对令牌；逐出口（出卡/发通知/落流/出声/预约）复查私密+
+  // 暂停+当前 bot 未变。生成途中状态变了，旧文案整条作废，
+  // 不许冲掉用户刚点的暂停、更不许私密期的话出站/落记录。
+  let proactiveEpoch = 0;
+  const bumpProactiveEpoch = () => { proactiveEpoch += 1; };
+  const isPrivate = () => !!(llm.privateMode || llm.privateModeUnknown);
+  function exitGuard(epoch, personaId) {
+    if (epoch !== proactiveEpoch) return { ok: false, reason: 'superseded' };
+    if (isPrivate()) return { ok: false, reason: 'private' };
+    try {
+      if (greeting.isPausedToday() || proactive.isPausedToday()) {
+        return { ok: false, reason: 'paused-today' };
+      }
+    } catch { /* 账读不到按未暂停，模块内 commit/evaluate 还会复查 */ }
+    if (personaId && avatarStore.currentAssistant().presetId !== personaId) {
+      return { ok: false, reason: 'persona-switched' };
+    }
+    return { ok: true };
+  }
+  const intimacyLevelOf = (personaId) => {
+    try { return createIntimacy({}).get(personaId).level; } catch { return 0; }
+  };
+  // 内容钩子：最近话题（她线程里他最近一句话）或记住的事一条，
+  // 私密不带（文案不出站）；读不到回 '' 不编造。
+  function recentHook(personaId) {
+    if (isPrivate()) return '';
+    try {
+      const thread = loadThread(localStorage, personaId, personaId);
+      const lastUser = [...thread].reverse()
+        .find((m) => m.role === 'user' && typeof m.text === 'string' && m.text.trim());
+      if (lastUser) return `他最近跟你说过「${lastUser.text.trim().slice(0, 40)}」`;
+    } catch { /* 线程读不到走记忆 */ }
+    try {
+      const latest = (memory.list?.() || []).filter((i) => i?.text).at(-1);
+      if (latest) return `你记得他的事：${String(latest.text).slice(0, 40)}`;
+    } catch { /* 记忆读不到不编 */ }
+    return '';
+  }
+  const viewingBotChat = (personaId) => store.get().route === 'chat'
+    && avatarStore.currentAssistant().presetId === personaId;
+  function noteProactiveUnread(personaId) {
+    if (!viewingBotChat(personaId)) proactive.noteUnread?.(personaId);
+    refreshCounts();
+  }
+
   // 主动关怀（P0-③）：信号→审议→闸门→投递，默认关；投递走原生
-  // 低打扰渠道 postCare，无原生桥回落 App 内 toast（明说不假装系统通知）。
+  // 低打扰渠道 postCare（带 personaId 深链到对应 bot），无原生桥
+  // 回落 App 内 toast（明说不假装系统通知）。投递前最后一道出口
+  // 复查私密/暂停（evaluate 已查生成后状态，这里防投递瞬间变化）。
   const proactive = ctx.proactive || createProactive({
     generateLine,
-    deliver: async ({ id, signal, title, body }) => {
+    deliver: async ({ id, signal, title, body, personaId }) => {
+      if (isPrivate()) throw new Error('私密模式，主动通知不发');
+      if (proactive.isPausedToday()) throw new Error('今天已暂停主动');
       const native = globalThis.Capacitor?.Plugins?.Secretary;
       if (native?.postCare) {
         // 唯一 id：多条主动通知不互相覆盖（旧版 id=signal 单槽）
-        const r = await native.postCare({ id: id || signal, title, body });
+        const r = await native.postCare({ id: id || signal, title, body, personaId });
         if (r && r.posted === false) throw new Error('通知权限未授予');
         return 'native';
       }
@@ -138,8 +193,9 @@ export function createAssembly(ctx) {
   // 主动消息落聊天流：卡片/通知只是入口，话进对应 bot 线程持久化，
   // 点开看上下文可回复。私密/未确证 fail-closed 不落；聊天组件
   // 在场走 appendExternal（内存+落盘一致），不在场直写她的线程。
+  // 返回值三处出口全查（问候/关怀/drain），失败用户可见明说。
   function persistProactive({ personaId, id, text, at, kind }) {
-    if (llm.privateMode || llm.privateModeUnknown) return { added: false, reason: 'private' };
+    if (isPrivate()) return { added: false, reason: 'private' };
     try {
       const viaChat = handles.chat?.appendExternal?.({ personaId, id, text, at, kind });
       if (viaChat) return viaChat;
@@ -150,52 +206,124 @@ export function createAssembly(ctx) {
       return { added: false, reason: 'persist-failed' };
     }
   }
+  const persistFailedOf = (r) => !r?.added && r?.reason !== 'deduped';
 
   // 主动出声适配（B 线 TTS 接口 window.__saVoice.speak，voice-facade）：
   // 闸门在 greeting.proactiveSpeakGate（开关默认关/TTS 手动不念/
-  // 静默不念/私密不念/后台不念）；无 TTS 桥明说 reason 不假装出声。
-  function maybeSpeakProactive(body) {
+  // 静默不念/私密不念/后台不念——只在 App 前台出声，设置文案明说）。
+  // 出声时卡面「正在说·扬声器/耳机+停止」，关卡即停播；失败
+  // （模型没下好/无桥）卡面或 toast 明说，不静默 console.warn。
+  let proactiveSpeakStop = null;
+  function proactiveSpeakGateNow() {
     let ttsMode = null;
     try { ttsMode = localStorage.getItem('sa_voice_tts_mode_v1'); } catch { /* 读不到按 auto 缺省口径，speak 开关仍是主闸 */ }
-    const gate = proactiveSpeakGate({
+    return proactiveSpeakGate({
       speakEnabled: greeting.settings().speak,
       ttsMode,
       inQuiet: greeting.ledger(avatarStore.currentAssistant().presetId).inQuiet,
-      privateMode: llm.privateMode || llm.privateModeUnknown,
+      privateMode: isPrivate(),
       foreground: typeof document === 'undefined' || !document.hidden,
     });
+  }
+  function maybeSpeakProactive(body, card = null) {
+    const gate = proactiveSpeakGateNow();
     if (!gate.speak) return gate;
-    const speak = globalThis.__saVoice?.speak;
-    if (typeof speak !== 'function') return { speak: false, reason: 'no-tts-bridge' };
-    try {
-      Promise.resolve(speak(body)).catch((e) =>
-        console.warn('[app] 主动出声失败（文字已在聊天里）', e?.message || e));
-    } catch (e) {
-      console.warn('[app] 主动出声失败（文字已在聊天里）', e?.message || e);
-      return { speak: false, reason: 'tts-failed' };
+    const voice = globalThis.__saVoice;
+    if (typeof voice?.speak !== 'function') {
+      const msg = '主动出声开着，但这个安装包还没有语音，这句只出文字；更新 App 后能出声';
+      if (card) card.setSpeakFailed(msg); else toast(msg, { type: 'error' });
+      return { speak: false, reason: 'no-tts-bridge' };
     }
-    return gate;
+    const stop = () => { try { voice.stopSpeaking?.(); } catch { /* 原生已停 */ } };
+    proactiveSpeakStop = stop;
+    card?.setSpeaking({ route: 'unknown', onStop: stop });
+    // 路由异步回填：扬声器还是耳机明示（测不到就不编，只说正在说）
+    try {
+      voice.audioRoute?.()
+        .then((route) => {
+          if (route === 'speaker' || route === 'headset') {
+            card?.setSpeaking({ route, onStop: stop });
+          }
+        })
+        .catch(() => {});
+    } catch { /* 路由测不到不挡出声 */ }
+    Promise.resolve(voice.speak(body))
+      .then((r) => { if (!r?.interrupted) card?.setSpoken(); })
+      .catch((e) => {
+        const msg = `没能出声：${e?.message || '语音没准备好'}，文字在聊天里`;
+        if (card) card.setSpeakFailed(msg); else toast(msg, { type: 'error' });
+      });
+    return { speak: true, reason: 'ok', stop };
   }
 
-  // 一键暂停今天：问候卡+主动通知一起停，原生预约取消，跨日自动恢复。
-  function pauseProactiveToday() {
-    greeting.pauseToday();
-    proactive.pauseToday();
-    scheduleCareWake(); // nextWake 暂停态回 null → 原生预约取消
-    toast('好，今天她不再主动找你了，明天自动恢复');
+  // 原生预约取消：成功才清 pending 账；失败明说（预约可能还会响）。
+  async function cancelCareWakeNative() {
+    const native = globalThis.Capacitor?.Plugins?.Secretary;
+    if (!native?.scheduleCare) { proactive.dropPendingWake(); return true; }
+    try {
+      await native.scheduleCare({ fireAt: 0 });
+      proactive.dropPendingWake();
+      return true;
+    } catch { return false; }
   }
+
+  // 一键暂停/恢复今天（问候卡+形象页同一通路）：世代作废在途
+  // 生成/预约，暂停直达原生预约取消，落盘/取消失败明说不假成功。
+  async function setProactivePaused(paused, { announce = true } = {}) {
+    bumpProactiveEpoch();
+    if (paused) { proactiveSpeakStop?.(); proactiveSpeakStop = null; }
+    const g = paused ? greeting.pauseToday() : greeting.resumeToday();
+    const c = paused ? proactive.pauseToday() : proactive.resumeToday();
+    const ok = g?.ok !== false && c?.ok !== false;
+    let nativeOk = true;
+    if (paused) nativeOk = await cancelCareWakeNative();
+    else void scheduleCareWake().catch(() => {});
+    if (announce) {
+      if (!ok) {
+        toast(paused ? '暂停没存上（存储可能满了），她今天可能还会主动找你，再点一次试试'
+          : '恢复没存上，再点一次试试', { type: 'error' });
+      } else if (paused && !nativeOk) {
+        toast('今天的主动已暂停，但系统里那条预约没取消成，关掉 App 后可能还会收到一条；打开 App 后会再清',
+          { type: 'error' });
+      } else {
+        toast(paused ? '好，今天她不再主动找你了，明天自动恢复'
+          : '好，今天她又会主动惦记你了');
+      }
+    }
+    return { ok, nativeOk };
+  }
+  const pauseProactiveToday = () => setProactivePaused(true);
+  // 形象页暂停事件（同一通路）：同步段先落状态，resultPromise 回结果
+  try {
+    (globalThis.window || globalThis).addEventListener?.('sa:proactive-pause', (e) => {
+      if (!e?.detail) return;
+      e.detail.handled = true;
+      e.detail.resultPromise = setProactivePaused(e.detail.paused === true,
+        { announce: false });
+    });
+  } catch { /* 事件通路不可用时形象页本地直达兜底 */ }
 
   // App 被杀期间原生预约触发的关怀：回前台/启动取出落聊天流。
-  // 私密态 fail-closed：待触发账直接丢弃，不把私密期的话落进记录。
+  // ack 顺序：peek → 落流成功 → ack 清账计数；落流失败账留着
+  // 下次重试并明说，不蒸发不误计数。私密态 fail-closed 丢弃。
   function drainCareWake() {
     try {
-      if (llm.privateMode || llm.privateModeUnknown) { proactive.dropPendingWake(); return null; }
-      const wake = proactive.drainFiredWake();
+      if (isPrivate()) { proactive.dropPendingWake(); return null; }
+      const wake = typeof proactive.peekFiredWake === 'function'
+        ? proactive.peekFiredWake() : proactive.drainFiredWake();
       if (!wake) return null;
-      persistProactive({
+      const r = persistProactive({
         personaId: wake.personaId, id: wake.id, text: wake.body,
         at: wake.fireAt, kind: wake.signal,
       });
+      if (persistFailedOf(r)) {
+        toast('她之前惦记你的话没存进聊天记录（存储可能满了），下次打开 App 会再试一次',
+          { type: 'error' });
+        return null;
+      }
+      proactive.ackFiredWake?.(wake.id);
+      if (viewingBotChat(wake.personaId)) proactive.clearUnread?.(wake.personaId);
+      refreshCounts();
       return wake;
     } catch (e) {
       console.warn('[app] 预约关怀落聊天流失败', e?.message || e);
@@ -203,12 +331,35 @@ export function createAssembly(ctx) {
     }
   }
 
+  // 通知深链：点主动通知直达对应 bot 聊天（原生暂存 personaId，
+  // 回前台/启动消费一次）；读后清该 bot 未读角标。
+  let consumingDeepLink = false;
+  async function consumeCareDeepLink() {
+    const native = globalThis.Capacitor?.Plugins?.Secretary;
+    if (!native?.consumeCareTarget || consumingDeepLink) return null;
+    consumingDeepLink = true;
+    try {
+      const r = await native.consumeCareTarget();
+      const personaId = r?.personaId;
+      if (!personaId) return null;
+      if (avatarStore.currentAssistant().presetId !== personaId) {
+        avatarStore.setPreset(personaId); // 无效 id 抛错走 catch 不乱切
+      }
+      proactive.clearUnread?.(personaId);
+      refreshCounts();
+      getShell().navigate('chat');
+      return personaId;
+    } catch { return null; } finally { consumingDeepLink = false; }
+  }
+
   let greetingEvaluating = false;
   async function maybeGreet(trigger = 'boot') {
     drainCareWake();
-    if (greetingEvaluating || llm.privateMode || llm.privateModeUnknown) return null;
+    void consumeCareDeepLink();
+    if (greetingEvaluating || isPrivate()) return null;
     if (!greeting.settings().enabled) return null;
     greetingEvaluating = true;
+    const epoch = proactiveEpoch;
     try {
       const context = trigger === 'tick' ? null : await readCareContext();
       let reminders = [];
@@ -217,27 +368,46 @@ export function createAssembly(ctx) {
           .map(r => ({ title: r.title, at: r.nextFire }));
       } catch { /* 秘书未 load 本轮无提醒情境 */ }
       const a = avatarStore.currentAssistant();
+      const personaId = a.presetId;
       let emo = null;
-      try { emo = emotion.snapshot(a.presetId || 'xiaotao'); } catch { /* 情绪读不到不编 */ }
+      try { emo = emotion.snapshot(personaId || 'xiaotao'); } catch { /* 情绪读不到不编 */ }
       const decision = await greeting.evaluateAsync({
         trigger, context, reminders, emotion: emo, emotionMood: emo?.moodLabel || '',
-        persona: a.presetId, mode: avatarStore.getIntimacy(),
-        lastChatAt: proactive.state(a.presetId).lastChatAt, // 久未聊归当前 bot
+        persona: personaId, mode: avatarStore.getIntimacy(),
+        lastChatAt: proactive.state(personaId).lastChatAt, // 久未聊归当前 bot
+        hook: recentHook(personaId), intimacyLevel: intimacyLevelOf(personaId),
+        guardExit: () => exitGuard(epoch, personaId),
       });
       if (decision.greet) {
-        // 先落聊天流再出卡：9 秒收起只是入口消失，话在记录里
-        persistProactive({
-          personaId: decision.personaId || a.presetId, id: decision.id,
+        // 出口逐查：落流前再对一次世代/私密/暂停/当前 bot
+        const guard = exitGuard(epoch, personaId);
+        if (!guard.ok) return { greet: false, reason: guard.reason };
+        // 先落聊天流再出卡：9 秒收起只是入口消失，话在记录里；
+        // 落流失败卡面+toast 明说（卡是这句唯一副本，别关太快）
+        const persisted = persistProactive({
+          personaId: decision.personaId || personaId, id: decision.id,
           text: decision.body, at: decision.at, kind: decision.triggerKind,
         });
-        showGreetingCard({
+        const persistFailed = persistFailedOf(persisted);
+        if (!persistFailed) noteProactiveUnread(personaId);
+        const card = showGreetingCard({
           name: decision.title, avatarSrc: a.src, body: decision.body,
           chips: decision.chips,
-          foot: formatGreetingLedger(greeting.ledger(a.presetId)),
-          onTap: () => { location.hash = '#/chat'; },
-          onPause: pauseProactiveToday,
+          foot: formatGreetingLedger(greeting.ledger(personaId), Date.now(), { short: true }),
+          note: persistFailed ? '这句没存进聊天记录（存储可能满了），关掉卡片就没了' : '',
+          onTap: () => {
+            proactive.clearUnread?.(personaId);
+            refreshCounts();
+            location.hash = '#/chat';
+          },
+          onPause: () => { void pauseProactiveToday(); },
+          onDismiss: () => { proactiveSpeakStop?.(); proactiveSpeakStop = null; },
         });
-        maybeSpeakProactive(decision.body);
+        if (persistFailed) {
+          toast('她主动找你的话没存进聊天记录（存储可能满了），先看卡片这句', { type: 'error' });
+        }
+        if (exitGuard(epoch, personaId).ok) maybeSpeakProactive(decision.body, card);
+        refreshCounts();
       }
       return decision;
     } catch (e) {
@@ -248,8 +418,10 @@ export function createAssembly(ctx) {
 
   let careEvaluating = false;
   async function evaluateCare(taskEvent = null) {
-    if (careEvaluating || !proactive.settings().enabled || llm.privateMode || llm.privateModeUnknown) return null;
+    if (careEvaluating || !proactive.settings().enabled || isPrivate()) return null;
     careEvaluating = true;
+    const epoch = proactiveEpoch;
+    const personaId = avatarStore.currentAssistant().presetId;
     await drainSecretaryNow(); // 先收围栏/捕获事件，位置情境才有新事件
     try {
       let reminders = [];
@@ -261,19 +433,48 @@ export function createAssembly(ctx) {
       const decision = await proactive.evaluate({
         reminders, taskEvent, context,
         foreground: typeof document !== 'undefined' && !document.hidden,
-        persona: avatarStore.currentAssistant().presetId,
+        persona: personaId,
         mode: avatarStore.getIntimacy(),
-        emotion: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId); } catch { return null; } })(),
+        emotion: (() => { try { return emotion.snapshot(personaId); } catch { return null; } })(),
+        hook: recentHook(personaId), intimacyLevel: intimacyLevelOf(personaId),
+        guardExit: () => exitGuard(epoch, personaId),
       });
       if (decision.send) {
-        // 通知只是入口：这句话同时落进她的聊天流，点开能回复
-        persistProactive({
+        // 通知只是入口：这句话同时落进她的聊天流，点开能回复；
+        // 落流失败明说（通知还在，记录没存上不假装完整）
+        const persisted = persistProactive({
           personaId: decision.personaId, id: decision.id,
           text: decision.body, at: decision.at, kind: decision.signal,
         });
-        maybeSpeakProactive(decision.body);
+        const persistFailed = persistFailedOf(persisted);
+        if (persistFailed) {
+          toast('她惦记你的通知发了，但这句话没存进聊天记录（存储可能满了）', { type: 'error' });
+        }
+        if (viewingBotChat(decision.personaId)) {
+          proactive.clearUnread?.(decision.personaId);
+        }
+        refreshCounts();
+        // 出声要有停止出口：闸过就出卡（正在说·停止），关卡停播；
+        // 闸不过 maybeSpeakProactive 内部明说失败原因（无桥等）
+        let card = null;
+        if (proactiveSpeakGateNow().speak) {
+          card = showGreetingCard({
+            name: decision.title, avatarSrc: avatarStore.currentAssistant().src,
+            body: decision.body, chips: [],
+            foot: formatGreetingLedger(greeting.ledger(personaId), Date.now(), { short: true }),
+            note: persistFailed ? '这句没存进聊天记录（存储可能满了）' : '',
+            onTap: () => {
+              proactive.clearUnread?.(decision.personaId);
+              refreshCounts();
+              location.hash = '#/chat';
+            },
+            onPause: () => { void pauseProactiveToday(); },
+            onDismiss: () => { proactiveSpeakStop?.(); proactiveSpeakStop = null; },
+          });
+        }
+        if (exitGuard(epoch, personaId).ok) maybeSpeakProactive(decision.body, card);
       }
-      scheduleCareWake();
+      void scheduleCareWake().catch(() => {});
       return decision;
     } catch (e) {
       console.warn('[app] 主动关怀评估失败（本轮跳过）', e?.message || e);
@@ -281,37 +482,61 @@ export function createAssembly(ctx) {
     } finally { careEvaluating = false; }
   }
 
-  // 原生预约：App 被杀后 idle/催睡到点也发（文案预约时预生成）
-  function scheduleCareWake() {
+  // 原生预约：App 被杀后 idle/催睡到点也发（文案预约时预生成）。
+  // 世代令牌守卫：预约在途暂停/私密/切形象整条作废；noteScheduledWake
+  // 只在原生 scheduleCare 成功之后记账，原生失败不记账并明说一次。
+  let scheduleFailAnnounced = false;
+  async function scheduleCareWake() {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
-    if (!native?.scheduleCare) return;
-    if (llm.privateMode || llm.privateModeUnknown) {
-      proactive.dropPendingWake();
-      native.scheduleCare({ fireAt: 0 }).catch(() => {});
-      return;
+    if (!native?.scheduleCare) return { ok: false, reason: 'no-native' };
+    if (isPrivate() || greeting.isPausedToday() || proactive.isPausedToday()) {
+      const ok = await cancelCareWakeNative();
+      return { ok, cancelled: true };
     }
-    // 预约文案也走大模型现生成（App 被杀后原生直接投递这句），
-    // 失败回落模板；异步不挡评估主链。
-    void (async () => {
-      try {
-        const wake = await proactive.nextWakeAsync({
-          persona: avatarStore.currentAssistant().presetId,
-          mode: avatarStore.getIntimacy(),
-        });
-        if (llm.privateMode || llm.privateModeUnknown) { proactive.dropPendingWake(); return; }
-        if (wake) {
-          // 文案先记账：App 被杀触发后回 App 落聊天流；通知 id 唯一不覆盖旧条
-          proactive.noteScheduledWake(wake, avatarStore.currentAssistant().presetId);
-          await native.scheduleCare({
-            id: `wake-${wake.signal}-${wake.fireAt}`,
-            fireAt: wake.fireAt, title: wake.title, body: wake.body,
-          });
-        } else {
-          proactive.dropPendingWake();
-          await native.scheduleCare({ fireAt: 0 });
-        }
-      } catch { /* 预约失败不影响 App 内评估 */ }
-    })();
+    const epoch = proactiveEpoch;
+    const personaId = avatarStore.currentAssistant().presetId;
+    let wake = null;
+    try {
+      wake = await proactive.nextWakeAsync({
+        persona: personaId, mode: avatarStore.getIntimacy(),
+        hook: recentHook(personaId), intimacyLevel: intimacyLevelOf(personaId),
+        guardExit: () => exitGuard(epoch, personaId),
+      });
+    } catch { wake = null; }
+    const guard = exitGuard(epoch, personaId);
+    if (!guard.ok) {
+      if (guard.reason === 'paused-today' || guard.reason === 'private') {
+        await cancelCareWakeNative();
+      }
+      return { ok: false, reason: guard.reason };
+    }
+    if (!wake) {
+      const ok = await cancelCareWakeNative();
+      return { ok, cancelled: true };
+    }
+    try {
+      const r = await native.scheduleCare({
+        id: `wake-${wake.signal}-${wake.fireAt}`,
+        fireAt: wake.fireAt, title: wake.title, body: wake.body, personaId,
+      });
+      if (r && r.scheduled === false) throw new Error('原生预约没设上');
+    } catch {
+      if (!scheduleFailAnnounced) {
+        scheduleFailAnnounced = true;
+        toast('主动预约没设上，关掉 App 后她可能叫不到你；打开 App 时她照常惦记',
+          { type: 'error' });
+      }
+      return { ok: false, reason: 'native-failed' };
+    }
+    scheduleFailAnnounced = false;
+    // 原生往返期间状态又变（暂停/私密/切形象）：立即取消刚设的预约
+    const guard2 = exitGuard(epoch, personaId);
+    if (!guard2.ok) {
+      await cancelCareWakeNative();
+      return { ok: false, reason: guard2.reason };
+    }
+    proactive.noteScheduledWake(wake, personaId);
+    return { ok: true, wake };
   }
 
   const router = createUpdateRouter({
@@ -726,11 +951,23 @@ export function createAssembly(ctx) {
       memoryActive: s.active, memoryCandidate: s.candidate,
       tasks: readLocalTasks(localStorage),
       momentsUnread: moments.unreadCount(avatarStore.currentAssistant().presetId),
+      proactiveUnread: (() => {
+        try { return proactive.unreadCounts().total; } catch { return 0; }
+      })(),
     });
     const cur = store.get().counts;
     if (Object.keys(counts).some(k => counts[k] !== cur[k])) store.set({ counts });
   }
+  let wasPrivate = isPrivate();
   function refreshEnv() {
+    const nowPrivate = isPrivate();
+    if (nowPrivate && !wasPrivate) {
+      // 私密开启：在途主动生成/预约作废，卡收走停播，原生预约取消
+      bumpProactiveEpoch();
+      dismissGreetingCard();
+      void cancelCareWakeNative();
+    }
+    wasPrivate = nowPrivate;
     const embed = { ready: !!embedState.ready, error: embedState.error || null };
     const cur = store.get().embed;
     // 已保存配置 ≠ 当前生效（R4 体验 P1）：私密模式无本地端点时
@@ -775,6 +1012,7 @@ export function createAssembly(ctx) {
     const prev = lastPresetId;
     lastPresetId = cur;
     if (!prev || prev === cur) return;
+    bumpProactiveEpoch(); // 切形象：在途为上一位生成/预约的主动整条作废
     // bot 为中心：换人后新 bot 按自己的账主动问候（本时段问候过/
     // 间隔内被 greeting 闸挡下，不刷屏）；上一位吃醋仍默认关。
     maybeGreet('switch');
@@ -988,6 +1226,8 @@ export function createAssembly(ctx) {
     }
     if (clearing) throw new Error('清痕进行中，请等这次清完');
     clearing = true;
+    bumpProactiveEpoch();
+    dismissGreetingCard();
     const invalidated = [];
     const invalidateFailed = [];
     const step = async (name, fn) => {
@@ -1103,6 +1343,7 @@ export function createAssembly(ctx) {
     await drainSecretaryNow();
     maybeGovernNow();
     refreshHost();
+    void consumeCareDeepLink();
     evaluateCare();
     maybeGreet('foreground');
   }
@@ -1121,7 +1362,9 @@ export function createAssembly(ctx) {
     }
     if (!llm.privateMode && !llm.privateModeUnknown) {
       proactive.noteChat(Date.now(), avatarStore.currentAssistant().presetId);
-      scheduleCareWake();
+      proactive.clearUnread?.(avatarStore.currentAssistant().presetId);
+      refreshCounts();
+      void scheduleCareWake().catch(() => {});
     }
     getShell().navigate('chat');
     const chat = handles.chat || (await ensureComponent('chat'));
@@ -1199,7 +1442,13 @@ export function createAssembly(ctx) {
 
   // store 变化 -> 选择性更新（M3）；路由变化装配/补脏；composer 只跟 theme/busy。
   function onStoreChange(s, changed) {
-    if (changed.includes('route')) { refreshEnv(); ensureComponent(s.route); }
+    if (changed.includes('route')) {
+      refreshEnv(); ensureComponent(s.route);
+      if (s.route === 'chat') {
+        proactive.clearUnread?.(avatarStore.currentAssistant().presetId);
+        refreshCounts();
+      }
+    }
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
     if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();
@@ -1244,6 +1493,8 @@ export function createAssembly(ctx) {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,
     sendText, onMenuAction, onStoreChange, onFocusOut,
     clearTraces, drainSecretaryNow, maybeGovernNow, onForeground, maybeGreet,
+    evaluateCare, drainCareWake, scheduleCareWake, pauseProactiveToday,
+    setProactivePaused, consumeCareDeepLink,
     noteSeen: () => greeting.noteSeen(),
   };
 }

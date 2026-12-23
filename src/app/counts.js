@@ -87,7 +87,7 @@ export function setLocalTaskDone(storage, itemId, done) {
 }
 
 /** 全 App 唯一计数口径。needYou = 候选记忆 + 逾期待办（契约 §2.4）。 */
-export function computeCounts({ memoryActive = 0, memoryCandidate = 0, tasks = [], momentsUnread = 0 } = {}) {
+export function computeCounts({ memoryActive = 0, memoryCandidate = 0, tasks = [], momentsUnread = 0, proactiveUnread = 0 } = {}) {
   const tasksOpen = tasks.filter(t => !t.done).length;
   const tasksOverdue = tasks.filter(t => t.overdue).length;
   return {
@@ -97,6 +97,7 @@ export function computeCounts({ memoryActive = 0, memoryCandidate = 0, tasks = [
     tasksOverdue,
     needYou: (memoryCandidate || 0) + tasksOverdue,
     momentsUnread: momentsUnread || 0,
+    proactiveUnread: proactiveUnread || 0,
   };
 }
 

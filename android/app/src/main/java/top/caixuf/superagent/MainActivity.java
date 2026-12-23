@@ -1,7 +1,9 @@
 package top.caixuf.superagent;
 
+import android.content.Intent;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
+import top.caixuf.superagent.secretary.SecretaryNotifications;
 import top.caixuf.superagent.secretary.SecretaryPlugin;
 import top.caixuf.superagent.phonecontrol.PhoneControlPlugin;
 
@@ -25,5 +27,20 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalLlmPlugin.class);
         registerPlugin(AppUpdatePlugin.class);
         super.onCreate(savedInstanceState);
+        stashCareTarget(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        stashCareTarget(intent);
+    }
+
+    /** 主动通知深链：暂存目标 bot，JS 回前台消费后直达对应聊天。 */
+    private void stashCareTarget(Intent intent) {
+        if (intent == null) return;
+        SecretaryNotifications.stashPendingPersona(
+                intent.getStringExtra(SecretaryNotifications.EXTRA_PERSONA_ID));
     }
 }
