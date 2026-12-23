@@ -64,7 +64,8 @@ function humanHttpError(status) {
  * 查新版。currentVersion = 当前 versionName（如 "1.3.6"，
  * 网页版传 null）。返回：
  * {status:'update', latest, notes, asset:{name,url,size}, pageUrl}
- * {status:'latest', latest} / {status:'error', message}
+ * {status:'latest', latest, ahead}（ahead=当前版已超前于 latest）
+ * / {status:'error', message}
  */
 export async function checkForUpdate({ fetchImpl, currentVersion } = {}) {
   const doFetch = fetchImpl || globalThis.fetch;
@@ -89,7 +90,7 @@ export async function checkForUpdate({ fetchImpl, currentVersion } = {}) {
     return { status: 'error', message: '最新版版本号看不懂，先不乱升' };
   }
   const cmp = currentVersion ? compareVersions(latest, currentVersion) : null;
-  if (cmp !== null && cmp <= 0) return { status: 'latest', latest };
+  if (cmp !== null && cmp <= 0) return { status: 'latest', latest, ahead: cmp < 0 };
   const asset = pickApkAsset(release);
   if (!asset) {
     return { status: 'error', message: `有新版 v${latest}，但没找到安装包` };

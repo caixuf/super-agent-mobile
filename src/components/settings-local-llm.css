@@ -22,3 +22,9 @@
 .settings__local-llm-btns {
   display: flex; flex-direction: column; gap: var(--space-2, .5rem); flex: none;
 }
+/* 主按钮 flex:1 1 10rem 是给横向按钮行撑宽的，纵向容器里
+   flex-basis 会变高度——v1.4.0 模拟器实测拉成 160dp 竖药丸。
+   这里钉死不伸缩、高度只由内容+min-height 决定。 */
+.settings__local-llm-btns .settings__btn {
+  flex: none; min-height: 2.75rem; white-space: nowrap;
+}

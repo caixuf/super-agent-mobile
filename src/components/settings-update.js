@@ -66,7 +66,9 @@ export function mountUpdateSection({ toast } = {}) {
       const r = await checkForUpdate({ currentVersion: current?.versionName });
       if (r.status === 'latest') {
         pending = null;
-        say(`已经是最新版 v${r.latest} 了，不用升。`);
+        say(r.ahead
+          ? `你装的 v${current?.versionName} 比 GitHub 最新版 v${r.latest} 还新，不用升。`
+          : `已经是最新版 v${r.latest} 了，不用升。`);
       } else if (r.status === 'update') {
         pending = r;
         const size = formatSize(r.asset.size);

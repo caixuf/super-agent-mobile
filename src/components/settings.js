@@ -626,6 +626,14 @@ export function mountSettings(root, props) {
     if (!document.hidden) void refreshPhoneBadge();
   }, { signal });
   window.addEventListener('focus', () => { void refreshPhoneBadge(); }, { signal });
+  window.addEventListener('pageshow', () => { void refreshPhoneBadge(); }, { signal });
+  // v1.4.0 模拟器实测：页面停留时系统层开好无障碍（adb/分屏/
+  // 回前台事件没触发），徽章一直停在「未开启」要退出重进。
+  // 前台每 2s 轻量对账一次原生状态，页面销毁随 signal 停。
+  const phonePoll = setInterval(() => {
+    if (!document.hidden) void refreshPhoneBadge();
+  }, 2000);
+  signal.addEventListener('abort', () => clearInterval(phonePoll), { once: true });
   phoneOpenBtn.addEventListener('click', async () => {
     const native = globalThis.Capacitor?.Plugins?.PhoneControl;
     if (!native?.openAccessibilitySettings) {

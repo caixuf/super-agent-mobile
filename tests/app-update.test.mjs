@@ -68,6 +68,15 @@ test('checkForUpdate 已最新/更新版不降级', async () => {
     });
     assert.equal(r.status, 'latest');
   }
+  // 当前版超前于 latest 要能区分，文案不能说「已经是最新版 v旧版」
+  const ahead = await checkForUpdate({
+    fetchImpl: fetchOf(RELEASE), currentVersion: '1.4.0',
+  });
+  assert.equal(ahead.ahead, true);
+  const same = await checkForUpdate({
+    fetchImpl: fetchOf(RELEASE), currentVersion: '1.3.7',
+  });
+  assert.equal(same.ahead, false);
 });
 
 test('checkForUpdate 错误人话：限流/断网/无资产', async () => {
