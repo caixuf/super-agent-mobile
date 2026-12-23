@@ -17,7 +17,7 @@
 
 ## 供应商 vision 能力
 
-目录 14 家全标 `vision`（`src/modules/providers.js`），
+目录 15 家全标 `vision`（`src/modules/providers.js`），
 `visionSupport(providerId, model)` 三档：
 
 | 档 | 含义 | 行为 |
@@ -53,6 +53,6 @@ VISION-PROBE-42，1024×640 jpeg）：
 ## 未验 / 残差
 
 - 真机相册/拍照全链未验（模拟器截图见 `report/vision-20261222/`）。
-- 其余 12 家供应商识图未逐家真 key 实测（目录标 unknown）。
+- 其余 13 家供应商识图未逐家真 key 实测（目录标 unknown）。
 - HEIC 原图在 WebView 解码失败时回落原图发送，供应商可能拒收，
   错误人话回执兜底。

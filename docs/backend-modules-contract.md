@@ -522,11 +522,13 @@ v2 增补码（集成收口已并入 errors.js 的 M9/M10/M5 码以 errors.js �
 缓存策略，零配置 IO）+ `src/modules/llm.js` 接线（私密闸/缓存落盘/
 key 绑定）+ settings 供应商区（选供应商+填 key 自动出列表点选）。
 
-- **目录来源标注口径**：每条带 `source`（ccp/hermes/custom）+ `verified`
+- **目录来源标注口径**：每条带 `source`（ccp/hermes/official/custom）+ `verified`
   布尔；溯源细节只写代码注释，**用户面 note 只留人话**（填哪家的 key、
   国内/国际不通用、未实测），禁止把 CCP/Hermes/profile/ping/OAuth 流等
-  内部词倒给用户；目录共 14 家（命名 12 + 自定义 2，含 OpenCode Go）：已实测 2 家
-  （MiniMax 国内/DeepSeek，`verified=true`），命名未实测 9 家目录
+  内部词倒给用户；目录共 15 家（命名 13 + 自定义 2，含 OpenCode Go 与阿里云
+  Token Plan 专属预设——专属地址/key 与百炼按量不通用，个人版用途
+  边界在 note 明说）：已实测 2 家
+  （MiniMax 国内/DeepSeek，`verified=true`），命名未实测 11 家目录
   按钮带「未实测」角标，自定义 2 家无角标（用户自填地址，无实测
   概念；`verified=false` 不等于带角标）。无内置 key；
   私人中转/需额外头的服务不进目录（走自定义，明说理由）。OAuth 登录流

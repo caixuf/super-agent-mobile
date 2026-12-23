@@ -18,8 +18,8 @@ const { llm, chatComplete } = await import('../src/modules/llm.js');
 
 const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 
-test('供应商目录 14 家全标 vision 能力', () => {
-  assert.equal(PROVIDERS.length, 14);
+test('供应商目录 15 家全标 vision 能力', () => {
+  assert.equal(PROVIDERS.length, 15);
   for (const p of PROVIDERS) {
     assert.ok(p.vision, `${p.id} 缺 vision 标记`);
     assert.ok([true, false, 'unknown'].includes(p.vision.supported), p.id);

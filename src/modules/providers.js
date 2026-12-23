@@ -15,6 +15,14 @@
 //     官方端点 https://opencode.ai/zen/go/v1（OpenAI 兼容），官方
 //     要求带 x-opencode-session 稳定会话头（路由/缓存优化），
 //     authHeaders 已补；未真 key 实测，verified=false 明说。
+//     阿里云 Token Plan（2026-12-23 用户开通个人版）：专属 key
+//     （sk-sp- 前缀）必须配专属地址 token-plan.cn-beijing.maas.
+//     aliyuncs.com/compatible-mode/v1（仅华北 2 北京），与百炼
+//     按量 dashscope 地址/key 都不通用，填错不认/不扣套餐额度；
+//     个人版官方用途限 AI 编程工具与 agent 交互式使用，不适用于
+//     自动化脚本/应用后端/批量调用，note 明说边界；未真 key
+//     实测，verified=false 明说。文本模型清单据官方手册节选，
+//     图像/视频/语音模型不走标准文本接口。
 //
 // OAuth：Hermes 里 MiniMax/Anthropic/Qwen/Codex 有 OAuth 登录流，但那是
 // 桌面浏览器流程，移动端未接（无回调/令牌保管实现）；本目录一律走
@@ -177,6 +185,15 @@ export const PROVIDERS = [
     note: '填阿里百炼的 key。未实测：列表拉不到可手填模型名。',
     imageGen: { supported: false, note: '阿里百炼生图本版未适配（未实测）。' },
     vision: { supported: 'unknown', note: '通义 Qwen-VL 系可试发，未实测。' },
+  },
+  {
+    id: 'aliyun-token-plan', label: '阿里云 Token Plan', vendor: 'Alibaba',
+    protocol: 'openai', base: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    auth: 'api_key', source: 'official', verified: false,
+    fallbackModels: ['qwen3.7-max', 'deepseek-v4-pro', 'glm-5.2', 'kimi-k2.7-code', 'qwen3.7-plus', 'deepseek-v4-flash', 'qwen3.6-flash'],
+    note: '填 Token Plan 专属 key（sk-sp- 开头），和阿里百炼按量的 key/地址都不通用（仅北京地域）。未实测：列表拉不到可手填模型名。注意个人版官方用途限 AI 编程工具与 agent 交互式使用，不适用于自动化脚本、应用后端或批量调用，超范围可能停订阅或封 key。',
+    imageGen: { supported: false, note: 'Token Plan 的图像/语音模型不走文本接口，本版未适配；想生图换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: '取决于所选文本模型是否带视觉，可试发，未实测。' },
   },
   {
     id: 'zai', label: 'Z.AI GLM', vendor: 'Z.AI',

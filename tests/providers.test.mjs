@@ -66,6 +66,20 @@ test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未
   assert.equal(go.verified, false);
   assert.equal(providerByBase('https://opencode.ai/zen/go/v1', 'openai').id, 'opencode-go');
   assert.equal(modelsUrl(go.base), 'https://opencode.ai/zen/go/v1/models');
+  // 阿里云 Token Plan：专属地址/key 与百炼按量分开，用途边界明说
+  const tp = providerById('aliyun-token-plan');
+  assert.equal(tp.base, 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+  assert.equal(tp.protocol, 'openai');
+  assert.equal(tp.verified, false);
+  assert.notEqual(tp.base, providerById('alibaba-cn').base);
+  assert.equal(providerByBase(tp.base, 'openai').id, 'aliyun-token-plan');
+  assert.equal(modelsUrl(tp.base), `${tp.base}/models`);
+  assert.match(tp.note, /sk-sp-/);
+  assert.match(tp.note, /不通用/);
+  assert.match(tp.note, /交互式使用/);
+  assert.match(tp.note, /未实测/);
+  assert.ok(tp.fallbackModels.includes('qwen3.7-max'));
+  assert.equal(tp.imageGen.supported, false);
   assert.ok(providerById('custom-openai'));
   assert.ok(providerById('custom-anthropic'));
   // 旧预设 id 别名认供应商
