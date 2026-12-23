@@ -80,7 +80,7 @@ export const LOCAL_MODELS = Object.freeze([
     sha256: 'ef60e4e91a738c99ae9976b050657dfe68a4007a0ccca121b55ec0c413dccd58',
     contextTokens: 4096, // 端侧实际启用上限（模型本身支持更长，KV 内存不允许）
     minRamGb: 3,
-    note: '体积最小、跑得最快，适合低端机和先试水；中文表达弱于均衡档',
+    note: '体积最小、跑得最快，适合低端机和先试水；中文和人设明显弱于均衡档，只图省电时选',
   }),
   Object.freeze({
     id: 'qwen3-1.7b-q4',
@@ -96,11 +96,39 @@ export const LOCAL_MODELS = Object.freeze([
     sha256: 'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5',
     contextTokens: 4096,
     minRamGb: 4,
-    note: '中文和听话程度明显更好，体积约翻倍，中高端机推荐',
+    note: '推荐档：中文、听话和人设都明显更好，体积约翻倍，中高端机就选它',
+  }),
+  Object.freeze({
+    id: 'qwen3-4b-instruct-2507-q4',
+    tier: 'strong',
+    tierLabel: '强档',
+    label: 'Qwen3 4B Instruct（Q4_K_M）',
+    params: '4B',
+    quant: 'Q4_K_M',
+    approxBytes: 2497281120,
+    file: 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+    url: 'https://hf-mirror.com/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+    mirrorUrl: 'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+    // 2026-12-23 调研交叉核对 LFS oid（多镜像仓一致）；真机下载
+    // 校验不过即 verify-failed，不进 ready，供应链有钉版兜底。
+    sha256: '3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597',
+    contextTokens: 4096,
+    minRamGb: 8,
+    note: '离线质量天花板：中文/人设/指令全面强于均衡档，纯直答不思考；体积 2.33GB、生成慢些更发热，旗舰机推荐',
   }),
 ]);
 
-export const DEFAULT_LOCAL_MODEL_ID = 'gemma3-1b-qat-int4';
+// 默认档=均衡档 Qwen（2026-12-23 用户真机嫌本地 low）：1B 中文/人设
+// 遵循明显弱，默认推荐弱档等于默认 low；轻量档保留给低端机自选。
+export const DEFAULT_LOCAL_MODEL_ID = 'qwen3-1.7b-q4';
+// 已下载多档时选最强档（均衡>轻量），不按目录顺序拿弱档顶。
+export const LOCAL_MODEL_RANK = Object.freeze({ strong: 3, balanced: 2, light: 1 });
+export function bestReadyLocalModelId(entries) {
+  const ready = LOCAL_MODELS.filter(m => entries?.get?.(m.id)?.state === 'ready'
+    || entries?.[m.id]?.state === 'ready');
+  ready.sort((a, b) => (LOCAL_MODEL_RANK[b.tier] || 0) - (LOCAL_MODEL_RANK[a.tier] || 0));
+  return ready[0]?.id || null;
+}
 export const localModelById = (id) => LOCAL_MODELS.find(m => m.id === id) || null;
 
 // 下载前人话提示单源：UI 设置页与 readiness 共用，不各写一份。
@@ -162,7 +190,7 @@ export const DEFAULT_PERSONA_PACK_ID = 'xiaotao';
 // 未知形象回落小桃并明说 fallback（仿 voiceForPersona 口径）。
 // 拟人聊天短规则（与 system-prompt HUMAN_CHAT_STYLE 同口径，
 // 小模型吃不下全文只留骨架）：一条消息、不分段、碎句语气词。
-const HUMAN_CHAT_SHORT = '一条消息说完，别分段别列点别写小作文；口语碎句带语气词（嗯、啊、嘛、啦），先反应再说话，他发得短你也回得短，闲聊一到三句就够。';
+const HUMAN_CHAT_SHORT = '一条消息说完，别分段别列点别写小作文；口语碎句带语气词（嗯、啊、嘛、啦），先反应再说话，他发得短你也回得短，闲聊一到三句就够。例：他说累死了，你回「啊？累成这样啦……过来靠会儿嘛」这种长度和语气，别写关心小作文。只说你自己的话，不写括号旁白，不说作为AI。';
 
 export function personaShortPack(personaId, mode = 'assistant') {
   const m = mode === 'companion' ? 'companion' : 'assistant';
@@ -193,10 +221,11 @@ export function personaShortPack(personaId, mode = 'assistant') {
 // 只记得最近几轮」。
 
 export const LOCAL_PROMPT_DEFAULTS = Object.freeze({
-  historyTurns: 6,
-  systemMaxChars: 700,
-  perMessageMaxChars: 800,
-  maxPromptChars: 6000,
+  historyTurns: 4, // 6 轮旧话稀释注意力+拖 prefill，4 轮够接话
+  systemMaxChars: 520, // 短包+记忆事实封顶，规则碎片不再进
+  perMessageMaxChars: 400,
+  assistantHistoryMaxChars: 160, // 旧长回复会教小模型写长，历史里压短
+  maxPromptChars: 3200,
 });
 
 function contentText(content, meta) {
@@ -225,6 +254,37 @@ function truncateHead(text, max) {
   };
 }
 
+
+// 调用方 system 瘦身（2026-12-23 low 优化）：全量系统词=全量人设+
+// 工具规则+拟人规则+召回记忆，截断头尾塞给 1.7B 只会稀释短包、
+// 复读规则、拖慢首字。已知默认结构只抽「记住的事」事实行（最多
+// 5 条、各 60 字）；用户自定义短系统词原样保留（尊重覆盖）；
+// 长而无记忆块的默认结构整段丢弃，短包已覆盖人设与说话规则。
+const KNOWN_SYSTEM_MARKERS = ['工具：', '她的朋友圈', '怎么说话最重要', '记忆：你本地记住'];
+export function extractLocalCallerContext(callerSystem) {
+  const text = String(callerSystem || '').trim();
+  if (!text) return { text: '', keptMemory: 0, droppedChars: 0 };
+  const memIdx = text.indexOf('你本地记住的关于用户的事');
+  if (memIdx >= 0) {
+    const tail = text.slice(memIdx);
+    const facts = tail.split('\n').slice(1)
+      .map(l => l.replace(/^[-·•]\s*/, '').trim())
+      .filter(l => l && !/^(记忆是自动|用户刚告诉|工具|用户刚发了图片)/.test(l))
+      .slice(0, 5)
+      .map(l => (l.length > 60 ? `${l.slice(0, 60)}…` : l));
+    const kept = facts.length
+      ? `你记住他的事（自然用上，别逐条复述）：${facts.join('；')}` : '';
+    return { text: kept, keptMemory: facts.length, droppedChars: text.length - kept.length };
+  }
+  const known = KNOWN_SYSTEM_MARKERS.some(m => text.includes(m));
+  if (!known && text.length <= 300) return { text, keptMemory: 0, droppedChars: 0 };
+  if (!known) {
+    const r = truncateHead(text, 300);
+    return { text: r.text, keptMemory: 0, droppedChars: text.length - r.text.length };
+  }
+  return { text: '', keptMemory: 0, droppedChars: text.length };
+}
+
 export function buildLocalPrompt(messages, {
   personaId = DEFAULT_PERSONA_PACK_ID,
   mode = 'assistant',
@@ -245,6 +305,8 @@ export function buildLocalPrompt(messages, {
     truncatedSystem: false,
     truncatedMessages: 0,
     personaFallback: false,
+    keptMemoryFacts: 0,
+    droppedCallerSystemChars: 0,
     systemChars: 0,
     totalChars: 0,
   };
@@ -291,7 +353,10 @@ export function buildLocalPrompt(messages, {
   meta.droppedTurns = Math.max(0, totalTurns - keepTurns);
 
   for (const t of kept) {
-    const r = truncateHead(t.content, perMessageMaxChars);
+    const cap = t.role === 'assistant'
+      ? Math.min(perMessageMaxChars, LOCAL_PROMPT_DEFAULTS.assistantHistoryMaxChars)
+      : perMessageMaxChars;
+    const r = truncateHead(t.content, cap);
     if (r.truncated) meta.truncatedMessages += 1;
     t.content = r.text;
   }
@@ -306,13 +371,20 @@ export function buildLocalPrompt(messages, {
   const callerSystem = systemParts.join('\n');
   let system = packText;
   if (callerSystem) {
+    // personaPack 关时调用方系统词是唯一人设来源，不瘦身只截断。
+    const slim = personaPack
+      ? extractLocalCallerContext(callerSystem)
+      : { text: callerSystem, keptMemory: 0, droppedChars: 0 };
+    meta.keptMemoryFacts = slim.keptMemory;
+    meta.droppedCallerSystemChars = slim.droppedChars;
+    if (slim.droppedChars > 0) meta.truncatedSystem = true;
     const budget = Math.max(0, systemMaxChars - (packText ? packText.length + 1 : 0));
-    if (budget > 0) {
-      const r = truncateHead(callerSystem, budget);
+    if (slim.text && budget > 0) {
+      const r = truncateHead(slim.text, budget);
       if (r.truncated) meta.truncatedSystem = true;
       system = packText ? `${packText}\n${r.text}` : r.text;
-    } else {
-      meta.truncatedSystem = true; // 短包已占满，调用方系统词全丢，明说
+    } else if (slim.text) {
+      meta.truncatedSystem = true; // 短包已占满，明说
     }
   }
   meta.systemChars = system.length;
@@ -338,11 +410,22 @@ export function buildLocalPrompt(messages, {
 // 采样默认：小模型温度太高易胡言、太低易复读；repeatPenalty
 // 治 1B 级复读机。调用方传值钳制到安全区间，不抛错打断聊天。
 export const LOCAL_SAMPLING_DEFAULTS = Object.freeze({
-  maxTokens: 512,
-  temperature: 0.8,
-  topP: 0.95,
-  repeatPenalty: 1.1,
+  maxTokens: 256, // 闲聊短回复；要详细时 pickLocalMaxTokens 放长
+  temperature: 0.7, // 0.8 在 1.7B 上易飘/胡言
+  topP: 0.9,
+  repeatPenalty: 1.15, // 复读是小模型第一 low 感来源
 });
+
+// 回复长度自适应：闲聊 192 token 封顶（快、像真人），明确要
+// 详细/清单/代码/长文才给 512；调用方显式 maxTokens 优先。
+export function pickLocalMaxTokens(messages, explicit) {
+  if (Number.isFinite(Number(explicit)) && explicit != null) return Number(explicit);
+  const lastUser = [...(messages || [])].reverse()
+    .find(m => m?.role === 'user');
+  const text = typeof lastUser?.content === 'string' ? lastUser.content : '';
+  return /(详细|展开|清单|列表|步骤|代码|写一[篇首]|讲讲|分析|为什么|怎么办|方案)/.test(text)
+    ? 512 : 192;
+}
 
 export function normalizeSampling(options = {}) {
   const num = (v, dflt) => (Number.isFinite(Number(v)) && v != null ? Number(v) : dflt);
@@ -584,7 +667,7 @@ export function createLocalLlm({
       const pick = modelId
         ? requireModel(modelId)
         : (loadedModelId ? localModelById(loadedModelId)
-          : LOCAL_MODELS.find(m => entries.get(m.id).state === 'ready')
+          : localModelById(bestReadyLocalModelId(entries))
             || localModelById(DEFAULT_LOCAL_MODEL_ID));
       const e = entries.get(pick.id);
       if (e.state === 'ready') {
@@ -897,10 +980,14 @@ export function createLocalLlm({
         throw new SaError(LOCAL_LLM_ERR.BUSY,
           '本地模型正在回复上一句，等它说完或先停止生成');
       }
-      // 选模型：显式指定 > 已加载 > 已下载的轻量优先 > 默认档
-      // （未下载时 load() 会明说还差多少，不在这里编造）。
+      // 选模型：显式指定 > 已加载 > 已下载最强档 > 默认档。
+      // 先与原生对账：App 重启后 entries 全 missing，不 refresh
+      // 会误判没下载而去加载默认档（真机双档已下仍报错的坑）。
+      if (!options.modelId && !loadedModelId) {
+        try { await api.refresh(); } catch { /* 对账失败 load() 再明说 */ }
+      }
       const modelId = options.modelId || loadedModelId
-        || LOCAL_MODELS.find(m => entries.get(m.id).state === 'ready')?.id
+        || bestReadyLocalModelId(entries)
         || DEFAULT_LOCAL_MODEL_ID;
       requireModel(modelId);
       const { messages: promptMessages, meta } = buildLocalPrompt(messages, {
@@ -922,7 +1009,10 @@ export function createLocalLlm({
           '本地模型正在回复上一句，等它说完或先停止生成');
       }
       await attachListener();
-      const sampling = normalizeSampling(options);
+      const sampling = normalizeSampling({
+        ...options,
+        maxTokens: pickLocalMaxTokens(messages, options.maxTokens),
+      });
       const reqId = `ll${SESSION_PREFIX}-${++reqSeq}`;
       const timeoutMs = Number.isFinite(options.timeoutMs)
         ? options.timeoutMs : LOCAL_GENERATE_TIMEOUT_MS;

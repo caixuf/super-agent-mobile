@@ -14,6 +14,7 @@ import {
   createLocalLlm, createDefaultLocalLlm, formatBytes,
   readLocalLlmPref, writeLocalLlmPref, LOCAL_LLM_PREF_KEY,
   routeChatWithLocalFallback,
+  extractLocalCallerContext, pickLocalMaxTokens, bestReadyLocalModelId,
 } from '../src/modules/local-llm.js';
 import { PERSONA_IDS } from '../src/modules/persona.js';
 
@@ -97,8 +98,8 @@ const readyBridge = (id = GEMMA) => {
 // ----------------------------------------------------------------
 
 test('双档目录：ggml-org 非 gated 源钉版（实测字节+sha256），死 URL 已换', () => {
-  assert.equal(LOCAL_MODELS.length, 2);
-  const [gemma, qwen] = LOCAL_MODELS;
+  assert.equal(LOCAL_MODELS.length, 3);
+  const [gemma, qwen, strong] = LOCAL_MODELS;
   assert.equal(gemma.id, GEMMA);
   // 529MB 是 LiteRT 版，GGUF QAT Q4_0 实测 720,425,600 B
   assert.equal(gemma.approxBytes, 720425600);
@@ -112,17 +113,19 @@ test('双档目录：ggml-org 非 gated 源钉版（实测字节+sha256），死
     'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5');
   for (const m of LOCAL_MODELS) {
     assert.match(m.sha256, /^[0-9a-f]{64}$/); // 已钉版，下载必校验
-    assert.ok(m.url.startsWith('https://hf-mirror.com/ggml-org/'),
-      '镜像主源（国内实测快 6 倍），ggml-org 非 gated 匿名可下');
+    assert.ok(m.url.startsWith('https://hf-mirror.com/'),
+      '镜像主源（国内实测快 6 倍），非 gated 匿名可下');
     assert.ok(m.url.endsWith('/' + m.file));
-    assert.ok(m.mirrorUrl.startsWith('https://huggingface.co/ggml-org/'));
+    assert.ok(m.mirrorUrl.startsWith('https://huggingface.co/'));
     assert.ok(m.mirrorUrl.endsWith('/' + m.file));
     assert.ok(m.contextTokens >= 4096);
   }
-  assert.equal(DEFAULT_LOCAL_MODEL_ID, GEMMA);
+  assert.equal(DEFAULT_LOCAL_MODEL_ID, QWEN); // 默认推荐均衡档，弱档不作默认 low
   assert.equal(localModelById('nope'), null);
   assert.match(downloadHint(gemma), /687 MB/);
   assert.match(downloadHint(qwen), /1\.19 GB/);
+  assert.equal(strong.tier, 'strong');
+  assert.equal(strong.approxBytes, 2497281120);
   assert.match(downloadHint(gemma), /Wi-Fi/);
 });
 
@@ -132,8 +135,8 @@ test('人设短包与 persona.js 同 id 全覆盖，双档文案分开', () => {
     const a = personaShortPack(id, 'assistant');
     const c = personaShortPack(id, 'companion');
     assert.equal(a.fallback, false);
-    assert.ok(a.text.length < 160, `${id} 短包须短: ${a.text.length}`);
-    assert.ok(c.text.length < 160);
+    assert.ok(a.text.length < 240, `${id} 短包须短: ${a.text.length}`);
+    assert.ok(c.text.length < 240);
     assert.notEqual(a.text, c.text);
     assert.match(c.text, /成年人/);
   }
@@ -232,7 +235,7 @@ test('采样默认与钳制', () => {
   assert.equal(s.temperature, 2);
   assert.equal(s.topP, 0.01);
   assert.equal(s.repeatPenalty, 1);
-  assert.equal(normalizeSampling({ temperature: 'x' }).temperature, 0.8);
+  assert.equal(normalizeSampling({ temperature: 'x' }).temperature, 0.7);
 });
 
 // ----------------------------------------------------------------
@@ -481,7 +484,7 @@ test('chatStream 同签名：自动加载、裁剪注入、token 流式、全文
   assert.equal(gen.modelId, GEMMA);
   assert.ok(gen.messages[0].content.startsWith('你是小桃'));
   assert.ok(gen.messages[0].content.length <= LOCAL_PROMPT_DEFAULTS.systemMaxChars);
-  assert.equal(gen.maxTokens, LOCAL_SAMPLING_DEFAULTS.maxTokens);
+  assert.equal(gen.maxTokens, 192); // 闲聊自适应短回复
   assert.equal(gen.temperature, LOCAL_SAMPLING_DEFAULTS.temperature);
   assert.ok(events.some(e => e.type === 'prompt-trimmed' && e.meta.truncatedSystem));
   assert.ok(events.some(e => e.type === 'generate-done'));
@@ -665,7 +668,7 @@ test('聊天通道偏好：默认关、开后记住档位、脏数据回落默�
     setItem: (k, v) => mem.set(k, v),
   };
   assert.deepEqual(readLocalLlmPref(storage),
-    { enabled: false, modelId: GEMMA });
+    { enabled: false, modelId: QWEN });
   writeLocalLlmPref({ enabled: true, modelId: QWEN }, storage);
   assert.deepEqual(readLocalLlmPref(storage),
     { enabled: true, modelId: QWEN });
@@ -674,7 +677,7 @@ test('聊天通道偏好：默认关、开后记住档位、脏数据回落默�
   assert.equal(readLocalLlmPref(storage).enabled, false);
   mem.set(LOCAL_LLM_PREF_KEY, JSON.stringify({ enabled: true, modelId: 'nope' }));
   assert.deepEqual(readLocalLlmPref(storage),
-    { enabled: true, modelId: GEMMA });
+    { enabled: true, modelId: QWEN });
   assert.equal(readLocalLlmPref(null).enabled, false);
 });
 
@@ -745,7 +748,60 @@ test('路由：云端已吐字后断流不兜底（半截不接小模型续写�
 test('路由：兜底关闭时断网也只走云端（错误如实上抛）', async () => {
   const { calls, base } = routeHarness(async () => { throw errWith('llm/network'); });
   await assert.rejects(routeChatWithLocalFallback({
-    ...base, pref: { enabled: false, modelId: GEMMA }, online: false,
+    ...base, pref: { enabled: false, modelId: QWEN }, online: false,
   }), (e) => e.code === 'llm/network');
   assert.deepEqual([calls.cloud, calls.local], [1, 0]);
+});
+
+// ---- 2026-12-23 low 优化 ----
+test('优化：全量 system 只抽记忆事实，工具/规则碎片不进小模型', () => {
+  const sys = '你是小桃全量人设'.repeat(50)
+    + '\n工具：发照片走生图\n怎么说话最重要：别分段'
+    + '\n你本地记住的关于用户的事（自然用上，别逐条复述）：\n- 他住上海嘉定安亭\n- 猫叫团团\n- ' + '长'.repeat(100)
+    + '\n记忆是自动记住模式：不要让用户重复说';
+  const { messages, meta } = buildLocalPrompt([
+    { role: 'system', content: sys }, { role: 'user', content: '在吗' },
+  ], { personaId: 'tangtang', mode: 'companion' });
+  assert.match(messages[0].content, /你是糖糖/);
+  assert.match(messages[0].content, /上海嘉定安亭/);
+  assert.match(messages[0].content, /猫叫团团/);
+  assert.ok(!messages[0].content.includes('工具：'));
+  assert.ok(!messages[0].content.includes('自动记住模式'));
+  assert.equal(meta.keptMemoryFacts, 3);
+  assert.ok(meta.droppedCallerSystemChars > 300);
+  assert.ok(messages[0].content.length <= LOCAL_PROMPT_DEFAULTS.systemMaxChars);
+});
+
+test('优化：自定义短 system 保留、长自定义截断、默认结构无记忆整段丢', () => {
+  assert.equal(extractLocalCallerContext('你叫阿桃，爱用叠词').text, '你叫阿桃，爱用叠词');
+  assert.ok(extractLocalCallerContext('自'.repeat(900)).text.length <= 301);
+  assert.equal(extractLocalCallerContext('工具：xxx 怎么说话最重要：yyy').text, '');
+});
+
+test('优化：历史 4 轮、旧长回复压短、采样降飘、长度自适应', () => {
+  const msgs = [];
+  for (let i = 1; i <= 8; i++) {
+    msgs.push({ role: 'user', content: `问${i}` });
+    msgs.push({ role: 'assistant', content: '长'.repeat(500) });
+  }
+  msgs.push({ role: 'user', content: '在吗' });
+  const { messages } = buildLocalPrompt(msgs);
+  assert.equal(messages.filter(m => m.role === 'user').length, 4);
+  for (const a of messages.filter(m => m.role === 'assistant')) {
+    assert.ok(a.content.length <= LOCAL_PROMPT_DEFAULTS.assistantHistoryMaxChars);
+  }
+  assert.deepEqual({ ...LOCAL_SAMPLING_DEFAULTS },
+    { maxTokens: 256, temperature: 0.7, topP: 0.9, repeatPenalty: 1.15 });
+  assert.equal(pickLocalMaxTokens([{ role: 'user', content: '想你了' }]), 192);
+  assert.equal(pickLocalMaxTokens([{ role: 'user', content: '详细讲讲为什么' }]), 512);
+  assert.equal(pickLocalMaxTokens([{ role: 'user', content: '在吗' }], 64), 64);
+});
+
+test('优化：双档已下载选均衡档，不拿弱档顶', () => {
+  const entries = new Map([
+    [GEMMA, { state: 'ready' }], [QWEN, { state: 'ready' }],
+  ]);
+  assert.equal(bestReadyLocalModelId(entries), QWEN);
+  entries.set(QWEN, { state: 'missing' });
+  assert.equal(bestReadyLocalModelId(entries), GEMMA);
 });

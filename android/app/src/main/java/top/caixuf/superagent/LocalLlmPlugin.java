@@ -546,7 +546,10 @@ public class LocalLlmPlugin extends Plugin {
         // 内存门控：权重 mmap 分页、KV+计算缓冲是真占用；
         // 可用内存太低明说降档/关应用，不硬上 OOM 闪退。
         long avail = availableMemoryBytes();
-        if (avail > 0 && avail < 700L * 1024 * 1024) {
+        // 强档 4B（文件 >2GB）KV+缓冲更大，门槛抬到 1.5GB。
+        long needAvail = file.length() > 2_000_000_000L
+                ? 1536L * 1024 * 1024 : 700L * 1024 * 1024;
+        if (avail > 0 && avail < needAvail) {
             call.reject("not enough free memory for local model (avail "
                             + (avail / 1024 / 1024) + "MB); close some apps",
                     "local-llm/load-failed");

@@ -1,9 +1,15 @@
 # 本地小模型（local-llm，2026-12-22 引擎接入；2026-12-23 合入集成线）
 
 结论先行：**llama.cpp v1.2.0 JNI 已接入，CPU-only arm64
-真推理；双档 Gemma 3 1B QAT Q4_0（687MB）/ Qwen3 1.7B
-Q4_K_M（1.19GB），ggml-org 非 gated 源钉版 sha256，模型
-按需下载不进 APK。** 「设置 → 本地模型」二级页下载/删除/
+真推理；三档 Gemma 3 1B QAT Q4_0（687MB，轻量）/ Qwen3
+1.7B Q4_K_M（1.19GB，均衡=默认推荐）/ Qwen3-4B-Instruct-
+2507 Q4_K_M（2.33GB，强档，纯直答 non-thinking），非 gated
+源钉版 sha256，模型按需下载不进 APK。** 2026-12-23 low
+优化：默认档由弱档改均衡、双/三档已下载选最强、全量系统词
+只抽记忆事实（工具/规则碎片不进小模型）、历史 4 轮+旧长
+回复压 160 字、采样 0.7/0.9/复读罚 1.15、闲聊 192 token
+封顶要详细才 512、人设短包带长度示例。强档真机下载校验/
+decode 速度/发热未验，估算 CPU 6–10 tok/s。 「设置 → 本地模型」二级页下载/删除/
 开启离线兜底。**大模型永远优先，本地小模型只离线兜底**
 （2026-12-23 合入集成线定版，spike 期「开启=只走本地」语义
 作废）：平时走云端大模型（含工具循环）；仅断网、云端未配、
@@ -16,11 +22,11 @@ Q4_K_M（1.19GB），ggml-org 非 gated 源钉版 sha256，模型
 
 | 件 | 位置 | 口径 |
 |---|---|---|
-| JS 核心层 | `src/modules/local-llm.js` | 双档目录（钉版）/下载状态机/桥契约/chatStream 适配/人设短包/通道偏好 |
+| JS 核心层 | `src/modules/local-llm.js` | 三档目录（钉版）/下载状态机/桥契约/chatStream 适配/人设短包/通道偏好 |
 | 原生桥 | `LocalLlmPlugin.java` | download 真实现（Range 续传+sha256+sidecar）、load/generate/stop 真推理、内存门控 |
 | JNI shim | `android/app/src/main/cpp/local_llm_jni.cpp` | 单例 model+ctx、chat template（legacy）、流式 token、UTF-8 攒字、think 过滤、计时 |
 | 引擎 .so | `jniLibs/arm64-v8a/liblocal_llm.so`（不进 git） | `scripts/build-local-llm-native.sh` 钉版构建：NDK r27c + llama.cpp v1.2.0（7b923e60）+ KleidiAI v1.32.0，静态链单 .so，armv8.2-a+dotprod+fp16 单变体 |
-| 设置 UI | `src/components/settings-local-llm.js` | 设置二级页双档下载/暂停/删除、开启/关闭离线兜底、占用与上次 tok/s；无桥列目录明说 App 内下载 |
+| 设置 UI | `src/components/settings-local-llm.js` | 设置二级页三档下载/暂停/删除、开启/关闭离线兜底、占用与上次 tok/s；无桥列目录明说 App 内下载 |
 | 聊天路由 | `src/modules/local-llm.js` `routeChatWithLocalFallback` + `src/app/assembly.js` | 大模型优先双传输（chatStream/chatWithTools）同口径；chat-stream 离线/未配闸对兜底已开启放行（私密闸不变）；关痕全清删模型文件 |
 
 以下为选型与核查记录（spike 期原文保留，数字以本节与
