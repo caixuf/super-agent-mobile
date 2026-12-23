@@ -919,7 +919,13 @@ export function createAssembly(ctx) {
       return confirmDialog({ title, body: detail, okLabel: '同意', cancelLabel: '不要',
         danger: tier === 'irreversible' });
     },
-    onEvent: (e) => { if (e.avatar) store.set({ avatarState: e.avatar }); },
+    onEvent: (e) => {
+      if (e.avatar) store.set({ avatarState: e.avatar });
+      // 急停后明说解除路径，误触不卡死（2026-12-24 真机复盘）
+      if (e.type === 'emergency-stop') {
+        toast('操控已急停暂停。误触的话说「继续帮我看」，或去设置→操控手机点「解除急停」');
+      }
+    },
   });
   phoneNative?.addListener?.('emergencyStop', () => phoneControl.emergencyStop());
   // 会话开启入口挂全局供设置页/聊天驱动调用（显式会话，用户同意后开）。

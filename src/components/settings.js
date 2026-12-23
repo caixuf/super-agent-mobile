@@ -601,11 +601,27 @@ export function mountSettings(root, props) {
   phoneOpenBtn.type = 'button';
   const phoneAuditBtn = el('button', 'settings__btn settings__btn--ghost', '查看操控审计');
   phoneAuditBtn.type = 'button';
-  phoneBtnRow.append(phoneOpenBtn, phoneAuditBtn);
+  // 急停解除入口（2026-12-24 误触卡死复盘）：熔断时才露，点了只清
+  // 熔断，下一次操控仍弹会话确认，不绕同意。
+  const phoneResumeBtn = el('button', 'settings__btn settings__btn--primary', '解除急停，恢复操控');
+  phoneResumeBtn.type = 'button';
+  phoneResumeBtn.hidden = true;
+  phoneBtnRow.append(phoneOpenBtn, phoneAuditBtn, phoneResumeBtn);
+  const refreshPhoneFused = () => {
+    const fusedNow = globalThis.__xiaotaoPhoneControl?.fused === true;
+    phoneResumeBtn.hidden = !fusedNow;
+    if (fusedNow) {
+      setBadge(phoneCard.badge, 'warn', '已急停');
+      setStatus(phoneCard.status, { kind: 'warn', title: '操控已急停暂停',
+        detail: '误触急停的话点「解除急停，恢复操控」，或回聊天说「继续帮我看」，她会弹恢复确认卡。' });
+    }
+    return fusedNow;
+  };
   const phoneAuditBox = el('div', 'settings__status');
   phoneAuditBox.hidden = true;
   const refreshPhoneBadge = async () => {
     if (signal.aborted) return;
+    if (refreshPhoneFused()) return; // 已急停优先展示解除入口，2s 轮询同步
     const native = globalThis.Capacitor?.Plugins?.PhoneControl;
     if (!native?.status) { setBadge(phoneCard.badge, 'warn', '非安卓端'); return; }
     try {
@@ -642,6 +658,13 @@ export function mountSettings(root, props) {
       return;
     }
     await native.openAccessibilitySettings();
+  }, { signal });
+  phoneResumeBtn.addEventListener('click', () => {
+    globalThis.__xiaotaoPhoneControl?.resume?.('设置页按钮');
+    phoneResumeBtn.hidden = true;
+    setStatus(phoneCard.status, { kind: 'ok', title: '急停已解除',
+      detail: '回聊天说要她办的事，她会弹会话确认卡，同意后接着操控。' });
+    void refreshPhoneBadge();
   }, { signal });
   phoneAuditBtn.addEventListener('click', () => {
     const rows = globalThis.__xiaotaoPhoneControl?.audit?.() || [];

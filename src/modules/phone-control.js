@@ -262,6 +262,8 @@ export function createPhoneControl(deps = {}) {
   };
   let session = null; // {goal,targetPackage,maxSteps,maxMs,startedAt,steps,confirmedReversible}
   let fused = false; // 急停熔断：含 L1/读屏全停，用户重新确认开会话才解除
+  let fusedAt = 0; // 急停时刻：刚急停的同轮重试不立刻弹恢复确认（让停生效）
+  let resumeDeniedAt = 0; // 用户拒过恢复确认：60s 内不再连弹，防确认刷屏
 
   function audit(entry) {
     try {
@@ -304,7 +306,7 @@ export function createPhoneControl(deps = {}) {
       maxSteps: Math.min(Math.max(1, maxSteps | 0), 50),
       maxMs: Math.min(Math.max(10000, maxMs | 0), 600000),
       startedAt: now(), steps: 0, confirmedReversible: false };
-    fused = false;
+    fused = false; fusedAt = 0; resumeDeniedAt = 0;
     audit({ action: 'session_start', target: targetPackage, basis: session.goal, result: 'ok' });
     // 急停钮会话开启即常驻；起不来写审计明说（不假装可急停）
     Promise.resolve(native?.startSession?.()).catch(() =>
@@ -321,7 +323,26 @@ export function createPhoneControl(deps = {}) {
     return { ok: true };
   }
   // 悬浮急停/音量键：原生事件进来立即停会话，后续动作全拒。
-  function emergencyStop() { fused = true; void stopSession('悬浮急停'); }
+  // 解除路径必须可达（2026-12-24 真机误触卡死复盘：旧版读屏走死路
+  // 返回、界面无解除入口，误触=永久卡死只能重启）：①下一次任何
+  // phone_* 调用（含读屏）弹「恢复操控」确认，同意即解除并续办；
+  // ②设置页「解除急停」按钮调 resume()。急停后 8s 内同轮重试不弹
+  // 确认（让停先停住），拒过恢复 60s 内不连弹。
+  function emergencyStop() {
+    fused = true; fusedAt = now(); resumeDeniedAt = 0;
+    audit({ action: 'emergency_stop', result: 'fused', basis: '悬浮急停' });
+    deps.onEvent?.({ type: 'emergency-stop', avatar: 'attention' });
+    void stopSession('悬浮急停');
+  }
+  // 用户本人显式解除（设置页按钮）：只清熔断不开会话，下一次动作仍走
+  // 会话确认卡，不绕过同意。
+  function resume(source = '设置页') {
+    if (!fused) return { ok: true, alreadyResumed: true };
+    fused = false; fusedAt = 0; resumeDeniedAt = 0;
+    audit({ action: 'emergency_resume', result: 'ok', basis: source });
+    deps.onEvent?.({ type: 'emergency-resume', avatar: 'idle' });
+    return { ok: true };
+  }
 
   function budgetGate(actionName) {
     if (!session) return '操控会话没开：先经用户同意开启会话（限定目标与步数），我不后台偷偷操作';
@@ -331,6 +352,8 @@ export function createPhoneControl(deps = {}) {
   }
 
   async function snapshot() {
+    if (fused) return { ok: false, fused: true, error: '已急停，操控暂停',
+      forModel: '急停未解除，不读屏。用户说继续时我会弹恢复确认，或去设置→操控手机点「解除急停」。' };
     if (!native?.snapshot) return { ok: false, error: '无障碍服务没开或不在安卓端：去设置里开「小桃操控」无障碍服务（侧载要先允许受限设置），开了我才能看屏幕' };
     let raw;
     try { raw = await native.snapshot({ maxNodes: 300 }); }
@@ -385,24 +408,51 @@ export function createPhoneControl(deps = {}) {
 
   // 会话入口：首次写操作即聊天确认卡开会话（目标/预算一卡说清），
   // 不让模型自开、也不让用户同意两遍。拒绝即熔断保持。
-  async function ensureSession(actionName) {
+  async function ensureSession(actionName, { resume: isResume = false } = {}) {
     if (session) return { ok: true };
-    const r = await askConfirm('让她替你操作手机？',
-      `接下来她会看屏幕并点按/滑动/填表（最多 20 步、3 分钟，全程可见、悬浮钮可急停；支付/密码页自动停手；屏幕文字会发给你配置的模型 API 理解页面）。`, 'reversible');
-    if (!r.ok) return confirmFailure(r.reason, '用户未同意操控会话');
+    const r = isResume
+      ? await askConfirm('恢复操控？',
+        '刚才急停了，操控暂停中。误触的话点「同意」就恢复，她接着办你刚说的事（最多 20 步、3 分钟，悬浮钮可再急停；支付/密码页自动停手）。不想恢复点「不要」。', 'reversible')
+      : await askConfirm('让她替你操作手机？',
+        `接下来她会看屏幕并点按/滑动/填表（最多 20 步、3 分钟，全程可见、悬浮钮可急停；支付/密码页自动停手；屏幕文字会发给你配置的模型 API 理解页面）。`, 'reversible');
+    if (!r.ok) {
+      if (isResume) resumeDeniedAt = now();
+      return confirmFailure(r.reason, isResume ? '用户未同意恢复操控' : '用户未同意操控会话');
+    }
     startSession({ goal: actionName });
     session.confirmedReversible = true;
+    if (isResume) audit({ action: 'emergency_resume', result: 'ok', basis: '确认卡恢复' });
+    return { ok: true };
+  }
+
+  // 熔断闸：所有 phone_*（含读屏/深链）统一走恢复确认，不许任何一条
+  // 路死路返回——旧版 phone_snapshot 熔断直接拒，模型照做让用户
+  // 「自己放开」，但界面根本没解除入口，误触永久卡死。
+  async function fusedGate(name) {
+    if (!fused) return { ok: true };
+    const t = now();
+    if (t - fusedAt < 8000) {
+      return { ok: false, fused: true, error: '刚急停，操控已暂停',
+        forModel: '用户刚按了急停（或误触），本轮停下不要重试、不要换工具绕。告诉用户：误触的话再说一句「继续帮我看/刷」，我会弹恢复确认卡，点同意就接着办；也可以去设置→操控手机点「解除急停」。' };
+    }
+    if (resumeDeniedAt && t - resumeDeniedAt < 60000) {
+      return { ok: false, fused: true, error: '急停未解除（刚拒过恢复确认）',
+        forModel: '用户刚在恢复确认卡点了不要，急停保持。本轮停下不要再弹确认；告诉用户想恢复时说「继续操控」或去设置→操控手机点「解除急停」。' };
+    }
+    const re = await ensureSession(name, { resume: true });
+    if (!re.ok) {
+      return { ...re, fused: true,
+        forModel: `${re.forModel || re.error} 急停还没解除；告诉用户想恢复时再说一句「继续帮我看/刷」我会再弹恢复确认，或去设置→操控手机点「解除急停」，不要说屏幕碰不了就没办法了。` };
+    }
     return { ok: true };
   }
 
   async function execute(name, args = {}) {
     try {
-      if (fused && name !== 'phone_snapshot') {
-        // 熔断后写/L1 全停；读屏也停（下面 snapshot 同样拒），重新开会话须用户确认
-        const re = await ensureSession(name);
-        if (!re.ok) return re;
+      if (fused) {
+        const fg = await fusedGate(name);
+        if (!fg.ok) return fg;
       }
-      if (fused) return { ok: false, error: '已急停熔断', forModel: '用户刚急停，不读屏。停下。' };
       if (name === 'phone_open_link') {
         const built = buildLink(args.link, args.params || {});
         if (!built.ok) return { ok: false, error: built.error, forModel: built.error };
@@ -484,6 +534,7 @@ export function createPhoneControl(deps = {}) {
           async () => {
             let last = { ok: true };
             for (let i = 0; i < count; i += 1) {
+              if (fused) return { ok: false, error: '已急停，连刷中断' };
               last = await native.swipe({ ...coords, durationMs: 300 });
               if (!last?.ok) return last;
               if (i + 1 < count) await sleep(1100);
@@ -521,7 +572,8 @@ const typeConfirm = await askConfirm('填入这段文字？', `往「${nodeLabel
     }
   }
 
-  return { execute, startSession, stopSession, emergencyStop, snapshot,
+  return { execute, startSession, stopSession, emergencyStop, resume, snapshot,
     audit: readAudit, clearAudit: () => storage.set(PHONE_AUDIT_KEY, '[]'),
+    get fused() { return fused; },
     get session() { return session ? { ...session } : null; } };
 }

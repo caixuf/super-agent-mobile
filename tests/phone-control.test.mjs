@@ -142,14 +142,61 @@ test('未启用原生桥明说降级不假成功', async () => {
 
 test('急停熔断含读屏与深链，重新确认才解除', async () => {
   const native = fakeNative([settingsPage, wlanPage]);
-  let allow = true;
-  const pc = createPhoneControl({ native, confirm: async () => allow,
+  let allow = true; let t = 100000;
+  const pc = createPhoneControl({ native, confirm: async () => allow, now: () => t,
     storage: { get: () => null, set: () => {} } });
   pc.startSession({ goal: 'x' });
   pc.emergencyStop();
-  assert.equal((await pc.execute('phone_snapshot')).ok, false);
-  allow = false;
+  assert.equal(pc.fused, true);
+  // 急停后 8s 内同轮重试：不弹确认、明说解除路径（让停先停住）
+  const cool = await pc.execute('phone_snapshot');
+  assert.equal(cool.ok, false);
+  assert.match(cool.forModel, /解除急停/);
+  // 冷却过后拒恢复：熔断保持，深链同样拒
+  t += 9000; allow = false;
   assert.equal((await pc.execute('phone_open_link', { link: 'dial', params: { number: '10086' } })).ok, false);
+  assert.equal(pc.fused, true);
+});
+
+test('误触急停：说继续→读屏弹恢复确认→同意解除续办（不卡死）', async () => {
+  const native = fakeNative([settingsPage]);
+  let t = 200000; const confirms = [];
+  const pc = createPhoneControl({ native, now: () => t,
+    confirm: async (c) => { confirms.push(c.title); return true; },
+    storage: { get: () => null, set: () => {} } });
+  pc.startSession({ goal: '刷抖音' });
+  pc.emergencyStop();
+  t += 9000; // 用户回聊天说「误触了帮我看」，模型先调读屏
+  const r = await pc.execute('phone_snapshot');
+  assert.equal(r.ok, true);
+  assert.equal(pc.fused, false);
+  assert.ok(pc.session);
+  assert.match(confirms.at(-1), /恢复操控/);
+});
+
+test('拒恢复确认 60s 内不连弹；设置页 resume 只清熔断仍走会话确认', async () => {
+  const native = fakeNative([settingsPage]);
+  let t = 300000; let confirmCount = 0; let allow = false;
+  const pc = createPhoneControl({ native, now: () => t,
+    confirm: async () => { confirmCount += 1; return allow; },
+    storage: { get: () => null, set: () => {} } });
+  pc.startSession({ goal: 'x' });
+  pc.emergencyStop();
+  t += 9000;
+  assert.equal((await pc.execute('phone_snapshot')).ok, false);
+  assert.equal(confirmCount, 1);
+  t += 10000; // 拒后 60s 内模型再调：不连弹确认
+  const again = await pc.execute('phone_swipe', { direction: 'up' });
+  assert.equal(again.ok, false);
+  assert.equal(confirmCount, 1);
+  assert.match(again.forModel, /解除急停/);
+  // 设置页按钮解除：清熔断但不开会话，下一次动作仍弹会话确认
+  assert.equal(pc.resume('设置页按钮').ok, true);
+  assert.equal(pc.fused, false);
+  assert.equal(pc.session, null);
+  allow = true;
+  assert.equal((await pc.execute('phone_snapshot')).ok, true);
+  assert.equal(confirmCount, 2);
 });
 
 test('硬停收窄：设置菜单词不误停，凭据上下文仍停', () => {
