@@ -17,9 +17,10 @@ function host() {
   return el;
 }
 
-test('七状态齐全：idle/thinking/speaking/happy/shy/jealous/love', () => {
+test('十三状态齐全：原七态 + 逐句情绪六小表情', () => {
   assert.deepEqual([...AVATAR_STATES],
-    ['idle', 'thinking', 'speaking', 'happy', 'shy', 'jealous', 'love']);
+    ['idle', 'thinking', 'speaking', 'happy', 'shy', 'jealous', 'love',
+     'laugh', 'surprised', 'sad', 'angry', 'troubled', 'sleepy']);
   const el = host();
   const stage = mountAvatarStage(el, { src: 'a.jpg' });
   for (const state of AVATAR_STATES) {
@@ -62,7 +63,7 @@ test('事件过期回落 idle，ttl 钳制 1–8s，非法事件态抛错', () =
   assert.equal(avatarEvent('happy', 999_999, now).until, now + 8000);
   assert.equal(avatarEvent('happy', 1, now).until, now + 1000);
   assert.throws(() => avatarEvent('idle'), RangeError);
-  assert.throws(() => avatarEvent('angry'), RangeError);
+  assert.throws(() => avatarEvent('speaking'), RangeError); // angry 已是逐句小表情事件态
 });
 
 test('内容触发：夸她害羞、提别人吃醋、无关话不触发', () => {

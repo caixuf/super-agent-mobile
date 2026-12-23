@@ -4,7 +4,7 @@
 import { themeMeta } from '../components/app-shell.js';
 import { readLocalTasks, localTaskItems, setLocalTaskDone } from './counts.js';
 import { emotion } from '../modules/emotion.js';
-import { deriveAvatarState, avatarEvent } from '../modules/avatar-state.js';
+import { deriveAvatarState, avatarEvent, expressionEvent } from '../modules/avatar-state.js';
 import { ASSISTANT_PRESETS } from '../modules/avatar.js';
 
 const momentsPersonaMap = () => Object.fromEntries(
@@ -49,6 +49,16 @@ export function createProps(ctx) {
       }, ev.until - Date.now() + 100);
     },
     onTurnEnd: ok => { if (ok) cb.onAvatarEvent('happy'); },
+    // 逐句表情统一出口：流式/TTS 每句刷新，身份校验定时清除；
+    // 传 null 立刻清（新一轮开始不带上一句的脸）。
+    onExpression: state => {
+      if (!state) { store.set({ avatarExpression: null }); return; }
+      const ev = expressionEvent(state);
+      store.set({ avatarExpression: ev });
+      setTimeout(() => {
+        if (store.get().avatarExpression === ev) store.set({ avatarExpression: null });
+      }, ev.until - Date.now() + 100);
+    },
     onAvatarTap: () => {
       // 点她：害羞与心动交替（摸头钩子）
       const cur = store.get().avatarEvent?.state;
@@ -306,11 +316,13 @@ export function createProps(ctx) {
           const derived = deriveAvatarState({
             busy: s.chatBusy, speaking: s.chatSpeaking,
             needYou: (s.counts?.needYou || 0) > 0, event: s.avatarEvent,
+            expression: s.avatarExpression,
           });
           if (derived !== 'idle') return derived;
           try { return emotion.snapshot(s.assistant?.presetId || 'xiaotao').avatarState; } catch { return 'idle'; }
         })(),
         animate: s.animationEnabled !== false,
+        stageSpeaking: !!s.chatSpeaking,
         onGoto: cb.goto, onRetry: cb.refreshAll, onAvatarTap: cb.onAvatarTap,
       };
       case 'chat': return {
@@ -324,7 +336,7 @@ export function createProps(ctx) {
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
         localLlmEnabled: !!s.localLlmEnabled,
         onNeedSettings: cb.onNeedSettings, onCountsChange: cb.refreshAll,
-        onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onTurnEnd: cb.onTurnEnd, onAvatarEvent: cb.onAvatarEvent, onGotoMemory: cb.onGotoMemory,
+        onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onTurnEnd: cb.onTurnEnd, onAvatarEvent: cb.onAvatarEvent, onExpression: cb.onExpression, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
         // 大模型优先：兜底开启也不关工具循环，路由在装配层传输内判定。
         deps: { chatStream, chatTool, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
@@ -370,7 +382,7 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'animationEnabled', 'intimacy'],
+  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression', 'animationEnabled', 'intimacy'],
   chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],

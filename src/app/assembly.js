@@ -10,6 +10,7 @@ import { computeCounts, readLocalTasks } from './counts.js';
 import { coalesceChatStream } from './stream-coalesce.js';
 import { mountVoiceUi, createUnavailableVoiceAdapter } from './voice-ui.js';
 import { createVoiceFacade } from './voice-facade.js';
+import { expressionEvent } from '../modules/avatar-state.js';
 import { voiceBridgeOrNull, validateVoicePlugin } from '../modules/voice.js';
 import { clearTraces as securityClearTraces, secureStore, privateModeGateState } from '../modules/security.js';
 import { avatarStore, ASSISTANT_PRESETS, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
@@ -1419,6 +1420,16 @@ export function createAssembly(ctx) {
         if (bridge && !window.__saVoice) {
           window.__saVoice = createVoiceFacade({
             bridge,
+            // 朗读逐句表情：与流式 onExpression 同一 store 账
+            onSegment: ({ state }) => {
+              const ev = expressionEvent(state);
+              store.set({ avatarExpression: ev });
+              setTimeout(() => {
+                if (store.get().avatarExpression === ev) {
+                  store.set({ avatarExpression: null });
+                }
+              }, ev.until - Date.now() + 100);
+            },
             getPresetId: () => avatarStore.currentAssistant().presetId,
             confirmMetered: message => confirmDialog({
               title: '用移动网络下载？', body: message,

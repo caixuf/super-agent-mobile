@@ -10,11 +10,16 @@
 //     data-video-error 明说，不黑屏不假装在动。
 //     -> { update({ src, state, animate, size, statesSrc }), destroy() }
 //   state ∈ idle | thinking | speaking | happy | shy | jealous | love
+//         | laugh | surprised | sad | angry | troubled | sleepy
+//         （后六种=逐句情绪小表情，expression.js 分类驱动）
+//   speaking：说话叠加层（声波环+人物律动），与 state 正交——
+//     逐句表情显示时她仍在说话，律动不被表情盖掉。
 //   （非法值抛 RangeError，明说不猜）；shape ∈ circle | arch
 //   （arch=拱门沉浸大图，首页/预览用；circle=小圆图，列表/聊天用）
 //   size：数字按 px，字符串原样作 CSS 长度；不传则撑满宿主宽度（正方形）。
-//   statesSrc：可选多状态立绘图集 { idle?, thinking?, speaking?, happy? }，
+//   statesSrc：可选多状态立绘图集 { idle?, happy?, shy?, laugh?, ... }，
 //     当前状态有图则优先于 src，换图走双图层交叉淡化；缺图回落 src。
+//     图集到位时全量预加载（muse-talk 十图叠放口径），切表情不闪白。
 //   alt：形象的无障碍名，默认「助手形象」；传 '' 表示纯装饰（aria-hidden）。
 //
 // 效果（纯 CSS transform/opacity 合成层动画，见 avatar-stage.css）：
@@ -70,6 +75,7 @@ export function mountAvatarStage(el, props = {}) {
     alt: undefined,
     videoSrc: '',
     shape: 'circle',
+    speaking: false, // 说话叠加层（与 state 正交）
     face: null, // 腮红锚点 {top,left,right,intensity} 百分比数，缺省居中
     ...props,
   };
@@ -140,9 +146,11 @@ export function mountAvatarStage(el, props = {}) {
 
   function applyChrome() {
     root.className = `avatar-stage avatar-stage--${p.state} avatar-stage--shape-${p.shape}`
+      + (p.speaking || p.state === 'speaking' ? ' is-speaking' : '')
       + (motionOff() ? ' is-static' : '')
       + (doc.hidden ? ' is-paused' : '');
     root.dataset.state = p.state;
+    root.dataset.speaking = (p.speaking || p.state === 'speaking') ? 'true' : 'false';
     root.dataset.shape = p.shape;
     root.dataset.motion = motionOff() ? 'static' : 'animated';
     if (p.face) {
@@ -315,8 +323,24 @@ export function mountAvatarStage(el, props = {}) {
   }
   reducedQuery?.addEventListener?.('change', onReducedChange);
 
+  // 表情图集预加载：statesSrc 变化时把每张表情图先拉进缓存，
+  // 逐句切脸走交叉淡化不闪白（无 Image 环境静默跳过不假装）。
+  let preloadedKey = '';
+  function preloadStates() {
+    const srcs = p.statesSrc
+      ? [...new Set(Object.values(p.statesSrc).filter(v => typeof v === 'string' && v))]
+      : [];
+    const key = srcs.join('\n');
+    if (key === preloadedKey) return;
+    preloadedKey = key;
+    root.dataset.preloaded = String(srcs.length);
+    if (typeof Image === 'undefined') return;
+    for (const src of srcs) { const im = new Image(); im.src = src; }
+  }
+
   applyChrome();
   setFront(effectiveSrc());
+  preloadStates();
   syncVideo();
 
   return {
@@ -332,6 +356,7 @@ export function mountAvatarStage(el, props = {}) {
       applyChrome();
       if (motionOff()) finishFade();
       showSrc(effectiveSrc());
+      preloadStates();
       syncVideo();
     },
     destroy() {

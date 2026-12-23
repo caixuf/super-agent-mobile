@@ -7,17 +7,30 @@
 //             回复完成 happy / 被夸 shy / 吃醋 jealous /
 //             亲密度涨 love；过期自动回落，不常驻假装
 //   needYou   有待确认事项                       -> thinking（惦记着）
-// 优先级：speaking > busy > 未过期 event > needYou > idle。
+//   expression 逐句情绪段当前句表情 { state, until }（expression.js
+//             分类，流式/TTS 逐句刷新）——说话时脸随句走，
+//             不被 speaking 律动态盖掉（muse-talk 机制）。
+// 优先级：未过期 expression > speaking > busy > 未过期 event > idle。
 // idle 不是死图：avatar-stage 的 idle 微生活动画（呼吸/眨眼/
 // 目光漂移/轻晃）常驻，状态只叠加情绪动作。
 export const AVATAR_STATES = Object.freeze([
   'idle', 'thinking', 'speaking', 'happy', 'shy', 'jealous', 'love',
+  // 逐句情绪小表情（muse-talk 十情绪映射，neutral=idle）
+  'laugh', 'surprised', 'sad', 'angry', 'troubled', 'sleepy',
 ]);
 
-const EVENT_STATES = Object.freeze(['happy', 'shy', 'jealous', 'love']);
+const EVENT_STATES = Object.freeze([
+  'happy', 'shy', 'jealous', 'love',
+  'laugh', 'surprised', 'sad', 'angry', 'troubled', 'sleepy',
+]);
 
 export function deriveAvatarState(signals = {}, now = Date.now()) {
-  const { busy, speaking, needYou, event } = signals || {};
+  const { busy, speaking, needYou, event, expression } = signals || {};
+  if (expression && AVATAR_STATES.includes(expression.state)
+      && expression.state !== 'speaking'
+      && Number.isFinite(expression.until) && expression.until > now) {
+    return expression.state;
+  }
   if (speaking) return 'speaking';
   if (busy) return 'thinking';
   if (event && EVENT_STATES.includes(event.state)
@@ -50,4 +63,15 @@ export function contentEventState(text) {
   if (JEALOUS.test(t)) return 'jealous';
   if (PRAISE.test(t)) return 'shy';
   return null;
+}
+
+// 逐句表情事件：ttl 钳制 0.8–6s（默认 2.6s，一句的量级；
+// 下一句刷新顶掉，过期自动回落，不常驻假装还在那个情绪）。
+export function expressionEvent(state, ttlMs = 2600, now = Date.now()) {
+  if (!AVATAR_STATES.includes(state) || state === 'speaking') {
+    throw new RangeError(
+      `avatar-state: expression state 必须是 ${AVATAR_STATES.join('|')}（除 speaking），收到 ${JSON.stringify(state)}`);
+  }
+  const ttl = Math.min(6000, Math.max(800, Number(ttlMs) || 2600));
+  return Object.freeze({ state, until: now + ttl });
 }

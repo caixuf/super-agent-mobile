@@ -37,6 +37,7 @@ function rememberedLine(state, n) {
     : receiptLine(state.presetId, 'remembered', state.intimacyMode, n);
 }
 import { contentEventState } from '../modules/avatar-state.js';
+import { latestEmotion, avatarStateForEmotion } from '../modules/expression.js';
 import { readContext, contextGuidance } from '../modules/context-signals.js';
 import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
@@ -156,7 +157,7 @@ export function mountChatStream(el, props = {}) {
     // 到传输层路由走本地，不再死在离线错误气泡。私密闸不变。
     localLlmEnabled: !!props.localLlmEnabled,
   };
-  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent } = props;
+  let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent, onExpression } = props;
 
   let messages = loadMessages();
   const views = new Map(); // id -> bubble handle
@@ -1213,6 +1214,8 @@ export function mountChatStream(el, props = {}) {
     };
     maybeScroll();
     let acc = '';
+    let lastExprState = '';
+    if (onExpression) onExpression(null); // 新一轮不带上一句的脸
     abortCtl = abortSupported ? new AbortController() : null;
     setBusy(true); // 刷新停止钮可见性（abortCtl 就绪后）
     try {
@@ -1220,6 +1223,12 @@ export function mountChatStream(el, props = {}) {
         if (!alive()) return;
         if (!acc && onPhaseChange) onPhaseChange('speaking'); // 首字到达=她开口了
         acc += d;
+        // 逐句表情（muse-talk 机制）：当前句情绪变了才切脸，
+        // 无强线索回 idle 不夸张；说话律动由舞台 speaking 叠加层保住。
+        if (onExpression) {
+          const st = avatarStateForEmotion(latestEmotion(acc));
+          if (st !== lastExprState) { lastExprState = st; onExpression(st); }
+        }
         const seg = activeRun?.current || out;
         // pi 轮间分隔换行只对单气泡有意义，新段开头不留空行
         seg.text += seg.text ? d : d.replace(/^\n+/, '');
@@ -1270,6 +1279,8 @@ export function mountChatStream(el, props = {}) {
         }
       }
       lastReplyText = finalText;
+      // 定稿末句表情再对一次（清洗后文本为准，流式尾巴可能被剥）
+      if (onExpression) onExpression(avatarStateForEmotion(latestEmotion(finalText)));
       out.status = 'done';
       if (onTurnEnd) onTurnEnd(true); // 真成功才开心，失败/中止不假阳性
       out.retryText = '';
@@ -1689,6 +1700,7 @@ export function mountChatStream(el, props = {}) {
       if (next.onPhaseChange !== undefined) onPhaseChange = next.onPhaseChange;
       if (next.onTurnEnd !== undefined) onTurnEnd = next.onTurnEnd;
       if (next.onAvatarEvent !== undefined) onAvatarEvent = next.onAvatarEvent;
+      if (next.onExpression !== undefined) onExpression = next.onExpression;
       if (next.onGotoMemory !== undefined) {
         onGotoMemory = next.onGotoMemory;
         for (const m of messages) syncView(m);

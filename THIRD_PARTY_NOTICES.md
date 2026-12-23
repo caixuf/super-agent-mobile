@@ -98,3 +98,13 @@ bundled in the APK; it is downloaded on demand from the
 sherpa-onnx release at the user's request. The espeak-ng-data
 and jieba dict directories in the model archive are not
 extracted or used.
+
+## muse-talk (mechanism reference only)
+
+The per-sentence emotion segments and time-of-day scene
+mechanisms in `src/modules/expression.js` were learned from
+nyosegawa/muse-talk (Apache License 2.0,
+https://github.com/nyosegawa/muse-talk) after a static
+security review on 2026-12-23. No code, artwork, voice
+models, or the muse-talk-body `body.data` package were
+copied; the implementation was rewritten for this app.

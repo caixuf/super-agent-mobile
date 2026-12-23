@@ -11,6 +11,10 @@
 
 import { el, iconEl, greetingForHour as greetingShared } from './primitives.js';
 import { mountAvatarStage, AVATAR_STATES } from './avatar-stage.js';
+import {
+  SCENE_IDS, resolveScene, nextSceneOverride, sceneLabel,
+  readSceneOverride, writeSceneOverride,
+} from '../modules/expression.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -93,6 +97,20 @@ function normalize(props) {
     stageVideo: asst?.liveSrc || '',
     animate: p.animate !== false,
     stageState: AVATAR_STATES.includes(p.stageState) ? p.stageState : 'idle',
+    stageSpeaking: !!p.stageSpeaking,
+    // 时间场景（muse-talk 机制）：默认跟随真实时间昼/黄昏/夜，
+    // 手动覆盖存本地（日期旁小钮循环切）；props.scene 可注入定版。
+    sceneOverride: ['auto', ...SCENE_IDS].includes(p.sceneOverride)
+      ? p.sceneOverride
+      : readSceneOverride(globalThis.localStorage),
+    scene: SCENE_IDS.includes(p.scene)
+      ? p.scene
+      : resolveScene({
+        hour: now.getHours(),
+        override: ['auto', ...SCENE_IDS].includes(p.sceneOverride)
+          ? p.sceneOverride
+          : readSceneOverride(globalThis.localStorage),
+      }),
     greeting: typeof p.greeting === 'string' && p.greeting ? p.greeting : greetingForHour(now.getHours()),
     intimacyMode: p.intimacy === 'companion' ? 'companion' : 'assistant',
     personaGreeting: asst?.greeting || '',
@@ -204,7 +222,8 @@ export function mountHome(root, props) {
     sec.append(stageWrap);
     try {
       stageHandle = mountAvatarStage(stageWrap, {
-        src: p.stageSrc, state: p.stageState, shape: 'arch', animate: p.animate, alt: '', face: FACE_ANCHORS[p.assistantId] || null,
+        src: p.stageSrc, state: p.stageState, speaking: p.stageSpeaking,
+        shape: 'arch', animate: p.animate, alt: '', face: FACE_ANCHORS[p.assistantId] || null,
         videoSrc: p.stageVideo,
       });
     } catch (e) {
@@ -222,6 +241,14 @@ export function mountHome(root, props) {
     const date = el('span', 'home-hero__date');
     date.append(icon('cal', 'home-hero__date-ic'));
     date.append(el('span', '', p.dateLabel));
+    // 场景小钮：点按循环 跟随时间→白天→黄昏→夜里，低密度不占屏
+    const sceneBtn = el('button', 'home-hero__scene m-press-soft',
+      `· ${sceneLabel(p.scene)}${p.sceneOverride === 'auto' ? '' : '（手动）'}`);
+    sceneBtn.type = 'button';
+    sceneBtn.dataset.action = 'scene';
+    sceneBtn.setAttribute('aria-label',
+      `当前场景${sceneLabel(p.scene)}${p.sceneOverride === 'auto' ? '，跟随时间' : '，手动选择'}，点按切换场景`);
+    date.append(sceneBtn);
     text.append(date);
     const h = el('h1', 'home-hero__title');
     h.append(document.createTextNode(`${p.greeting}，`));
@@ -336,6 +363,10 @@ export function mountHome(root, props) {
     root.classList.add('home');
     root.classList.toggle('home--nova', p.theme === 'nova');
     root.classList.toggle('home--xiaotao', p.theme !== 'nova');
+    for (const id of SCENE_IDS) {
+      root.classList.toggle(`home--scene-${id}`, p.scene === id);
+    }
+    root.dataset.scene = p.scene;
     root.classList.toggle('home--companion', p.intimacyMode === 'companion');
     root.classList.toggle('home--assistant', p.intimacyMode !== 'companion');
     root.setAttribute('aria-busy', p.state === 'loading' ? 'true' : 'false');
@@ -383,16 +414,18 @@ export function mountHome(root, props) {
         theme: x.theme, greeting: x.greeting, dateLabel: x.dateLabel,
         counts: x.counts, state: x.state, error: x.error, heroSrc: x.heroSrc,
         name: x.copy.name, sub: x.copy.sub, stageSrc: x.stageSrc,
-        stageState: x.stageState, stageVideo: x.stageVideo, animate: x.animate,
+        stageState: x.stageState, stageSpeaking: x.stageSpeaking,
+        scene: x.scene, sceneOverride: x.sceneOverride,
+        stageVideo: x.stageVideo, animate: x.animate,
         intimacyMode: x.intimacyMode, personaGreeting: x.personaGreeting,
         intimacyView: x.intimacyView, assistantId: x.assistantId,
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
       // 只变形象状态：原地 update 舞台，动画不重启、视频不重载
-      const sigNoState = (x) => sig({ ...x, stageState: '' });
+      const sigNoState = (x) => sig({ ...x, stageState: '', stageSpeaking: false });
       if (stageHandle && sigNoState(next) === sigNoState(prev)) {
-        stageHandle.update({ state: next.stageState });
+        stageHandle.update({ state: next.stageState, speaking: next.stageSpeaking });
         return;
       }
       render();
@@ -403,7 +436,7 @@ export function mountHome(root, props) {
       stageHandle = null;
       root.removeEventListener('click', onClick);
       root.replaceChildren();
-      root.classList.remove('home', 'home--xiaotao', 'home--nova', 'home--companion', 'home--assistant');
+      root.classList.remove('home', 'home--xiaotao', 'home--nova', 'home--companion', 'home--assistant', ...SCENE_IDS.map(id => `home--scene-${id}`));
     },
   };
 }

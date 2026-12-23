@@ -26,6 +26,9 @@ import {
   voiceForPersona, levelFromRms, VOICE_MODELS, totalApproxBytes,
   VAD_SILENCE_MS,
 } from '../modules/voice.js';
+import {
+  classifySentenceEmotion, avatarStateForEmotion,
+} from '../modules/expression.js';
 
 // 浏览器 Network Information API 粗判计量网络：cellular 才拦
 // 大下载确认；wifi/ethernet 放行；读不到回 unknown（不拦、
@@ -114,6 +117,7 @@ export function aggregateModelState(snapshot = {}) {
  */
 export function createVoiceFacade({
   bridge = null,
+  onSegment = null, // 逐句情绪段回调 {emotion,state,text,index,total}
   getPresetId = () => '',
   confirmMetered = async () => false,
   networkType = () => detectNetworkType(),
@@ -365,7 +369,7 @@ export function createVoiceFacade({
     // 朗读回复：音色按当前形象选（voiceForPersona）。播完
     // onEnd；被打断/被新一句顶掉不调 onEnd（不冒充播完）。
     // 清洗后无可朗读文字/合成模型未就绪明说失败，不假成功。
-    async speak(text, { onLevel, onEnd } = {}) {
+    async speak(text, { onLevel, onEnd, onSegment: onSegCall } = {}) {
       // 先校验后占世代：空文本/纯代码符号明说失败，但绝不
       // 掐正在读的旧读（旧实现先 ++speakGen，空调用把旧读
       // 世代作废、队列停送，等于无声打断）。
@@ -415,8 +419,20 @@ export function createVoiceFacade({
         // 逐句送原生（切句理由见 splitSpeakSentences）：任一
         // 句被打断/被新读顶掉即停队列，不再送后面的句子。
         let interrupted = false;
-        for (const sentence of sentences) {
+        for (let i = 0; i < sentences.length; i++) {
+          const sentence = sentences[i];
           if (speakInterrupted || gen !== speakGen) { interrupted = true; break; }
+          // 逐句表情：播哪句切哪张脸（回调抛错不掐朗读）
+          const segCb = onSegCall || onSegment;
+          if (typeof segCb === 'function') {
+            const emotion = classifySentenceEmotion(sentence);
+            try {
+              segCb({
+                emotion, state: avatarStateForEmotion(emotion),
+                text: sentence, index: i, total: sentences.length,
+              });
+            } catch { /* 表情回调失败不挡出声 */ }
+          }
           // eslint-disable-next-line no-await-in-loop
           const r = await bridge.speak({
             text: sentence,

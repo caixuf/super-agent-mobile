@@ -487,10 +487,14 @@ export function mountAppShell(root, props) {
       themeBtn.setAttribute('aria-label', meta.toggleLabel);
     }
     if (avatarStage && (!changed || changed.some(k =>
-      ['chatBusy', 'chatSpeaking', 'avatarEvent'].includes(k)))) {
-      avatarStage.update({ state: deriveAvatarState({
-        busy: s.chatBusy, speaking: s.chatSpeaking, event: s.avatarEvent,
-      }) });
+      ['chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression'].includes(k)))) {
+      avatarStage.update({
+        state: deriveAvatarState({
+          busy: s.chatBusy, speaking: s.chatSpeaking, event: s.avatarEvent,
+          expression: s.avatarExpression,
+        }),
+        speaking: !!s.chatSpeaking,
+      });
     }
     if (!changed || changed.includes('route')) {
       if (tabBtns[s.route]) lastTabRoute = s.route;

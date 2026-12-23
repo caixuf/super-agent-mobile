@@ -544,3 +544,26 @@
   .home-today__row{min-height:3rem}
   .home-today-h{margin-top:.4rem}
 }
+
+/* 时间场景（昼/黄昏/夜）：光晕色温随真实时间，手动覆盖同口径。
+   只动静态渐变与 opacity，不加动画不引入滚动条。 */
+.home-hero__scene {
+  appearance: none; border: 0; background: transparent; cursor: pointer;
+  font: inherit; color: var(--accent-text); font-weight: 600;
+  min-height: 44px; min-width: 44px; padding: 0 .25rem; margin: -.7rem 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.home--scene-dusk .home-hero__glow {
+  background:
+    radial-gradient(16rem 10rem at 88% 8%, color-mix(in srgb, var(--warn) 42%, transparent), transparent 70%),
+    radial-gradient(12rem 8rem at 6% 108%, color-mix(in srgb, var(--brand) 30%, transparent), transparent 70%);
+}
+.home--scene-night .home-hero__glow {
+  background:
+    radial-gradient(16rem 10rem at 88% 8%, color-mix(in srgb, var(--accent-2) 22%, transparent), transparent 70%),
+    radial-gradient(12rem 8rem at 6% 108%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+    radial-gradient(2px 2px at 18% 22%, color-mix(in srgb, var(--text) 55%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 42% 12%, color-mix(in srgb, var(--text) 42%, transparent), transparent 100%),
+    radial-gradient(1.5px 1.5px at 64% 84%, color-mix(in srgb, var(--text) 38%, transparent), transparent 100%);
+}
+.home--scene-night .home-hero__stage { opacity: .94; }
