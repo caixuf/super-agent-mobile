@@ -897,18 +897,35 @@ public class VoicePlugin extends Plugin {
         call.resolve(result);
     }
 
+    /** .part 校验不过（sha256 与钉版不符）：坏文件已删，可从头重下。 */
+    private static final class VerifyFailed extends IOException {
+        VerifyFailed(String message) { super(message); }
+    }
+
     /**
-     * downloadModel({id,url,archive,resume})：Range 续传到
-     * <id>.part，完成后解包到 voice-models/<id>/（tar.bz2
-     * 剥顶层目录、跳 espeak-ng-data、zip-slip 防护；单文件
-     * .onnx 直接落位），算 sha256 存 sidecar 供 verifyModel。
-     * 进度事件 download-progress 节流 250ms。失败保留 .part。
+     * downloadModel({id,url,archive,resume,sha256,expectedBytes})：
+     * Range 续传到 <id>.part，完成后解包到 voice-models/<id>/
+     * （tar.bz2 剥顶层目录、跳 espeak-ng-data、zip-slip 防护；
+     * 单文件 .onnx 直接落位），算 sha256 存 sidecar 供
+     * verifyModel。进度事件 download-progress 节流 250ms。
+     * 失败保留 .part 供续传——但 .part 已下满时续传必吃
+     * HTTP 416（Range 越界），那时走本地校验定夺（见
+     * doDownload），不许 100% 卡死无限重试（2026-12-24
+     * 真机 Kokoro 实锤）。
      */
     @PluginMethod
     public void downloadModel(PluginCall call) {
         String id = call.getString("id", "");
         String url = call.getString("url", "");
         String archive = call.getString("archive", "");
+        String sha256 = call.getString("sha256", "");
+        // Capacitor getLong 只认 Long、getDouble 只认
+        // Double/Float/Integer：147MB 这类值 JSON 里是
+        // Integer，单用 getLong 会静默落默认 0，双读兜底。
+        Long expectedLong = call.getLong("expectedBytes", null);
+        Double expectedDouble = call.getDouble("expectedBytes", null);
+        long expectedBytes = expectedLong != null ? expectedLong
+                : expectedDouble != null ? expectedDouble.longValue() : 0L;
         if (!REQUIRED_FILES.containsKey(id) || url == null
                 || !url.startsWith("https://")) {
             call.reject("模型下载参数不对（id/url）", "voice/download-failed");
@@ -921,7 +938,8 @@ public class VoicePlugin extends Plugin {
         }
         downloadExec.execute(() -> {
             try {
-                long bytes = doDownload(id, url, archive, download);
+                long bytes = doDownload(id, url, archive, sha256,
+                        expectedBytes, download);
                 JSObject r = new JSObject();
                 r.put("id", id);
                 r.put("bytes", bytes);
@@ -929,6 +947,12 @@ public class VoicePlugin extends Plugin {
             } catch (Exception e) {
                 if (download.cancelled) {
                     call.reject("下载已取消，已下载的部分保留着可续传",
+                            "voice/download-failed");
+                } else if (e instanceof VerifyFailed) {
+                    // 坏文件已删、没得续传，别叠「保留着可续传」
+                    // 的假话；JS 会换下一源从头下。
+                    call.reject("模型下载失败：" + safeDetail(e)
+                            + "，重新下载会从头下",
                             "voice/download-failed");
                 } else {
                     call.reject("模型下载失败：" + safeDetail(e)
@@ -942,64 +966,129 @@ public class VoicePlugin extends Plugin {
     }
 
     private long doDownload(String id, String url, String archive,
+                            String expectedSha256, long expectedBytes,
                             Download download) throws Exception {
         File root = modelsRoot();
         if (!root.isDirectory() && !root.mkdirs()) {
             throw new IOException("模型目录创建失败");
         }
         File part = partFile(id);
-        long existing = part.isFile() ? part.length() : 0;
-        HttpURLConnection conn = openFollowingRedirects(url, existing, download);
-        download.conn = conn;
-        int status = conn.getResponseCode();
-        long total;
-        boolean append;
-        if (status == HttpURLConnection.HTTP_PARTIAL) {
-            append = existing > 0;
-            total = existing + Math.max(0, conn.getContentLengthLong());
-        } else if (status == HttpURLConnection.HTTP_OK) {
-            append = false; // 服务器不认 Range：从头下，明说不假续传
-            existing = 0;
-            total = conn.getContentLengthLong();
-        } else {
-            throw new IOException("HTTP " + status);
-        }
-        long downloaded = existing;
-        long lastEventMs = 0;
-        try (InputStream in = new BufferedInputStream(conn.getInputStream());
-             OutputStream out = new BufferedOutputStream(
-                     new FileOutputStream(part, append))) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (download.cancelled || destroyed) {
-                    throw new IOException("cancelled");
-                }
-                out.write(buf, 0, n);
-                downloaded += n;
-                long now = System.currentTimeMillis();
-                if (now - lastEventMs >= 250) {
-                    emitProgress(id, downloaded, total);
-                    lastEventMs = now;
+        // 最多两轮：第二轮只在「.part 已满但校验不过、坏文件
+        // 已删」后从头重下。旧版 .part 下满后重试恒带
+        // Range: bytes=<全长>-，服务器必回 416、代码抛错保留
+        // .part，用户点多少次「再试一次」都 100% 卡死
+        // （2026-12-24 真机 Kokoro 实锤；LocalLlmPlugin 早有
+        // 416 走校验的修法，语音这边漏了）。
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long existing = part.isFile() ? part.length() : 0;
+            // 已下满钉版字节数：不发请求，直接本地校验定夺。
+            if (expectedBytes > 0 && existing == expectedBytes) {
+                try {
+                    return finishPart(id, archive, part, expectedSha256);
+                } catch (VerifyFailed e) {
+                    if (attempt == 1) throw e;
+                    continue; // 坏文件已删，下一轮从头下
                 }
             }
-        } finally {
-            conn.disconnect();
-            download.conn = null;
+            HttpURLConnection conn = openFollowingRedirects(url, existing, download);
+            download.conn = conn;
+            int status = conn.getResponseCode();
+            long total;
+            boolean append;
+            if (status == HttpURLConnection.HTTP_PARTIAL) {
+                append = existing > 0;
+                total = existing + Math.max(0, conn.getContentLengthLong());
+            } else if (status == HttpURLConnection.HTTP_OK) {
+                append = false; // 服务器不认 Range：从头下，明说不假续传
+                existing = 0;
+                total = conn.getContentLengthLong();
+            } else if (status == 416 && existing > 0) {
+                // Range 越界：.part 已是完整文件（或超长坏文件），
+                // 本地校验定夺——sha 对上直接解包，不对删掉重下。
+                conn.disconnect();
+                download.conn = null;
+                try {
+                    return finishPart(id, archive, part, expectedSha256);
+                } catch (VerifyFailed e) {
+                    if (attempt == 1) throw e;
+                    continue;
+                }
+            } else {
+                conn.disconnect();
+                download.conn = null;
+                throw new IOException("HTTP " + status);
+            }
+            long downloaded = existing;
+            long lastEventMs = 0;
+            try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                 OutputStream out = new BufferedOutputStream(
+                         new FileOutputStream(part, append))) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (download.cancelled || destroyed) {
+                        throw new IOException("cancelled");
+                    }
+                    out.write(buf, 0, n);
+                    downloaded += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastEventMs >= 250) {
+                        emitProgress(id, downloaded, total);
+                        lastEventMs = now;
+                    }
+                }
+            } finally {
+                conn.disconnect();
+                download.conn = null;
+            }
+            if (total > 0 && downloaded < total) {
+                // 流提前断：.part 保留续传，明说没下完，不拿
+                // 截断包去解包报看不懂的错。
+                throw new IOException("下载中断（" + downloaded + "/"
+                        + total + " 字节）");
+            }
+            emitProgress(id, downloaded, total > 0 ? total : downloaded);
+            try {
+                return finishPart(id, archive, part, expectedSha256);
+            } catch (VerifyFailed e) {
+                if (attempt == 1) throw e;
+                // 刚下完就校验不过（镜像给错文件）：坏文件已删，
+                // 本轮内从头再下一次，仍不过明说抛给 JS 换源。
+            }
         }
-        emitProgress(id, downloaded, total > 0 ? total : downloaded);
-        // sha256 sidecar：verifyModel 钉版校验用（JS sha256
-        // 未钉前为 null，只查文件齐全，不冒充完整性校验）。
+        throw new IOException("模型下载校验没过，已重试仍失败");
+    }
+
+    /**
+     * .part 收尾：sha256 与钉版对账（JS 传了才对，没传只算
+     * sidecar 不冒充校验）-> 写 sidecar -> 解包 -> 删 .part。
+     * 校验不过删坏文件抛 VerifyFailed（留着续传只会接着错、
+     * 且下满后恒 416 卡死）；解包失败保留 .part 供重试。
+     */
+    private long finishPart(String id, String archive, File part,
+                            String expectedSha256) throws Exception {
+        if (!part.isFile() || part.length() == 0) {
+            throw new IOException("下载没有拿到数据");
+        }
+        long bytes = part.length();
+        emitProgress(id, bytes, bytes);
         String sha = sha256Hex(part);
+        if (expectedSha256 != null && !expectedSha256.isEmpty()
+                && !expectedSha256.equalsIgnoreCase(sha)) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            throw new VerifyFailed("下载文件校验没过（sha256 对不上钉版），"
+                    + "坏文件已删掉");
+        }
         try (OutputStream out = new FileOutputStream(
-                new File(root, id + ".sha256"))) {
+                new File(modelsRoot(), id + ".sha256"))) {
             out.write(sha.getBytes("UTF-8"));
         }
         unpack(id, archive, part);
-        // 解包成功才删 .part；失败保留供重试/续传。
+        // 解包成功才删 .part；失败保留供重试。
         //noinspection ResultOfMethodCallIgnored
         part.delete();
-        return downloaded;
+        return bytes;
     }
 
     private HttpURLConnection openFollowingRedirects(String url, long rangeFrom,

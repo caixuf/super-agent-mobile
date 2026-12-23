@@ -603,7 +603,8 @@ export function subscribeVoiceEvents(bridge, fn) {
 // createModelManager：下载编排。原生桥负责真下载（HTTP Range
 // 断点续传、落盘、解包、校验），JS 负责状态机与人话：
 //   bridge.modelStatus() -> { [id]: {state, downloadedBytes, totalBytes} }
-//   bridge.downloadModel({id, url, archive, resume:true})
+//   bridge.downloadModel({id, url, archive, resume:true,
+//                         sha256, expectedBytes})
 //        事件 voiceEvent {kind:'download-progress', id, downloadedBytes, totalBytes}
 //        完成 resolve {id, bytes}；失败 reject（已下部分保留供续传）
 //   bridge.cancelDownload({id})
@@ -730,6 +731,10 @@ export function createModelManager({
               // eslint-disable-next-line no-await-in-loop
               const done = await bridge.downloadModel({
                 id: m.id, url, archive: m.archive, resume: true,
+                // 钉版 sha/字节数一并给原生：.part 已下满时
+                // 原生本地校验定夺，不再带 Range 续传吃 416
+                // 卡死 100%（2026-12-24 真机 Kokoro 实锤）。
+                sha256: m.sha256, expectedBytes: m.approxBytes,
               });
               patch(m.id, {
                 state: 'verifying',

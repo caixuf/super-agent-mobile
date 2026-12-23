@@ -471,6 +471,14 @@ test('ensure 顺序下载 VAD->ASR->TTS，恒带 resume，校验后 ready', asyn
   const downloads = bridge.calls.filter(c => c[0] === 'downloadModel').map(c => c[1]);
   assert.deepEqual(downloads.map(d => d.id), VOICE_MODELS.map(m => m.id));
   assert.ok(downloads.every(d => d.resume === true));
+  // 钉版 sha/字节数必须随下载给原生：.part 下满时原生本地
+  // 校验定夺，缺了它续传恒吃 HTTP 416 卡死 100%
+  // （2026-12-24 真机 Kokoro 实锤）。
+  for (const d of downloads) {
+    const m = VOICE_MODELS.find(x => x.id === d.id);
+    assert.equal(d.sha256, m.sha256, `${d.id} sha256 钉版随传`);
+    assert.equal(d.expectedBytes, m.approxBytes, `${d.id} expectedBytes 随传`);
+  }
   const verifies = bridge.calls.filter(c => c[0] === 'verifyModel').map(c => c[1]);
   assert.equal(verifies.length, 3);
   assert.ok(verifies.every(v => v.files.length >= 1 && /^[0-9a-f]{64}$/.test(v.sha256)));
