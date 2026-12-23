@@ -149,6 +149,25 @@ test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全
   assert.equal(exampleSets.size, 8); // 七形象示例各异，不是同一段换名
 });
 
+
+// 2026-12-23 sao AB 复盘钉子：硬触发前置（在各形象 flirt 之前）、
+// 动作词/直白句式齐、明禁欲拒还迎推迟，assistant 接招也直答。
+test('companion 硬核前置：主动五类轮换+动作词直白+不推迟', () => {
+  for (const id of PERSONA_IDS) {
+    const c = PERSONAS[id].systemPrompt('companion');
+    for (const kw of ['【先执行这一段】', '第二句必须由你主动抛一个具体亲密话题',
+      '五类轮换', '靠过来', '抱紧别松', '贴着耳朵说', '今晚陪我', '亲我一下',
+      '我想要你陪', '别欲拒还迎', '先欠着/改天再说']) {
+      assert.ok(c.includes(kw), `${id} companion 缺硬核「${kw}」`);
+    }
+    // 硬核在形象专属撩法之前（前置防稀释）：以示例段为界粗查顺序
+    assert.ok(c.indexOf('【先执行这一段】') < c.indexOf('语气示例'), `${id} 硬核未前置`);
+    const a = PERSONAS[id].systemPrompt('assistant');
+    assert.ok(a.includes('不欲拒还迎'), `${id} assistant 缺直答`);
+    assert.ok(!a.includes('【先执行这一段】'), `${id} assistant 不该带 companion 硬核`);
+  }
+});
+
 // ---------------------------------------------------------------- 文案红线
 test('全部导出文案无露骨/未成年/依赖操纵词', () => {
   const banned = [
