@@ -35,9 +35,17 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         stashCareTarget(intent);
+        // 前台已开时点通知只走 onNewIntent、没有回前台事件：
+        // 暂存后立刻发事件唤醒 JS 即时消费切 bot 进聊天（K线
+        // 模拟器实测只暂存不消费）；冷启动 onCreate 不发，JS
+        // 启动消费兜底。暂存是真相源，事件只作唤醒不直传消费。
+        if (intent != null) {
+            SecretaryPlugin.notifyCareDeepLink(
+                    intent.getStringExtra(SecretaryNotifications.EXTRA_PERSONA_ID));
+        }
     }
 
-    /** 主动通知深链：暂存目标 bot，JS 回前台消费后直达对应聊天。 */
+    /** 主动通知深链：暂存目标 bot，JS 消费后直达对应聊天。 */
     private void stashCareTarget(Intent intent) {
         if (intent == null) return;
         SecretaryNotifications.stashPendingPersona(

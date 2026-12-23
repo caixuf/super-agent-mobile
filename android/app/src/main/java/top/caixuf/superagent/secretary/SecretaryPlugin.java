@@ -90,9 +90,23 @@ public class SecretaryPlugin extends Plugin {
     private boolean ttsReady = false;
     private PluginCall pendingSpeak;
     private File pendingPhotoFile;
+    // 深链事件透传（K线）：MainActivity onNewIntent 暂存目标 bot
+    // 后经此发 careDeepLink 事件唤醒 JS 即时消费；App 前台已开
+    // 时没有 visibilitychange，只暂存要等下次回前台才跳。暂存
+    // 仍是真相源，事件丢失（JS 未装配）启动/回前台消费兜底。
+    private static volatile SecretaryPlugin instance;
+
+    public static void notifyCareDeepLink(String personaId) {
+        SecretaryPlugin p = instance;
+        if (p == null || personaId == null || personaId.isEmpty()) return;
+        JSObject ev = new JSObject();
+        ev.put("personaId", personaId);
+        p.notifyListeners("careDeepLink", ev);
+    }
 
     @Override
     public void load() {
+        instance = this;
         SecretaryNotifications.ensureChannel(getContext());
         tts = new TextToSpeech(getContext(), status -> {
             ttsReady = status == TextToSpeech.SUCCESS;
@@ -107,6 +121,7 @@ public class SecretaryPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        if (instance == this) instance = null;
         if (tts != null) { tts.stop(); tts.shutdown(); }
         super.handleOnDestroy();
     }

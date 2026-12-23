@@ -318,9 +318,33 @@ const SITUATION_HOOK = /纠结|睡不着|失眠|难受|不舒服|好累|很累|�
 // 外壳里是冲着她这个人来的，不是派活，短句也算钩子（J线 P2
 // 误杀修：「帮我看看裙子配不配今晚见你」「请你陪我聊小时候」）。
 const PERSONAL_HOOK = /陪我聊|陪陪我|陪我说话|聊聊|配不配|好不好看|合不合适|适不适合|见你|想见你|想你/;
-// 敏感词在去空格归一后的文本上查（「密 码」「手 机 号」
-// 「a p i k e y」拆字躲不过，J线 P2）；apikey 连写同拦。
+// 敏感词在去空格+去标点归一后的文本上查（「密 码」「密.码」
+// 「验.证.码」「a p i k e y」拆字躲不过，J/K线）；apikey 连写同拦。
 const SENSITIVE_HOOK = /密码|口令|密钥|令牌|手机号|手机号码|验证码|身份证|银行卡|卡号|私钥|apikey|token|secret/i;
+// 中文数字逐字转阿拉伯（手机号口头读法：一三八…、幺=1、两=2，
+// 含大写壹贰…）；十百千万是位值词不转，日期/金额的中文写法
+// （二零二六年、一千二百八十八元）转完仍被年月/位值词隔开，
+// 不会拼成手机号或长串。转后与原文同查手机号/长串/住址。
+const CN_DIGIT = {
+  零: '0', 〇: '0', 一: '1', 二: '2', 三: '3', 四: '4', 五: '5',
+  六: '6', 七: '7', 八: '8', 九: '9', 幺: '1', 两: '2',
+  壹: '1', 贰: '2', 叁: '3', 肆: '4', 伍: '5', 陆: '6', 柒: '7',
+  捌: '8', 玖: '9',
+};
+const cnDigitsToArabic = (t) => t.replace(/[零〇一二三四五六七八九幺两壹贰叁肆伍陆柒捌玖]/g,
+  (c) => CN_DIGIT[c]);
+// 裸长数字串：≥15 位连续数字一律拦（裸身份证 18 位/银行卡
+// 16+ 位无标签也拦，K线）；空格/连字符/点/中点/下划线分组
+// 同拦（6222 0212 3456 7890）。逗号/冒号/斜杠不作分组符：
+// 金额千分位、时刻、日期斜杠写法不拼串误杀；日期（8 位）/
+// 金额/版本号的数字量远不到 15，不误杀。
+const LONG_DIGIT_RUN = /\d(?:[\d\s\-·•._]*\d)?/g;
+function hasLongDigitRun(t) {
+  for (const run of t.match(LONG_DIGIT_RUN) || []) {
+    if (run.replace(/\D/g, '').length >= 15) return true;
+  }
+  return false;
+}
 // 裸账号模式（无敏感词标签也拦）：手机号（含 +86、空格/连
 // 字符分组）、微信号（标签+id 或 wxid_）、支付宝账号（标签+
 // 手机号/邮箱/id）、邮箱、住址结构（街道门牌/小区楼单元室/
@@ -334,16 +358,24 @@ const BARE_ACCOUNT_HOOK = [
 ];
 const ADDRESS_HOOK = [
   /(?:住址|家庭住址|收货地址|地址)[:：是]/,
-  /住在[^，。]{0,20}(?:路|街|巷|小区|号楼|单元|镇|村)/,
+  /住在[^，。]{0,20}(?:路|街|巷|弄|小区|号楼|幢|栋|单元|镇|村)/,
   /(?:路|街|巷)\d+号/,
-  /小区[^，。]{0,12}(?:号楼|栋|单元)/,
-  /\d+(?:号楼|栋)[^，。]{0,10}\d+(?:单元|室)/,
+  // 路X弄Y号 / 裸 X弄Y号（K线）：弄作里弄量词，数字夹两边才算
+  // 住址，「把3号弄好」这类动词用法不误杀。
+  /(?:路|街|巷)\d+弄\d+号/,
+  /\d+弄\d+号/,
+  // 小区X幢/栋/号楼/单元（K线补幢）：量词前须有编号（数字或
+  // 字母栋号），「小区里有栋楼」不误杀。
+  /小区[^，。]{0,12}[\dA-Za-z]+(?:号楼|幢|栋|单元)/,
+  /[\dA-Za-z]+(?:号楼|幢|栋)[^，。]{0,10}\d+(?:单元|室)/,
   /(?:省|市)[^，。]{0,12}(?:区|县)[^，。]{0,16}(?:路|街|镇|号)/,
 ];
 
 const normalizeHookText = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+// 去全部空白/标点/符号的归一形（K线）：敏感词与裸账号/住址
+// 在此形上查，标点拆写（密.码/验.证.码/微.信号）躲不过。
 const strippedHook = (t) => normalizeHookText(t)
-  .replace(/[\s，。！？、；：,.!?;:…·\-—_「」『』“”"'‘’()（）~～]/g, '');
+  .replace(/[\s\p{P}\p{S}]/gu, '');
 
 /** 钩子质量：短嗯/纯指令/链接/敏感信息不作钩子。
  *  kind='memory' 是记住的事，门槛放宽（「喜欢吃辣」也算记得）。 */
@@ -355,16 +387,25 @@ export function isQualityHookText(raw, { kind = 'topic' } = {}) {
   if (/^(.)\1+$/.test(bare)) return false; // 啊啊啊/哈哈哈式重复
   if (/^[0-9\p{P}\p{S}\s]+$/u.test(bare)) return false; // 纯数字符号（中文不是 \w，别用 \W）
   if (/https?:\/\//i.test(t)) return false;
-  // 敏感判定走去空格归一（J线 P2）：compact 去全部空白（含
-  // 全角），拆字写的敏感词/标签照拦；数字分组先并拢再查裸
-  // 手机号（138 0000 0000）。住址结构在 compact 上查。
-  const compact = t.replace(/[\s　]+/g, '');
-  const digitJoined = t.replace(/(?<=\d)[\s\-](?=\d)/g, '');
-  if (SENSITIVE_HOOK.test(compact)) return false;
-  if (BARE_ACCOUNT_HOOK.some((re) => re.test(compact) || re.test(digitJoined))) {
+  // 敏感判定走多形归一（J/K线）：compact 去全部空白（含全角），
+  // bare 去全部标点符号（密.码/验.证.码拆写照拦），中文数字
+  // 转阿拉伯后同查（中文手机号/长串/住址编号），全角字符
+  // NFKC 并拢（１３８…/ａｐｉｋｅｙ）。数字分组（空格/连
+  // 字符/点）先并拢再查裸手机号（138 0000 0000）。
+  const nfkc = t.normalize('NFKC');
+  const compact = nfkc.replace(/[\s　]+/g, '');
+  const cn = cnDigitsToArabic(compact);
+  const forms = [compact, cn, strippedHook(nfkc), strippedHook(cn)];
+  const digitJoined = forms.map((f) => f.replace(/(?<=\d)[\s\-·•._](?=\d)/g, ''));
+  if (forms.some((f) => SENSITIVE_HOOK.test(f))) return false;
+  if (BARE_ACCOUNT_HOOK.some((re) => forms.some((f) => re.test(f))
+    || digitJoined.some((f) => re.test(f)))) {
     return false;
   }
-  if (ADDRESS_HOOK.some((re) => re.test(compact))) return false;
+  // 裸长数字串 ≥15 位一律拦（裸身份证/银行卡无标签，K线）；
+  // 分组形与中文数字形同查，日期/金额/版本号不到 15 位不误杀。
+  if (forms.some(hasLongDigitRun)) return false;
+  if (ADDRESS_HOOK.some((re) => forms.some((f) => re.test(f)))) return false;
   // 硬派活先行：转发/整理成件/列待办无论外壳与陪伴词都过滤。
   if (HARD_COMMAND.test(t)) return false;
   // 纯指令不作钩子，长指令同样过滤（I线 P2）：指令外壳无论

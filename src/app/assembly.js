@@ -243,16 +243,30 @@ export function createAssembly(ctx) {
       foreground: typeof document === 'undefined' || !document.hidden,
     });
   }
-  // care 无卡 toast 明说账（J线 P2）：按因按日只明说一次，
-  // 非 error 型（文字已送达，只是没出声，不是故障报警）；
-  // 后台不弹且不烧当日名额（回前台下次照常明说一次）。
-  const careToastDay = new Map(); // reason -> dateKey
+  // care 无卡 toast 明说账（J线 P2，K线落盘）：按因按日只明说
+  // 一次，非 error 型（文字已送达，只是没出声，不是故障报警）；
+  // 后台不弹且不烧当日名额（回前台下次照常明说一次）。账落盘
+  // sa_care_toast_v1（已登记 security 清痕键表），重启不重弹；
+  // 只留当日条目防账无限长。落盘失败内存账兜底同会话不重弹。
+  const CARE_TOAST_KEY = 'sa_care_toast_v1';
+  const careToastDay = new Map(); // reason -> dateKey（内存兜底）
   function careToastOnce(reason, msg) {
     if (typeof document !== 'undefined' && document.hidden) return;
     const d = new Date();
     const today = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
     if (careToastDay.get(reason) === today) return;
+    let days = {};
+    try {
+      const parsed = JSON.parse(localStorage.getItem(CARE_TOAST_KEY) || 'null');
+      if (parsed && typeof parsed === 'object' && parsed.days) days = parsed.days;
+    } catch { days = {}; }
+    if (days[reason] === today) { careToastDay.set(reason, today); return; }
     careToastDay.set(reason, today);
+    days = Object.fromEntries(
+      Object.entries(days).filter(([, v]) => v === today));
+    days[reason] = today;
+    try { localStorage.setItem(CARE_TOAST_KEY, JSON.stringify({ v: 1, days })); }
+    catch { /* 存不下内存账兜底，重启可能重弹一次不假装已记 */ }
     toast(msg); // info 型
   }
   function maybeSpeakProactive(body, card = null) {
@@ -358,6 +372,14 @@ export function createAssembly(ctx) {
       const cancelled = await rawCancelCareWakeNative();
       return { retained: false, cancelled };
     }
+    // 重 arm 前快照暂停态（K线二阶竞态）：暂停今天本就保留明日
+    // 预约（J线），重 arm 前已暂停不算命中；await 期间新切私密/
+    // 新暂停/关总开关，重 arm 落地后复查命中即取消，不许预约
+    // 在用户刚切的状态下复活。状态读异常 fail-closed 按命中。
+    const pausedBefore = (() => {
+      try { return greeting.isPausedToday() || proactive.isPausedToday(); }
+      catch { return false; } // 快照读不到按未暂停，复查更严不更松
+    })();
     const native = globalThis.Capacitor?.Plugins?.Secretary;
     try {
       const r = await native.scheduleCare({
@@ -366,6 +388,28 @@ export function createAssembly(ctx) {
         personaId: retained.personaId,
       });
       if (r && r.scheduled === false) throw new Error('原生预约没设上');
+      let blocked = '';
+      try {
+        if (isPrivate()) blocked = 'private';
+        else if (proactive.settings().enabled !== true) blocked = 'disabled';
+        else if (!pausedBefore
+          && (greeting.isPausedToday() || proactive.isPausedToday())) {
+          blocked = 'paused-today';
+        }
+      } catch { blocked = 'guard-unknown'; }
+      if (blocked === 'private' || blocked === 'disabled') {
+        // 私密/关总开关无到期日：全取消清账（与重 arm 前口径一致）
+        const cancelled = await rawCancelCareWakeNative();
+        return { retained: false, rearmed: false, cancelled, blocked };
+      }
+      if (blocked) {
+        // 新暂停/读异常：取消原生槽，retained 明日账保留，
+        // 恢复/回前台后 scheduleCareWake 再对账重设。
+        let cancelled = false;
+        try { await native.scheduleCare({ fireAt: 0 }); cancelled = true; }
+        catch { cancelled = false; }
+        return { retained: true, rearmed: false, cancelled, blocked };
+      }
       return { retained: true, rearmed: true, cancelled: false };
     } catch {
       // 重 arm 没成：取消原生槽防新预约误响，retained 账保留
@@ -466,11 +510,17 @@ export function createAssembly(ctx) {
   }
 
   // 通知深链：点主动通知直达对应 bot 聊天（原生暂存 personaId，
-  // 回前台/启动消费一次）；读后清该 bot 未读角标。
+  // 启动/回前台消费一次；前台已开时原生 careDeepLink 事件即时
+  // 唤醒消费，K线模拟器实测：只暂存不消费要等下次回前台才跳）。
+  // 暂存仍是真相源，事件只作唤醒、payload 不直用，单路消费
+  // 不重复跳；读后清该 bot 未读角标。消费在途又来新深链不丢：
+  // 记 again，落定后重跑一轮取新暂存。
   let consumingDeepLink = false;
+  let deepLinkAgain = false;
   async function consumeCareDeepLink() {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
-    if (!native?.consumeCareTarget || consumingDeepLink) return null;
+    if (!native?.consumeCareTarget) return null;
+    if (consumingDeepLink) { deepLinkAgain = true; return null; }
     consumingDeepLink = true;
     try {
       const r = await native.consumeCareTarget();
@@ -483,8 +533,18 @@ export function createAssembly(ctx) {
       refreshCounts();
       getShell().navigate('chat');
       return personaId;
-    } catch { return null; } finally { consumingDeepLink = false; }
+    } catch { return null; } finally {
+      consumingDeepLink = false;
+      if (deepLinkAgain) { deepLinkAgain = false; void consumeCareDeepLink(); }
+    }
   }
+  // 前台深链即时消费：MainActivity onNewIntent 暂存后经
+  // SecretaryPlugin 发 careDeepLink 事件（透传小段），这里收到
+  // 立刻切 bot 进聊天清未读，不等 visibilitychange 回前台。
+  try {
+    globalThis.Capacitor?.Plugins?.Secretary?.addListener?.(
+      'careDeepLink', () => { void consumeCareDeepLink(); });
+  } catch { /* 桥未就绪：启动/回前台消费兜底，暂存不丢 */ }
 
   let greetingEvaluating = false;
   async function maybeGreet(trigger = 'boot') {
@@ -1482,6 +1542,10 @@ export function createAssembly(ctx) {
       await step('emotion', () => emotion.invalidate());
       await step('moments', () => moments.clearAll());
       await step('lineGen', () => lineGen.clearTraces());
+      await step('careToast', () => {
+        careToastDay.clear();
+        try { localStorage.removeItem(CARE_TOAST_KEY); } catch { /* 后端登记键再清 */ }
+      });
       await step('avatar', () => { avatarStore.invalidateAfterClear?.(); clearPersonaTraces(); });
       await step('phoneControl', async () => { await phoneControl.stopSession?.('清痕'); phoneControl.clearAudit?.(); });
       await step('localLlm', async () => {
