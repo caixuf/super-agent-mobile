@@ -160,14 +160,18 @@ export const PERSONA_SHORT_PACKS = Object.freeze({
 export const DEFAULT_PERSONA_PACK_ID = 'xiaotao';
 
 // 未知形象回落小桃并明说 fallback（仿 voiceForPersona 口径）。
+// 拟人聊天短规则（与 system-prompt HUMAN_CHAT_STYLE 同口径，
+// 小模型吃不下全文只留骨架）：一条消息、不分段、碎句语气词。
+const HUMAN_CHAT_SHORT = '一条消息说完，别分段别列点别写小作文；口语碎句带语气词（嗯、啊、嘛、啦），先反应再说话，他发得短你也回得短，闲聊一到三句就够。';
+
 export function personaShortPack(personaId, mode = 'assistant') {
   const m = mode === 'companion' ? 'companion' : 'assistant';
   const hit = PERSONA_SHORT_PACKS[personaId];
-  if (hit) return { personaId, mode: m, text: hit[m], fallback: false };
+  if (hit) return { personaId, mode: m, text: `${hit[m]}${HUMAN_CHAT_SHORT}`, fallback: false };
   return {
     personaId: DEFAULT_PERSONA_PACK_ID,
     mode: m,
-    text: PERSONA_SHORT_PACKS[DEFAULT_PERSONA_PACK_ID][m],
+    text: `${PERSONA_SHORT_PACKS[DEFAULT_PERSONA_PACK_ID][m]}${HUMAN_CHAT_SHORT}`,
     fallback: true,
   };
 }

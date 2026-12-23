@@ -65,6 +65,26 @@ test('用户覆盖按用户的来，持久化，恢复默认回出厂', () => {
   assert.throws(() => setSystemPromptOverride('x'.repeat(8001), storage), /太长/);
 });
 
+test('拟人聊天规则：八形象双档+默认+旧覆盖补尾巴（2026-12-23 格式化修复）', () => {
+  for (const [id, persona] of Object.entries(PERSONAS)) {
+    for (const mode of ['assistant', 'companion']) {
+      const text = persona.systemPrompt(mode);
+      assert.match(text, /一条消息说完/, `${id}/${mode} 缺一条消息`);
+      assert.match(text, /别分段/, `${id}/${mode} 缺别分段`);
+      assert.match(text, /别列点/, `${id}/${mode} 缺别列点`);
+      assert.match(text, /语气词/, `${id}/${mode} 缺语气词`);
+    }
+  }
+  assert.match(defaultSystemPrompt('你是小桃。'), /别分段/);
+  // 旧覆盖只有括号规则：生效时自动补拟人尾巴，存的文本不改
+  const storage = fakeStorage();
+  setSystemPromptOverride('我的提示词。不写括号旁白，不演舞台剧。', storage);
+  const eff = effectiveSystemPrompt('人设B', storage);
+  assert.ok(eff.startsWith('我的提示词'));
+  assert.match(eff, /一条消息说完/);
+  assert.equal(getSystemPromptOverride(storage), '我的提示词。不写括号旁白，不演舞台剧。');
+});
+
 test('硬线仅三条', () => {
   assert.equal(HARD_LINES.length, 3);
   assert.match(HARD_LINES.join(' '), /未成年/);
