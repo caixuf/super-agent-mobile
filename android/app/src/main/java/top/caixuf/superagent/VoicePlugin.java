@@ -3,6 +3,7 @@ package top.caixuf.superagent;
 import android.Manifest;
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -12,6 +13,9 @@ import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 
 import com.getcapacitor.JSArray;
@@ -139,6 +143,11 @@ public class VoicePlugin extends Plugin {
     // 不误清新句的 speaking 标志。
     private volatile int speakGeneration = 0;
     private final Map<String, Download> downloads = new ConcurrentHashMap<>();
+    // 出声设备变化监听（耳机插拔/蓝牙断开）：load 注册、
+    // destroy 注销；变化发 voiceEvent {kind:"audio-route"}，
+    // JS 门面朗读中先停播再明说，不赌新路由还是耳机。
+    private AudioDeviceCallback routeCallback;
+    private volatile String lastRoute = "";
 
     private static Thread daemon(Runnable r, String name) {
         Thread t = new Thread(r, name);
@@ -149,6 +158,91 @@ public class VoicePlugin extends Plugin {
     private static final class Download {
         volatile boolean cancelled;
         volatile HttpURLConnection conn;
+    }
+
+    @Override
+    public void load() {
+        // AudioDeviceCallback/getDevices 均 API 23+；minSdk 22
+        // 设备不注册（残差：只能朗读前对一次路由，UI 明说）。
+        if (Build.VERSION.SDK_INT < 23) return;
+        try {
+            AudioManager am = (AudioManager) getContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            lastRoute = connectedRoute(am);
+            routeCallback = new AudioDeviceCallback() {
+                @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+                    emitRouteIfChanged();
+                }
+                @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+                    emitRouteIfChanged();
+                }
+            };
+            am.registerAudioDeviceCallback(routeCallback,
+                    new Handler(Looper.getMainLooper()));
+        } catch (Throwable ignored) {
+            // 低版本/厂商 ROM 不支持回调：JS 只能朗读前对一次
+            // 路由，残差由 UI 明说，不假装能监听。
+            routeCallback = null;
+        }
+    }
+
+    private void emitRouteIfChanged() {
+        if (destroyed) return;
+        try {
+            AudioManager am = (AudioManager) getContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            String route = connectedRoute(am);
+            if (route.equals(lastRoute)) return;
+            lastRoute = route;
+            JSObject ev = new JSObject();
+            ev.put("kind", "audio-route");
+            ev.put("route", route);
+            ev.put("connected", route);
+            ev.put("headset", "headset".equals(route));
+            ev.put("actualRouteKnown", false);
+            emit(ev);
+        } catch (Throwable ignored) { }
+    }
+
+    /**
+     * 出声设备连接态（诚实口径）：只能测「连着耳机/没连
+     * 耳机」，测不到媒体流当前实际走哪条（蓝牙连着但系统
+     * 选扬声器等情形存在），故回 connected 语义，UI 文案
+     * 必须说「走哪条以系统为准」，不冒充「朗读走耳机」。
+     * HDMI/USB 音频/底座/BLE 音箱等外接设备在场时回
+     * unknown（可能外放也可能走外接，不冒充扬声器）。
+     * 听筒不算耳机：媒体流不会走听筒。
+     */
+    private static String connectedRoute(AudioManager am) {
+        boolean headset = false;
+        boolean external = false;
+        for (AudioDeviceInfo d
+                : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int t = d.getType();
+            if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                    || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                headset = true;
+            } else if (t == AudioDeviceInfo.TYPE_HDMI
+                    || t == AudioDeviceInfo.TYPE_HDMI_ARC
+                    || t == AudioDeviceInfo.TYPE_HDMI_EARC
+                    || t == AudioDeviceInfo.TYPE_USB_DEVICE
+                    || t == AudioDeviceInfo.TYPE_DOCK
+                    || t == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                    || t == AudioDeviceInfo.TYPE_REMOTE_SUBMIX
+                    || t == AudioDeviceInfo.TYPE_LINE_ANALOG
+                    || t == AudioDeviceInfo.TYPE_LINE_DIGITAL) {
+                external = true;
+            }
+        }
+        if (headset) return "headset";
+        if (external) return "unknown";
+        return "speaker";
     }
 
     // ------------------------------------------------------------ 路径
@@ -693,45 +787,27 @@ public class VoicePlugin extends Plugin {
     }
 
     /**
-     * audioRoute()：当前媒体出声路由，供 UI 在朗读前明示
-     * 「扬声器外放/走耳机」（隐私出口）。USAGE_MEDIA 在连
-     * 耳机时系统自动走耳机，这里只测不改路由：有线/蓝牙/
-     * USB 耳机在输出设备表里 = headset，否则 speaker；
-     * 测不到回 unknown，UI 明说不编造。听筒不算耳机——
-     * 媒体流不会走听筒，报 speaker 才诚实。
+     * audioRoute()：出声设备连接态，供 UI 在朗读前明示。
+     * 诚实口径见 connectedRoute：测不到实际路由，回
+     * {route, connected, headset, actualRouteKnown:false}，
+     * UI 说「连着耳机，走哪条以系统为准」，不编造。
+     * 设备变化另有 audio-route 事件（load 注册回调）。
      */
     @PluginMethod
     public void audioRoute(PluginCall call) {
         JSObject r = new JSObject();
+        String route = "unknown";
         try {
             AudioManager am = (AudioManager) getContext()
                     .getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) {
-                r.put("route", "unknown");
-                r.put("headset", false);
-                call.resolve(r);
-                return;
-            }
-            boolean headset = false;
-            for (AudioDeviceInfo d
-                    : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                int t = d.getType();
-                if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                        || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || t == AudioDeviceInfo.TYPE_USB_HEADSET
-                        || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                    headset = true;
-                    break;
-                }
-            }
-            r.put("route", headset ? "headset" : "speaker");
-            r.put("headset", headset);
+            if (am != null) route = connectedRoute(am);
         } catch (Throwable e) { // 低版本无 getDevices 等，一律 unknown
-            r.put("route", "unknown");
-            r.put("headset", false);
+            route = "unknown";
         }
+        r.put("route", route);
+        r.put("connected", route);
+        r.put("headset", "headset".equals(route));
+        r.put("actualRouteKnown", false);
         call.resolve(r);
     }
 
@@ -1107,6 +1183,14 @@ public class VoicePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         destroyed = true;
+        if (routeCallback != null) {
+            try {
+                AudioManager am = (AudioManager) getContext()
+                        .getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) am.unregisterAudioDeviceCallback(routeCallback);
+            } catch (Throwable ignored) { }
+            routeCallback = null;
+        }
         listening.set(false);
         speaking.set(false);
         stopCurrentTrack();

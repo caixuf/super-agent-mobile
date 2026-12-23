@@ -90,18 +90,64 @@ export function saveTtsMode(mode, storage = globalThis.localStorage) {
   return m;
 }
 
-// TTS 外放隐私出口：朗读走 USAGE_MEDIA，插耳机走耳机、没插
-// 就是扬声器外放，旁边人听得见。出口人话按真实路由说：
-// 原生 audioRoute() 能测（有线/蓝牙/USB 耳机），测不到就
-// 明说测不到，不编造「走耳机」。默认克制：一行小字，不弹窗吓人。
+// 被打断草稿持久化（评审 P1）：pointercancel 留下的草稿
+// 跨关 sheet/切后台/杀进程存活，重开 sheet 恢复待确认，
+// 绝不自动发。带时间戳过期清理（24h，隔夜半句话不复活
+// 吓人）；私密模式开启/状态未知一律不落盘（fail-closed，
+// UI 明说只留当前页面），私密开启时已有落盘副本一并清掉。
+export const VOICE_DRAFT_KEY = 'sa_voice_draft_v1';
+export const VOICE_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+const VOICE_DRAFT_MAX_CHARS = 2000;
+/** 落盘草稿；私密 on/unknown 或空文本不存并清旧副本。返回是否已持久化。 */
+export function saveVoiceDraft(storage, text, { now = Date.now(), privateState = 'unknown' } = {}) {
+  const clean = String(text || '').trim().slice(0, VOICE_DRAFT_MAX_CHARS);
+  if (!clean || privateState !== 'off') {
+    clearVoiceDraft(storage);
+    return false;
+  }
+  try {
+    storage?.setItem(VOICE_DRAFT_KEY, JSON.stringify({ v: 1, text: clean, at: now }));
+    return !!storage;
+  } catch { return false; } // 存不下只影响跨重启恢复，本次草稿照常在内存
+}
+/** 读回未过期草稿 {text, at}；过期/损坏清掉回 null。 */
+export function loadVoiceDraft(storage, { now = Date.now() } = {}) {
+  let raw = null;
+  try { raw = storage?.getItem(VOICE_DRAFT_KEY); } catch { return null; }
+  if (!raw) return null;
+  try {
+    const d = JSON.parse(raw);
+    const text = String(d?.text || '').trim();
+    const at = Number(d?.at) || 0;
+    if (!text || !at || now - at > VOICE_DRAFT_TTL_MS || at > now + 60000) {
+      clearVoiceDraft(storage);
+      return null;
+    }
+    return { text: text.slice(0, VOICE_DRAFT_MAX_CHARS), at };
+  } catch {
+    clearVoiceDraft(storage);
+    return null;
+  }
+}
+export function clearVoiceDraft(storage) {
+  try { storage?.removeItem(VOICE_DRAFT_KEY); } catch { /* 清不掉不阻塞流程 */ }
+}
+
+// TTS 外放隐私出口（诚实口径）：原生只能测「连着耳机/
+// 没连耳机」，测不到媒体流当前实际走哪条（蓝牙连着但
+// 系统选扬声器、耳机连着但路由被别的 App 占等都存在）。
+// 连着耳机只说「连着耳机，走哪条以系统为准」，绝不冒充
+// 「朗读走耳机」；没连耳机才说扬声器外放；测不到明说。
+// 默认克制：一行小字，不弹窗吓人。朗读中设备变化由原生
+// audio-route 事件通知，门面/UI 立即停播并明说（见下）。
 export function normalizeAudioRoute(raw) {
-  const r = typeof raw === 'string' ? raw : raw?.route;
+  const r = typeof raw === 'string' ? raw : (raw?.connected || raw?.route);
   if (r === 'headset' || raw?.headset === true) return 'headset';
   if (r === 'speaker') return 'speaker';
   return 'unknown';
 }
 export function ttsPrivacyNotice(route) {
-  if (route === 'headset') return '已连耳机，朗读走耳机';
+  if (route === 'headset') return '连着耳机，朗读走哪条以系统为准，留意周围';
   if (route === 'speaker') return '朗读会从扬声器出声，旁边人能听见';
   return '朗读会出声（扬声器或耳机，测不到当前走哪边），留意周围';
 }
@@ -240,7 +286,8 @@ export function adaptVoiceCore(core) {
   const bridgeShaped = typeof core.addListener === 'function'
     && typeof core.modelStatus === 'function';
   const evt = { partial: null, level: null, speakLevel: null, speakEnd: null,
-    finalText: '', finalWaiter: null, downloadProgress: null, downloads: new Map() };
+    finalText: '', finalWaiter: null, downloadProgress: null, downloads: new Map(),
+    audioRouteCb: null };
   let subscribed = false;
   const rmsToLevel = (rms) => Math.min(1, Math.max(0, (Number(rms) || 0) * 3));
   function subscribe() {
@@ -259,6 +306,9 @@ export function adaptVoiceCore(core) {
         evt.finalWaiter?.(evt.finalText);
         evt.finalWaiter = null;
       } else if (e.kind === 'tts-end') evt.speakEnd?.();
+      else if (e.kind === 'audio-route') {
+        evt.audioRouteCb?.(normalizeAudioRoute(e));
+      }
       else if (e.kind === 'download-progress') {
         evt.downloads.set(e.id, { done: Number(e.downloadedBytes) || 0, total: Number(e.totalBytes) || 0 });
         const all = [...evt.downloads.values()];
@@ -322,6 +372,12 @@ export function adaptVoiceCore(core) {
     cancelListening: cancelListening || (() => { evt.finalText = ''; }),
     speak: speak
       ? (text, opts = {}) => {
+          // 先校验后占世代：空文本不掐正在读的旧读。
+          if (!String(text || '').trim()) {
+            const e = new Error('这条回复没有能朗读的文字（可能只有代码或符号）');
+            e.code = 'voice/tts-failed';
+            return Promise.reject(e);
+          }
           subscribe();
           // 世代守卫：新读顶掉旧读时旧 Promise 立刻以 interrupted
           // 收尾，旧 tts-end/onEnd 不许复活旧读、也不串到新读。
@@ -375,6 +431,14 @@ export function adaptVoiceCore(core) {
     voiceInfo: typeof core.voiceInfo === 'function'
       ? () => { try { return core.voiceInfo(); } catch { return null; } }
       : () => null,
+    // 出声设备变化订阅：门面 onAudioRouteChange 优先（朗读
+    // 中门面已先停播），原生桥形状走 voiceEvent 事件流；
+    // 都没有回 null，UI 明说残差（只能朗读前对一次路由）。
+    onAudioRoute: typeof core.onAudioRouteChange === 'function'
+      ? (cb) => core.onAudioRouteChange(cb)
+      : bridgeShaped
+        ? (cb) => { subscribe(); evt.audioRouteCb = cb; return () => { evt.audioRouteCb = null; }; }
+        : null,
   };
 }
 
@@ -444,6 +508,12 @@ export function createMockVoiceAdapter(storage = globalThis.localStorage) {
       this._finalText = '';
     },
     speak(text, { onLevel, onEnd } = {}) {
+      // 先校验后占世代：空文本不掐正在读的旧读。
+      if (!String(text || '').trim()) {
+        const e = new Error('这条回复没有能朗读的文字（可能只有代码或符号）');
+        e.code = 'voice/tts-failed';
+        return Promise.reject(e);
+      }
       // 世代守卫：新读先停旧读（旧 Promise interrupted 收尾、
       // 旧定时器清掉），旧 onEnd 不复活、不串话。
       this.stopSpeaking();
@@ -470,6 +540,7 @@ export function createMockVoiceAdapter(storage = globalThis.localStorage) {
     },
     async audioRoute() { return 'unknown'; }, // 演示测不到路由，明说
     voiceInfo() { return null; }, // 演示无真音色，不编造
+    onAudioRoute: null, // 演示无设备变化事件，UI 明说残差
     _resetModel() {
       modelReady = false;
       try { storage?.removeItem(MOCK_MODEL_KEY); } catch { /* ignore */ }
@@ -500,6 +571,7 @@ export function createUnavailableVoiceAdapter(reason) {
     stopSpeaking() {},
     async audioRoute() { return 'unknown'; },
     voiceInfo() { return null; },
+    onAudioRoute: null,
   };
 }
 
@@ -520,12 +592,26 @@ const el = (tag, cls, text) => {
  * mountVoiceUi(anchorEl, props)
  * props: { assistantName?, onTranscript(text)->Promise<string|null>,
  *          isBusy?()->boolean, adapter?（测试注入）,
- *          ttsMode?('auto'|'manual'), storage?（TTS 模式持久化注入） }
+ *          ttsMode?('auto'|'manual'), storage?（TTS 模式/草稿持久化注入）,
+ *          privateMode?(boolean), isPrivateMode?()->boolean }
  * onTranscript 返回回复文本时按 TTS 模式处理：auto 直接朗读，
  * manual 出文字 +「朗读这条」手动出声；返回 null 且为真核心时
  * 不朗读（回复文本回传归聊天层接线，UI 不编造）；mock 时用演示回复走完三态。
  * 句柄另暴露 speakReply(text)/stopSpeaking()/setTtsMode()，
  * 供聊天层将来给任意回复挂手动朗读（本层不侵入气泡组件）。
+ *
+ * 【给装配层 assembly 的接线点】私密接线二选一（都已实现，
+ * 装配只需传，D 线在改 assembly 时接上）：
+ *   ① props 传 isPrivateMode: () => llm.privateMode ||
+ *      llm.privateModeUnknown（每次判定现查，天然最新）；
+ *   ② 或句柄 update({ privateMode })：装配初值传一次 +
+ *      私密开关每次变化时调用（只在变化时调，重复传 true
+ *      不会反复停播）。开启瞬间正在朗读/准备朗读的立即
+ *      停播、落盘草稿副本清掉；自动朗读闸 fail-closed。
+ *   两者都不传时本层查 security 私密闸单源兜底。
+ * 【给 D 线卡面】主动出声停止：__saVoiceUi.stopSpeaking()
+ * （sheet 收回 ready）或门面 __saVoice.stopSpeaking()
+ * （纯停播），均幂等、准备期有效。
  */
 export function mountVoiceUi(anchor, props = {}) {
   // 单例挂载：重复装配（ensureComposer 重跑/失败回落重挂）先拆
@@ -569,7 +655,9 @@ export function mountVoiceUi(anchor, props = {}) {
   let noticeText = ''; // ready 态一次性人话提示（误触/已取消等）
   let releaseGrace = false; // 松开宽限中（录音不停，可按回继续）
   let graceOutcome = 'send'; // 宽限超时去向：send=松手发送 draft=被抢指针留草稿
-  let draftText = ''; // pointercancel 留下的待确认草稿（绝不自动发）
+  let draftText = ''; // 被打断留下的待确认草稿（绝不自动发）
+  let draftRestored = false; // 本草稿是重开 sheet 恢复的（文案「上次…」）
+  let draftPersisted = false; // 已落盘（私密/未知时 false，UI 明说只留当前页面）
   let audioRoute = 'unknown'; // headset|speaker|unknown（外放明示）
   let sheetGen = 0; // 关 sheet/销毁世代：异步启动回来已关就立即停麦/停播
   let privateOverride; // update({privateMode}) 注入；undefined=查私密闸单源
@@ -581,8 +669,9 @@ export function mountVoiceUi(anchor, props = {}) {
       if (typeof props.isPrivateMode === 'function') {
         return props.isPrivateMode() ? 'on' : 'off';
       }
-      if (props.privateMode !== undefined) return props.privateMode ? 'on' : 'off';
+      // update({privateMode}) 是运行时最新值，压过挂载初值。
       if (privateOverride !== undefined) return privateOverride ? 'on' : 'off';
+      if (props.privateMode !== undefined) return props.privateMode ? 'on' : 'off';
       return privateModeGateState().state;
     } catch { return 'unknown'; }
   }
@@ -592,6 +681,45 @@ export function mountVoiceUi(anchor, props = {}) {
       if (r !== audioRoute) { audioRoute = r; if (state !== 'idle') render(); }
     } catch { /* 测不到保持 unknown 明说 */ }
     return audioRoute;
+  }
+  // ---------- 被打断草稿：落盘/恢复/清除 ----------
+  const draftStorage = () => props.storage || globalThis.localStorage;
+  function persistDraft() {
+    if (!draftText) { draftPersisted = false; return false; }
+    draftPersisted = saveVoiceDraft(draftStorage(), draftText,
+      { privateState: privateState() });
+    return draftPersisted;
+  }
+  function clearDraft() {
+    draftText = '';
+    draftRestored = false;
+    draftPersisted = false;
+    clearVoiceDraft(draftStorage());
+  }
+  // 重开 sheet/下载就绪时恢复草稿：内存已有优先（私密期
+  // 只在内存的那句），否则读落盘（过期自动清）。私密开启
+  // 时不恢复且清落盘副本；状态未知不恢复不展示（fail-
+  // closed），但不删落盘——确认非私密后下次打开还能恢复。
+  function restoreDraft() {
+    if (draftText) return true;
+    const ps = privateState();
+    if (ps === 'on') { clearVoiceDraft(draftStorage()); return false; }
+    if (ps !== 'off') return false;
+    const saved = loadVoiceDraft(draftStorage());
+    if (!saved) return false;
+    draftText = saved.text;
+    draftRestored = true;
+    draftPersisted = true;
+    transcript = saved.text;
+    return true;
+  }
+  function draftNotice() {
+    const head = draftRestored
+      ? '上次被打断的这句还没发' : '刚才被打断了，这句还没发';
+    if (draftPersisted) return head;
+    return privateState() === 'on'
+      ? `${head}（私密模式下不保存这句，关掉页面就没了）`
+      : `${head}（还没确认私密状态，先不保存这句，关掉页面就没了）`;
   }
 
   // ---------- DOM ----------
@@ -840,7 +968,7 @@ export function mountVoiceUi(anchor, props = {}) {
       transcriptEl.classList.toggle('is-placeholder',
         !draftText && !replyText && !transcript);
       hint.textContent = draftText
-        ? '刚才被打断了，这句还没发。确认没问题点「发送这句」，不要就丢弃'
+        ? `${draftNotice()}。确认没问题点「发送这句」，不要就丢弃`
         : replyText
           ? (ttsMode === 'manual' || privateState() !== 'off'
             ? `点「朗读这条」听回复（${ttsPrivacyNotice(audioRoute)}），或按住继续说`
@@ -926,13 +1054,24 @@ export function mountVoiceUi(anchor, props = {}) {
     if (destroyed || gen !== sheetGen) return;
     if (model.status === 'downloading') setState('downloading');
     else if (model.status !== 'ready') setState('guide');
-    else setState('ready');
+    else {
+      // 被打断的草稿跨关 sheet/切后台/重启存活：恢复待
+      // 确认并明说，发送/丢弃由用户亲手点，绝不自动发。
+      if (restoreDraft()) noticeText = draftNotice();
+      setState('ready');
+    }
   }
 
   // 关 sheet/切页/切形象共用收口：世代递增作废一切在途异步
   // （开听/朗读/打开），麦克风与朗读必停、录音状态清零；
   // 异步启动回来发现世代已变会自己再停一次（见 beginListening）。
+  // 草稿例外（评审 P1）：不再无条件清——已有草稿落盘保活
+  // （私密期只留内存并明说），聆听中被关/切后台时已识别
+  // 的半句先救成草稿，重开恢复待确认，绝不自动发也不丢。
+  // 上滑已武装取消的句子不救（用户明确不要）。
   function closeSheet() {
+    const salvage = state === 'listening' && !cancelArmed
+      ? transcript.trim() : '';
     sheetGen += 1;
     finishSeq += 1;
     speakSeq += 1;
@@ -944,7 +1083,13 @@ export function mountVoiceUi(anchor, props = {}) {
     try { adapter.stopSpeaking(); } catch { /* 已停 */ }
     level = 0; levelTarget = 0;
     cancelArmed = false; cancelWarn = false; drifted = false;
-    transcript = ''; draftText = ''; replyText = '';
+    if (salvage && !draftText) draftText = salvage;
+    if (draftText) {
+      draftRestored = true; // 下次打开按「上次被打断」明说
+      persistDraft();
+    }
+    transcript = draftText || '';
+    replyText = '';
     listenStartedAt = 0; peakLevel = 0;
     noticeText = '';
     if (!destroyed) setState('idle');
@@ -958,8 +1103,8 @@ export function mountVoiceUi(anchor, props = {}) {
         onProgress: (p) => { model = normalizeModelState(p); if (state === 'downloading') render(); },
       });
       model = normalizeModelState(done || { status: 'ready', sizeBytes: model.sizeBytes });
-      transcript = '';
-      noticeText = '下载好啦，按住说话';
+      transcript = draftText || '';
+      noticeText = restoreDraft() ? draftNotice() : '下载好啦，按住说话';
       setState('ready');
     } catch (e) {
       if (state !== 'downloading') return; // 用户已取消并离开
@@ -1003,7 +1148,8 @@ export function mountVoiceUi(anchor, props = {}) {
       }
       transcript = '';
       replyText = '';
-      draftText = '';
+      // 旧草稿不因新录音被吞：新句真发送/被新草稿覆盖才清，
+      // 取消新录音回来旧草稿还在待确认。
       noticeText = '';
       cancelArmed = false; cancelWarn = false; drifted = false;
       releaseGrace = false;
@@ -1052,6 +1198,8 @@ export function mountVoiceUi(anchor, props = {}) {
   async function speakReply(text) {
     const clean = String(text || '').trim();
     if (!clean) {
+      // 空文本先校验：正在读的旧读不掐、不进 error 态搅它。
+      if (state === 'speaking') return { ok: false, reason: 'empty' };
       errorKind = 'tts';
       errorTitle = '没能读出来';
       errorText = '这条回复没有能朗读的文字，文字回复在聊天里。';
@@ -1059,7 +1207,7 @@ export function mountVoiceUi(anchor, props = {}) {
       return { ok: false, reason: 'empty' };
     }
     replyText = clean;
-    draftText = '';
+    // 朗读不吞未发草稿：读完回 ready 草稿还在待确认。
     const seq = ++speakSeq;
     interrupted = false;
     refreshAudioRoute(); // 出声前对一次路由，明示跟得上插拔耳机
@@ -1074,7 +1222,15 @@ export function mountVoiceUi(anchor, props = {}) {
         onEnd: () => {},
       });
       if (seq !== speakSeq || destroyed) return { ok: false, reason: 'interrupted' };
-      if (r?.interrupted) return { ok: false, reason: 'interrupted' };
+      if (r?.interrupted) {
+        // 外部停播（路由变化门面先停/私密开启等）世代没变：
+        // sheet 收回 ready 明说，不卡在 speaking 假装还在读。
+        if (state === 'speaking') {
+          noticeText = noticeText || '已停止朗读';
+          setState('ready');
+        }
+        return { ok: false, reason: 'interrupted' };
+      }
       noticeText = '';
       setState('ready'); // 播完停在 ready：可重听、可继续说
       return { ok: true, voice: r?.voice || null };
@@ -1144,12 +1300,14 @@ export function mountVoiceUi(anchor, props = {}) {
       // 没识别出字就明说被打断，不留空草稿假装有内容。
       cancelArmed = false; cancelWarn = false; drifted = false;
       if (!text) {
-        transcript = '';
+        transcript = draftText || '';
         noticeText = '刚才被打断了，没听清，再按住说一次';
       } else {
         draftText = text;
+        draftRestored = false;
         transcript = text;
-        noticeText = '刚才被打断了，这句还没发';
+        persistDraft(); // 跨关 sheet/切后台存活；私密期不落盘
+        noticeText = draftNotice();
       }
       vibrate(25);
       setState('ready');
@@ -1178,7 +1336,7 @@ export function mountVoiceUi(anchor, props = {}) {
   // 文字，用户亲手点「朗读这条」才出声。
   async function deliverTranscript(text, seq) {
     transcript = text;
-    draftText = '';
+    clearDraft(); // 真发送了，落盘草稿一并清，不复活
     interrupted = false;
     setState('thinking');
     let reply = null;
@@ -1392,7 +1550,7 @@ export function mountVoiceUi(anchor, props = {}) {
     deliverTranscript(text, ++finishSeq);
   }, { signal });
   draftDiscardBtn.addEventListener('click', () => {
-    draftText = '';
+    clearDraft(); // 亲手丢弃，落盘副本一并清
     transcript = '';
     noticeText = '已丢弃，这句没发';
     setState('ready');
@@ -1405,9 +1563,30 @@ export function mountVoiceUi(anchor, props = {}) {
     if (e.key === 'Escape' && state !== 'idle') closeSheet();
   }, { signal });
   // 切页/切后台：麦克风与朗读必停，不留后台活麦/外放。
+  // idle 异步准备期（开 sheet 刷新模型/朗读准备/beginListening
+  // 在途）也收口：closeSheet 世代作废，准备回来不开麦不开口
+  // 不复活 sheet；草稿由 closeSheet 落盘保活不丢。
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && state !== 'idle') closeSheet();
+    if (document.hidden) closeSheet();
   }, { signal });
+  // 出声设备变化（耳机插拔/蓝牙断开）：朗读中立即停播并
+  // 明说（门面已先停原生，这里收 UI 态）；非朗读期只刷新
+  // 外放明示小字。核心不支持事件时 onAudioRoute 为 null，
+  // 残差明说：只能在打开 sheet/朗读前对一次路由，朗读
+  // 途中插拔耳机靠系统路由、UI 感知不到（见终局报告）。
+  let unsubRoute = null;
+  try {
+    unsubRoute = adapter.onAudioRoute?.((route) => {
+      if (destroyed) return;
+      audioRoute = normalizeAudioRoute(route);
+      if (state === 'speaking') {
+        noticeText = '出声设备变了，已停止朗读，确认走扬声器还是耳机再点「朗读这条」';
+        stopSpeaking();
+        noticeText = '出声设备变了，已停止朗读，确认走扬声器还是耳机再点「朗读这条」';
+        if (state === 'ready') render();
+      } else if (state !== 'idle') render();
+    }) || null;
+  } catch { unsubRoute = null; }
 
   render();
   refreshModel().then(() => { if (state !== 'idle') render(); });
@@ -1421,6 +1600,8 @@ export function mountVoiceUi(anchor, props = {}) {
     // 打开 sheet 进 speaking，失败明说不假装；停止回 ready。
     async speakReply(text) {
       if (destroyed) return { ok: false, reason: 'destroyed' };
+      // 先校验后占世代：空文本不掐正在读/准备读的旧读。
+      if (!String(text || '').trim()) return { ok: false, reason: 'empty' };
       // 世代在入口同步占位：刷新模型途中点停止/关 sheet/
       // 新朗读顶掉，回来不许自己开口（停止竞态）。
       const seq = ++speakSeq;
@@ -1437,7 +1618,16 @@ export function mountVoiceUi(anchor, props = {}) {
       return speakReply(text);
     },
     getDraft: () => draftText,
+    // 草稿全貌（装配/验收查）：persisted=false 即私密期
+    // 只留内存，关页面就没了，UI 已明说。
+    getDraftInfo: () => ({
+      text: draftText, restored: draftRestored, persisted: draftPersisted,
+    }),
     getAudioRoute: () => audioRoute,
+    // 路由变化事件是否可监听（false=残差：朗读途中插拔
+    // 耳机 UI 感知不到，只能朗读前对一次路由）。
+    canWatchAudioRoute: () => !!unsubRoute,
+    getPrivateState: () => privateState(),
     isSpeaking: () => state === 'speaking',
     stopSpeaking,
     getTtsMode: () => ttsMode,
@@ -1451,6 +1641,8 @@ export function mountVoiceUi(anchor, props = {}) {
         && (next.assistantName || '') !== assistantName;
       if (next.assistantName !== undefined) assistantName = next.assistantName || '';
       if (next.ttsMode !== undefined) ttsMode = normalizeTtsMode(next.ttsMode);
+      const privateTurnedOn = next.privateMode === true
+        && privateOverride !== true;
       if (next.privateMode !== undefined) privateOverride = !!next.privateMode;
       // 切形象：旧形象的录音/朗读必停、状态清零，不串音色不留麦。
       if (nameChanged && (state === 'listening' || state === 'speaking'
@@ -1458,10 +1650,17 @@ export function mountVoiceUi(anchor, props = {}) {
         closeSheet();
         return;
       }
-      // 私密模式中途开启：正在自动朗读的立刻停（手动点读的
-      // 用户在场知情，不强停——以 notice 区分太脆，统一停播
-      // 回 ready 可再手动点，克制优先）。
-      if (next.privateMode === true && state === 'speaking') stopSpeaking();
+      // 私密模式中途开启（只认 false/未知->true 的跳变，装配
+      // 重复传 true 不反复停播）：正在朗读/异步准备朗读的
+      // 立刻停（世代作废，准备回来不开口；手动点读统一停，
+      // 回 ready 可再亲手点，克制优先），落盘草稿副本清掉
+      // （内存草稿保留待确认，UI 明说不保存）。
+      if (privateTurnedOn) {
+        clearVoiceDraft(draftStorage());
+        draftPersisted = false;
+        stopSpeaking();
+        if (draftText && state === 'ready') noticeText = draftNotice();
+      }
       if (state !== 'idle') render();
     },
     destroy() {
@@ -1472,6 +1671,7 @@ export function mountVoiceUi(anchor, props = {}) {
       if (press?.holdTimer) clearTimeout(press.holdTimer);
       press = null;
       ac.abort();
+      try { unsubRoute?.(); } catch { /* 已退订 */ }
       micObserver?.disconnect();
       cancelAnimationFrame(raf);
       micBtn.remove();
@@ -1490,6 +1690,11 @@ export function mountVoiceUi(anchor, props = {}) {
       releaseGrace = !!opts.releaseGrace;
       if (opts.ttsMode !== undefined) ttsMode = normalizeTtsMode(opts.ttsMode);
       if (opts.notice !== undefined) noticeText = opts.notice;
+      if (opts.draft !== undefined) {
+        draftText = opts.draft || '';
+        draftRestored = !!opts.draftRestored;
+        draftPersisted = opts.draftPersisted !== false;
+      }
       if (opts.listenStartedAt !== undefined) listenStartedAt = opts.listenStartedAt;
       if (opts.peakLevel !== undefined) peakLevel = opts.peakLevel;
       level = opts.level ?? (next === 'listening' ? 0.72 : next === 'speaking' ? 0.58 : 0);

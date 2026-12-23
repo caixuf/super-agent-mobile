@@ -168,7 +168,7 @@ test('① pointerleave 滑出走宽限续录（未 capture 锁住时）', async 
 
 test('② 外放明示：扬声器/耳机/测不到三档人话 + 开关旁常驻', async () => {
   assert.match(ttsPrivacyNotice('speaker'), /扬声器出声，旁边人能听见/);
-  assert.match(ttsPrivacyNotice('headset'), /走耳机/);
+  assert.match(ttsPrivacyNotice('headset'), /连着耳机，朗读走哪条以系统为准/); // 诚实口径：测不到实际路由不冒充走耳机
   assert.match(ttsPrivacyNotice('unknown'), /测不到/);
   assert.equal(normalizeAudioRoute({ route: 'headset', headset: true }), 'headset');
   assert.equal(normalizeAudioRoute({ headset: true }), 'headset');
@@ -187,7 +187,7 @@ test('② 外放明示：扬声器/耳机/测不到三档人话 + 开关旁常�
   handle.close();
   await handle.open();
   await sleep(20);
-  assert.match(q(phone, '.voice-tts-route').textContent, /走耳机/);
+  assert.match(q(phone, '.voice-tts-route').textContent, /连着耳机.*以系统为准/);
   handle.destroy();
 });
 

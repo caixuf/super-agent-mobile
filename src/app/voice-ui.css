@@ -268,6 +268,7 @@
 }
 .voice-btn {
   min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
   padding: 12px 26px;
   border-radius: var(--radius-pill, 99rem);
   font-size: var(--fs-m, 0.9375rem);
@@ -364,9 +365,18 @@
   flex-wrap: wrap;
 }
 .voice-tts-row[hidden] { display: none; }
+/* 热区自查（2026-12-23 评审 P2）：本文件全部可点元素
+   ≥44px——.voice-mic/.voice-close 宽高 var(--tap,44px)，
+   .voice-btn min-height var(--tap,44px)（.voice-hold 更大），
+   .voice-tts-toggle 曾 36px 已补齐；scrim 全屏。图标 svg
+   尺寸不是热区（pointer-events 由按钮盒承接）。 */
 .voice-tts-toggle {
-  min-height: 36px;
-  padding: 7px 16px;
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 16px;
   border-radius: var(--radius-pill, 99rem);
   border: 1.5px solid var(--border-strong);
   background: transparent;

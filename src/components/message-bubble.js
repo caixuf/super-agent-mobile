@@ -13,6 +13,42 @@
 // M4 收敛：图标走 C14 primitives 单份。
 import { icon as primIcon, fmtTime, renderInlineMd } from './primitives.js';
 
+// 气泡朗读全局互斥（评审 P2 串扰）：同一时刻只许一条在读。
+// A 读时点 B，A 的按钮状态同步复位（不再假装还在读/停止
+// 钮点错对象），A 的音频先停再开 B；销毁正在读的气泡停播，
+// 销毁非在读气泡绝不误停别人在读的那条。
+let activeBubbleSpeaker = null; // { id, reset(stopAudio) }
+let bubbleSeq = 0;
+
+// 朗读入口可发现性（低密度）：复制/朗读藏在长按显现的
+// meta 区，新用户不知道。只在最新一条助理完成回复的
+// meta 区常驻一行小字「长按消息可复制/朗读」，用户长按
+// 过任意气泡后永久消失（本机标记），不每条都堆提示。
+const SPEAK_HINT_KEY = 'sa_bubble_speak_hint_v1';
+let speakHintSeen = null; // null=未读存储
+const speakHintBubbles = new Map(); // id -> { eligible, show(bool) }
+function hintSeen() {
+  if (speakHintSeen === null) {
+    try { speakHintSeen = globalThis.localStorage?.getItem(SPEAK_HINT_KEY) === 'seen'; }
+    catch { speakHintSeen = false; }
+  }
+  return speakHintSeen;
+}
+function refreshSpeakHint() {
+  const seen = hintSeen();
+  let lastEligible = null;
+  for (const [id, b] of speakHintBubbles) if (b.eligible) lastEligible = id;
+  for (const [id, b] of speakHintBubbles) {
+    b.show(!seen && id === lastEligible);
+  }
+}
+function markSpeakHintSeen() {
+  if (hintSeen()) return;
+  speakHintSeen = true;
+  try { globalThis.localStorage?.setItem(SPEAK_HINT_KEY, 'seen'); } catch { /* 存不下本次会话内消失 */ }
+  refreshSpeakHint();
+}
+
 const ICON_COPY = primIcon('copy', { size: 14 });
 const ICON_RETRY = primIcon('refresh', { size: 14 });
 const ICON_BRAIN = primIcon('brain', { size: 14 });
@@ -36,6 +72,7 @@ export function mountMessageBubble(el, props = {}) {
   let speakSeq = 0; // 朗读世代：连点/切换消息旧回调不复活
   let speaking = false;
   let destroyed = false;
+  const bubbleId = ++bubbleSeq;
 
   el.classList.add('message-bubble', `message-bubble--${state.role}`);
   if (state.capsulePhase) {
@@ -159,20 +196,34 @@ export function mountMessageBubble(el, props = {}) {
   speakBtn.className = 'message-bubble__op message-bubble__speak';
   speakBtn.innerHTML = '<span>朗读</span>';
   speakBtn.setAttribute('aria-label', '朗读这条回复（会从扬声器或耳机出声）');
-  speakBtn.addEventListener('click', async () => {
+  speakBtn.setAttribute('aria-pressed', 'false');
+  // 复位本气泡朗读态（被别条顶掉/销毁/状态变化共用）：
+  // 世代递增使在途回调失效，按钮回「朗读」，stopAudio 时
+  // 真停音频。只在自己是全局在读条时才动全局注册表，
+  // 不误清/误停别人在读的那条。
+  function resetSpeaking(stopAudio) {
+    speakSeq += 1;
+    const wasSpeaking = speaking;
+    speaking = false;
+    clearTimeout(speakTimer);
     const label = speakBtn.querySelector('span');
-    if (speaking) {
-      // 再点停止：世代递增，旧朗读收尾不把按钮状态搅回去。
-      speakSeq += 1;
-      speaking = false;
-      label.textContent = '朗读';
+    if (label) label.textContent = '朗读';
+    speakBtn.setAttribute('aria-pressed', 'false');
+    if (activeBubbleSpeaker?.id === bubbleId) activeBubbleSpeaker = null;
+    if (stopAudio && wasSpeaking) {
       try {
         if (onSpeak?.stop) onSpeak.stop();
         else globalThis.__saVoiceUi?.stopSpeaking?.();
       } catch { /* 已停 */ }
+    }
+  }
+  speakBtn.addEventListener('click', async () => {
+    const label = speakBtn.querySelector('span');
+    if (speaking) {
+      // 再点停止：世代递增，旧朗读收尾不把按钮状态搅回去。
+      resetSpeaking(true);
       return;
     }
-    const seq = ++speakSeq;
     const speak = typeof onSpeak === 'function' ? onSpeak
       : globalThis.__saVoiceUi?.speakReply?.bind(globalThis.__saVoiceUi);
     if (!speak) {
@@ -181,8 +232,16 @@ export function mountMessageBubble(el, props = {}) {
       speakTimer = setTimeout(() => { label.textContent = '朗读'; }, 1600);
       return;
     }
+    // 串扰收口：别条正在读先同步复位它（按钮+停音频），
+    // 再开本条，全局同一时刻只一条在读。
+    if (activeBubbleSpeaker && activeBubbleSpeaker.id !== bubbleId) {
+      activeBubbleSpeaker.reset(true);
+    }
+    const seq = ++speakSeq;
+    activeBubbleSpeaker = { id: bubbleId, reset: resetSpeaking };
     speaking = true;
     label.textContent = '停止';
+    speakBtn.setAttribute('aria-pressed', 'true');
     let ok = false;
     try {
       const r = await speak(state.text);
@@ -190,6 +249,8 @@ export function mountMessageBubble(el, props = {}) {
     } catch { ok = false; }
     if (destroyed || seq !== speakSeq) return; // 已停/已切换，旧回调不复活
     speaking = false;
+    if (activeBubbleSpeaker?.id === bubbleId) activeBubbleSpeaker = null;
+    speakBtn.setAttribute('aria-pressed', 'false');
     label.textContent = ok ? '朗读' : '没读出来';
     if (!ok) {
       clearTimeout(speakTimer);
@@ -211,10 +272,24 @@ export function mountMessageBubble(el, props = {}) {
   footnoteEl.className = 'message-bubble__footnote';
   footnoteEl.addEventListener('click', () => { if (onFootnote) onFootnote(); });
 
+  // 首次可发现性小字（见文件头 speakHint 口径）：借
+  // __time 的小字样式，不新增 CSS 文件改动面。
+  const speakHintEl = document.createElement('span');
+  speakHintEl.className = 'message-bubble__time message-bubble__speak-hint';
+  speakHintEl.textContent = '长按消息可复制 / 朗读';
+  speakHintEl.hidden = true;
+
   const ops = document.createElement('span');
   ops.className = 'message-bubble__ops';
   ops.append(timeEl, copyBtn, speakBtn);
-  meta.append(ops, retryBtn, footnoteEl);
+  meta.append(ops, speakHintEl, retryBtn, footnoteEl);
+  speakHintBubbles.set(bubbleId, {
+    eligible: false,
+    show(on) {
+      speakHintEl.hidden = !on;
+      if (on) meta.hidden = false;
+    },
+  });
   col.append(bubble, meta);
   el.append(col);
 
@@ -315,8 +390,17 @@ export function mountMessageBubble(el, props = {}) {
       }
       if (state.role === 'assistant') avatarFallback.textContent = state.avatarAlt || '桃';
     }
+    // 提示资格与朗读钮同口径；refresh 保证只有最新一条显。
+    const hintEntry = speakHintBubbles.get(bubbleId);
+    if (hintEntry) {
+      const eligible = !speakBtn.hidden;
+      if (hintEntry.eligible !== eligible) {
+        hintEntry.eligible = eligible;
+        refreshSpeakHint();
+      }
+    }
     meta.hidden = timeEl.hidden && copyBtn.hidden && speakBtn.hidden
-      && retryBtn.hidden && footnoteEl.hidden;
+      && retryBtn.hidden && footnoteEl.hidden && speakHintEl.hidden;
   }
 
   // 复制+时间默认收起减 clutter（R2 P2）：悬停/聚焦由 CSS 显现，
@@ -327,6 +411,7 @@ export function mountMessageBubble(el, props = {}) {
     clearPress();
     pressTimer = setTimeout(() => {
       el.classList.toggle('is-meta-open');
+      markSpeakHintSeen(); // 学会了，首次提示永久消失
       pressTimer = 0;
     }, 450);
   });
@@ -357,11 +442,18 @@ export function mountMessageBubble(el, props = {}) {
       if (next.onSpeak !== undefined) onSpeak = next.onSpeak;
       if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
       if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
+      // 正在读时消息离开完成态（重生成/流式）：停读复位，
+      // 不对着已变的文本继续念旧句。
+      if (speaking && state.status !== 'done') resetSpeaking(true);
       render();
     },
     destroy() {
+      // 销毁正在读的气泡必停播；非在读气泡 resetSpeaking
+      // 不动全局注册表，不误停别人在读的那条。
+      resetSpeaking(true);
       destroyed = true;
-      speakSeq += 1; // 在途朗读回调不复活已销毁气泡
+      speakHintBubbles.delete(bubbleId);
+      refreshSpeakHint();
       clearTimeout(copyTimer);
       clearTimeout(speakTimer);
       clearTimeout(pressTimer);

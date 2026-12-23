@@ -8,6 +8,18 @@
 // createVoiceSession 管听/想/说状态机与判停/打断；
 // createModelManager 管逐模型下载编排；本文件只做形状适配
 // 与事件转发，不复制任何一层的逻辑。
+//
+// 给装配层/D 线的接线点（本文件已暴露，装配只需调用）：
+// - 主动出声：window.__saVoice.speak(text)（闸门在调用方，
+//   见 greeting.proactiveSpeakGate；未知 ttsMode 应按不念）。
+// - 主动出声停止（卡面「别念了」等）：window.__saVoice
+//   .stopSpeaking()，幂等，朗读异步准备期调也生效（世代
+//   作废，准备回来不许开口）；voice-ui 句柄同名方法
+//   __saVoiceUi.stopSpeaking() 还会把 sheet 收回 ready，
+//   卡面在聊天页时优先调 UI 句柄、兜底调门面。
+// - 出声设备变化：facade.onAudioRouteChange(cb) 订阅
+//   （cb(route)）；朗读中设备变化门面先自行停播再通知，
+//   不等 UI 反应（耳机拔掉变外放是隐私事故，先停再说）。
 
 import {
   createVoiceSession, createModelManager, wireVoiceEvents, subscribeVoiceEvents,
@@ -105,6 +117,7 @@ export function createVoiceFacade({
   getPresetId = () => '',
   confirmMetered = async () => false,
   networkType = () => detectNetworkType(),
+  doc = globalThis.document, // 测试注入；切后台收口监听对象
 } = {}) {
   if (!bridge) return null;
 
@@ -117,10 +130,14 @@ export function createVoiceFacade({
   let levelCb = null;
   let speakLevelCb = null;
   let speakEndCb = null;
-  let prepared = null; // prepare 结果缓存（模型下载后失效重备）
+  let preparePromise = null; // prepare 在途/结果缓存（下载后失效重备）
   let speakInterrupted = false; // 切句队列打断标志
   let speakGen = 0; // 朗读世代：新读/停止顶掉旧读，旧队列不再送句
+  let speakActiveGen = 0; // 正在准备/朗读的世代（路由变化停播判定）
   let listenGen = 0; // 开听世代：取消/关 sheet 后异步启动回来立即停麦
+  let listenOwner = 0; // 最近一次真正进原生开麦的世代（旧启动清理不许停新麦）
+  const routeChangeCbs = new Set();
+  const isHidden = () => !!doc?.hidden;
 
   wireVoiceEvents(bridge, session, {
     onFinal: (text) => {
@@ -133,14 +150,55 @@ export function createVoiceFacade({
   // partial 以 session 快照为准（feedPartial 已过滤非 listening 帧）。
   // 真机 addListener 同步回 {remove} 非 Promise，必须经归一
   // helper 订阅，直接 .catch 链式调用会在装配期同步抛错。
+  // 停播/取消实现先于事件订阅定义：路由变化/切后台监听在
+  // 门面对象组装完之前触发也不能踩空引用。
+  function stopSpeakingImpl() {
+    speakGen += 1;
+    speakInterrupted = true;
+    speakLevelCb = null;
+    speakEndCb = null;
+    try { bridge.stopSpeaking(); } catch { /* 原生已停 */ }
+    if (session.state === 'speaking') session.cancel('interrupt');
+  }
+  function cancelListeningImpl() {
+    listenGen += 1; // 作废在途开听，回来自停（listenOwner 不清：见 startListening）
+    finalText = '';
+    finalWaiter = null;
+    partialCb = null;
+    levelCb = null;
+    session.cancel('user');
+    // session 已 idle 但原生可能刚开麦（启动竞态）：直停原生兜底。
+    try { bridge.stopListening(); } catch { /* 已停 */ }
+  }
+
   subscribeVoiceEvents(bridge, (ev) => {
     if (!ev) return;
     if (ev.kind === 'vad') levelCb?.(levelFromRms(ev.rms));
     // 旧读电平不串到新读：回调带世代，过期直接丢。
     else if (ev.kind === 'level' && speakLevelCb?.gen === speakGen) {
       speakLevelCb.cb(levelFromRms(ev.rms));
+    } else if (ev.kind === 'audio-route') {
+      // 出声设备变了（耳机插拔/蓝牙断开）：朗读中先停播
+      // 再通知 UI 明说，不赌新路由还是耳机（拔耳机变外放
+      // 是隐私事故）。非朗读期只通知刷新明示小字。
+      const route = ev.route === 'headset' || ev.headset === true
+        ? 'headset' : ev.route === 'speaker' ? 'speaker' : 'unknown';
+      if (speakActiveGen && speakActiveGen === speakGen) stopSpeakingImpl();
+      for (const cb of [...routeChangeCbs]) {
+        try { cb(route); } catch { /* 订阅方异常不拖垮事件流 */ }
+      }
     }
   });
+  // 切后台收口（idle 异步准备期也算）：开听/朗读还在
+  // prepare 时切后台，世代作废，准备回来不许自己开麦/
+  // 开口。旧实现只靠 voice-ui 在非 idle 态关 sheet，门面
+  // 直调（主动出声等）与 idle 准备期都漏。
+  const onVisibility = () => {
+    if (!isHidden()) return;
+    cancelListeningImpl();
+    stopSpeakingImpl();
+  };
+  doc?.addEventListener?.('visibilitychange', onVisibility);
   session.subscribe((snap) => {
     if (snap.state === 'listening') partialCb?.(snap.partialText);
   });
@@ -148,11 +206,15 @@ export function createVoiceFacade({
   // 模型加载（下载就绪后、开麦/朗读前）。结果缓存；缺模型
   // 明说缺哪边，不假装能听/能说。prepare 拒绝（路径非法等）
   // 原样抛给 UI 人话展示。
-  async function ensurePrepared() {
-    if (!prepared) {
-      prepared = await bridge.prepare({ vadSilenceMs: VAD_SILENCE_MS });
+  function ensurePrepared() {
+    // 并发开听/朗读共用同一次 prepare：旧实现两个调用各
+    // 发一次原生 prepare、后回的覆盖缓存，竞态面无谓变大。
+    if (!preparePromise) {
+      preparePromise = Promise.resolve(
+        bridge.prepare({ vadSilenceMs: VAD_SILENCE_MS }))
+        .catch((e) => { preparePromise = null; throw e; });
     }
-    return prepared;
+    return preparePromise;
   }
 
   const facade = {
@@ -189,7 +251,7 @@ export function createVoiceFacade({
           r = await models.ensure({ networkType: networkType(), allowMetered: true });
         }
         if (!r.ok) throw r.error || new Error(r.readiness?.message || '语音模型没下载完');
-        prepared = null; // 新模型落盘，下次开麦/朗读重新 prepare
+        preparePromise = null; // 新模型落盘，下次开麦/朗读重新 prepare
         return aggregateModelState(models.getSnapshot());
       } finally { unsub(); }
     },
@@ -202,10 +264,21 @@ export function createVoiceFacade({
     },
 
     async startListening({ onPartial, onLevel } = {}) {
+      // 后台不开麦：入口就拒，不进 prepare 异步准备期。
+      if (isHidden()) {
+        const e = new Error('App 在后台，不开麦；回到前台再按住说话');
+        e.code = 'voice/background';
+        throw e;
+      }
       const gen = ++listenGen;
       const prep = await ensurePrepared();
-      // 准备途中被取消/关 sheet：不许回来自己开麦。
+      // 准备途中被取消/关 sheet/切后台：不许回来自己开麦。
       if (gen !== listenGen) return;
+      if (isHidden()) {
+        const e = new Error('App 在后台，不开麦；回到前台再按住说话');
+        e.code = 'voice/background';
+        throw e;
+      }
       if (!prep?.asrReady) {
         throw new Error('识别模型还没下载好，先下载语音模型再开麦（打字不受影响）');
       }
@@ -214,14 +287,18 @@ export function createVoiceFacade({
       partialCb = onPartial || null;
       levelCb = onLevel || null;
       session.startListening();
+      listenOwner = gen; // 本世代接管原生麦（旧启动据此让路）
       try {
         await bridge.startListening({ vadSilenceMs: VAD_SILENCE_MS });
       } catch (e) {
         if (gen === listenGen) session.fail(e);
         throw e;
       }
-      if (gen !== listenGen) {
-        // 原生开麦在途时被取消：刚开起来立刻停，不留活麦。
+      if (gen !== listenGen && listenOwner === gen) {
+        // 原生开麦在途时被取消、且没有新一轮开听接管：刚开
+        // 起来立刻停，不留活麦。已有新麦接管（双开麦旧启动
+        // 迟到落地）绝不停——旧实现无条件 stopListening +
+        // session.cancel，会把新麦掐死（评审 P2）。
         try { await bridge.stopListening(); } catch { /* 已停 */ }
         if (session.state === 'listening') session.cancel('stale-start');
       }
@@ -243,28 +320,40 @@ export function createVoiceFacade({
       return { text: text || partial || '' };
     },
 
-    cancelListening() {
-      listenGen += 1; // 作废在途开听，回来自停
-      finalText = '';
-      finalWaiter = null;
-      partialCb = null;
-      levelCb = null;
-      session.cancel('user');
-      // session 已 idle 但原生可能刚开麦（启动竞态）：直停原生兜底。
-      try { bridge.stopListening(); } catch { /* 已停 */ }
-    },
+    cancelListening: cancelListeningImpl,
 
-    // 当前出声路由：原生 audioRoute 可选方法（旧包没有回
-    // unknown，UI 明说测不到，不编造耳机状态）。
+    // 出声设备连接态（诚实口径）：原生只能测「连着耳机/
+    // 没连耳机」，测不到媒体流当前实际走哪条（蓝牙连着
+    // 但系统选了扬声器等情形存在）。'headset' 只表示连着
+    // 耳机，UI 文案必须说「走哪条以系统为准」，不冒充
+    // 「朗读走耳机」。旧包无 audioRoute 回 unknown 明说。
     async audioRoute() {
-      if (typeof bridge.audioRoute !== 'function') return 'unknown';
+      return (await facade.audioRouteInfo()).connected;
+    },
+    async audioRouteInfo() {
+      if (typeof bridge.audioRoute !== 'function') {
+        return { connected: 'unknown', actualRouteKnown: false };
+      }
       try {
         const r = await bridge.audioRoute();
-        const route = typeof r === 'string' ? r : r?.route;
-        if (route === 'headset' || r?.headset === true) return 'headset';
-        if (route === 'speaker') return 'speaker';
-        return 'unknown';
-      } catch { return 'unknown'; }
+        const route = typeof r === 'string' ? r : (r?.connected || r?.route);
+        const connected = route === 'headset' || r?.headset === true
+          ? 'headset' : route === 'speaker' ? 'speaker' : 'unknown';
+        return {
+          connected,
+          // 原生若将来能回报实际路由（AudioTrack routed
+          // device）才为 true；现在恒 false，不冒充测到。
+          actualRouteKnown: r?.actualRouteKnown === true,
+        };
+      } catch { return { connected: 'unknown', actualRouteKnown: false }; }
+    },
+    // 出声设备变化订阅（原生 audio-route 事件）：朗读中
+    // 门面已先停播，cb(route) 供 UI 明说/刷新小字。
+    // 返回退订函数。
+    onAudioRouteChange(cb) {
+      if (typeof cb !== 'function') return () => {};
+      routeChangeCbs.add(cb);
+      return () => routeChangeCbs.delete(cb);
     },
 
     // 当前形象音色（UI 明示用谁的声音读；未知形象回落小桃
@@ -277,18 +366,39 @@ export function createVoiceFacade({
     // onEnd；被打断/被新一句顶掉不调 onEnd（不冒充播完）。
     // 清洗后无可朗读文字/合成模型未就绪明说失败，不假成功。
     async speak(text, { onLevel, onEnd } = {}) {
-      // 世代在入口同步占位（旧实现 await prepare 后才占位：
-      // 准备途中点停止/新读顶掉，回来照样开口串话）。
-      const gen = ++speakGen;
+      // 先校验后占世代：空文本/纯代码符号明说失败，但绝不
+      // 掐正在读的旧读（旧实现先 ++speakGen，空调用把旧读
+      // 世代作废、队列停送，等于无声打断）。
       const sentences = splitSpeakSentences(text);
       if (!sentences.length) {
         const e = new Error('这条回复没有能朗读的文字（可能只有代码或符号）');
         e.code = 'voice/tts-failed';
         throw e;
       }
-      const prep = await ensurePrepared();
-      if (gen !== speakGen) return { interrupted: true, voice: null };
+      // 后台不开口：主动出声等直调在后台一律不念，并停掉
+      // 可能还在响的旧读（切后台监听漏网时的兜底）。
+      if (isHidden()) {
+        stopSpeakingImpl();
+        return { interrupted: true, voice: null, reason: 'background' };
+      }
+      // 世代在校验后、await 前同步占位（准备途中点停止/
+      // 新读顶掉，回来照样开口串话的旧病不复发）。
+      const gen = ++speakGen;
+      speakActiveGen = gen;
+      const prep = await ensurePrepared().catch((e) => {
+        if (speakActiveGen === gen) speakActiveGen = 0;
+        throw e;
+      });
+      if (gen !== speakGen) {
+        if (speakActiveGen === gen) speakActiveGen = 0;
+        return { interrupted: true, voice: null };
+      }
+      if (isHidden()) { // 准备途中切后台：回来不开口
+        if (speakActiveGen === gen) speakActiveGen = 0;
+        return { interrupted: true, voice: null, reason: 'background' };
+      }
       if (!prep?.ttsReady) {
+        if (speakActiveGen === gen) speakActiveGen = 0;
         const e = new Error('合成模型还没下载好，现在只能看文字回复');
         e.code = 'voice/models-missing';
         throw e;
@@ -329,6 +439,7 @@ export function createVoiceFacade({
         }
         throw e;
       } finally {
+        if (speakActiveGen === gen) speakActiveGen = 0;
         if (gen === speakGen) {
           speakLevelCb = null;
           speakEndCb = null;
@@ -338,13 +449,16 @@ export function createVoiceFacade({
 
     // 打断：停播 + 状态机回 idle。thinking 态也调得（回复
     // 还没回来就打断时，UI 不再朗读，聊天请求本身不取消）。
-    stopSpeaking() {
-      speakGen += 1;
-      speakInterrupted = true;
-      speakLevelCb = null;
-      speakEndCb = null;
-      try { bridge.stopSpeaking(); } catch { /* 原生已停 */ }
-      if (session.state === 'speaking') session.cancel('interrupt');
+    // D 线卡面「停止主动出声」直接调这里（幂等）。
+    stopSpeaking: stopSpeakingImpl,
+    isSpeaking: () => !!speakActiveGen && speakActiveGen === speakGen,
+
+    // 拆门面（切账号/测试）：摘切后台监听、停麦停播。
+    destroy() {
+      doc?.removeEventListener?.('visibilitychange', onVisibility);
+      routeChangeCbs.clear();
+      cancelListeningImpl();
+      stopSpeakingImpl();
     },
   };
   return facade;
