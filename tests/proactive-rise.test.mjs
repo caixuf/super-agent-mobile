@@ -124,8 +124,10 @@ test('tick 自动选路：情绪 > 时段 > 沉默；无信号不打扰', () => 
   });
   assert.equal(d1.triggerKind, 'emotion');
   const g2 = createGreeting({ storage: memStorage() });
-  const d2 = g2.evaluate({ now: at(11, 45), trigger: 'tick', emotion: CALM, lastChatAt: at(11, 40) });
+  const d2 = g2.evaluate({ now: at(11, 45), trigger: 'tick', emotion: CALM, lastChatAt: at(11, 20) });
   assert.equal(d2.triggerKind, 'time-context');
+  const g2b = createGreeting({ storage: memStorage() });
+  assert.equal(g2b.evaluate({ now: at(11, 45), trigger: 'tick', emotion: JOY, lastChatAt: at(11, 44) }).reason, 'no-signal', '热聊中不插卡');
   const g3 = createGreeting({ storage: memStorage() });
   const d3 = g3.evaluate({ now: at(14), trigger: 'tick', emotion: CALM, lastChatAt: at(13, 30) });
   assert.equal(d3.triggerKind, 'silence');

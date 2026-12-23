@@ -311,11 +311,13 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       const timeKey = `time:${tc.kind}`;
       const silenceReady = settings.silence && silence.level !== 'none'
         && silence.level !== 'brief' && bot.lastSilenceChatAt !== input.lastChatAt;
+      // 刚聊过守卫（体验席 P0）：热聊中不插卡，情绪/时段需 ≥15 分钟没说话
+      const recentlyChatted = Number.isFinite(input.lastChatAt) && at - input.lastChatAt < 15 * 60 * 1000;
       if (!presence) {
         if (trigger === 'tick') {
-          if (settings.emotion && peak && !bot.triggerKeys.includes(emotionKey)) {
+          if (!recentlyChatted && settings.emotion && peak && !bot.triggerKeys.includes(emotionKey)) {
             triggerKind = 'emotion'; dedupeKey = emotionKey;
-          } else if (settings.timeContext && tc.triggerable
+          } else if (!recentlyChatted && settings.timeContext && tc.triggerable
             && !bot.triggerKeys.includes(timeKey)) {
             triggerKind = 'time-context'; dedupeKey = timeKey;
           } else if (silenceReady) {
@@ -329,11 +331,13 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
         } else if (trigger === 'emotion') {
           if (!settings.emotion) return deny('trigger-disabled');
           if (!peak) return deny('no-signal');
+          if (recentlyChatted) return deny('recently-chatted');
           if (bot.triggerKeys.includes(emotionKey)) return deny('deduped');
           triggerKind = 'emotion'; dedupeKey = emotionKey;
         } else if (trigger === 'time-context') {
           if (!settings.timeContext) return deny('trigger-disabled');
           if (!tc.triggerable) return deny('no-signal');
+          if (recentlyChatted) return deny('recently-chatted');
           if (bot.triggerKeys.includes(timeKey)) return deny('deduped');
           triggerKind = 'time-context'; dedupeKey = timeKey;
         } else return deny('no-signal');
