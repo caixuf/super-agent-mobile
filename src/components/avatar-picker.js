@@ -731,8 +731,14 @@ export function mountAvatarPicker(root, props = {}) {
       const pid = store.currentAssistant().presetId;
       const gl = greeting.ledger(pid);
       const pl = care.ledger();
-      ledgerLine.textContent = [formatGreetingLedger(gl),
-        pl.enabled ? formatProactiveLedger(pl) : ''].filter(Boolean).join('；');
+      // 两本账拆行（J线 P2）：问候账一行、通知账一行，不挤
+      // 一行分号串；静默时段只报一遍——问候账已报则通知账
+      // 省静默段，问候关着没报静默时通知账照报。
+      const greetLine = formatGreetingLedger(gl);
+      const careLine = pl.enabled
+        ? formatProactiveLedger(pl, Date.now(), { quiet: !greetLine.includes('静默') })
+        : '';
+      ledgerLine.textContent = [greetLine, careLine].filter(Boolean).join('\n');
       const paused = gl.pausedToday || pl.pausedToday;
       pauseBtn.textContent = paused ? '恢复今天的主动' : '暂停今天的主动';
       pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');

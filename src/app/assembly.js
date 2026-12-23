@@ -143,12 +143,19 @@ export function createAssembly(ctx) {
   // 被冷落的非当前形象清单（久未聊主动一路）：模式/亲密度/钩子各归各
   const haremList = (currentId) => ASSISTANT_PRESETS
     .filter((preset) => preset.id !== currentId)
-    .map((preset) => ({
-      personaId: preset.id,
-      mode: avatarStore.getIntimacy(preset.id),
-      intimacyLevel: intimacyLevelOf(preset.id),
-      hook: recentHook(preset.id),
-    }));
+    .map((preset) => {
+      // 她自己心情随候选走（J线 P2）：emotion/emotionMood 按
+      // 她 snapshot，不串当前形象；读不到空着不编。
+      let emo = null;
+      try { emo = emotion.snapshot(preset.id); } catch { /* 读不到不编 */ }
+      return {
+        personaId: preset.id,
+        mode: avatarStore.getIntimacy(preset.id),
+        intimacyLevel: intimacyLevelOf(preset.id),
+        hook: recentHook(preset.id),
+        emotion: emo, emotionMood: emo?.moodLabel || '',
+      };
+    });
   const viewingBotChat = (personaId) => store.get().route === 'chat'
     && avatarStore.currentAssistant().presetId === personaId;
   function noteProactiveUnread(personaId) {
@@ -236,6 +243,18 @@ export function createAssembly(ctx) {
       foreground: typeof document === 'undefined' || !document.hidden,
     });
   }
+  // care 无卡 toast 明说账（J线 P2）：按因按日只明说一次，
+  // 非 error 型（文字已送达，只是没出声，不是故障报警）；
+  // 后台不弹且不烧当日名额（回前台下次照常明说一次）。
+  const careToastDay = new Map(); // reason -> dateKey
+  function careToastOnce(reason, msg) {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const d = new Date();
+    const today = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    if (careToastDay.get(reason) === today) return;
+    careToastDay.set(reason, today);
+    toast(msg); // info 型
+  }
   function maybeSpeakProactive(body, card = null) {
     const gate = proactiveSpeakGateNow();
     if (!gate.speak) {
@@ -245,14 +264,15 @@ export function createAssembly(ctx) {
       // （I线 P2 体验/可玩性）：tts-manual/静默/unknown 不许
       // 静默吞掉，用户开着出声却听不到要知道原因；speak-off
       // 是用户没开、background toast 也看不见，不打扰。
+      // 同因当日只说一次、后台不弹（J线 P2，careToastOnce）。
       else if (!card && msg && ['tts-manual', 'quiet-hours', 'tts-unknown']
-        .includes(gate.reason)) toast(msg, { type: 'error' });
+        .includes(gate.reason)) careToastOnce(gate.reason, msg);
       return gate;
     }
     const voice = globalThis.__saVoice;
     if (typeof voice?.speak !== 'function') {
       const msg = '主动出声开着，但这个安装包还没有语音，这句只出文字；更新 App 后能出声';
-      if (card) card.setSpeakFailed(msg); else toast(msg, { type: 'error' });
+      if (card) card.setSpeakFailed(msg); else careToastOnce('no-tts-bridge', msg);
       return { speak: false, reason: 'no-tts-bridge' };
     }
     // 出声活性标记：停播/播完/失败后，异步回填的路由与迟到的
@@ -284,7 +304,7 @@ export function createAssembly(ctx) {
         if (!speakActive) return; // 用户已停播，迟到失败不复活出声行
         speakActive = false;
         const msg = `没能出声：${e?.message || '语音没准备好'}，文字在聊天里`;
-        if (card) card.setSpeakFailed(msg); else toast(msg, { type: 'error' });
+        if (card) card.setSpeakFailed(msg); else careToastOnce('speak-failed', msg);
       });
     return { speak: true, reason: 'ok', stop };
   }
@@ -322,6 +342,38 @@ export function createAssembly(ctx) {
       const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
       return wake.fireAt >= tomorrow ? wake : null;
     } catch { return null; }
+  }
+  // 新预约已 arm 原生单槽、随后必须作废时（guard2 拦下/记账
+  // 失败，J线 P1）：原生槽里现在是新预约，retained 明日账的
+  // 原生已被顶掉——直接 cancel+清账会连带误杀明日预约。正确
+  // 收尾是把 retained 明日预约重 arm 回原生槽、账保留；重
+  // arm 失败才取消原生槽（新预约不许在暂停期响），但账仍
+  // 保留（下次 scheduleCareWake 再对）。私密/总开关关时
+  // retained 本身不该留，走全取消清账。
+  async function undoArmedWakeKeepRetained() {
+    const retained = retainedWakeAfterToday();
+    let enabled = false;
+    try { enabled = proactive.settings().enabled === true; } catch { enabled = false; }
+    if (!retained || isPrivate() || !enabled) {
+      const cancelled = await rawCancelCareWakeNative();
+      return { retained: false, cancelled };
+    }
+    const native = globalThis.Capacitor?.Plugins?.Secretary;
+    try {
+      const r = await native.scheduleCare({
+        id: retained.id || `wake-${retained.signal}-${retained.fireAt}`,
+        fireAt: retained.fireAt, title: retained.title, body: retained.body,
+        personaId: retained.personaId,
+      });
+      if (r && r.scheduled === false) throw new Error('原生预约没设上');
+      return { retained: true, rearmed: true, cancelled: false };
+    } catch {
+      // 重 arm 没成：取消原生槽防新预约误响，retained 账保留
+      let cancelled = false;
+      try { await native.scheduleCare({ fireAt: 0 }); cancelled = true; }
+      catch { cancelled = false; }
+      return { retained: true, rearmed: false, cancelled };
+    }
   }
   // drain 只 drop 已到期预约：未到期保留账不误清（暂停/私密同口径）。
   function dropDueWake() {
@@ -615,9 +667,13 @@ export function createAssembly(ctx) {
     const personaId = avatarStore.currentAssistant().presetId;
     let wake = null;
     try {
+      const emo = (() => {
+        try { return emotion.snapshot(personaId); } catch { return null; }
+      })();
       wake = await proactive.nextWakeAsync({
         persona: personaId, mode: avatarStore.getIntimacy(),
         hook: recentHook(personaId), intimacyLevel: intimacyLevelOf(personaId),
+        emotion: emo, emotionMood: emo?.moodLabel || '',
         harem: haremList(personaId), privateMode: isPrivate(),
         guardExit: (targetId) => exitGuard(epoch,
           targetId && targetId !== personaId ? null : personaId),
@@ -633,6 +689,20 @@ export function createAssembly(ctx) {
       return { ok: false, reason: guard.reason };
     }
     if (!wake) {
+      // dailyCap 满后 nextWake=null 只挡今天（J线 P1）：明日
+      // 保留预约保留账+原生不取消，不无条件清账。cap 以外
+      // 的无预约（关总开关/无候选等）照常清账取消——cap=0
+      // 是永不发，不算「只挡今天」，同样清。
+      const retained = retainedWakeAfterToday();
+      if (retained) {
+        let cappedToday = false;
+        try {
+          const led = proactive.ledger();
+          cappedToday = led.enabled && !led.pausedToday
+            && led.dailyCap > 0 && led.sentToday >= led.dailyCap;
+        } catch { cappedToday = false; }
+        if (cappedToday) return { ok: true, retained: true, reason: 'daily-cap' };
+      }
       const ok = await rawCancelCareWakeNative();
       return { ok, cancelled: true };
     }
@@ -652,22 +722,28 @@ export function createAssembly(ctx) {
       return { ok: false, reason: 'native-failed' };
     }
     scheduleFailAnnounced = false;
-    // 原生往返期间状态又变（暂停/私密/切形象）：立即取消刚设的预约
+    // 原生往返期间状态又变（暂停/私密/切形象）：作废刚设的
+    // 新预约。往返中暂停（guard2 superseded）不得连带清
+    // retained 明日账（J线 P1）：新预约已顶掉原生单槽，收尾
+    // 把明日预约重 arm 回去、账保留；私密/关总开关才全清。
     const guard2 = exitGuard(epoch, wakePersonaId !== personaId ? null : personaId);
     if (!guard2.ok) {
-      await rawCancelCareWakeNative();
-      return { ok: false, reason: guard2.reason };
+      const undone = await undoArmedWakeKeepRetained();
+      return { ok: false, reason: guard2.reason, ...undone };
     }
     const noted = proactive.noteScheduledWake(wake, wakePersonaId);
     if (!noted || noted.persisted === false) {
-      // 账没存上：取消刚设的原生预约，不留「通知会响但回
-      // App 落不了流」的孤账；取消也失败明说可能还会响。
-      const cancelled = await rawCancelCareWakeNative();
-      toast(cancelled
-        ? '主动预约的账没存上（存储可能满了），已取消这次预约，关掉 App 后她叫不到你；打开 App 时她照常惦记'
-        : '主动预约的账没存上（存储可能满了），取消也没成，关掉 App 后可能还会收到一条，但回 App 落不了聊天记录',
+      // 账没存上：作废刚设的原生预约，不留「通知会响但回
+      // App 落不了流」的孤账；retained 明日账同 guard2 口径
+      // 重 arm 保留不连带误清。收尾失败明说可能还会响。
+      const undone = await undoArmedWakeKeepRetained();
+      toast(undone.rearmed
+        ? '主动预约的账没存上（存储可能满了），这次新预约已作废，明天那条预约还在；打开 App 时她照常惦记'
+        : undone.cancelled
+          ? '主动预约的账没存上（存储可能满了），已取消这次预约，关掉 App 后她叫不到你；打开 App 时她照常惦记'
+          : '主动预约的账没存上（存储可能满了），取消也没成，关掉 App 后可能还会收到一条，但回 App 落不了聊天记录',
         { type: 'error' });
-      return { ok: false, reason: 'note-failed', cancelled };
+      return { ok: false, reason: 'note-failed', ...undone };
     }
 
     return { ok: true, wake };

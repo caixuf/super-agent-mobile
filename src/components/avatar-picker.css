@@ -427,6 +427,7 @@
 .avatar-picker__ledger {
   margin: var(--space-3) 0 0; color: var(--muted);
   font-size: var(--fs-xs); line-height: 1.5;
+  white-space: pre-line; /* 两本账拆行（问候一行/通知一行） */
 }
 .avatar-picker__pause-today {
   align-self: flex-start; min-height: 2.75rem;

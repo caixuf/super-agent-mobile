@@ -305,12 +305,41 @@ const ACK_ONLY = new Set(['嗯', '嗯嗯', '哦', '哦哦', '好', '好的', '�
   '可以', '知道了', '收到', '是的', '对', '对的', '没事', '随便', '都行',
   'ok', 'okay', 'yes', 'no', '哈哈', '哈哈哈', '呵呵', '嘿嘿', '晚安', '早安',
   '谢谢', '辛苦了', '在吗', '在', '来了', '好嘞', '嗯哼', '啊', '呀', '哎']);
-const COMMAND_START = /^(帮我|请帮我|请|给我|麻烦你|打开|关闭|关掉|设置一下|设置|查一下|查查|搜一下|搜索|提醒我|记住|记一下|删掉|删除|发给|打电话给|订一张|订个|买个|买一下|写一[个篇封条]|生成一|画一[张个]|把.+?(打开|关掉|删掉|发给|设置成))/;
+const COMMAND_START = /^(帮我|请帮我|请|给我|麻烦你|打开|关闭|关掉|设置一下|设置|查一下|查查|搜一下|搜索|提醒我|记住|记一下|删掉|删除|发给|打电话给|订一张|订个|买个|买一下|写一[个篇封条]|生成一|画一[张个]|把.+?(打开|关掉|删掉|发给|发到|设置成))/;
 // 指令外壳不只在句首（「明天的纪要帮我整理…」也是纯指令）
 const COMMAND_ANYWHERE = /帮我|请你|麻烦你|拜托你/;
+// 硬派活：转发/整理成件/列待办这类交付动作，无论有没有指令
+// 外壳都是派活不是话题（「把纪要发到群里」「整理列待办」），
+// 带陪伴/征询词也不放行——钩子会把派活原句带进主动文案。
+const HARD_COMMAND = /发到(群里|群|邮箱|微信)|发给|整理[^，。]{0,12}(待办|清单|表格)|列[^，。]{0,8}待办|待办清单|翻译成|抄送|查一下|搜一下/;
 // 真实处境词：指令外壳里带纠结/难受/累的是话题不是纯指令
 const SITUATION_HOOK = /纠结|睡不着|失眠|难受|不舒服|好累|很累|太累|压力|担心|害怕|焦虑|紧张|难过|想哭|生气|烦躁|头疼|胃疼|生病|复查|梦见/;
-const SENSITIVE_HOOK = /密码|口令|密钥|令牌|手机号|手机号码|验证码|身份证|银行卡|卡号|私钥|api\s*key|token|secret/i;
+// 陪伴/征询：请她陪聊、问她配不配/好不好看、约见她——指令
+// 外壳里是冲着她这个人来的，不是派活，短句也算钩子（J线 P2
+// 误杀修：「帮我看看裙子配不配今晚见你」「请你陪我聊小时候」）。
+const PERSONAL_HOOK = /陪我聊|陪陪我|陪我说话|聊聊|配不配|好不好看|合不合适|适不适合|见你|想见你|想你/;
+// 敏感词在去空格归一后的文本上查（「密 码」「手 机 号」
+// 「a p i k e y」拆字躲不过，J线 P2）；apikey 连写同拦。
+const SENSITIVE_HOOK = /密码|口令|密钥|令牌|手机号|手机号码|验证码|身份证|银行卡|卡号|私钥|apikey|token|secret/i;
+// 裸账号模式（无敏感词标签也拦）：手机号（含 +86、空格/连
+// 字符分组）、微信号（标签+id 或 wxid_）、支付宝账号（标签+
+// 手机号/邮箱/id）、邮箱、住址结构（街道门牌/小区楼单元室/
+// 省市区县+街道）。钩子原文会进主动文案出站，裸值同敏感词。
+const BARE_ACCOUNT_HOOK = [
+  /(?<!\d)(?:\+?86)?1[3-9]\d{9}(?!\d)/,
+  /微信号?(?:是|[:：])?[A-Za-z][-_A-Za-z0-9]{4,19}/,
+  /wxid_[A-Za-z0-9_-]{4,}/i,
+  /支付宝(?:账号|账户)?(?:是|[:：])?(?:1[3-9]\d{9}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+|[A-Za-z][-_A-Za-z0-9]{4,19})/,
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
+];
+const ADDRESS_HOOK = [
+  /(?:住址|家庭住址|收货地址|地址)[:：是]/,
+  /住在[^，。]{0,20}(?:路|街|巷|小区|号楼|单元|镇|村)/,
+  /(?:路|街|巷)\d+号/,
+  /小区[^，。]{0,12}(?:号楼|栋|单元)/,
+  /\d+(?:号楼|栋)[^，。]{0,10}\d+(?:单元|室)/,
+  /(?:省|市)[^，。]{0,12}(?:区|县)[^，。]{0,16}(?:路|街|镇|号)/,
+];
 
 const normalizeHookText = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const strippedHook = (t) => normalizeHookText(t)
@@ -325,12 +354,25 @@ export function isQualityHookText(raw, { kind = 'topic' } = {}) {
   if (ACK_ONLY.has(bare.toLowerCase())) return false;
   if (/^(.)\1+$/.test(bare)) return false; // 啊啊啊/哈哈哈式重复
   if (/^[0-9\p{P}\p{S}\s]+$/u.test(bare)) return false; // 纯数字符号（中文不是 \w，别用 \W）
-  if (/https?:\/\//i.test(t) || SENSITIVE_HOOK.test(t)) return false;
+  if (/https?:\/\//i.test(t)) return false;
+  // 敏感判定走去空格归一（J线 P2）：compact 去全部空白（含
+  // 全角），拆字写的敏感词/标签照拦；数字分组先并拢再查裸
+  // 手机号（138 0000 0000）。住址结构在 compact 上查。
+  const compact = t.replace(/[\s　]+/g, '');
+  const digitJoined = t.replace(/(?<=\d)[\s\-](?=\d)/g, '');
+  if (SENSITIVE_HOOK.test(compact)) return false;
+  if (BARE_ACCOUNT_HOOK.some((re) => re.test(compact) || re.test(digitJoined))) {
+    return false;
+  }
+  if (ADDRESS_HOOK.some((re) => re.test(compact))) return false;
+  // 硬派活先行：转发/整理成件/列待办无论外壳与陪伴词都过滤。
+  if (HARD_COMMAND.test(t)) return false;
   // 纯指令不作钩子，长指令同样过滤（I线 P2）：指令外壳无论
-  // 多长、无论句首句中，没有真实处境词就是派活不是话题；
-  // 带纠结/睡不着/难受等处境的长句是指令外壳的话题，保留。
+  // 多长、无论句首句中，没有真实处境词就是派活不是话题。
+  // 处境/陪伴征询短句同样是话题（J线 P2 误杀修）：「麻烦你
+  // 记住复查紧张」「请你陪我聊小时候」不因短被误杀。
   if ((COMMAND_START.test(t) || COMMAND_ANYWHERE.test(t))
-    && (bare.length < 18 || !SITUATION_HOOK.test(t))) return false;
+    && !SITUATION_HOOK.test(t) && !PERSONAL_HOOK.test(t)) return false;
   return true;
 }
 

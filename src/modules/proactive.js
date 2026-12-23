@@ -727,7 +727,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const fireAt = settle(base, `${currentId}:idle:${dateKey(base)}`);
         if (!bot.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
           options.push({ signal: 'idle', fireAt, personaId: currentId,
-            mode: input.mode, intimacyLevel: input.intimacyLevel, hook: input.hook });
+            mode: input.mode, intimacyLevel: input.intimacyLevel, hook: input.hook,
+            emotion: input.emotion ?? null, emotionMood: input.emotionMood ?? null });
         }
       }
       // 被冷落的非当前形象：App 被杀后她也能久未聊叫你（克制阈值，
@@ -745,8 +746,10 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           const base = Math.max(at + 15 * 60e3, her.lastChatAt + threshold);
           const fireAt = settle(base, `${pid}:idle:${dateKey(base)}`);
           if ((her.sentKeys || []).includes(`idle:${dateKey(fireAt)}`)) continue;
+          // 她自己心情随候选走（J线 P2）：预约文案不串当前形象
           options.push({ signal: 'idle', fireAt, personaId: pid, harem: true,
-            mode: c.mode, intimacyLevel: c.intimacyLevel, hook: c.hook });
+            mode: c.mode, intimacyLevel: c.intimacyLevel, hook: c.hook,
+            emotion: c.emotion ?? null, emotionMood: c.emotionMood ?? null });
         }
       }
       if (settings.signals['late-night'] && settings.quietStart > 0) {
@@ -759,7 +762,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         if (bot.lastChatAt && at - bot.lastChatAt < 3 * 3600e3
           && !bot.sentKeys.includes(`late-night:${dateKey(fireAt)}`)) {
           options.push({ signal: 'late-night', fireAt, personaId: currentId,
-            mode: input.mode, intimacyLevel: input.intimacyLevel, hook: input.hook });
+            mode: input.mode, intimacyLevel: input.intimacyLevel, hook: input.hook,
+            emotion: input.emotion ?? null, emotionMood: input.emotionMood ?? null });
         }
       }
       // 时段情境预约只作兜底：原生只有一个预约槽，idle/催睡优先，
@@ -772,7 +776,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           if (!bot.sentKeys.includes(`time:${dateKey(fireAt)}:${win.kind}`)) {
             options.push({ signal: 'time-context', fireAt, timeKind: win.kind,
               personaId: currentId, mode: input.mode,
-              intimacyLevel: input.intimacyLevel, hook: input.hook });
+              intimacyLevel: input.intimacyLevel, hook: input.hook,
+              emotion: input.emotion ?? null, emotionMood: input.emotionMood ?? null });
           }
         }
       }
@@ -807,6 +812,9 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         hook: hookParts(wake.hook ?? input.hook).text,
         hookMeta: hookParts(wake.hook ?? input.hook).meta,
         intimacyLevel: wake.intimacyLevel ?? input.intimacyLevel,
+        // 心情归预约的那位（J线 P2）：harem 候选自带才用自带的，
+        // 当前形象心情不串给她；没有就空着不编。
+        emotion: wake.emotion?.moodLabel || wake.emotionMood || '',
         fallback: wake.body, maxChars: 90, mustInclude,
       });
       // 出口复查：生成期间暂停/私密/切形象，预约整条作废不落原生；
@@ -998,10 +1006,13 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
   };
 }
 
-/** 通知频率账一行人话（设置明示，低密度）。 */
-export function formatProactiveLedger(ledger, at = Date.now()) {
+/** 通知频率账一行人话（设置明示，低密度）。quiet:false 时
+ *  不报静默段——两本账同屏时静默只报一遍（J线 P2，形象页
+ *  问候账已报静默，通知账不再重复同一时段）。 */
+export function formatProactiveLedger(ledger, at = Date.now(), { quiet: showQuiet = true } = {}) {
   if (!ledger?.enabled) return '主动通知关着';
-  const quiet = `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默`;
+  const quiet = showQuiet
+    ? `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默` : '';
   if (ledger.pausedToday) {
     return `主动通知今天已暂停 · 今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条（全形象合计）`;
   }
