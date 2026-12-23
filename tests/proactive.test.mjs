@@ -200,7 +200,8 @@ test('未响应退避 + nextWake 原生预约', async () => {
   p.noteChat(at(9));
   const wake = p.nextWake({ now: at(12), persona: 'xiaotao', mode: 'companion' });
   assert.equal(wake.signal, 'idle');
-  assert.equal(wake.fireAt, at(17));
+  // 触发时刻带确定性小抖动（防背作息表）：17:00 起 20 分钟内
+  assert.ok(wake.fireAt >= at(17) && wake.fireAt < at(17, 20), `fireAt=${wake.fireAt}`);
   assert.ok(wake.body.length > 0);
   await p.evaluate({ now: at(18) }); // 发想念，没回
   assert.equal(p.state().idleStreak, 1);

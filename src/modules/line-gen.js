@@ -97,6 +97,7 @@ export function createLineGen({
   storage, now = () => Date.now(), timeoutMs = 20_000,
 } = {}) {
   const kv = adaptStorage(storage);
+  const hookLedger = createHookLedger(kv);
   let cfg = { complete, canGenerate, contextFor };
   const inflightMicro = new Map();
 
@@ -126,7 +127,11 @@ export function createLineGen({
     if (mood) parts.push(`你现在的心情：${mood}，语气里自然带出来。`);
     // 亲密度语气深度：心动档起更亲、更直接，不再客套报平安
     const level = Number.isFinite(intimacyLevel) ? intimacyLevel : ctx.intimacyLevel;
-    if (Number.isFinite(level) && level >= 2) {
+    if (Number.isFinite(level) && level >= 3) {
+      // 专属档（level3）与心动档分开：更占有、更理所当然地亲近
+      parts.push('你们已经是专属关系了：语气比心动时更占有、更理所当然，'
+        + '用只有你们懂的亲近说法，想念、心动和「你是我的」都由你先说，别客套、别只报平安。');
+    } else if (Number.isFinite(level) && level === 2) {
       parts.push('你们已经很亲近了：语气更黏、更直接，想念和心动的话由你先说，别客套、别只报平安。');
     } else if (Number.isFinite(level) && level === 1) {
       parts.push('你们已经熟起来了：语气放松亲近一点，带一点惦记感。');
@@ -154,11 +159,15 @@ export function createLineGen({
    */
   async function generate({
     personaId, mode = 'assistant', scene, facts = '', emotion = '',
-    fallback = '', maxChars = 120, mustInclude = [], hook = '', intimacyLevel,
+    fallback = '', maxChars = 120, mustInclude = [], hook = '', hookMeta = null,
+    intimacyLevel,
   } = {}) {
     const fb = { text: fallback, source: 'fallback' };
     const g = gate();
     if (!g.ok) return { ...fb, reason: g.reason };
+    // 钩子轮换记账：过闸真尝试生成才记（被频率闸拦下不烧钩子），
+    // 只存哈希 key 不存原文；下次 pickRecentHook 据此去重轮换。
+    if (hookMeta?.key) hookLedger.note(personaId, hookMeta);
     // 推理模型思考会吃 token（真模型实测 400 不够出正文），给足
     // 1200；空输出/丢事实重试一次，再不行回落兜底明说。
     let lastReason = 'invalid-output';
@@ -275,13 +284,139 @@ export function createLineGen({
   }
 
   return {
-    generate, microLine, microStale, refreshMicro,
+    generate, microLine, microStale, refreshMicro, hookLedger,
+    lastHook: (personaId) => hookLedger.last(personaId),
     /** 装配层注入真 complete/闸门/情境（单例模式）；测试直接传参构造。 */
     configure(patch = {}) { cfg = { ...cfg, ...patch }; },
     gate,
-    clearTraces() { kv.remove(LINEGEN_KEY); },
+    clearTraces() { kv.remove(LINEGEN_KEY); hookLedger.clearTraces(); },
   };
 }
+
+
+// ---------------------------------------------------------------- 记忆钩子
+// 主动开口带一句「她记得」：最近话题（72h 时效窗）与记住的事轮换，
+// 质量过滤挡短嗯/纯指令，同一钩子不连带两次，私密不带。
+// 纯函数 pickRecentHook + 轮换账 createHookLedger（只存哈希 key）。
+export const HOOK_KEY = 'sa_hook_v1';
+export const HOOK_MAX_AGE_MS = 72 * 3600_000;
+
+const ACK_ONLY = new Set(['嗯', '嗯嗯', '哦', '哦哦', '好', '好的', '好吧', '行',
+  '可以', '知道了', '收到', '是的', '对', '对的', '没事', '随便', '都行',
+  'ok', 'okay', 'yes', 'no', '哈哈', '哈哈哈', '呵呵', '嘿嘿', '晚安', '早安',
+  '谢谢', '辛苦了', '在吗', '在', '来了', '好嘞', '嗯哼', '啊', '呀', '哎']);
+const COMMAND_START = /^(帮我|请帮我|请|给我|麻烦你|打开|关闭|关掉|设置一下|设置|查一下|查查|搜一下|搜索|提醒我|记住|记一下|删掉|删除|发给|打电话给|订一张|订个|买个|买一下|写一[个篇封条]|生成一|画一[张个]|把.+?(打开|关掉|删掉|发给|设置成))/;
+const SENSITIVE_HOOK = /密码|验证码|身份证|银行卡|卡号|私钥|api\s*key|token|secret/i;
+
+const normalizeHookText = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+const strippedHook = (t) => normalizeHookText(t)
+  .replace(/[\s，。！？、；：,.!?;:…·\-—_「」『』“”"'‘’()（）~～]/g, '');
+
+/** 钩子质量：短嗯/纯指令/链接/敏感信息不作钩子。
+ *  kind='memory' 是记住的事，门槛放宽（「喜欢吃辣」也算记得）。 */
+export function isQualityHookText(raw, { kind = 'topic' } = {}) {
+  const t = normalizeHookText(raw);
+  const bare = strippedHook(t);
+  if (bare.length < (kind === 'memory' ? 3 : 5)) return false;
+  if (ACK_ONLY.has(bare.toLowerCase())) return false;
+  if (/^(.)\1+$/.test(bare)) return false; // 啊啊啊/哈哈哈式重复
+  if (/^[0-9\p{P}\p{S}\s]+$/u.test(bare)) return false; // 纯数字符号（中文不是 \w，别用 \W）
+  if (/https?:\/\//i.test(t) || SENSITIVE_HOOK.test(t)) return false;
+  // 纯指令不作钩子；长句带真实处境（纠结/想/累）的是话题不是指令
+  if (COMMAND_START.test(t) && bare.length < 18) return false;
+  return true;
+}
+
+function hookHash(text) {
+  let h = 5381;
+  const s = strippedHook(text);
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+const hookAtOf = (item) => {
+  for (const k of ['at', 'createdAt', 'created_at', 'updatedAt', 'updated_at', 'ts']) {
+    if (Number.isFinite(item?.[k])) return item[k];
+  }
+  return null;
+};
+
+/** 钩子候选池：topic=72h 内他说过的话（新→旧），memory=记住的事。
+ *  无时刻的话题不进池（证不了时效不硬带）；记忆无时刻照常（长期事实）。 */
+export function hookCandidates({ thread = [], memories = [], now = Date.now() } = {}) {
+  const seen = new Set();
+  const topic = [...(thread || [])].reverse()
+    .filter((m) => m?.role === 'user' && typeof m.text === 'string')
+    .filter((m) => Number.isFinite(m.at) && m.at <= now + 60e3
+      && now - m.at <= HOOK_MAX_AGE_MS)
+    .filter((m) => isQualityHookText(m.text))
+    .filter((m) => { const k = strippedHook(m.text); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 5)
+    .map((m) => ({
+      kind: 'topic', key: `topic:${hookHash(m.text)}`, at: m.at,
+      text: `他最近跟你说过「${normalizeHookText(m.text).slice(0, 40)}」`,
+    }));
+  const seenMem = new Set();
+  const memory = [...(memories || [])]
+    .map((item, i) => ({ item, i, at: hookAtOf(item) }))
+    .sort((a, b) => (b.at ?? b.i) - (a.at ?? a.i))
+    .filter(({ item }) => item?.text && isQualityHookText(item.text, { kind: 'memory' }))
+    .filter(({ item }) => { const k = strippedHook(item.text); if (seenMem.has(k)) return false; seenMem.add(k); return true; })
+    .slice(0, 5)
+    .map(({ item, at }) => ({
+      kind: 'memory', key: `memory:${hookHash(item.text)}`, at,
+      text: `你记得他的事：${normalizeHookText(item.text).slice(0, 40)}`,
+    }));
+  return { topic, memory };
+}
+
+/**
+ * 选一条钩子：记住的事与最近话题轮换（上次用了哪类这次优先另一类，
+ * 谁也不永久遮蔽谁）；同一钩子不连带两次——只剩上次那条时宁可不带。
+ * 私密回 null（文案不出站）。返回 {text, key, kind} | null。
+ */
+export function pickRecentHook({
+  thread = [], memories = [], now = Date.now(),
+  lastKey = '', lastKind = '', privateMode = false,
+} = {}) {
+  if (privateMode) return null;
+  const pools = hookCandidates({ thread, memories, now });
+  const order = lastKind === 'topic' ? ['memory', 'topic']
+    : lastKind === 'memory' ? ['topic', 'memory'] : ['topic', 'memory'];
+  for (const kind of order) {
+    const hit = pools[kind].find((c) => c.key !== lastKey);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** 钩子轮换账（按 bot）：只存 key/kind/时刻，不存钩子原文。 */
+export function createHookLedger(storage) {
+  const kv = adaptStorage(storage);
+  const load = () => {
+    try {
+      const s = JSON.parse(kv.get(HOOK_KEY) || 'null');
+      if (s && typeof s === 'object' && s.bots) return s;
+    } catch { /* 脏数据回空 */ }
+    return { v: 1, bots: {} };
+  };
+  return {
+    last(personaId) {
+      const b = load().bots[resolvePersona(personaId).id];
+      return b && typeof b.key === 'string'
+        ? { key: b.key, kind: b.kind || '', at: b.at || 0 } : { key: '', kind: '', at: 0 };
+    },
+    note(personaId, meta, at = Date.now()) {
+      if (!meta?.key) return;
+      const s = load();
+      s.bots[resolvePersona(personaId).id] = { key: meta.key, kind: meta.kind || '', at };
+      kv.set(HOOK_KEY, JSON.stringify(s));
+    },
+    clearTraces() { kv.remove(HOOK_KEY); },
+  };
+}
+
+/** 应用单例轮换账：与 lineGen 同走 localStorage，装配层 pick 时读 last。 */
+export const hookLedger = createHookLedger();
 
 /** 应用单例：assembly configure 注入 BYOK complete；未注入时全走兜底明说。 */
 export const lineGen = createLineGen();

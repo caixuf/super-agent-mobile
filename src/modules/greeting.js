@@ -66,12 +66,24 @@ const dateKey = (now) => {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 };
 
-/** 亲密度影响沉默阈值：心动档（level>=2）冷场 15 分钟她就先开口，
- *  普通档按设置（默认 25 分钟）。只缩短不拉长，静默/上限闸不变。 */
+/** 亲密度影响沉默阈值：心动档（level2）冷场 15 分钟她就先开口，
+ *  专属档（level3）10 分钟（与心动档拉开一档）；普通档按设置
+ *  （默认 25 分钟）。只缩短不拉长，静默/上限闸不变。设置文案同口径。 */
 export function silenceAfterForIntimacy(silenceAfterMs, intimacyLevel) {
   const base = Number.isFinite(silenceAfterMs) ? silenceAfterMs : GREETING_DEFAULTS.silenceAfterMs;
-  return Number.isFinite(intimacyLevel) && intimacyLevel >= 2
-    ? Math.round(base * 0.6) : base;
+  if (!Number.isFinite(intimacyLevel)) return base;
+  if (intimacyLevel >= 3) return Math.round(base * 0.4);
+  if (intimacyLevel >= 2) return Math.round(base * 0.6);
+  return base;
+}
+
+/** 钩子入参归一：字符串（旧口径）或 pickRecentHook 的 {text,key,kind}。 */
+export function hookParts(hook) {
+  if (typeof hook === 'string') return { text: hook, meta: null };
+  if (hook && typeof hook.text === 'string') {
+    return { text: hook.text, meta: hook.key ? { key: hook.key, kind: hook.kind || '' } : null };
+  }
+  return { text: '', meta: null };
 }
 
 /** nextEarliest 落进静默时段时推到静默结束（次日 quietEnd:00）：
@@ -269,7 +281,7 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       const gen = await generateLine({
         personaId: d.personaId, mode: d.mode,
         scene: d.triggerKind === 'silence' ? 'proactive-idle' : 'greeting',
-        hook: typeof input.hook === 'string' ? input.hook : '',
+        hook: hookParts(input.hook).text, hookMeta: hookParts(input.hook).meta,
         intimacyLevel: input.intimacyLevel,
         emotion: input.emotion?.moodLabel || input.emotionMood || d.peak?.label || '',
         facts: [
@@ -603,4 +615,21 @@ export function readTtsMode(storage) {
     if (!storage || typeof storage.getItem !== 'function') return 'unknown';
     return resolveTtsMode(storage.getItem(TTS_MODE_KEY));
   } catch { return 'unknown'; } // 读失败不猜 auto
+}
+/** 出声闸原因人话（卡面明说为何不出声，不静默）：speak 开着却被
+ *  tts-manual 等拦下时装配层把这句挂卡面；speak-off 是用户没开，
+ *  不打扰回 ''。 */
+export function speakGateMessage(gate) {
+  switch (gate?.reason) {
+    case 'tts-manual':
+      return '主动出声开着，但自动朗读是手动档，这句只出文字；切到自动朗读她就会念出来';
+    case 'tts-unknown':
+      return '朗读模式读不出来（设置可能损坏），这句没出声，文字在聊天里；去语音里点自动朗读开关重新选一下';
+    case 'quiet-hours':
+      return '深夜静默时段，这句只出文字不出声';
+    case 'background':
+      return 'App 不在前台，这句只出文字不出声';
+    default:
+      return '';
+  }
 }

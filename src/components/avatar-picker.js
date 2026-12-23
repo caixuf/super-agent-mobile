@@ -595,7 +595,7 @@ export function mountAvatarPicker(root, props = {}) {
           greeting.updateSettings({ enabled: on });
           say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
         }),
-      careToggle('沉默时她先开口', '在 App 里 25 分钟没跟她说话，她主动找你聊；深夜 23 点后静默',
+      careToggle('沉默时她先开口', '在 App 里 25 分钟没跟她说话她先开口；亲密度心动档 15 分钟、专属档 10 分钟；深夜 23 点后静默',
         () => greeting.settings().silence,
         (on) => {
           greeting.updateSettings({ silence: on });
@@ -613,7 +613,7 @@ export function mountAvatarPicker(root, props = {}) {
           greeting.updateSettings({ timeContext: on });
           say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
         }),
-      careToggle('主动开口时出声', '默认关；只在 App 前台出声（后台只发通知不出声），需自动朗读开着、深夜静默不出声；打开先试听一句',
+      careToggle('主动开口时出声', '默认关；只在 App 前台出声（后台只发通知不出声），需自动朗读开着（手动档不出声，卡片会明说）、深夜静默不出声；打开先试听一句',
         () => greeting.settings().speak,
         async (on) => {
           greeting.updateSettings({ speak: on });
@@ -626,7 +626,12 @@ export function mountAvatarPicker(root, props = {}) {
           }
           try {
             await speak('是我，主动找你的时候，我就这样叫你');
-            say('好，她主动开口时会这样出声叫你（只在 App 前台）', 'ok');
+            // 试听是手动点播照念；自动朗读手动档时她主动开口不出声，明说不误导
+            let ttsManual = false;
+            try { ttsManual = localStorage.getItem('sa_voice_tts_mode_v1') === 'manual'; } catch { /* 读不到按自动 */ }
+            say(ttsManual
+              ? '试听念出来了；但自动朗读现在是手动档，她主动开口时只出文字（卡片会明说），切到自动朗读才会念'
+              : '好，她主动开口时会这样出声叫你（只在 App 前台）', 'ok');
           } catch (e) {
             say(`开关开了，但刚才没念出来：${e?.message || '语音没准备好'}。她主动开口时先出文字`, 'error');
           }
@@ -656,7 +661,13 @@ export function mountAvatarPicker(root, props = {}) {
           care.updateSettings({ enabled: on });
           say(on ? '好，她会惦记你了：深夜静默、每天最多 3 条' : '已关，她不会主动打扰', 'ok');
         }),
-      careToggle('久未聊想念', '超过 8 小时没聊时问候一句',
+      careToggle('被冷落的她也会惦记你', '久未聊的非当前形象偶尔主动找你（至少 12 小时没聊），通知点开直达她、未读角标攒在她头像上；和当前形象共用每天上限，不刷屏',
+        () => care.settings().haremIdle,
+        (on) => {
+          care.updateSettings({ haremIdle: on });
+          say(on ? '好，被冷落的她久了也会惦记你（共用每天上限）' : '已关，只有当前形象会主动找你', 'ok');
+        }),
+      careToggle('久未聊想念', '超过 8 小时没聊问候一句；亲密度心动档 5 小时、专属档 4 小时就惦记',
         () => care.settings().signals.idle,
         (on) => care.updateSettings({ signals: { idle: on } })),
       careToggle('提醒与任务报信', '提醒到点、后台任务办完时报信',
@@ -767,7 +778,7 @@ export function mountAvatarPicker(root, props = {}) {
     paintLedger();
     root.append(pauseBtn, ledgerLine, careRows);
     root.append(el('p', 'avatar-picker__hint',
-      '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每位形象每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，全形象合计每天最多 3 条（提醒/日程这类要紧事最多多发 2 条）、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
+      '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每位形象每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，全形象合计每天最多 3 条（被冷落形象的惦记也算在内，提醒/日程这类要紧事最多多发 2 条）、间隔至少 2 小时，触发时刻带一点随机不踩整点。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
     root.append(sectionTitle('她的人设'));
     root.append(el('p', 'avatar-picker__hint',

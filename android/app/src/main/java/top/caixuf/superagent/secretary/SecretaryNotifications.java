@@ -153,12 +153,14 @@ public final class SecretaryNotifications {
                 .setCategory(Notification.CATEGORY_MESSAGE);
         if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_LOW);
         nm.notify(notificationId("care:" + id), b.build());
-        postCareSummary(ctx, nm, title);
+        postCareSummary(ctx, nm, title, personaId);
     }
 
     /** 分组汇总：未读主动 ≥2 条时一条汇总明说条数；只剩 1 条不发汇总
-     *  （避免单条被汇总吞掉看不到正文），旧汇总一并取消。 */
-    private static void postCareSummary(Context ctx, NotificationManager nm, String title) {
+     *  （避免单条被汇总吞掉看不到正文），旧汇总一并取消。汇总点开
+     *  带最近一条的 persona 深链直达她（与单条同口径，不落默认形象）。 */
+    private static void postCareSummary(Context ctx, NotificationManager nm, String title,
+                                        String personaId) {
         if (Build.VERSION.SDK_INT < 23) return; // 无 active 回读，不猜条数
         int count = 0;
         try {
@@ -180,6 +182,10 @@ public final class SecretaryNotifications {
                 | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         Intent open = new Intent(ctx, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (personaId != null && !personaId.isEmpty()) {
+            open.putExtra(EXTRA_PERSONA_ID, personaId);
+            open.setData(android.net.Uri.parse("xiaotao://care/" + personaId));
+        }
         PendingIntent openPi = PendingIntent.getActivity(ctx, CARE_SUMMARY_ID, open, flags);
         String body = "她惦记你 " + count + " 次，点开看看";
         Notification.Builder b = Build.VERSION.SDK_INT >= 26

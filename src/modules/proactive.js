@@ -28,7 +28,7 @@ import { normalizeMode, proactiveLine, resolvePersona } from './persona.js';
 import {
   emotionPeak, inQuietHours, nextTimeContextWindow, timeContext,
 } from './context-signals.js';
-import { humanTime, pushOutOfQuiet } from './greeting.js';
+import { humanTime, pushOutOfQuiet, hookParts } from './greeting.js';
 
 export { inQuietHours }; // 静默判定单源在 context-signals，此处转出兼容旧引用
 
@@ -60,6 +60,11 @@ export const PROACTIVE_DEFAULTS = Object.freeze({
   dailyCap: 3,
   minGapMs: 2 * 60 * 60 * 1000,
   idleAfterMs: 8 * 60 * 60 * 1000,
+  // 被冷落的非当前形象也能久未聊主动（后宫一路）：默认克制开，
+  // 只走 idle、至少 12 小时没聊、与当前形象共用全形象总账上限/
+  // 间隔/静默/暂停/私密闸；总开关默认关仍是主闸，设置可单独关。
+  // 吃醋联动不强制开（独立开关，默认关）。
+  haremIdle: true,
 });
 
 function adaptStorage(storage) {
@@ -102,15 +107,35 @@ export function normalizeSettings(raw) {
       ? s.minGapMs : PROACTIVE_DEFAULTS.minGapMs,
     idleAfterMs: Number.isFinite(s.idleAfterMs) && s.idleAfterMs > 0
       ? s.idleAfterMs : PROACTIVE_DEFAULTS.idleAfterMs,
+    haremIdle: s.haremIdle !== false,
   };
 }
 
-/** 亲密度影响久未聊阈值：心动档（level>=2）5 小时没聊就惦记，
- *  普通档按设置（默认 8 小时）。退避倍数与静默/上限闸不变。 */
+/** 亲密度影响久未聊阈值：心动档（level2）5 小时没聊就惦记，
+ *  专属档（level3）4 小时（与心动档拉开一档）；普通档按设置
+ *  （默认 8 小时）。退避倍数与静默/上限闸不变。设置文案同口径。 */
 export function idleAfterForIntimacy(idleAfterMs, intimacyLevel) {
   const base = Number.isFinite(idleAfterMs) ? idleAfterMs : PROACTIVE_DEFAULTS.idleAfterMs;
-  return Number.isFinite(intimacyLevel) && intimacyLevel >= 2
-    ? Math.round(base * 0.625) : base;
+  if (!Number.isFinite(intimacyLevel)) return base;
+  if (intimacyLevel >= 3) return Math.round(base * 0.5);
+  if (intimacyLevel >= 2) return Math.round(base * 0.625);
+  return base;
+}
+
+/** 非当前形象久未聊阈值：比当前形象克制——至少 12 小时没聊，
+ *  或当前阈值的 1.5 倍取大；亲密度再高也不提前到跟当前抢人。 */
+export function haremIdleAfterMs(idleAfterMs, intimacyLevel) {
+  return Math.max(12 * 3600e3,
+    Math.round(idleAfterForIntimacy(idleAfterMs, intimacyLevel) * 1.5));
+}
+
+/** 触发时刻小抖动（防背作息表）：同 bot/信号/日期确定性抖动，
+ *  重复预约不漂移；[0, maxMs)。 */
+export function jitterMsFor(key, maxMs = 20 * 60e3) {
+  let h = 5381;
+  const str = String(key || '');
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return maxMs > 0 ? h % Math.floor(maxMs) : 0;
 }
 
 function dateKey(now) {
@@ -262,6 +287,15 @@ function factsFor(signal, ctx) {
           }[ctx.timeKind] || '你主动关心他一句' }
         : timeContext(ctx.now);
       return { facts: `${tc.hint}，你主动关心他一句，别像系统提醒`, mustInclude: [] };
+    }
+    case 'idle': {
+      const hrs = Number.isFinite(ctx.idleHours) ? Math.floor(ctx.idleHours) : null;
+      return {
+        facts: hrs
+          ? `你们已经约 ${hrs} 小时没说话了，你主动惦记他一句（别提他最近在陪谁，别吃醋施压）`
+          : '你们已经好几个小时没说话了',
+        mustInclude: [],
+      };
     }
     default:
       return { facts: '你们已经好几个小时没说话了', mustInclude: [] };
@@ -445,12 +479,14 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
      * 返回决策 {send, signal?, title?, body?, reason}；send 时已投递
      * （deliver 注入）并记账。闸门拦截也记 reason 不记账（防刷屏审计只记投递）。
      */
-    async evaluate(input = {}) {
+    async evaluateOne(input = {}, { harem = false } = {}) {
       const at = Number.isFinite(input.now) ? input.now : now();
       const settings = loadSettings();
       const state = loadState();
-      // 任务完成事件先入队（被闸拦下也不丢，下轮合并报信）
-      if (input.taskEvent && input.taskEvent.status === 'done'
+      if (input.privateMode) return { send: false, reason: 'private' };
+      // 任务完成事件先入队（被闸拦下也不丢，下轮合并报信）；非当前
+      // 形象一路不消费共享任务事件（报信归当前形象，不串人）
+      if (!harem && input.taskEvent && input.taskEvent.status === 'done'
         && !state.pendingTasks.some((t) => t.id === input.taskEvent.id)) {
         state.pendingTasks = [...state.pendingTasks,
           { id: input.taskEvent.id, title: input.taskEvent.title }].slice(-10);
@@ -477,10 +513,16 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           taskEvent: queuedTask, idleStreak: bot.idleStreak, context: input.context,
           emotion: input.emotion ?? input.emotionMood },
         { ...settings,
-          idleAfterMs: idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel) },
+          idleAfterMs: harem
+            ? haremIdleAfterMs(settings.idleAfterMs, input.intimacyLevel)
+            : idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel) },
       ).filter((c) => settings.signals[c.signal])
-        // 前台抑制：人就在 App 里，idle/催睡/情绪/时段走 greeting 卡片，不发系统通知砸脸
-        .filter((c) => !(input.foreground && ['idle', 'late-night', 'weather', 'place', 'sms', 'emotion', 'time-context'].includes(c.signal)))
+        // 非当前形象只走久未聊一路（提醒/日程等共享信号不换人重发）
+        .filter((c) => !harem || c.signal === 'idle')
+        // 前台抑制：人就在 App 里，当前形象 idle/催睡/情绪/时段走
+        // greeting 卡片不发通知砸脸；被冷落的她不在眼前，通知+未读
+        // 角标正是入口，前台也发（总账/间隔/静默闸照常约束）
+        .filter((c) => harem || !(input.foreground && ['idle', 'late-night', 'weather', 'place', 'sms', 'emotion', 'time-context'].includes(c.signal)))
         .sort((a, b) => PRIORITY[a.signal] - PRIORITY[b.signal]);
       if (!candidates.length) return { send: false, reason: 'no-signal' };
       if (inQuietHours(new Date(at).getHours(), settings)) {
@@ -502,6 +544,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
 
       const copyCtx = {
         persona: input.persona, mode: input.mode, now: at,
+        idleHours: bot.lastChatAt ? (at - bot.lastChatAt) / 3600e3 : null,
         reminder: pick.reminder, task: pick.task, seed: input.seed,
         calendar: pick.calendar, sms: pick.sms, weather: pick.weather, place: pick.place,
         peak: pick.peak, timeKind: pick.timeKind,
@@ -515,7 +558,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const gen = await generateLine({
           personaId: botId, mode: input.mode,
           scene: `proactive-${pick.signal}`, facts,
-          hook: typeof input.hook === 'string' ? input.hook : '',
+          hook: hookParts(input.hook).text, hookMeta: hookParts(input.hook).meta,
           intimacyLevel: input.intimacyLevel,
           emotion: input.emotion?.moodLabel || input.emotionMood || pick.peak?.label || '',
           fallback: body,
@@ -531,7 +574,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       // guard 本身抛错 fail-closed（读不到状态按拦下，不放行）。
       const checkExit = () => {
         try {
-          const g = typeof input.guardExit === 'function' ? input.guardExit() : null;
+          const g = typeof input.guardExit === 'function' ? input.guardExit(botId) : null;
           if (g && g.ok === false) return g.reason || 'exit-blocked';
         } catch { return 'guard-unknown'; }
         if (!loadSettings().enabled) return 'disabled';
@@ -583,8 +626,46 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       fresh.unread = { ...(fresh.unread || {}),
         [botId]: ((fresh.unread || {})[botId] || 0) + 1 };
       saveState(fresh);
-      return { send: true, id: msgId, personaId: botId, at,
+      return { send: true, id: msgId, personaId: botId, at, harem,
         signal: pick.signal, title, body, delivered, source, reason: 'sent' };
+    },
+    /**
+     * 评估一轮（对外）：先当前形象；她没发（无信号/已去重）且设置
+     * 允许时，再轮到被冷落的非当前形象久未聊一路（input.harem =
+     * [{personaId, mode, intimacyLevel, hook}]，装配层喂全形象）。
+     * 全形象共用总账：每日上限/最小间隔/静默/暂停/私密任一命中，
+     * 非当前形象同样不发，不刷屏；每轮至多发一条。未读角标与
+     * persona 深链由投递/记账既有通路带（unread 按 bot、deliver
+     * 带 personaId），点开直达她。
+     */
+    async evaluate(input = {}) {
+      const first = await this.evaluateOne(input);
+      if (first.send) return first;
+      const settings = loadSettings();
+      if (!settings.haremIdle || !settings.signals.idle) return first;
+      if (['disabled', 'paused-today', 'quiet-hours', 'daily-cap',
+        'private', 'min-gap', 'exit-blocked', 'deliver-failed'].includes(first.reason)) {
+        return first;
+      }
+      const currentId = resolvePersona(input.persona).id;
+      const state = loadState();
+      const candidates = (Array.isArray(input.harem) ? input.harem : [])
+        .map((c) => (typeof c === 'string' ? { personaId: c } : c))
+        .filter((c) => c?.personaId && resolvePersona(c.personaId).id !== currentId)
+        .map((c) => ({ ...c, personaId: resolvePersona(c.personaId).id,
+          lastChatAt: state.bots[resolvePersona(c.personaId).id]?.lastChatAt || 0 }))
+        .filter((c) => c.lastChatAt > 0) // 从没聊过的她不凭空主动
+        .sort((a, b) => a.lastChatAt - b.lastChatAt); // 冷落最久的先
+      for (const cand of candidates) {
+        const r = await this.evaluateOne({
+          ...input, persona: cand.personaId, mode: cand.mode,
+          intimacyLevel: cand.intimacyLevel, hook: cand.hook,
+          taskEvent: null, reminders: [], context: null, emotion: null,
+        }, { harem: true });
+        if (r.send) return r;
+        if (!['no-signal', 'deduped'].includes(r.reason)) return r;
+      }
+      return first;
     },
     /**
      * 下一次原生预约（App 被杀也能发）：idle 阈值时刻 / 今晚催睡窗口，
@@ -594,45 +675,76 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     nextWake(input = {}) {
       const at = Number.isFinite(input.now) ? input.now : now();
       const settings = loadSettings();
-      if (!settings.enabled) return null;
+      if (!settings.enabled || input.privateMode) return null;
       const state = loadState();
       if (state.pausedDate === dateKey(at)) return null;
-      const { bot } = botOf(state, input.persona);
+      const { id: currentId, bot } = botOf(state, input.persona);
       if (state.sentDate === dateKey(at) && state.sentToday >= settings.dailyCap) return null;
       const options = [];
+      // 触发时刻小抖动防背作息表；落进静默推到静默结束不丢预约
+      const settle = (base, key, maxJitter = 20 * 60e3) =>
+        pushOutOfQuiet(base + jitterMsFor(key, maxJitter), settings);
       if (settings.signals.idle && bot.lastChatAt > 0) {
         const threshold = idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel)
           * Math.min(3, 1 + bot.idleStreak);
-        const fireAt = Math.max(at + 60e3, bot.lastChatAt + threshold);
-        if (!inQuietHours(new Date(fireAt).getHours(), settings)
-          && !bot.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
-          options.push({ signal: 'idle', fireAt });
+        const base = Math.max(at + 60e3, bot.lastChatAt + threshold);
+        const fireAt = settle(base, `${currentId}:idle:${dateKey(base)}`);
+        if (!bot.sentKeys.includes(`idle:${dateKey(fireAt)}`)) {
+          options.push({ signal: 'idle', fireAt, personaId: currentId,
+            mode: input.mode, intimacyLevel: input.intimacyLevel, hook: input.hook });
+        }
+      }
+      // 被冷落的非当前形象：App 被杀后她也能久未聊叫你（克制阈值，
+      // 已逾期则 15 分钟后起抖动，不立刻砸脸；总账上限上面已闸）
+      if (settings.haremIdle && settings.signals.idle) {
+        for (const cand of (Array.isArray(input.harem) ? input.harem : [])) {
+          const c = typeof cand === 'string' ? { personaId: cand } : cand;
+          if (!c?.personaId) continue;
+          const pid = resolvePersona(c.personaId).id;
+          if (pid === currentId) continue;
+          const her = state.bots[pid];
+          if (!her?.lastChatAt) continue;
+          const threshold = haremIdleAfterMs(settings.idleAfterMs, c.intimacyLevel)
+            * Math.min(3, 1 + (her.idleStreak || 0));
+          const base = Math.max(at + 15 * 60e3, her.lastChatAt + threshold);
+          const fireAt = settle(base, `${pid}:idle:${dateKey(base)}`);
+          if ((her.sentKeys || []).includes(`idle:${dateKey(fireAt)}`)) continue;
+          options.push({ signal: 'idle', fireAt, personaId: pid, harem: true,
+            mode: c.mode, intimacyLevel: c.intimacyLevel, hook: c.hook });
         }
       }
       if (settings.signals['late-night'] && settings.quietStart > 0) {
         const d = new Date(at);
         const fire = new Date(d.getFullYear(), d.getMonth(), d.getDate(),
           settings.quietStart - 1, 30).getTime();
-        const fireAt = fire > at ? fire : fire + 24 * 3600e3;
+        const base = fire > at ? fire : fire + 24 * 3600e3;
+        // 催睡窗口内抖动（22:30 起 20 分钟内），不越进静默
+        const fireAt = base + jitterMsFor(`${currentId}:late-night:${dateKey(base)}`);
         if (bot.lastChatAt && at - bot.lastChatAt < 3 * 3600e3
           && !bot.sentKeys.includes(`late-night:${dateKey(fireAt)}`)) {
-          options.push({ signal: 'late-night', fireAt });
+          options.push({ signal: 'late-night', fireAt, personaId: currentId,
+            mode: input.mode, intimacyLevel: input.intimacyLevel, hook: input.hook });
         }
       }
       // 时段情境预约只作兜底：原生只有一个预约槽，idle/催睡优先，
       // 没有这两路时才预约下一个饭点/下班窗口（App 被杀也能关心）。
       if (!options.length && settings.signals['time-context'] && bot.lastChatAt > 0) {
         const win = nextTimeContextWindow(at);
-        if (win && !inQuietHours(new Date(win.fireAt).getHours(), settings)
-          && !bot.sentKeys.includes(`time:${dateKey(win.fireAt)}:${win.kind}`)) {
-          options.push({ signal: 'time-context', fireAt: win.fireAt, timeKind: win.kind });
+        if (win) {
+          const fireAt = settle(win.fireAt,
+            `${currentId}:time:${dateKey(win.fireAt)}:${win.kind}`, 15 * 60e3);
+          if (!bot.sentKeys.includes(`time:${dateKey(fireAt)}:${win.kind}`)) {
+            options.push({ signal: 'time-context', fireAt, timeKind: win.kind,
+              personaId: currentId, mode: input.mode,
+              intimacyLevel: input.intimacyLevel, hook: input.hook });
+          }
         }
       }
       options.sort((a, b) => a.fireAt - b.fireAt);
       if (!options.length) return null;
       const pick = options[0];
       const { title, body } = copyFor(pick.signal, {
-        persona: input.persona, mode: input.mode, now: pick.fireAt,
+        persona: pick.personaId, mode: pick.mode, now: pick.fireAt,
         timeKind: pick.timeKind,
       });
       return { ...pick, title, body };
@@ -647,19 +759,25 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (!wake || typeof generateLine !== 'function') {
         return wake ? { ...wake, source: 'fallback' } : null;
       }
-      const { facts, mustInclude } = factsFor(wake.signal, { timeKind: wake.timeKind, now: wake.fireAt });
+      const wakePersona = wake.personaId || input.persona;
+      const herBot = loadState().bots[resolvePersona(wakePersona).id];
+      const { facts, mustInclude } = factsFor(wake.signal, {
+        timeKind: wake.timeKind, now: wake.fireAt,
+        idleHours: herBot?.lastChatAt ? (wake.fireAt - herBot.lastChatAt) / 3600e3 : null,
+      });
       const gen = await generateLine({
-        personaId: input.persona, mode: input.mode,
+        personaId: wakePersona, mode: wake.mode || input.mode,
         scene: `proactive-${wake.signal}`, facts,
-        hook: typeof input.hook === 'string' ? input.hook : '',
-        intimacyLevel: input.intimacyLevel,
+        hook: hookParts(wake.hook ?? input.hook).text,
+        hookMeta: hookParts(wake.hook ?? input.hook).meta,
+        intimacyLevel: wake.intimacyLevel ?? input.intimacyLevel,
         fallback: wake.body, maxChars: 90, mustInclude,
       });
       // 出口复查：生成期间暂停/私密/切形象，预约整条作废不落原生；
       // guard 抛错 fail-closed 同样作废。
       let guard = null;
       try {
-        guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+        guard = typeof input.guardExit === 'function' ? input.guardExit(resolvePersona(wakePersona).id) : null;
       } catch { return null; }
       if (guard && guard.ok === false) return null;
       if (!loadSettings().enabled || this.isPausedToday()) return null;
@@ -726,11 +844,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     noteScheduledWake(wake, personaId) {
       if (!wake || !Number.isFinite(wake.fireAt) || !wake.body) return null;
       const s = loadState();
+      const pid = resolvePersona(wake.personaId || personaId).id;
       s.pendingWake = {
-        id: `care-wake-${resolvePersona(personaId).id}-${wake.signal}-${wake.fireAt}`,
+        id: `care-wake-${pid}-${wake.signal}-${wake.fireAt}`,
         signal: wake.signal, fireAt: wake.fireAt,
         title: wake.title || '', body: wake.body,
-        personaId: resolvePersona(personaId).id,
+        personaId: pid,
       };
       // 落盘回读验证：存不下 persisted:false 明说，装配层据此
       // 取消原生预约，不留「通知会响但回 App 落不了流」的孤账。

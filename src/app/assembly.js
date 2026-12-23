@@ -12,7 +12,7 @@ import { mountVoiceUi, createUnavailableVoiceAdapter } from './voice-ui.js';
 import { createVoiceFacade } from './voice-facade.js';
 import { voiceBridgeOrNull, validateVoicePlugin } from '../modules/voice.js';
 import { clearTraces as securityClearTraces, secureStore, privateModeGateState } from '../modules/security.js';
-import { avatarStore, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
+import { avatarStore, ASSISTANT_PRESETS, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { createMoments, scenePrompt } from '../modules/moments.js';
@@ -20,7 +20,7 @@ import { anchorCandidates } from '../modules/identity-anchor.js';
 import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
-import { createGreeting, formatGreetingLedger, proactiveSpeakGate, readTtsMode } from '../modules/greeting.js';
+import { createGreeting, formatGreetingLedger, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
 import { loadJealousy, loadThread, appendProactiveMessage } from '../modules/chat-threads.js';
 import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
@@ -28,7 +28,7 @@ import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
-import { lineGen } from '../modules/line-gen.js';
+import { lineGen, pickRecentHook, hookLedger } from '../modules/line-gen.js';
 import { createPhoneControl } from '../modules/phone-control.js';
 import {
   createDefaultLocalLlm, readLocalLlmPref, routeChatWithLocalFallback,
@@ -126,22 +126,29 @@ export function createAssembly(ctx) {
   const intimacyLevelOf = (personaId) => {
     try { return createIntimacy({}).get(personaId).level; } catch { return 0; }
   };
-  // 内容钩子：最近话题（她线程里他最近一句话）或记住的事一条，
-  // 私密不带（文案不出站）；读不到回 '' 不编造。
+  // 内容钩子：最近话题（72h 内、质量过滤）与记住的事轮换一条，
+  // 同一钩子不连带两次，私密不带（文案不出站）；读不到回 null 不编造。
+  // 返回 {text,key,kind}，greeting/proactive 透传 line-gen 记轮换账。
   function recentHook(personaId) {
-    if (isPrivate()) return '';
-    try {
-      const thread = loadThread(localStorage, personaId, personaId);
-      const lastUser = [...thread].reverse()
-        .find((m) => m.role === 'user' && typeof m.text === 'string' && m.text.trim());
-      if (lastUser) return `他最近跟你说过「${lastUser.text.trim().slice(0, 40)}」`;
-    } catch { /* 线程读不到走记忆 */ }
-    try {
-      const latest = (memory.list?.() || []).filter((i) => i?.text).at(-1);
-      if (latest) return `你记得他的事：${String(latest.text).slice(0, 40)}`;
-    } catch { /* 记忆读不到不编 */ }
-    return '';
+    if (isPrivate()) return null;
+    let thread = [];
+    try { thread = loadThread(localStorage, personaId, personaId); } catch { /* 线程读不到走记忆 */ }
+    let memories = [];
+    try { memories = memory.list?.() || []; } catch { /* 记忆读不到不编 */ }
+    const last = hookLedger.last(personaId);
+    return pickRecentHook({
+      thread, memories, lastKey: last.key, lastKind: last.kind,
+    });
   }
+  // 被冷落的非当前形象清单（久未聊主动一路）：模式/亲密度/钩子各归各
+  const haremList = (currentId) => ASSISTANT_PRESETS
+    .filter((preset) => preset.id !== currentId)
+    .map((preset) => ({
+      personaId: preset.id,
+      mode: avatarStore.getIntimacy(preset.id),
+      intimacyLevel: intimacyLevelOf(preset.id),
+      hook: recentHook(preset.id),
+    }));
   const viewingBotChat = (personaId) => store.get().route === 'chat'
     && avatarStore.currentAssistant().presetId === personaId;
   function noteProactiveUnread(personaId) {
@@ -232,10 +239,9 @@ export function createAssembly(ctx) {
   function maybeSpeakProactive(body, card = null) {
     const gate = proactiveSpeakGateNow();
     if (!gate.speak) {
-      if (gate.reason === 'tts-unknown') {
-        const msg = '朗读模式读不出来（设置可能损坏），这句没出声，文字在聊天里；去语音里点自动朗读开关重新选一下';
-        if (card) card.setSpeakFailed(msg); else toast(msg, { type: 'error' });
-      }
+      const msg = speakGateMessage(gate);
+      if (card && msg) card.setSpeakFailed(msg);
+      else if (!card && gate.reason === 'tts-unknown') toast('朗读模式读不出来（设置可能损坏），这句没出声，文字在聊天里；去语音里点自动朗读开关重新选一下', { type: 'error' });
       return gate;
     }
     const voice = globalThis.__saVoice;
@@ -481,7 +487,10 @@ export function createAssembly(ctx) {
         mode: avatarStore.getIntimacy(),
         emotion: (() => { try { return emotion.snapshot(personaId); } catch { return null; } })(),
         hook: recentHook(personaId), intimacyLevel: intimacyLevelOf(personaId),
-        guardExit: () => exitGuard(epoch, personaId),
+        harem: haremList(personaId), privateMode: isPrivate(),
+        // 守卫按目标 bot：非当前形象不要求「当前就是她」，世代/私密/暂停照查
+        guardExit: (targetId) => exitGuard(epoch,
+          targetId && targetId !== personaId ? null : personaId),
       });
       if (decision.suppressedAfterDeliver
         && decision.delivered && decision.delivered !== 'none') {
@@ -519,7 +528,8 @@ export function createAssembly(ctx) {
         // 出声要有停止出口：闸过就出卡（正在说·停止），关卡停播；
         // 闸不过 maybeSpeakProactive 内部明说失败原因（无桥等）
         let card = null;
-        if (proactiveSpeakGateNow().speak) {
+        // 非当前形象主动只走通知+未读角标，不抢当前陪伴出卡出声
+        if (decision.personaId === personaId && proactiveSpeakGateNow().speak) {
           card = showGreetingCard({
             name: decision.title, avatarSrc: avatarStore.currentAssistant().src,
             body: decision.body, chips: [],
@@ -534,7 +544,9 @@ export function createAssembly(ctx) {
             onDismiss: () => { proactiveSpeakStop?.(); proactiveSpeakStop = null; },
           });
         }
-        if (exitGuard(epoch, personaId).ok) maybeSpeakProactive(decision.body, card);
+        if (decision.personaId === personaId && exitGuard(epoch, personaId).ok) {
+          maybeSpeakProactive(decision.body, card);
+        }
       }
       void scheduleCareWake().catch(() => {});
       return decision;
@@ -568,10 +580,13 @@ export function createAssembly(ctx) {
       wake = await proactive.nextWakeAsync({
         persona: personaId, mode: avatarStore.getIntimacy(),
         hook: recentHook(personaId), intimacyLevel: intimacyLevelOf(personaId),
-        guardExit: () => exitGuard(epoch, personaId),
+        harem: haremList(personaId), privateMode: isPrivate(),
+        guardExit: (targetId) => exitGuard(epoch,
+          targetId && targetId !== personaId ? null : personaId),
       });
     } catch { wake = null; }
-    const guard = exitGuard(epoch, personaId);
+    const wakePersonaId = wake?.personaId || personaId;
+    const guard = exitGuard(epoch, wakePersonaId !== personaId ? null : personaId);
     if (!guard.ok) {
       if (guard.reason === 'paused-today' || guard.reason === 'private') {
         await rawCancelCareWakeNative();
@@ -585,7 +600,8 @@ export function createAssembly(ctx) {
     try {
       const r = await native.scheduleCare({
         id: `wake-${wake.signal}-${wake.fireAt}`,
-        fireAt: wake.fireAt, title: wake.title, body: wake.body, personaId,
+        fireAt: wake.fireAt, title: wake.title, body: wake.body,
+        personaId: wakePersonaId, // 深链直达预约的那位（可能是被冷落的她）
       });
       if (r && r.scheduled === false) throw new Error('原生预约没设上');
     } catch {
@@ -598,12 +614,12 @@ export function createAssembly(ctx) {
     }
     scheduleFailAnnounced = false;
     // 原生往返期间状态又变（暂停/私密/切形象）：立即取消刚设的预约
-    const guard2 = exitGuard(epoch, personaId);
+    const guard2 = exitGuard(epoch, wakePersonaId !== personaId ? null : personaId);
     if (!guard2.ok) {
       await rawCancelCareWakeNative();
       return { ok: false, reason: guard2.reason };
     }
-    const noted = proactive.noteScheduledWake(wake, personaId);
+    const noted = proactive.noteScheduledWake(wake, wakePersonaId);
     if (!noted || noted.persisted === false) {
       // 账没存上：取消刚设的原生预约，不留「通知会响但回
       // App 落不了流」的孤账；取消也失败明说可能还会响。
@@ -614,6 +630,7 @@ export function createAssembly(ctx) {
         { type: 'error' });
       return { ok: false, reason: 'note-failed', cancelled };
     }
+
     return { ok: true, wake };
   }
 

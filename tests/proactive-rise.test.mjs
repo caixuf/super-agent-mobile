@@ -296,6 +296,6 @@ test('proactive 情绪文案走大模型：场景+事实+短句；nextWake 时�
   p2.noteChat(at(10));
   const wake = p2.nextWake({ now: at(10, 30), persona: 'xiaotao', mode: 'assistant' });
   assert.equal(wake.signal, 'time-context');
-  assert.equal(wake.fireAt, at(11, 30));
+  assert.ok(wake.fireAt >= at(11, 30) && wake.fireAt < at(11, 45), `fireAt=${wake.fireAt}`); // 窗口起 15 分钟内抖动
   assert.match(wake.body, /吃了吗/);
 });
