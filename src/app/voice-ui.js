@@ -77,15 +77,23 @@ const HOLD_MS = HOLD_TOLERANCE.micHoldMs;
 const CANCEL_SLIDE_PX = HOLD_TOLERANCE.cancelSlidePx;
 
 // TTS 朗读模式：auto=语音回复自动朗读（旧行为）；manual=
-// 回复先出文字，点「朗读这条」才出声。持久化本机，默认 auto。
+// 回复先出文字，点「朗读这条」才出声。持久化本机。
+// fail-closed（G线 P1，与 greeting.resolveTtsMode 同口径）：
+// 从未设置默认 auto；垃圾值/存储损坏/读失败='unknown'，
+// 未知不自动出声（manual 偏好损坏不许被当 auto 念出来），
+// UI 明说让用户点开关重新选；重新选（save）才落盘覆盖。
 export const TTS_MODE_KEY = 'sa_voice_tts_mode_v1';
-export const normalizeTtsMode = (v) => (v === 'manual' ? 'manual' : 'auto');
+export const normalizeTtsMode = (v) => (v === null || v === undefined ? 'auto'
+  : v === 'auto' || v === 'manual' ? v : 'unknown');
 export function loadTtsMode(storage = globalThis.localStorage) {
-  try { return normalizeTtsMode(storage?.getItem(TTS_MODE_KEY)); }
-  catch { return 'auto'; }
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return 'unknown';
+    return normalizeTtsMode(storage.getItem(TTS_MODE_KEY));
+  } catch { return 'unknown'; }
 }
 export function saveTtsMode(mode, storage = globalThis.localStorage) {
   const m = normalizeTtsMode(mode);
+  if (m === 'unknown') return m; // 垃圾值不落盘，不覆盖原偏好
   try { storage?.setItem(TTS_MODE_KEY, m); } catch { /* 存不下只影响下次打开，本次照常生效 */ }
   return m;
 }
@@ -155,7 +163,8 @@ export function ttsPrivacyNotice(route) {
 // （fail-closed，与出站闸同口径）不自动读，只出文字等用户
 // 亲手点「朗读这条」。确证未开私密 + auto 才自动出声。
 export function shouldAutoSpeak({ mode, privateState } = {}) {
-  return normalizeTtsMode(mode) === 'auto' && privateState === 'off';
+  // 只认确证 auto：manual/unknown/垃圾值都不自动出声。
+  return mode === 'auto' && privateState === 'off';
 }
 
 /**
@@ -666,11 +675,12 @@ export function mountVoiceUi(anchor, props = {}) {
   // 未知 fail-closed 不自动朗读）。
   function privateState() {
     try {
+      // update({privateMode}) 是运行时最新值，压过回调与挂载初值
+      // （装配层变化时真传，见 assembly refreshEnv）。
+      if (privateOverride !== undefined) return privateOverride ? 'on' : 'off';
       if (typeof props.isPrivateMode === 'function') {
         return props.isPrivateMode() ? 'on' : 'off';
       }
-      // update({privateMode}) 是运行时最新值，压过挂载初值。
-      if (privateOverride !== undefined) return privateOverride ? 'on' : 'off';
       if (props.privateMode !== undefined) return props.privateMode ? 'on' : 'off';
       return privateModeGateState().state;
     } catch { return 'unknown'; }
@@ -914,15 +924,18 @@ export function mountVoiceUi(anchor, props = {}) {
     show(ttsRow, ['ready', 'listening', 'thinking', 'speaking'].includes(state)
       && !isUnavailable);
     ttsToggle.textContent = ttsMode === 'auto'
-      ? '自动朗读：开' : '自动朗读：关（手动朗读）';
+      ? '自动朗读：开' : ttsMode === 'manual' ? '自动朗读：关（手动朗读）'
+        : '自动朗读：读不出来，点一下重新选';
     ttsToggle.setAttribute('aria-pressed', String(ttsMode === 'auto'));
     ttsToggle.classList.toggle('is-on', ttsMode === 'auto');
     const vl = voiceLabel();
     voiceNameEl.textContent = vl ? `· ${vl}` : '';
     // 私密态自动朗读已关闸，明说原因不装开关失效；外放路由常驻明示。
-    ttsRouteEl.textContent = privateState() !== 'off' && ttsMode === 'auto'
-      ? '· 私密模式不自动朗读，点「朗读这条」才出声'
-      : `· ${ttsPrivacyNotice(audioRoute)}`;
+    ttsRouteEl.textContent = ttsMode === 'unknown'
+      ? '· 朗读模式读不出来（设置可能损坏），先不自动朗读，点上面开关重新选'
+      : privateState() !== 'off' && ttsMode === 'auto'
+        ? '· 私密模式不自动朗读，点「朗读这条」才出声'
+        : `· ${ttsPrivacyNotice(audioRoute)}`;
     thinkDots.hidden = state !== 'thinking';
     orbMic.hidden = state === 'thinking' || state === 'speaking';
     orbSpeak.hidden = state !== 'speaking';
@@ -970,7 +983,7 @@ export function mountVoiceUi(anchor, props = {}) {
       hint.textContent = draftText
         ? `${draftNotice()}。确认没问题点「发送这句」，不要就丢弃`
         : replyText
-          ? (ttsMode === 'manual' || privateState() !== 'off'
+          ? (ttsMode !== 'auto' || privateState() !== 'off'
             ? `点「朗读这条」听回复（${ttsPrivacyNotice(audioRoute)}），或按住继续说`
             : '点「朗读这条」再听一遍，或按住继续说')
           : '按住说话，松开发送 · 上滑取消';
@@ -1358,7 +1371,9 @@ export function mountVoiceUi(anchor, props = {}) {
     if (!reply) { closeSheet(); return; } // 真核心但聊天层未回传文本：不编造朗读
     replyText = reply.trim();
     if (!shouldAutoSpeak({ mode: ttsMode, privateState: privateState() })) {
-      noticeText = ttsMode === 'manual' ? '' : '私密模式不自动朗读';
+      noticeText = ttsMode === 'manual' ? ''
+        : ttsMode === 'unknown' ? '朗读模式读不出来，先不自动朗读，点自动朗读开关重新选'
+          : '私密模式不自动朗读';
       setState('ready');
       return;
     }

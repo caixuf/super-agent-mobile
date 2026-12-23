@@ -3,7 +3,8 @@
 // 关闭钮或 9 秒自动收起。卡只是入口：这句话已落进她的聊天流，
 // 收起不蒸发。foot 简化一行（今天第几次）+「暂停今天」一键停，
 // 账本细节在形象页。触摸/聚焦卡面暂停 9 秒计时（正在看不收走），
-// 移开/失焦后重新计时。出声时卡面明示「正在说 · 扬声器/耳机」
+// 移开/失焦后重新计时。出声时卡面明示正在说+路由诚实口径
+// （连着耳机只说连着、走哪条以系统为准，不冒充耳机里）
 // + 停止钮；关卡即停播（onDismiss 由装配层停 TTS）。
 // 不抢焦点、不挡输入（pointer 只在卡面）。
 import { el, iconEl } from './primitives.js';
@@ -72,6 +73,9 @@ export function showGreetingCard({
   // 离开后重新计满 9 秒。出声期间同样不收走（停播钮要够得着）。
   let timer = null;
   let speaking = false;
+  // 出声终态（播完/用户停/失败）：终态后异步回填的路由不许
+  // 把「正在说」行复活；一张卡只念一句，终态即封口。
+  let speakDone = false;
   const armTimer = () => {
     clearTimeout(timer);
     timer = setTimeout(() => dismissGreetingCard(), AUTO_DISMISS_MS);
@@ -90,6 +94,7 @@ export function showGreetingCard({
   stopBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     speaking = false;
+    speakDone = true;
     speakRow.hidden = true;
     if (typeof live?.onStopSpeak === 'function') live.onStopSpeak();
     armTimer();
@@ -101,14 +106,18 @@ export function showGreetingCard({
   });
   return {
     dismiss: dismissGreetingCard,
-    /** 出声开始：route='speaker'|'headset'|'unknown'，明示扬声器/耳机。 */
+    /** 出声开始/路由回填：route='speaker'|'headset'|'unknown'。
+     *  诚实口径：原生只测得到连没连耳机，测不到媒体流实际
+     *  走哪条——连着耳机明说以系统为准，不冒充「耳机里」。 */
     setSpeaking({ route = 'unknown', onStop } = {}) {
-      if (!live || live.card !== card) return;
+      if (!live || live.card !== card || speakDone) return;
       speaking = true;
       live.onStopSpeak = onStop;
       holdTimer();
       speakLabel.textContent = route === 'headset'
-        ? '正在说 · 耳机里' : route === 'speaker' ? '正在说 · 扬声器' : '正在说';
+        ? '正在说 · 连着耳机，走哪条以系统为准'
+        : route === 'speaker' ? '正在说 · 没连耳机，扬声器出声'
+          : '正在说 · 扬声器或耳机以系统为准';
       stopBtn.hidden = false;
       speakRow.hidden = false;
     },
@@ -116,13 +125,16 @@ export function showGreetingCard({
     setSpoken() {
       if (!live || live.card !== card) return;
       speaking = false;
+      speakDone = true;
       speakRow.hidden = true;
       armTimer();
     },
-    /** 出声失败明说（模型没下好等），不静默 console。 */
+    /** 出声失败明说（模型没下好等），不静默 console；
+     *  用户已停播后迟到的失败不复活出声行。 */
     setSpeakFailed(message) {
-      if (!live || live.card !== card) return;
+      if (!live || live.card !== card || speakDone) return;
       speaking = false;
+      speakDone = true;
       speakLabel.textContent = message || '没能出声，文字在聊天里';
       stopBtn.hidden = true;
       speakRow.hidden = false;

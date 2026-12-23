@@ -104,7 +104,8 @@ test('纯函数：滑移分区/迟滞/横滑容忍、短按判定、时长格式
   assert.equal(loadTtsMode(st), 'auto');
   saveTtsMode('manual', st);
   assert.equal(loadTtsMode(st), 'manual');
-  assert.equal(saveTtsMode('bogus', st), 'auto');
+  assert.equal(saveTtsMode('bogus', st), 'unknown', '垃圾值 fail-closed 不当 auto');
+  assert.equal(loadTtsMode(st), 'manual', '垃圾 save 不覆盖原偏好');
   assert.match(humanVoiceError({ code: 'voice/tts-failed', message: 'boom' }),
     /没能读出声/);
 });

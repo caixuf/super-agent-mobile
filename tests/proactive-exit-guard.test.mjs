@@ -429,7 +429,7 @@ test('装配 主动出声失败卡面明说；出声中卡面停止钮停播', a
   resetWorld();
 });
 
-test('问候卡出声行：明示耳机+停止钮停播，触摸暂停计时不误触', async () => {
+test('问候卡出声行：连着耳机诚实口径+停止钮停播，触摸暂停计时不误触', async () => {
   resetWorld();
   const { showGreetingCard } = await import('../src/components/greeting-card.js');
   let stopped = 0;
@@ -441,7 +441,7 @@ test('问候卡出声行：明示耳机+停止钮停播，触摸暂停计时不�
   });
   card.setSpeaking({ route: 'headset', onStop: () => { stopped += 1; } });
   const el = document.querySelector('.greeting-card');
-  assert.match(el.textContent, /正在说 · 耳机里/);
+  assert.match(el.textContent, /正在说 · 连着耳机，走哪条以系统为准/); // 诚实口径不冒充耳机里
   el.querySelector('.greeting-card__speak-stop').click();
   assert.equal(stopped, 1);
   assert.equal(tapped, 0, '点停止不误触进聊天');

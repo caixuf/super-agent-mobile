@@ -528,14 +528,19 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       }
       // 出口复查（生成 await 期间用户可能开私密/点暂停/切形象/
       // 关总开关）：任一命中整条作废，不发通知不记账不明说假消息。
-      const guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
-      if (guard && guard.ok === false) {
-        return { send: false, reason: guard.reason || 'exit-blocked', signal: pick.signal };
-      }
-      const freshGate = loadState();
-      if (!loadSettings().enabled) return { send: false, reason: 'disabled', signal: pick.signal };
-      if (freshGate.pausedDate === dateKey(at)) {
-        return { send: false, reason: 'paused-today', signal: pick.signal };
+      // guard 本身抛错 fail-closed（读不到状态按拦下，不放行）。
+      const checkExit = () => {
+        try {
+          const g = typeof input.guardExit === 'function' ? input.guardExit() : null;
+          if (g && g.ok === false) return g.reason || 'exit-blocked';
+        } catch { return 'guard-unknown'; }
+        if (!loadSettings().enabled) return 'disabled';
+        if (loadState().pausedDate === dateKey(at)) return 'paused-today';
+        return null;
+      };
+      const blockedBefore = checkExit();
+      if (blockedBefore) {
+        return { send: false, reason: blockedBefore, signal: pick.signal };
       }
       // 通知唯一 id：同信号多次主动不互相覆盖（旧版 id=signal 单槽）
       const msgId = `care-${botId}-${pick.signal}-${at}`;
@@ -543,6 +548,21 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (deliver) {
         try { delivered = await deliver({ id: msgId, signal: pick.signal, title, body, personaId: botId }) || 'ok'; }
         catch { return { send: false, reason: 'deliver-failed', signal: pick.signal }; }
+      }
+      // 投递后复查（G线 P1）：deliver await 期间用户点暂停/开
+      // 私密/切形象/关总开关——通知可能已经发出去了，收不回；
+      // 但记账/未读/落流/出卡一律停，明说不一致，不假装没发过、
+      // 也不假装完整送达。装配层据 suppressedAfterDeliver 明说。
+      const blockedAfter = checkExit();
+      if (blockedAfter) {
+        return {
+          send: false, reason: blockedAfter, signal: pick.signal,
+          id: msgId, personaId: botId, at, title, body, delivered,
+          suppressedAfterDeliver: true,
+          notice: delivered !== 'none'
+            ? '这条主动通知已经发出去了，但你刚暂停/开了私密/切了形象，我没把它记账、也没落进聊天记录，通知和记录对不上是这么回事'
+            : '这条主动刚要发，你刚暂停/开了私密/切了形象，已经拦下，没发也没记账',
+        };
       }
       // 竞态合并：投递期间 noteChat 可能已落盘，重读取该 bot lastChatAt 最大值
       const fresh = loadState();
@@ -635,8 +655,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         intimacyLevel: input.intimacyLevel,
         fallback: wake.body, maxChars: 90, mustInclude,
       });
-      // 出口复查：生成期间暂停/私密/切形象，预约整条作废不落原生
-      const guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      // 出口复查：生成期间暂停/私密/切形象，预约整条作废不落原生；
+      // guard 抛错 fail-closed 同样作废。
+      let guard = null;
+      try {
+        guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      } catch { return null; }
       if (guard && guard.ok === false) return null;
       if (!loadSettings().enabled || this.isPausedToday()) return null;
       return { ...wake, body: gen.text, source: gen.source };
@@ -708,8 +732,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         title: wake.title || '', body: wake.body,
         personaId: resolvePersona(personaId).id,
       };
-      saveState(s);
-      return s.pendingWake;
+      // 落盘回读验证：存不下 persisted:false 明说，装配层据此
+      // 取消原生预约，不留「通知会响但回 App 落不了流」的孤账。
+      const wrote = saveState(s);
+      const persisted = wrote !== false
+        && loadState().pendingWake?.id === s.pendingWake.id;
+      return { ...s.pendingWake, persisted };
     },
     /** 预约取消/被新预约顶掉/私密开启：清掉待触发账（不落流、不计数）。 */
     dropPendingWake() {
@@ -745,11 +773,21 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         body: wake.body, delivered: 'native-wake', source: 'scheduled' }].slice(-50);
       s.unread = { ...(s.unread || {}),
         [wake.personaId]: ((s.unread || {})[wake.personaId] || 0) + 1 };
-      saveState(s);
-      return wake;
+      // 落盘回读验证：清账/计数没存上 persisted:false 明说，
+      // 账还留着（旧 pendingWake 还在盘上），下次 drain 再对
+      // 一次（落流按 id 去重，不重复落两条），不假装清了。
+      const wrote = saveState(s);
+      const persisted = wrote !== false && loadState().pendingWake === null;
+      return { ...wake, persisted };
     },
-    /** 兼容旧口径：peek+ack 一步（新装配层走 peek→落流→ack）。 */
+    /** 兼容旧口径：peek+ack 一步（新装配层走 peek→落流→ack）。
+     *  暂停今天查：暂停期间到点的预约不落流不计数，账清掉
+     *  （通知原生可能已响，落流这步尊重暂停，不事后补塞）。 */
     drainFiredWake(at = now()) {
+      if (loadState().pausedDate === dateKey(at)) {
+        this.dropPendingWake();
+        return null;
+      }
       const wake = this.peekFiredWake(at);
       return wake ? this.ackFiredWake(wake.id, at) : null;
     },

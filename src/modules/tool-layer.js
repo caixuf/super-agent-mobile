@@ -357,9 +357,13 @@ happy: '开心', sorry: '委屈但靠谱', offline: '和电脑失联了，先陪
 // 过期——主机可能真办了，自动过期等于放行干两遍；出口明说在
 // dup 文案与胶囊按钮（「确认重派」/「算了清账」），用户随时可清。
 // 近似变体（包含/编辑距离高相似）只在 24h 时间窗内拦，免得老账
-// 误伤正常新任务。变体宁可漏拦不误伤：数字序列不同、单字主体
-// 替换（文件a≠文件b、服务a≠服务b、周报≠月报）或单字主体增删
-// 一律不算变体——主体差一个字就是另一件，换说法靠同义表+exact 拦。
+// 误伤正常新任务。变体宁可漏拦不误伤：数字序列不同、主体
+// 替换（文件a≠文件b、服务a≠服务b、周报≠月报）、主体增删
+// （1 字 2 字都算，文件ab≠文件）、语义符号差异（config-a≠
+// config_a、a@b≠a#b）、否定有无不同（不要备份≠备份）一律
+// 不算变体——主体差一点就是另一件，换说法靠同义表+exact 拦。
+// 中文数字：逐位串逐位拼（一二三=123、二零二六=2026，不塌陷
+// 成末位）、十分钟=10分钟、拾=10（大写数字同口径）。
 export const UNKNOWN_DUP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const TASK_PREFIXES = ['麻烦您', '麻烦你', '请您', '请你', '拜托你', '帮个忙',
 '帮我', '帮忙', '麻烦', '拜托', '劳驾', '劳烦', '辛苦你',
@@ -379,8 +383,10 @@ const TASK_SYNONYMS = [
 [/撰写|编写|起草/g, '写'],
 [/运行/g, '跑'],
 [/处理|搞定|弄好|解决掉|解决|办好|办妥/g, '处理'],
-[/启动|开启|打开/g, '开'],
-[/关闭|关掉|停掉|停止/g, '关'],
+[/启动|开启|打开|开始/g, '开'],
+[/关闭|关掉|停掉|停止|终止|关停|停下/g, '关'],
+[/发送|发出/g, '发'],
+[/撤销/g, '取消'],
 [/修改|改好/g, '改'],
 [/添加|新增|加上/g, '加'],
 [/复制|拷贝/g, '复制'],
@@ -391,10 +397,17 @@ const TASK_SYNONYMS = [
 // 中文数字归一（合理范围：个位到亿、点后小数、阿拉伯+万/亿/千/百）。
 // 一起/一直/一般这类词里的一也会转成 1，但两侧同词同转、不影响相等；
 // 一下/一遍先剥，免得「算一下73」转成「算1下73」。
-const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-const CN_SMALL = { 十: 10, 百: 100, 千: 1000 };
-const CN_BIG = { 万: 10000, 亿: 100000000 };
+const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 幺: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+壹: 1, 贰: 2, 叁: 3, 肆: 4, 伍: 5, 陆: 6, 柒: 7, 捌: 8, 玖: 9 };
+const CN_SMALL = { 十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000 };
+const CN_BIG = { 万: 10000, 萬: 10000, 亿: 100000000, 億: 100000000 };
 function parseCnInt(str) {
+// 纯逐位数字串（一二三号/二零二六年）逐位拼，不塌陷成末位：
+// 一二三=123≠三=3，二零二六=2026。带单位的（一百/二十一）
+// 走下面的位值解析。
+if (str.length >= 2 && [...str].every((ch) => ch in CN_DIGIT)) {
+return Number([...str].map((ch) => CN_DIGIT[ch]).join(''));
+}
 let total = 0; let section = 0; let num = null;
 for (const ch of str) {
 if (ch in CN_DIGIT) num = CN_DIGIT[ch];
@@ -403,10 +416,11 @@ else if (ch in CN_BIG) { total += (section + (num ?? 0)) * CN_BIG[ch]; section =
 }
 return total + section + (num ?? 0);
 }
+const CN_NUM_RE = /(?<![\d.])[零〇一幺二两三四五六七八九壹贰叁肆伍陆柒捌玖十拾百佰千仟万萬亿億]+(?:点[零〇一幺二三四五六七八九]+)?/g;
 function convertCnNumerals(s) {
-return s.replace(/[零〇一二两三四五六七八九十百千万亿]+(?:点[零〇一二三四五六七八九]+)?/g, (m) => {
-// 单个单位字不转（1.5万的万留给阿拉伯+单位规则，十分的十两侧同留）
-if (/^[十百千万亿]$/.test(m)) return m;
+// (?<![\d.])：阿拉伯数字后的单位（1.5万/3百）留给下面的
+// 阿拉伯+单位规则；独立单位字照转（十分钟=10分钟、拾=10）。
+return s.replace(CN_NUM_RE, (m) => {
 const [intPart, fracPart] = m.split('点');
 const intVal = parseCnInt(intPart);
 if (!fracPart) return String(intVal);
@@ -453,9 +467,13 @@ export const taskFingerprint = normalizeTaskText;
 function digitSeq(s) {
 return (s.match(/\d+(?:[.:]\d+)*/g) || []).join(',');
 }
-// 编辑距离 + 差异性质：主体字替换（a↔b、周↔月）或单字主体增删
-// 判「不同任务」；纯功能字增删（并/里/时…）才算换说法变体。
+// 编辑距离 + 差异性质（宁漏不误）：主体字替换（a↔b、周↔月）、
+// 语义符号替换（config-a↔config_a、a@b↔a#b，variant 层不许
+// 抵消语义符号）、任何主体字增删（1 字、2 字都算，文件ab≠文件）
+// 一律判「不同任务」；只有纯功能字增删（并/里/时…）才算换
+// 说法变体。换说法靠同义表+exact 拦，variant 只兜功能字差异。
 const FUNCTION_CHARS = new Set([...'并和与里上下中前后时就都也还再又的了把将给到在是为对从向往跟同及或但而若则被让使由以于之其这那']);
+const SEMANTIC_SYMBOLS = new Set([...'.:_#@-+*/=<>%']);
 function editDiff(a, b) {
 const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
 for (let j = 1; j <= b.length; j++) dp[0][j] = j;
@@ -471,7 +489,8 @@ while (i > 0 || j > 0) {
 if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
 && (a[i - 1] === b[j - 1] || dp[i][j] < dp[i - 1][j] + 1 && dp[i][j] < dp[i][j - 1] + 1)) {
 if (a[i - 1] !== b[j - 1]
-&& /[\p{L}\p{N}]/u.test(a[i - 1]) && /[\p{L}\p{N}]/u.test(b[j - 1])) contentSub = true;
+&& ((/[\p{L}\p{N}]/u.test(a[i - 1]) && /[\p{L}\p{N}]/u.test(b[j - 1]))
+|| SEMANTIC_SYMBOLS.has(a[i - 1]) || SEMANTIC_SYMBOLS.has(b[j - 1]))) contentSub = true;
 i -= 1; j -= 1;
 } else if (i > 0 && dp[i][j] === dp[i - 1][j] + 1) {
 if (!FUNCTION_CHARS.has(a[i - 1])) contentInsDel += 1;
@@ -483,7 +502,7 @@ j -= 1;
 }
 return {
 ratio: 1 - dp[a.length][b.length] / Math.max(a.length, b.length),
-subjectDiff: contentSub || contentInsDel === 1,
+subjectDiff: contentSub || contentInsDel >= 1,
 };
 }
 // 返回 'exact'（归一相等）/ 'variant'（24h 窗内近似变体）/ null。
@@ -495,6 +514,10 @@ const b = entry?.args?.task ? normalizeTaskText(entry.args.task)
 : (entry?.fingerprint || '');
 if (!a || !b) return null;
 if (a === b) return 'exact';
+// 否定守卫：不要备份≠备份、别删≠删——否定词有无不同就是
+// 相反的事，variant 层不许把否定差异抹平（宁漏不误）。
+const negationCount = (s) => [...s].filter((c) => '不别勿没无未非'.includes(c)).length;
+if (negationCount(a) !== negationCount(b)) return null;
 const at = Number(entry?.at || entry?.dispatchedAt || entry?.queuedAt || 0);
 if (at && nowMs - at > UNKNOWN_DUP_WINDOW_MS) return null;
 if (Math.min(a.length, b.length) < 6) return null;
@@ -1175,7 +1198,13 @@ retryOld = u;
 effArgs = { ...u.args, task: args.task || u.args.task, title: args.title || u.args.title };
 base = q.filter((x) => x.id !== u.id);
 }
-const dupEntry = unknowns.find((u) => u.id !== retryId
+// 防重复派扩到全部未终态（G线 P1）：queued（连上就会办）/
+// sending（正在派）/unknown（状态未明）同内容（归一/变体同
+// 口径）都拦；终态 done/failed 不拦（办完重派是正常新任务）。
+// 重派也查 base 里的在途 fresh 件：旧账清掉不等于可以和
+// 正在办的同内容件双派。
+const dupEntry = base.find((u) => u.id !== retryId
+&& ['queued', 'sending', 'unknown'].includes(u.status)
 && sameTaskKind(effArgs.task, u, now()));
 if (dupEntry) {
 return { value: { kind: 'dup', dup: dupEntry,
@@ -1208,11 +1237,22 @@ return { ok: false, error: 'unknown-not-found', forModel: msg, human: msg };
 }
 if (d.kind === 'dup') {
 const variant = d.dupKind === 'variant';
+const dupStatus = d.dup.status || 'unknown';
+const statusLabel = { queued: '排队中', sending: '正在派给后台', unknown: '状态未明' }[dupStatus]
+|| dupStatus;
+const exitHint = dupStatus === 'queued'
+? '它连上就会办，等它办完、或取消排队后再派新的。'
+: dupStatus === 'sending'
+? '先用 task_status 查它的进度，办完再派新的。'
+: '先用 task_status 对账；同内容未清账前会一直拦、不会自动过期，用户想重派让他点胶囊「确认重派」，不想等了点「算了清账」。';
 const msg = (variant
-? `这件说法变了，但和本地单号 ${d.dup.id} 那件状态未明的任务像是同一件，我先不重复派，免得主机干两遍。先用 task_status 对账；用户想重派让他点胶囊「确认重派」，不想等了点「算了清账」。`
-: `这件和本地单号 ${d.dup.id} 那件状态未明的任务是同一件（归一后内容相同），我先不重复派，免得主机干两遍。先用 task_status 对账；同内容未清账前会一直拦、不会自动过期，用户想重派让他点胶囊「确认重派」，不想等了点「算了清账」。`)
+? `这件说法变了，但和本地单号 ${d.dup.id} 那件${statusLabel}的任务像是同一件，我先不重复派，免得主机干两遍。${exitHint}`
+: `这件和本地单号 ${d.dup.id} 那件${statusLabel}的任务是同一件（归一后内容相同），我先不重复派，免得主机干两遍。${exitHint}`)
 + (retryId ? tokenKeptNote : '');
-return { ok: false, error: 'unknown-duplicate', unknownId: d.dup.id, dupKind: d.dupKind, forModel: msg, human: msg };
+return { ok: false,
+error: dupStatus === 'unknown' ? 'unknown-duplicate' : 'duplicate-inflight',
+unknownId: d.dup.id, dupId: d.dup.id, dupStatus, dupKind: d.dupKind,
+forModel: msg, human: msg };
 }
 if (d.kind === 'queue-full') {
 const msg = `排队已经满了（${QUEUE_CAP} 件），先等连上办完再派新的。`

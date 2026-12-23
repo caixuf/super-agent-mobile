@@ -288,8 +288,12 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
         maxChars: 60,
       });
       // 出口复查（生成 await 期间用户可能开私密/点暂停/切形象）：
-      // 装配层 guardExit 逐出口查，拦下不记账不出卡不落流不出声。
-      const guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      // 装配层 guardExit 逐出口查，拦下不记账不出卡不落流不出声；
+      // guard 抛错 fail-closed（状态读不到按拦下，不放行）。
+      let guard = null;
+      try {
+        guard = typeof input.guardExit === 'function' ? input.guardExit() : null;
+      } catch { return { greet: false, reason: 'guard-unknown' }; }
       if (guard && guard.ok === false) return { greet: false, reason: guard.reason || 'exit-blocked' };
       const body = d.sentence
         ? `${gen.text}${/[。！？…]$/.test(gen.text) ? '' : '。'}${d.sentence}`
@@ -579,4 +583,24 @@ export function proactiveSpeakGate({
   if (inQuiet) return { speak: false, reason: 'quiet-hours' };
   if (foreground !== true) return { speak: false, reason: 'background' };
   return { speak: true, reason: 'ok' };
+}
+
+/**
+ * TTS 朗读模式解析（出声闸 fail-closed，G线 P1）：与 voice-ui
+ * loadTtsMode 同口径——从未设置（null/undefined）默认 auto；
+ * 存了 auto/manual 照存的；垃圾值/存储损坏/读失败一律
+ * 'unknown'，未知不自动出声（manual 偏好损坏不许被当 auto
+ * 念出来），装配层明说让用户去语音设置重新选。
+ */
+export const TTS_MODE_KEY = 'sa_voice_tts_mode_v1';
+export function resolveTtsMode(raw) {
+  if (raw === null || raw === undefined) return 'auto'; // 未设置默认 auto
+  if (raw === 'auto' || raw === 'manual') return raw;
+  return 'unknown'; // 垃圾值/损坏：不猜
+}
+export function readTtsMode(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return 'unknown';
+    return resolveTtsMode(storage.getItem(TTS_MODE_KEY));
+  } catch { return 'unknown'; } // 读失败不猜 auto
 }
