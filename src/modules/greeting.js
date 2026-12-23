@@ -34,6 +34,7 @@ export const GREETING_DEFAULTS = Object.freeze({
   silence: true, // 沉默主动开场（设置可关）
   emotion: true, // 情绪高点主动发（设置可关）
   timeContext: true, // 时段情境主动关心（设置可关）
+  speak: false, // 主动开口出声默认关（克制）：开后还要 TTS 自动朗读开着才念
   quietStart: 23, // 静默时段 23:00–07:00（只拦沉默/情绪/时段触发）
   quietEnd: 7,
   silenceAfterMs: 25 * 60 * 1000, // 没说话这么久算沉默
@@ -73,6 +74,7 @@ export function normalizeGreetingSettings(raw) {
     silence: s.silence !== false,
     emotion: s.emotion !== false,
     timeContext: s.timeContext !== false,
+    speak: s.speak === true,
     quietStart: hour(s.quietStart, GREETING_DEFAULTS.quietStart),
     quietEnd: hour(s.quietEnd, GREETING_DEFAULTS.quietEnd),
     silenceAfterMs: Number.isFinite(s.silenceAfterMs)
@@ -190,11 +192,13 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
         return {
           v: 2,
           lastSeenAt: Number.isFinite(s.lastSeenAt) ? s.lastSeenAt : 0,
+          // 暂停今天是用户级一份（所有 bot 一起停），存日期串跨日自动恢复
+          pausedDate: typeof s.pausedDate === 'string' ? s.pausedDate : '',
           bots,
         };
       }
     } catch { /* 脏数据回默认 */ }
-    return { v: 2, lastSeenAt: 0, bots: {} };
+    return { v: 2, lastSeenAt: 0, pausedDate: '', bots: {} };
   }
   const saveState = (s) => kv.set(GREETING_STATE_KEY, JSON.stringify(s));
   const botOf = (state, personaId) => {
@@ -284,6 +288,7 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       state.lastSeenAt = at;
       const deny = (reason) => { saveState(state); return { greet: false, reason }; };
       if (!settings.enabled) return deny('disabled');
+      if (state.pausedDate === dateKey(at)) return deny('paused-today');
       const today = dateKey(at);
       if (bot.greetDate !== today) {
         bot.greetDate = today; bot.greetPeriods = []; bot.countToday = 0;
@@ -406,8 +411,70 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       saveState(state);
       return {
         greet: true, reason: d.reason, title: d.title, body,
+        // 落聊天流的确定性 id：同一次主动开口重放/重评估不重复落两条
+        id: `greet-${d.personaId}-${d.at}-${d.triggerKind}`,
+        personaId: d.personaId, at: d.at,
         chips: source === 'fallback' ? [...d.chips, '离线文案'].slice(0, 4) : d.chips,
         period: d.period, source, trigger: d.trigger, triggerKind: d.triggerKind,
+      };
+    },
+    /** 一键暂停今天（用户级，所有 bot）；跨日自动恢复，不用记得开回来。 */
+    pauseToday(at = now()) {
+      const s = loadState();
+      s.pausedDate = dateKey(at);
+      saveState(s);
+      return s.pausedDate;
+    },
+    resumeToday() {
+      const s = loadState();
+      s.pausedDate = '';
+      saveState(s);
+    },
+    isPausedToday(at = now()) {
+      return loadState().pausedDate === dateKey(at);
+    },
+    /**
+     * 频率账（设置/主动卡明示用）：今天已主动几次/上限、距下次
+     * 最早时刻、静默时段、暂停态。nextEarliestAt=null 表示关着
+     * （没有下次）；等于 at 表示现在就可能开口（仍受信号/去重闸）。
+     */
+    ledger(personaId = 'xiaotao', at = now()) {
+      const settings = loadSettings();
+      const s = loadState();
+      const bot = normBot(s.bots[resolvePersona(personaId).id]);
+      const today = dateKey(at);
+      const countToday = bot.greetDate === today ? bot.countToday : 0;
+      const pausedToday = s.pausedDate === today;
+      const hour = new Date(at).getHours();
+      const quiet = inQuietHours(hour, settings);
+      const tomorrow = (() => {
+        const d = new Date(at);
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      })();
+      let nextEarliestAt = null;
+      if (settings.enabled) {
+        if (pausedToday || countToday >= settings.dailyCap) {
+          nextEarliestAt = tomorrow;
+        } else {
+          let earliest = bot.lastGreetAt
+            ? bot.lastGreetAt + settings.triggerGapMs : at;
+          if (quiet) {
+            // 静默结束时刻：晚间静默等次日 quietEnd，凌晨等今日 quietEnd
+            const d = new Date(at);
+            const endDay = hour >= settings.quietStart ? d.getDate() + 1 : d.getDate();
+            earliest = Math.max(earliest,
+              new Date(d.getFullYear(), d.getMonth(), endDay, settings.quietEnd).getTime());
+          }
+          nextEarliestAt = Math.max(at, earliest);
+        }
+      }
+      return {
+        enabled: settings.enabled, pausedToday, countToday,
+        dailyCap: settings.dailyCap,
+        remaining: Math.max(0, settings.dailyCap - countToday),
+        lastGreetAt: bot.lastGreetAt, nextEarliestAt,
+        quietStart: settings.quietStart, quietEnd: settings.quietEnd,
+        inQuiet: quiet, speak: settings.speak,
       };
     },
     clearTraces() {
@@ -415,4 +482,49 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       kv.remove(GREETING_STATE_KEY);
     },
   };
+}
+
+/** 时刻人话：今天 HH:MM / 明天 HH:MM / M月D日 HH:MM。 */
+export function humanTime(at, nowAt) {
+  const d = new Date(at);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const day = (t) => { const x = new Date(t); return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+  const diff = Math.round((day(at) - day(nowAt)) / 86400e3);
+  if (diff === 0) return `今天 ${hm}`;
+  if (diff === 1) return `明天 ${hm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+}
+
+/**
+ * 频率账一行人话（设置/主动卡共用，低密度不堆数）：
+ * 「今天她主动了 2/6 次 · 最早今天 15:45 后再开口 · 23:00–07:00 静默」
+ */
+export function formatGreetingLedger(ledger, at = Date.now()) {
+  if (!ledger?.enabled) return '主动问候关着，她不会先开口';
+  const quiet = `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默`;
+  if (ledger.pausedToday) {
+    return `今天已暂停主动，明天恢复 · 今天主动了 ${ledger.countToday}/${ledger.dailyCap} 次`;
+  }
+  const next = ledger.nextEarliestAt === null ? ''
+    : ledger.nextEarliestAt <= at ? '现在就可能开口'
+      : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再开口`;
+  return [`今天她主动了 ${ledger.countToday}/${ledger.dailyCap} 次`, next, quiet]
+    .filter(Boolean).join(' · ');
+}
+
+/**
+ * 主动出声闸（纯判定，装配层适配 TTS）：四条件全过才念——
+ * 用户开了「主动开口出声」+ TTS 自动朗读开着（manual 不念，
+ * 尊重手动模式）+ 不在静默时段 + 非私密 + App 在前台。
+ * 默认克制：speak 设置缺省关，任何一环未知都按不念处理。
+ */
+export function proactiveSpeakGate({
+  speakEnabled, ttsMode, inQuiet, privateMode, foreground,
+} = {}) {
+  if (speakEnabled !== true) return { speak: false, reason: 'speak-off' };
+  if (privateMode) return { speak: false, reason: 'private' };
+  if (ttsMode === 'manual') return { speak: false, reason: 'tts-manual' };
+  if (inQuiet) return { speak: false, reason: 'quiet-hours' };
+  if (foreground !== true) return { speak: false, reason: 'background' };
+  return { speak: true, reason: 'ok' };
 }

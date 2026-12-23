@@ -21,8 +21,8 @@ import {
   imageGenCapability as defaultCapability,
 } from '../modules/image-gen.js';
 import { mountAvatarStage } from './avatar-stage.js';
-import { createProactive } from '../modules/proactive.js';
-import { createGreeting } from '../modules/greeting.js';
+import { createProactive, formatProactiveLedger } from '../modules/proactive.js';
+import { createGreeting, formatGreetingLedger } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 import { composeIdentityPrompt } from '../modules/identity-anchor.js';
 
@@ -602,6 +602,12 @@ export function mountAvatarPicker(root, props = {}) {
           greeting.updateSettings({ timeContext: on });
           say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
         }),
+      careToggle('主动开口时出声', '默认关；开后她主动找你时会念出来（需自动朗读开着，深夜静默不出声）',
+        () => greeting.settings().speak,
+        (on) => {
+          greeting.updateSettings({ speak: on });
+          say(on ? '好，她主动开口时会出声叫你' : '已关，她主动开口只出文字', 'ok');
+        }),
       careToggle('吃醋联动', '每位形象独立聊天线；开后你切去找别人，她可能在朋友圈吃醋发一条（不看你们的私聊）',
         () => loadJealousy(localStorage).enabled,
         (on) => {
@@ -678,6 +684,37 @@ export function mountAvatarPicker(root, props = {}) {
         }),
     );
     root.append(careRows);
+    // 频率账明示 + 一键暂停今天：今天主动几次/上限、最早下次、
+    // 静默时段一行人话；暂停问候卡与主动通知一起停，跨日恢复。
+    const ledgerLine = el('p', 'avatar-picker__ledger');
+    const pauseBtn = el('button', 'avatar-picker__pause-today m-press-soft');
+    pauseBtn.type = 'button';
+    const paintLedger = () => {
+      const pid = store.currentAssistant().presetId;
+      const gl = greeting.ledger(pid);
+      const pl = care.ledger();
+      ledgerLine.textContent = [formatGreetingLedger(gl),
+        pl.enabled ? formatProactiveLedger(pl) : ''].filter(Boolean).join('；');
+      const paused = gl.pausedToday || pl.pausedToday;
+      pauseBtn.textContent = paused ? '恢复今天的主动' : '暂停今天的主动';
+      pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    };
+    pauseBtn.addEventListener('click', () => {
+      const pid = store.currentAssistant().presetId;
+      if (greeting.ledger(pid).pausedToday || care.ledger().pausedToday) {
+        greeting.resumeToday();
+        care.resumeToday();
+        say('好，今天她又会主动惦记你了', 'ok');
+      } else {
+        greeting.pauseToday();
+        care.pauseToday();
+        // 原生预约取消归装配层下轮评估/回前台收口；JS 闸已即时生效
+        say('好，今天她不再主动找你了，明天自动恢复', 'ok');
+      }
+      paintLedger();
+    });
+    paintLedger();
+    root.append(ledgerLine, pauseBtn);
     root.append(el('p', 'avatar-picker__hint',
       '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）

@@ -41,7 +41,7 @@ import { readContext, contextGuidance } from '../modules/context-signals.js';
 import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
-import { loadThread, saveThread, clearAllThreads } from '../modules/chat-threads.js';
+import { loadThread, saveThread, clearAllThreads, appendProactiveMessage } from '../modules/chat-threads.js';
 const MAX_MESSAGES = 100;
 const MAX_INPUT = 2000;
 
@@ -230,6 +230,7 @@ export function mountChatStream(el, props = {}) {
           footnoteBase: m.footnoteBase || '',
           memRefs: Array.isArray(m.memRefs) ? m.memRefs.filter((x) => typeof x === 'string') : [],
           retryText: m.retryText || '', capsuleId: m.capsuleId || '', capsulePhase: m.capsulePhase || '',
+          proactive: m.proactive === true, proactiveKind: m.proactiveKind || '',
           capsuleRaw: typeof m.capsuleRaw === 'string' ? m.capsuleRaw.slice(0, 3000) : '',
           capsuleLine: typeof m.capsuleLine === 'string' ? m.capsuleLine.slice(0, 500) : '',
           retryText: m.retryText || '',
@@ -1569,6 +1570,31 @@ export function mountChatStream(el, props = {}) {
       }
     },
     isBusy: () => busy,
+    /**
+     * 主动消息落流（装配层调用）：当前 bot 直接进消息流并立即
+     * 落盘（卡片收起/杀进程都在）；别的 bot 只写她的线程不串线；
+     * 私密态 fail-closed 不落。同 id 去重。
+     */
+    appendExternal({ personaId, id, text, at, kind } = {}) {
+      if (destroyed) return null; // 调用方回落直写存储
+      if (state.privateMode) return { added: false, reason: 'private' };
+      const body = typeof text === 'string' ? text.trim() : '';
+      if (!id || !body) return { added: false, reason: 'invalid' };
+      const target = personaId || state.presetId;
+      if (target !== state.presetId) {
+        return appendProactiveMessage(localStorage, target,
+          { id, text: body, at, kind }, { allowPersist: true });
+      }
+      if (messages.some((m) => m.id === id)) return { added: false, reason: 'deduped' };
+      const m = addMessage({
+        id, role: 'assistant', text: body,
+        at: Number.isFinite(at) ? at : Date.now(), status: 'done',
+        footnote: '她主动找你的', proactive: true, proactiveKind: kind || '',
+      });
+      save(true);
+      maybeScroll();
+      return { added: true, message: m };
+    },
     // busy 插话：pi 循环在跑走 steering/follow-up 下一轮生效并
     // 切段，无循环排队回完续跑；非 busy 返回 false 走正常 send。
     steerOrQueue,

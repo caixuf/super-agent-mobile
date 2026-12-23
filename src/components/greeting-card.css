@@ -51,3 +51,18 @@
 @media (prefers-reduced-motion: reduce) {
   .greeting-card { transition: none; }
 }
+.greeting-card__foot {
+  display: flex; align-items: center; gap: var(--space-2, .5rem);
+  margin-top: .35rem;
+}
+.greeting-card__ledger {
+  flex: 1; min-width: 0; color: var(--muted);
+  font-size: var(--fs-xs, .75rem); line-height: 1.4;
+}
+.greeting-card__pause {
+  flex: none; min-height: 2rem; padding: .2rem .6rem;
+  border: 1px solid var(--border); border-radius: 99px;
+  background: transparent; color: var(--muted);
+  font-size: var(--fs-xs, .75rem); cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}

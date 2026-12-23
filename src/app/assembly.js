@@ -20,8 +20,8 @@ import { anchorCandidates } from '../modules/identity-anchor.js';
 import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
-import { createGreeting } from '../modules/greeting.js';
-import { loadJealousy, loadThread } from '../modules/chat-threads.js';
+import { createGreeting, formatGreetingLedger, proactiveSpeakGate } from '../modules/greeting.js';
+import { loadJealousy, loadThread, appendProactiveMessage } from '../modules/chat-threads.js';
 import { showGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
@@ -100,10 +100,11 @@ export function createAssembly(ctx) {
   // 低打扰渠道 postCare，无原生桥回落 App 内 toast（明说不假装系统通知）。
   const proactive = ctx.proactive || createProactive({
     generateLine,
-    deliver: async ({ signal, title, body }) => {
+    deliver: async ({ id, signal, title, body }) => {
       const native = globalThis.Capacitor?.Plugins?.Secretary;
       if (native?.postCare) {
-        const r = await native.postCare({ id: signal, title, body });
+        // 唯一 id：多条主动通知不互相覆盖（旧版 id=signal 单槽）
+        const r = await native.postCare({ id: id || signal, title, body });
         if (r && r.posted === false) throw new Error('通知权限未授予');
         return 'native';
       }
@@ -133,8 +134,78 @@ export function createAssembly(ctx) {
   // 本地提醒+情绪。tick 是前台周期评估（沉默/情绪/时段），不读
   // 本地情境四路（省电+少读数据），只用时钟/情绪/久未聊。
   const greeting = ctx.greeting || createGreeting({ generateLine });
+
+  // 主动消息落聊天流：卡片/通知只是入口，话进对应 bot 线程持久化，
+  // 点开看上下文可回复。私密/未确证 fail-closed 不落；聊天组件
+  // 在场走 appendExternal（内存+落盘一致），不在场直写她的线程。
+  function persistProactive({ personaId, id, text, at, kind }) {
+    if (llm.privateMode || llm.privateModeUnknown) return { added: false, reason: 'private' };
+    try {
+      const viaChat = handles.chat?.appendExternal?.({ personaId, id, text, at, kind });
+      if (viaChat) return viaChat;
+      return appendProactiveMessage(localStorage, personaId,
+        { id, text, at, kind }, { allowPersist: true });
+    } catch (e) {
+      console.warn('[app] 主动消息落聊天流失败', e?.message || e);
+      return { added: false, reason: 'persist-failed' };
+    }
+  }
+
+  // 主动出声适配（B 线 TTS 接口 window.__saVoice.speak，voice-facade）：
+  // 闸门在 greeting.proactiveSpeakGate（开关默认关/TTS 手动不念/
+  // 静默不念/私密不念/后台不念）；无 TTS 桥明说 reason 不假装出声。
+  function maybeSpeakProactive(body) {
+    let ttsMode = null;
+    try { ttsMode = localStorage.getItem('sa_voice_tts_mode_v1'); } catch { /* 读不到按 auto 缺省口径，speak 开关仍是主闸 */ }
+    const gate = proactiveSpeakGate({
+      speakEnabled: greeting.settings().speak,
+      ttsMode,
+      inQuiet: greeting.ledger(avatarStore.currentAssistant().presetId).inQuiet,
+      privateMode: llm.privateMode || llm.privateModeUnknown,
+      foreground: typeof document === 'undefined' || !document.hidden,
+    });
+    if (!gate.speak) return gate;
+    const speak = globalThis.__saVoice?.speak;
+    if (typeof speak !== 'function') return { speak: false, reason: 'no-tts-bridge' };
+    try {
+      Promise.resolve(speak(body)).catch((e) =>
+        console.warn('[app] 主动出声失败（文字已在聊天里）', e?.message || e));
+    } catch (e) {
+      console.warn('[app] 主动出声失败（文字已在聊天里）', e?.message || e);
+      return { speak: false, reason: 'tts-failed' };
+    }
+    return gate;
+  }
+
+  // 一键暂停今天：问候卡+主动通知一起停，原生预约取消，跨日自动恢复。
+  function pauseProactiveToday() {
+    greeting.pauseToday();
+    proactive.pauseToday();
+    scheduleCareWake(); // nextWake 暂停态回 null → 原生预约取消
+    toast('好，今天她不再主动找你了，明天自动恢复');
+  }
+
+  // App 被杀期间原生预约触发的关怀：回前台/启动取出落聊天流。
+  // 私密态 fail-closed：待触发账直接丢弃，不把私密期的话落进记录。
+  function drainCareWake() {
+    try {
+      if (llm.privateMode || llm.privateModeUnknown) { proactive.dropPendingWake(); return null; }
+      const wake = proactive.drainFiredWake();
+      if (!wake) return null;
+      persistProactive({
+        personaId: wake.personaId, id: wake.id, text: wake.body,
+        at: wake.fireAt, kind: wake.signal,
+      });
+      return wake;
+    } catch (e) {
+      console.warn('[app] 预约关怀落聊天流失败', e?.message || e);
+      return null;
+    }
+  }
+
   let greetingEvaluating = false;
   async function maybeGreet(trigger = 'boot') {
+    drainCareWake();
     if (greetingEvaluating || llm.privateMode || llm.privateModeUnknown) return null;
     if (!greeting.settings().enabled) return null;
     greetingEvaluating = true;
@@ -154,11 +225,19 @@ export function createAssembly(ctx) {
         lastChatAt: proactive.state(a.presetId).lastChatAt, // 久未聊归当前 bot
       });
       if (decision.greet) {
+        // 先落聊天流再出卡：9 秒收起只是入口消失，话在记录里
+        persistProactive({
+          personaId: decision.personaId || a.presetId, id: decision.id,
+          text: decision.body, at: decision.at, kind: decision.triggerKind,
+        });
         showGreetingCard({
           name: decision.title, avatarSrc: a.src, body: decision.body,
           chips: decision.chips,
+          foot: formatGreetingLedger(greeting.ledger(a.presetId)),
           onTap: () => { location.hash = '#/chat'; },
+          onPause: pauseProactiveToday,
         });
+        maybeSpeakProactive(decision.body);
       }
       return decision;
     } catch (e) {
@@ -186,6 +265,14 @@ export function createAssembly(ctx) {
         mode: avatarStore.getIntimacy(),
         emotion: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId); } catch { return null; } })(),
       });
+      if (decision.send) {
+        // 通知只是入口：这句话同时落进她的聊天流，点开能回复
+        persistProactive({
+          personaId: decision.personaId, id: decision.id,
+          text: decision.body, at: decision.at, kind: decision.signal,
+        });
+        maybeSpeakProactive(decision.body);
+      }
       scheduleCareWake();
       return decision;
     } catch (e) {
@@ -198,7 +285,11 @@ export function createAssembly(ctx) {
   function scheduleCareWake() {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
     if (!native?.scheduleCare) return;
-    if (llm.privateMode || llm.privateModeUnknown) { native.scheduleCare({ fireAt: 0 }).catch(() => {}); return; }
+    if (llm.privateMode || llm.privateModeUnknown) {
+      proactive.dropPendingWake();
+      native.scheduleCare({ fireAt: 0 }).catch(() => {});
+      return;
+    }
     // 预约文案也走大模型现生成（App 被杀后原生直接投递这句），
     // 失败回落模板；异步不挡评估主链。
     void (async () => {
@@ -207,10 +298,18 @@ export function createAssembly(ctx) {
           persona: avatarStore.currentAssistant().presetId,
           mode: avatarStore.getIntimacy(),
         });
-        if (llm.privateMode || llm.privateModeUnknown) return;
-        await native.scheduleCare(wake
-          ? { id: wake.signal, fireAt: wake.fireAt, title: wake.title, body: wake.body }
-          : { fireAt: 0 });
+        if (llm.privateMode || llm.privateModeUnknown) { proactive.dropPendingWake(); return; }
+        if (wake) {
+          // 文案先记账：App 被杀触发后回 App 落聊天流；通知 id 唯一不覆盖旧条
+          proactive.noteScheduledWake(wake, avatarStore.currentAssistant().presetId);
+          await native.scheduleCare({
+            id: `wake-${wake.signal}-${wake.fireAt}`,
+            fireAt: wake.fireAt, title: wake.title, body: wake.body,
+          });
+        } else {
+          proactive.dropPendingWake();
+          await native.scheduleCare({ fireAt: 0 });
+        }
       } catch { /* 预约失败不影响 App 内评估 */ }
     })();
   }

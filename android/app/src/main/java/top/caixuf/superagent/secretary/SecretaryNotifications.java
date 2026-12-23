@@ -91,7 +91,13 @@ public final class SecretaryNotifications {
         nm.createNotificationChannel(ch);
     }
 
-    /** 小桃主动关怀通知：标题=人设名，正文=惦记文案；点开进 App，无动作按钮。 */
+    /** 主动关怀通知分组：多条并存不互相覆盖，≥2 条出汇总明说条数。 */
+    public static final String CARE_GROUP = "xiaotao_care_group";
+    private static final int CARE_SUMMARY_ID = 0x5EC0CA3E;
+
+    /** 小桃主动关怀通知：标题=人设名，正文=惦记文案；点开进 App，无动作按钮。
+     *  id 由 JS 唯一化（care-<bot>-<signal>-<时刻>），同信号多次主动
+     *  各占一条；同组汇总在 ≥2 条未读时出现，写明共几条。 */
     public static void postCare(Context ctx, String id, String title, String body) {
         ensureCareChannel(ctx);
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -116,9 +122,54 @@ public final class SecretaryNotifications {
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setContentIntent(openPi)
                 .setAutoCancel(true)
+                .setGroup(CARE_GROUP)
                 .setCategory(Notification.CATEGORY_MESSAGE);
         if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_LOW);
         nm.notify(notificationId("care:" + id), b.build());
+        postCareSummary(ctx, nm, title);
+    }
+
+    /** 分组汇总：未读主动 ≥2 条时一条汇总明说条数；只剩 1 条不发汇总
+     *  （避免单条被汇总吞掉看不到正文），旧汇总一并取消。 */
+    private static void postCareSummary(Context ctx, NotificationManager nm, String title) {
+        if (Build.VERSION.SDK_INT < 23) return; // 无 active 回读，不猜条数
+        int count = 0;
+        try {
+            for (android.service.notification.StatusBarNotification sbn
+                    : nm.getActiveNotifications()) {
+                if (sbn.getId() != CARE_SUMMARY_ID
+                        && CARE_GROUP.equals(sbn.getNotification().getGroup())) {
+                    count++;
+                }
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (count < 2) {
+            nm.cancel(CARE_SUMMARY_ID);
+            return;
+        }
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        Intent open = new Intent(ctx, MainActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(ctx, CARE_SUMMARY_ID, open, flags);
+        String body = "她惦记你 " + count + " 次，点开看看";
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CARE_CHANNEL_ID) : new Notification.Builder(ctx);
+        b.setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title == null || title.isEmpty()
+                        ? ctx.getString(R.string.care_channel_name) : title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setContentIntent(openPi)
+                .setAutoCancel(true)
+                .setGroup(CARE_GROUP)
+                .setGroupSummary(true)
+                .setCategory(Notification.CATEGORY_MESSAGE);
+        if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_LOW);
+        nm.notify(CARE_SUMMARY_ID, b.build());
     }
 
     public static void cancel(Context ctx, String id) {

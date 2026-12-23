@@ -82,3 +82,32 @@ export function saveJealousy(storage, enabled) {
   } catch { /* 落盘失败下次回落默认关，不假装已开 */ }
   return !!enabled;
 }
+
+/**
+ * 主动消息落进对应 bot 聊天流（持久化，重启在）：卡片/通知只是
+ * 入口，话本身进她的线程，用户点开能看上下文并回复。
+ * fail-closed：allowPersist 必须显式 true（装配层私密闸通过才给），
+ * 缺省/私密一律不落；同 id 去重（重评估/重放不重复落两条）；
+ * 只写目标 bot 线程，不串其他形象。
+ */
+export function appendProactiveMessage(storage, personaId, msg, { allowPersist } = {}) {
+  if (allowPersist !== true) return { added: false, reason: 'not-allowed' };
+  const text = typeof msg?.text === 'string' ? msg.text.trim() : '';
+  if (!personaId || !text || !msg?.id) return { added: false, reason: 'invalid' };
+  const { threads } = loadThreads(storage, personaId);
+  const thread = threads[personaId] || [];
+  if (thread.some((m) => m.id === msg.id)) return { added: false, reason: 'deduped' };
+  const message = {
+    id: msg.id, role: 'assistant', text,
+    at: Number.isFinite(msg.at) ? msg.at : Date.now(),
+    status: 'done', footnote: msg.footnote || '她主动找你的',
+    proactive: true, proactiveKind: msg.kind || '',
+  };
+  threads[personaId] = [...thread, message].slice(-MAX_PER_THREAD);
+  try {
+    storage.setItem(CHAT_THREADS_KEY, JSON.stringify({ v: 2, threads }));
+  } catch {
+    return { added: false, reason: 'persist-failed' };
+  }
+  return { added: true, message };
+}

@@ -422,3 +422,17 @@
 .avatar-picker__care-row[aria-checked="true"] .avatar-picker__care-switch::before { background: var(--accent); }
 .avatar-picker__care-row[aria-checked="true"] .avatar-picker__care-switch::after { transform: translateX(1.25rem); }
 .avatar-picker__persona-input{width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:var(--radius-m,12px);background:var(--surface);color:var(--text);padding:.7rem;font:inherit;resize:none}
+
+/* 频率账一行 + 暂停今天（低密度人话，不面板化堆数） */
+.avatar-picker__ledger {
+  margin: var(--space-3) 0 0; color: var(--muted);
+  font-size: var(--fs-xs); line-height: 1.5;
+}
+.avatar-picker__pause-today {
+  align-self: flex-start; min-height: 2.25rem;
+  margin-top: var(--space-2); padding: .3rem .8rem;
+  border: 1px solid var(--border); border-radius: var(--radius-pill, 99px);
+  background: none; color: var(--text); font: inherit;
+  font-size: var(--fs-s, .875rem); cursor: pointer;
+}
+.avatar-picker__pause-today[aria-pressed="true"] { color: var(--accent-text, var(--accent)); }

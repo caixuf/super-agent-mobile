@@ -1,11 +1,13 @@
 // greeting-card —— 主动问候卡（进 App/回前台，她先开口）
 // 浮在 tabbar 上方：头像+名字+问候句+情境 chips；点卡去聊天，
-// 关闭钮或 9 秒自动收起。不抢焦点、不挡输入（pointer 只在卡面）。
+// 关闭钮或 9 秒自动收起。卡只是入口：这句话已落进她的聊天流，
+// 收起不蒸发。foot 一行频率账 +「暂停今天」一键停（低密度）。
+// 不抢焦点、不挡输入（pointer 只在卡面）。
 import { el, iconEl } from './primitives.js';
 
 let live = null;
 
-export function showGreetingCard({ name, avatarSrc, body, chips = [], onTap } = {}) {
+export function showGreetingCard({ name, avatarSrc, body, chips = [], foot = '', onTap, onPause } = {}) {
   dismissGreetingCard();
   const phone = document.querySelector('.phone') || document.body;
   const card = el('section', 'greeting-card');
@@ -23,6 +25,22 @@ export function showGreetingCard({ name, avatarSrc, body, chips = [], onTap } = 
     const row = el('div', 'greeting-card__facts');
     for (const c of chips) row.append(el('span', 'greeting-card__fact', c));
     tx.append(row);
+  }
+  if (foot || typeof onPause === 'function') {
+    const footRow = el('div', 'greeting-card__foot');
+    if (foot) footRow.append(el('span', 'greeting-card__ledger', foot));
+    if (typeof onPause === 'function') {
+      const pause = el('button', 'greeting-card__pause', '暂停今天');
+      pause.type = 'button';
+      pause.setAttribute('aria-label', '暂停今天的主动问候');
+      pause.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismissGreetingCard();
+        onPause();
+      });
+      footRow.append(pause);
+    }
+    tx.append(footRow);
   }
   const close = el('button', 'greeting-card__close');
   close.type = 'button';
