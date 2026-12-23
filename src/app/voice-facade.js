@@ -22,8 +22,31 @@ import {
 // RTF 约 2、首音延迟=整句合成时长），长回复整段合成首音
 // 要等十几秒。按句末标点切分逐句送原生，第一句先出声、
 // 后面边播边合成；无标点长句按长度硬切兜底。
+/**
+ * 朗读文本清洗：回复是 markdown 时不把强调/标题/代码符号和链接地址念出来。
+ * 代码块整段跳过（念代码没意义且极长），行内代码保留内容，
+ * 链接保留文字，图片 alt 保留，标题/引用/列表符号去掉，
+ * emoji 与装饰符号去掉。清洗后为空 = 没有能朗读的文字，
+ * 调用方明说失败，不假装读过。
+ */
+export function cleanSpeakText(text) {
+  let t = String(text || '');
+  t = t.replace(/```[\s\S]*?```/g, ' '); // 代码块不念
+  t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'); // 图片留 alt
+  t = t.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'); // 链接留文字
+  t = t.replace(/`([^`]+)`/g, '$1'); // 行内代码留内容
+  t = t.replace(/^\s{0,3}#{1,6}\s+/gm, ''); // 标题
+  t = t.replace(/^\s*>\s?/gm, ''); // 引用
+  t = t.replace(/^\s*(?:[-*+]|\d+[.、)])\s+/gm, ''); // 列表
+  t = t.replace(/(\*\*|__|~~|\*|_)/g, ''); // 强调符号
+  t = t.replace(/https?:\/\/\S+/g, ''); // 裸链接不念地址
+  // emoji/装饰符号不念（保留中英文、数字、常用标点）
+  t = t.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, '');
+  return t.replace(/\s+/g, ' ').trim();
+}
+
 export function splitSpeakSentences(text, maxLen = 60) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  const clean = cleanSpeakText(text);
   if (!clean) return [];
   const parts = clean.match(/[^。！？!?；;…]+[。！？!?；;…]*/g) || [clean];
   const out = [];
@@ -96,6 +119,7 @@ export function createVoiceFacade({
   let speakEndCb = null;
   let prepared = null; // prepare 结果缓存（模型下载后失效重备）
   let speakInterrupted = false; // 切句队列打断标志
+  let speakGen = 0; // 朗读世代：新读/停止顶掉旧读，旧队列不再送句
 
   wireVoiceEvents(bridge, session, {
     onFinal: (text) => {
@@ -213,15 +237,30 @@ export function createVoiceFacade({
       session.cancel('user');
     },
 
-    // 朗读回复：音色按当前形象选（voiceForPersona，未知形象
-    // 回落小桃并在返回值明说 fallback）。播完 onEnd；被打断
-    // 不调 onEnd（UI 打断路径自己关 sheet，不冒充播完）。
+    // 当前形象音色（UI 明示用谁的声音读；未知形象回落小桃
+    // 且 fallback 明说，不冒充专属音色）。
+    voiceInfo() {
+      return voiceForPersona(getPresetId());
+    },
+
+    // 朗读回复：音色按当前形象选（voiceForPersona）。播完
+    // onEnd；被打断/被新一句顶掉不调 onEnd（不冒充播完）。
+    // 清洗后无可朗读文字/合成模型未就绪明说失败，不假成功。
     async speak(text, { onLevel, onEnd } = {}) {
+      const sentences = splitSpeakSentences(text);
+      if (!sentences.length) {
+        const e = new Error('这条回复没有能朗读的文字（可能只有代码或符号）');
+        e.code = 'voice/tts-failed';
+        throw e;
+      }
       const prep = await ensurePrepared();
       if (!prep?.ttsReady) {
-        throw new Error('合成模型还没下载好，现在只能看文字回复');
+        const e = new Error('合成模型还没下载好，现在只能看文字回复');
+        e.code = 'voice/models-missing';
+        throw e;
       }
       const voice = voiceForPersona(getPresetId());
+      const gen = ++speakGen;
       if (session.state === 'listening' || session.state === 'speaking') {
         session.cancel('speak'); // 新一句顶掉旧态（原生 speak 同口径）
       }
@@ -231,35 +270,43 @@ export function createVoiceFacade({
       session.beginSpeaking();
       try {
         // 逐句送原生（切句理由见 splitSpeakSentences）：任一
-        // 句被打断即停队列，不再送后面的句子。
+        // 句被打断/被新读顶掉即停队列，不再送后面的句子。
         let interrupted = false;
-        for (const sentence of splitSpeakSentences(text)) {
-          if (speakInterrupted) { interrupted = true; break; }
+        for (const sentence of sentences) {
+          if (speakInterrupted || gen !== speakGen) { interrupted = true; break; }
           // eslint-disable-next-line no-await-in-loop
           const r = await bridge.speak({
             text: sentence,
             voice: voice.voice, sid: voice.sid,
             speed: voice.speed, pitch: voice.pitch,
           });
-          if (r?.interrupted || speakInterrupted) { interrupted = true; break; }
+          if (r?.interrupted || speakInterrupted || gen !== speakGen) {
+            interrupted = true; break;
+          }
         }
-        if (!interrupted) {
+        if (!interrupted && gen === speakGen) {
           if (session.state === 'speaking') session.speakingDone();
           speakEndCb?.();
         }
         return { interrupted, voice };
       } catch (e) {
-        if (session.state === 'speaking') session.cancel('tts-error');
+        // 旧读失败不许把新读的状态机打回 idle。
+        if (gen === speakGen && session.state === 'speaking') {
+          session.cancel('tts-error');
+        }
         throw e;
       } finally {
-        speakLevelCb = null;
-        speakEndCb = null;
+        if (gen === speakGen) {
+          speakLevelCb = null;
+          speakEndCb = null;
+        }
       }
     },
 
     // 打断：停播 + 状态机回 idle。thinking 态也调得（回复
     // 还没回来就打断时，UI 不再朗读，聊天请求本身不取消）。
     stopSpeaking() {
+      speakGen += 1;
       speakInterrupted = true;
       try { bridge.stopSpeaking(); } catch { /* 原生已停 */ }
       if (session.state === 'speaking') session.cancel('interrupt');

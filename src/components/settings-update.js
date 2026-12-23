@@ -6,7 +6,7 @@
 // 应用」权限会先跳系统设置，回来点「继续安装」不重下。
 import { el } from './primitives.js';
 import {
-  checkForUpdate, currentAppVersion, downloadAndInstall,
+  cachedUpdateResult, checkForUpdate, currentAppVersion, downloadAndInstall,
   formatSize, hasUpdateBridge, installDownloaded,
 } from '../modules/app-update.js';
 
@@ -45,12 +45,48 @@ export function mountUpdateSection({ toast } = {}) {
 
   function say(text) { status.textContent = text; }
 
+  // 渲染一次检查结论（真查/缓存共用）；cacheNote 明说结果新旧，
+  // 限流/刚查过时用户一眼知道为什么没真查、结果是哪次的。
+  function renderResult(r) {
+    const note = r.cacheNote ? ` ${r.cacheNote}` : '';
+    if (r.status === 'latest') {
+      pending = null;
+      installBtn.hidden = true;
+      notes.hidden = true;
+      say((r.ahead
+        ? `你装的 v${current?.versionName} 比 GitHub 最新版 v${r.latest} 还新，不用升。`
+        : `已经是最新版 v${r.latest} 了，不用升。`) + note);
+    } else if (r.status === 'update') {
+      pending = r;
+      const size = formatSize(r.asset.size);
+      say((hasUpdateBridge()
+        ? `有新版 v${r.latest}${size ? `（${size}）` : ''}，点下面就能装。`
+        : `有新版 v${r.latest}，在安卓 App 里打开这里就能直接装。`) + note);
+      if (r.notes) {
+        notes.textContent = r.notes.slice(0, 1200);
+        notes.hidden = false;
+      } else notes.hidden = true;
+      installBtn.hidden = !hasUpdateBridge();
+    } else {
+      pending = null;
+      installBtn.hidden = true;
+      notes.hidden = true;
+      say(r.message + note);
+    }
+  }
+
   async function refresh() {
     current = await currentAppVersion();
     versionLine.textContent = current
       ? `当前版本 v${current.versionName}`
       : '当前版本：网页版（装 App 后这里能看版本号）';
-    if (!hasUpdateBridge()) {
+    // 进页先展示上次缓存结论（零请求，不耗 GitHub 额度）；
+    // 没有缓存才提示点检查。被限流时这里看到的也是明说的旧结果。
+    const cached = cachedUpdateResult({
+      currentVersion: current?.versionName,
+    });
+    if (cached) renderResult(cached);
+    else if (!hasUpdateBridge()) {
       say('自升级在安卓 App 里用；这里只能查有没有新版。');
     }
   }
@@ -63,28 +99,10 @@ export function mountUpdateSection({ toast } = {}) {
     notes.hidden = true;
     say('正在查 GitHub 最新版…');
     try {
+      // TTL 内/限流静默期 checkForUpdate 直接回缓存结论并明说，
+      // 这里不另设闸，文案以 cacheNote 为准。
       const r = await checkForUpdate({ currentVersion: current?.versionName });
-      if (r.status === 'latest') {
-        pending = null;
-        say(r.ahead
-          ? `你装的 v${current?.versionName} 比 GitHub 最新版 v${r.latest} 还新，不用升。`
-          : `已经是最新版 v${r.latest} 了，不用升。`);
-      } else if (r.status === 'update') {
-        pending = r;
-        const size = formatSize(r.asset.size);
-        say(`有新版 v${r.latest}${size ? `（${size}）` : ''}，点下面就能装。`);
-        if (r.notes) {
-          notes.textContent = r.notes.slice(0, 1200);
-          notes.hidden = false;
-        }
-        installBtn.hidden = !hasUpdateBridge();
-        if (!hasUpdateBridge()) {
-          say(`有新版 v${r.latest}，在安卓 App 里打开这里就能直接装。`);
-        }
-      } else {
-        pending = null;
-        say(r.message);
-      }
+      renderResult(r);
     } finally {
       busy = false;
       checkBtn.disabled = false;

@@ -326,3 +326,64 @@
   .voice-ring, .voice-think-dots i { animation: none !important; }
   .voice-bar, .voice-orb, .voice-btn, .voice-mic { transition: none; }
 }
+
+/* ---------- 按住容错 + TTS（2026-12-23） ---------- */
+/* 按下即时反馈（长按阈值内也看得出按上了，不显迟钝） */
+.voice-mic.is-pressing { transform: scale(0.88); background: var(--accent-soft); }
+.voice-hold.is-pressing { transform: scale(0.96); }
+.voice-hold.is-holding { padding: 14px 36px; }
+.voice-hold.is-cancel-armed {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+  box-shadow: none;
+}
+/* 上滑预警/武装：orb 与状态文案同步变色，取消意图看得见 */
+.voice-orb.is-cancel-warn { box-shadow: 0 0 0 6px color-mix(in srgb, var(--danger) 22%, transparent); }
+.voice-orb.is-cancel-armed {
+  background: var(--danger-soft);
+  color: var(--on-danger-soft);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.voice-sheet[data-cancel="warn"] .voice-status { color: var(--on-danger-soft); }
+.voice-sheet[data-cancel="armed"] .voice-status { color: var(--danger); }
+.voice-sheet[data-cancel="armed"] .voice-hint { color: var(--danger); font-weight: var(--fw-semibold, 600); }
+/* 录音时长 + 音量反馈 */
+.voice-record-meta {
+  font-size: var(--fs-s, 0.8125rem);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-height: 1.2em;
+}
+.voice-record-meta[hidden] { display: none; }
+/* TTS 自动/手动开关行 */
+.voice-tts-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+}
+.voice-tts-row[hidden] { display: none; }
+.voice-tts-toggle {
+  min-height: 36px;
+  padding: 7px 16px;
+  border-radius: var(--radius-pill, 99rem);
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: var(--fw-semibold, 600);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.voice-tts-toggle.is-on {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+.voice-tts-toggle:active { transform: scale(0.95); }
+.voice-tts-toggle:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+.voice-tts-voice { font-size: var(--fs-s, 0.8125rem); color: var(--muted); }

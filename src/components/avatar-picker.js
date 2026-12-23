@@ -584,6 +584,24 @@ export function mountAvatarPicker(root, props = {}) {
           greeting.updateSettings({ enabled: on });
           say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
         }),
+      careToggle('沉默时她先开口', '在 App 里 25 分钟没跟她说话，她主动找你聊；深夜 23 点后静默',
+        () => greeting.settings().silence,
+        (on) => {
+          greeting.updateSettings({ silence: on });
+          say(on ? '好，冷场了她会先开口' : '已关，沉默时她不再主动开口', 'ok');
+        }),
+      careToggle('情绪高点主动发', '她开心、低落或紧绷时主动跟你说一句（App 内卡片，不发通知）',
+        () => greeting.settings().emotion,
+        (on) => {
+          greeting.updateSettings({ emotion: on });
+          say(on ? '好，她情绪上来会主动找你' : '已关，她不再因情绪主动开口', 'ok');
+        }),
+      careToggle('饭点下班关心你', '午饭/晚饭/下班等时段到点，她主动关心一句（App 内卡片）',
+        () => greeting.settings().timeContext,
+        (on) => {
+          greeting.updateSettings({ timeContext: on });
+          say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
+        }),
       careToggle('吃醋联动', '每位形象独立聊天线；开后你切去找别人，她可能在朋友圈吃醋发一条（不看你们的私聊）',
         () => loadJealousy(localStorage).enabled,
         (on) => {
@@ -618,6 +636,12 @@ export function mountAvatarPicker(root, props = {}) {
       careToggle('深夜催睡', '22:30 后还聊着时催你休息，23 点后静默',
         () => care.settings().signals['late-night'],
         (on) => care.updateSettings({ signals: { 'late-night': on } })),
+      careToggle('情绪高点发通知', '不在 App 里时，她开心/低落/紧绷也发一条通知找你（需先开主动惦记）',
+        () => care.settings().signals.emotion,
+        (on) => care.updateSettings({ signals: { emotion: on } })),
+      careToggle('饭点下班发通知', '不在 App 里时，饭点/下班时段发通知关心你（需先开主动惦记）',
+        () => care.settings().signals['time-context'],
+        (on) => care.updateSettings({ signals: { 'time-context': on } })),
       // 本地情境四路：逐项开关，开启时才申请对应权限；拒绝明说降级。
       careToggle('知道我的日程', '读本地日历提前预告下一场；日程标题会告诉她（发给你的模型）',
         () => care.settings().signals.calendar,
@@ -655,7 +679,7 @@ export function mountAvatarPicker(root, props = {}) {
     );
     root.append(careRows);
     root.append(el('p', 'avatar-picker__hint',
-      '进 App 问候默认开（App 内卡片，不发通知）；主动通知默认关，开启后深夜 23:00–07:00 静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
+      '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，每天最多 3 条、间隔至少 2 小时。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
     // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
     root.append(sectionTitle('她的人设'));
     root.append(el('p', 'avatar-picker__hint',

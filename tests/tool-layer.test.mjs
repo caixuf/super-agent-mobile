@@ -486,3 +486,170 @@ test('直派持久账本：发出前落盘 sending，终态清账', async () => 
   assert.equal(during[0].status, 'sending');
   assert.equal(layer.queue().length, 0);
 });
+
+// ---- unknown 客户端侧（2026-12-23 完全体连测：两单 unknown、
+// 主机任务不落账。主机落账客户端修不了，修对账/查进度/防重复派）----
+const waitFor = async (fn, ms = 2000) => {
+  const t0 = Date.now();
+  while (!fn() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(fn(), 'waitFor 超时');
+};
+const fastReconcile = { reconcilePollMs: 1, reconcileNotFoundMs: 0, reconcileNotFoundAttempts: 2, reconcileAttempts: 6 };
+
+test('unknown：卡 running 但主机列表查不到→早退 unknown 明说没落账，留账带主机卡 id', async () => {
+  const receipts = [];
+  let polls = 0;
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch({ onEvent }) {
+        onEvent?.({ kind: 'card', card: { id: 'host-1', title: '算 73+58', status: 'running' } });
+        return { text: '', cards: [{ id: 'host-1', title: '算 73+58', status: 'running' }] };
+      },
+      async listTasks() { polls += 1; return { tasks: [], count: 0 }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  const r = await layer.execute({ name: 'delegate_task', args: { task: '算 73+58', title: '算 73+58' } });
+  assert.match(r.forModel, /本地单号/);
+  await waitFor(() => receipts.at(-1)?.type === 'unknown');
+  assert.match(receipts.at(-1).capsule.line, /主机任务列表里查不到它（可能主机没落账）/);
+  assert.match(receipts.at(-1).capsule.line, /不重复派/);
+  assert.ok(polls <= 3, `查不到早退不干等满预算，polls=${polls}`);
+  await waitFor(() => layer.unknownEntries().length === 1);
+  const u = layer.unknownEntries()[0];
+  assert.deepEqual(u.hostIds, ['host-1']);
+  assert.equal(u.reason, 'not-found');
+
+  // 查进度：明说查不到 + 本地单号 + 不重复派口径，不糊弄「看胶囊」
+  const s = await layer.execute({ name: 'task_status', args: { id: u.id } });
+  assert.match(s.forModel, /状态未明/);
+  assert.match(s.forModel, /主机任务列表里查不到它/);
+  assert.match(s.forModel, new RegExp(`retry_unknown_id=${u.id}`));
+});
+
+test('unknown：同内容重复派被闸拦；未确认 retry 不派，确认后清账重派', async () => {
+  const receipts = [];
+  let dispatches = 0;
+  let mode = 'unknown';
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() {
+        dispatches += 1;
+        if (mode === 'unknown') return { text: '', cards: [{ id: 'h1', status: 'running' }] };
+        return { text: '131', cards: [{ id: 'h2', status: 'done' }] };
+      },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '算 84+47' } });
+  await waitFor(() => layer.unknownEntries().length === 1);
+  const u = layer.unknownEntries()[0];
+  assert.equal(dispatches, 1);
+
+  const dup = await layer.execute({ name: 'delegate_task', args: { task: '算 84+47' } });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.error, 'unknown-duplicate');
+  assert.equal(dispatches, 1, '同内容 unknown 未清不重复派');
+
+  const noConfirm = await layer.retryUnknown(u.id);
+  assert.equal(noConfirm.needsConfirm, true);
+  assert.equal(dispatches, 1, '未确认绝不重派');
+
+  mode = 'done';
+  const retried = await layer.retryUnknown(u.id, { confirmed: true });
+  assert.equal(retried.ok, true);
+  assert.equal(dispatches, 2, '用户确认后才真重派');
+  await waitFor(() => receipts.at(-1)?.type === 'done');
+  assert.equal(layer.unknownEntries().length, 0, '重派清旧账');
+});
+
+test('unknown：流中断带卡先对账，对到终态落 done 不落 unknown', async () => {
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch({ onEvent }) {
+        onEvent?.({ kind: 'card', card: { id: 'h9', title: '重活', status: 'running' } });
+        const e = new Error('流中断'); e.code = 'connect/stream-broken'; e.partial = '一半';
+        throw e;
+      },
+      async listTasks() { return { tasks: [{ id: 'h9', title: '重活', status: 'done' }], count: 1 }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '重活' } });
+  await waitFor(() => receipts.at(-1)?.type === 'done');
+  assert.equal(layer.unknownEntries().length, 0);
+});
+
+test('unknown：流中断带卡但主机查不到→unknown 明说没落账；无卡无文→unknown 不假 failed', async () => {
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch({ onEvent }) {
+        onEvent?.({ kind: 'card', card: { id: 'hx', title: 'x', status: 'running' } });
+        const e = new Error('流中断'); e.code = 'connect/stream-broken';
+        throw e;
+      },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: 'x' } });
+  await waitFor(() => receipts.at(-1)?.type === 'unknown');
+  assert.match(receipts.at(-1).capsule.line, /可能主机没落账/);
+  await waitFor(() => layer.unknownEntries()[0]?.reason === 'not-found');
+
+  const receipts2 = [];
+  const layer2 = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '', cards: [] }; },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts2.push(r), ...fastReconcile,
+  });
+  await layer2.execute({ name: 'delegate_task', args: { task: '没回音的活' } });
+  await waitFor(() => receipts2.at(-1)?.type === 'unknown');
+  assert.match(receipts2.at(-1).capsule.line, /没给结果也没给任务号/);
+  await waitFor(() => layer2.unknownEntries()[0]?.reason === 'no-evidence');
+});
+
+test('unknown 后可查：task_status 对到主机终态→落 done 胶囊清账', async () => {
+  const receipts = [];
+  let hostTasks = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '', cards: [{ id: 'h7', title: '慢活', status: 'running' }] }; },
+      async listTasks() { return { tasks: hostTasks, count: hostTasks.length }; },
+    }),
+    storage: memStorage(), onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '慢活' } });
+  await waitFor(() => layer.unknownEntries().length === 1);
+  const u = layer.unknownEntries()[0];
+
+  hostTasks = [{ id: 'h7', title: '慢活', status: 'done' }];
+  const s = await layer.execute({ name: 'task_status', args: {} });
+  assert.match(s.forModel, /对上账了/);
+  assert.equal(s.resolved.length, 1);
+  assert.equal(layer.unknownEntries().length, 0, '对到终态清账');
+  assert.equal(receipts.at(-1).type, 'done', '胶囊落终态');
+  assert.equal(receipts.at(-1).capsule.id, u.id);
+});
+
+test('task_status 主机查不了：明说没查成并报本地未明件，不假装办完', async () => {
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return { text: '', cards: [{ id: 'h8', status: 'running' }] }; },
+      async listTasks() { throw new Error('主机离线'); },
+    }),
+    storage: memStorage(), ...fastReconcile, reconcileAttempts: 2,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '离线活' } });
+  await waitFor(() => layer.unknownEntries().length === 1);
+  const s = await layer.execute({ name: 'task_status', args: {} });
+  assert.equal(s.ok, false);
+  assert.match(s.forModel, /没查成/);
+  assert.match(s.forModel, /状态未明/);
+  assert.match(s.forModel, /别重复派/);
+});

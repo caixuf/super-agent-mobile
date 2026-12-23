@@ -48,9 +48,9 @@ test('久未聊：超 8 小时发想念，同日去重', async () => {
   assert.equal(r2.send, false); // 同日去重 + 未响应退避阈值拉长，不再发
 });
 
-test('未久未聊不发；助理档文案不调情', async () => {
+test('未久未聊不发想念（饭点时段情境另算）；助理档文案不调情', async () => {
   const { p } = engine();
-  p.updateSettings({ enabled: true });
+  p.updateSettings({ enabled: true, signals: { 'time-context': false } });
   p.noteChat(at(9));
   assert.equal((await p.evaluate({ now: at(12) })).reason, 'no-signal');
   const r = await p.evaluate({ now: at(18), persona: 'xiaotao', mode: 'assistant' });
@@ -75,7 +75,7 @@ test('后台任务完成报信；未完成不发', async () => {
   p.updateSettings({ enabled: true });
   p.noteChat(at(17));
   assert.equal((await p.evaluate({
-    now: at(18), taskEvent: { id: 't1', title: 'CI 修复', status: 'running' },
+    now: at(17, 20), taskEvent: { id: 't1', title: 'CI 修复', status: 'running' },
   })).reason, 'no-signal');
   const r = await p.evaluate({
     now: at(18), persona: 'lanjie', mode: 'companion',
@@ -130,7 +130,7 @@ test('频率闸：最小间隔 + 每日上限', async () => {
 
 test('分信号开关：关 idle 只剩其它信号', async () => {
   const { p } = engine();
-  p.updateSettings({ enabled: true, signals: { idle: false } });
+  p.updateSettings({ enabled: true, signals: { idle: false, 'time-context': false } });
   p.noteChat(at(9));
   assert.equal((await p.evaluate({ now: at(18) })).reason, 'no-signal');
   const r = await p.evaluate({

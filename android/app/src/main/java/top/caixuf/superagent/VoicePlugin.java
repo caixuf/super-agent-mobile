@@ -543,6 +543,11 @@ public class VoicePlugin extends Plugin {
      * pitch 实现：AudioTrack playbackRate 按 pitch 缩放采样率
      * （变调同时变速），合成 speed 预除 pitch 补偿时长——
      * spike 近似，真机听感未验；pitch=1 时零影响。
+     * 播放通道：USAGE_MEDIA 走扬声器/媒体音量。此前用
+     * USAGE_VOICE_COMMUNICATION + MODE_IN_COMMUNICATION，
+     * 无耳机时很多机型路由到听筒且音量按通话走，手机拿远
+     * 基本听不见（TTS「没出声」嫌疑，2026-12-23 改）。
+     * 合成零帧/播放器没起来一律 reject 明说，不假装读过。
      */
     @PluginMethod
     public void speak(PluginCall call) {
@@ -551,14 +556,20 @@ public class VoicePlugin extends Plugin {
             call.reject("没有要朗读的文字", "voice/tts-failed");
             return;
         }
+        int sid = call.getInt("sid", 0);
         synchronized (ttsLock) {
             if (tts == null) {
                 call.reject("合成模型还没下载/加载，现在只能看文字回复",
                         "voice/models-missing");
                 return;
             }
+            int speakers = tts.numSpeakers();
+            if (sid < 0 || (speakers > 0 && sid >= speakers)) {
+                call.reject("音色编号不对（sid=" + sid + "），没能朗读",
+                        "voice/tts-failed");
+                return;
+            }
         }
-        int sid = call.getInt("sid", 0);
         float speed = clamp(call.getFloat("speed", 1.0f), 0.5f, 2.0f);
         float pitch = clamp(call.getFloat("pitch", 1.0f), 0.8f, 1.25f);
         // 新一句顶掉旧一句：世代递增 + 停旧播，旧 speak 以
@@ -580,7 +591,7 @@ public class VoicePlugin extends Plugin {
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT);
             AudioTrack.Builder builder = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build())
                     .setAudioFormat(new AudioFormat.Builder()
@@ -595,10 +606,16 @@ public class VoicePlugin extends Plugin {
             if (pitch != 1.0f) {
                 track.setPlaybackRate(Math.round(sampleRate * pitch));
             }
-            AudioManager am = (AudioManager) getContext()
-                    .getSystemService(Context.AUDIO_SERVICE);
-            if (am != null) am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            // 聆听刚结束时系统可能还停在通话模式（听筒路由），
+            // 朗读前恢复正常模式，配合 USAGE_MEDIA 走扬声器。
+            if (!listening.get()) restoreAudioMode();
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                throw new IOException("播放器没初始化成功");
+            }
             track.play();
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                throw new IOException("播放器没能开始播放");
+            }
             final AudioTrack playing = track;
             final AtomicBoolean stopFlag = new AtomicBoolean(false);
             final java.util.concurrent.atomic.AtomicLong framesWritten =
@@ -632,6 +649,10 @@ public class VoicePlugin extends Plugin {
             }
             interrupted = stopFlag.get() || !speaking.get()
                     || generation != speakGeneration;
+            if (!interrupted && framesWritten.get() == 0) {
+                // 合成器没产出任何音频还 resolve 成功 = 假装读过。
+                throw new IOException("合成没产出声音");
+            }
             if (!interrupted) {
                 // 等缓冲真播完再报 tts-end：write 阻塞返回只
                 // 代表入队，缓冲（约 1 秒）里最后一截没播完就

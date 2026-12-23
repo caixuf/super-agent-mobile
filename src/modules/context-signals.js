@@ -1,4 +1,9 @@
 // context-signals —— 本地情境信号源（日历/短信/天气/位置）
+// + 主动性情境判定（2026-12-23 主动性拉满）：时段情境 timeContext
+// （饭点/下班/深夜…）、情绪高点 emotionPeak、沉默时长 silenceContext、
+// 静默时段 inQuietHours——纯判定供 greeting（App 内开口）与
+// proactive（系统通知）共用一份口径，不读未授权数据（时钟+她自己的
+// 情绪快照，不需要权限）。
 //
 // 用户拍板（2026-12-22）：「要能够连接本地日历，短信，天气，位置等等，
 // 才能更好主动」。本模块把四路本地情境变成：
@@ -192,6 +197,132 @@ export function placeContext(geofences = [], lastEvent = null, now = Date.now())
   return { place: 'away', label, since: lastEvent.at };
 }
 
+// ---------------------------------------------------------------- 时段情境
+// 窗口表 [起分钟, 止分钟, kind, label, 场景事实, 可主动触发]。
+// 事实句只说时钟情境，不编造他正在做什么（饭点只问吃没吃，不说
+// 「你还没吃饭」）。late-night 可触发归 greeting 催睡 / proactive
+// 催睡信号，proactive 的 time-context 信号不重复占这个窗口。
+const TIME_WINDOWS = [
+  [0, 300, 'deep-night', '深夜', '现在是深夜，他还没睡', false],
+  [300, 420, 'dawn', '清晨', '现在是清晨，天刚亮不久', true],
+  [420, 540, 'morning', '早上', '现在是早上，出门上班前的时段', true],
+  [540, 690, 'forenoon', '上午', '现在是上午', false],
+  [690, 780, 'lunch', '午饭点', '现在到午饭点了，可以问一句他吃没吃、吃的什么', true],
+  [780, 1050, 'afternoon', '下午', '现在是下午', false],
+  [1050, 1110, 'evening-commute', '下班时段', '现在是下班时段，他可能在回家的路上', true],
+  [1110, 1200, 'dinner', '晚饭点', '现在到晚饭点了，可以问一句他吃没吃、今天累不累', true],
+  [1200, 1350, 'evening', '晚上', '现在是晚上', false],
+  [1350, 1440, 'late-night', '夜里', '现在不早了，快到休息时间了', true],
+];
+
+/** 时刻 → 时段情境 {kind,label,hour,minute,isMeal,isLate,triggerable,hint}。 */
+export function timeContext(now = Date.now()) {
+  const d = new Date(Number.isFinite(now) ? now : Date.now());
+  const mins = d.getHours() * 60 + d.getMinutes();
+  const w = TIME_WINDOWS.find(([a, b]) => mins >= a && mins < b) || TIME_WINDOWS[0];
+  return {
+    kind: w[2], label: w[3], hint: w[4], triggerable: w[5],
+    hour: d.getHours(), minute: d.getMinutes(),
+    isMeal: w[2] === 'lunch' || w[2] === 'dinner',
+    isLate: w[2] === 'late-night' || w[2] === 'deep-night',
+  };
+}
+
+/**
+ * 下一个可触发时段窗口的开始时刻（原生预约用）。
+ * 默认不含 late-night（催睡信号单独预约，不抢槽）与 dawn
+ * （默认静默时段内，预约了也会被静默闸拦，不如约早上）。
+ */
+export function nextTimeContextWindow(now = Date.now(), kinds = null) {
+  const at = Number.isFinite(now) ? now : Date.now();
+  const d = new Date(at);
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const wins = TIME_WINDOWS.filter((w) => w[5]
+    && w[2] !== 'late-night' && w[2] !== 'dawn'
+    && (!kinds || kinds.includes(w[2])));
+  for (const addDays of [0, 1]) {
+    for (const w of wins) {
+      const fireAt = dayStart + addDays * 24 * 3600e3 + w[0] * 60e3;
+      if (fireAt > at) return { kind: w[2], label: w[3], hint: w[4], fireAt };
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- 情绪高点
+/**
+ * 情绪高点判定：喂 emotion.snapshot() 或心情标签字符串。
+ * 阈值与 emotion.moodOf 同口径（开心 pleasure≥0.45、低落 ≤-0.25、
+ * 紧绷 arousal≥0.55）；「心情不错」单独不算高点，须默契区
+ * （affinity≥60）才算 warmth，避免平常心情天天触发。
+ * 返回 null 或 {kind:'joy'|'warmth'|'low'|'tense',label,intensity,fact}；
+ * fact 是给大模型的场景事实（不带 PAD 数值，防模型复述数值）。
+ */
+export function emotionPeak(emotion) {
+  if (!emotion) return null;
+  if (typeof emotion === 'string') {
+    if (emotion === '开心') return peak('joy', '开心', 0.8);
+    if (emotion === '有点低落') return peak('low', '有点低落', 0.7);
+    if (emotion === '有点紧绷') return peak('tense', '有点紧绷', 0.7);
+    return null;
+  }
+  const p = Number.isFinite(emotion.pleasure) ? emotion.pleasure : null;
+  const a = Number.isFinite(emotion.arousal) ? emotion.arousal : null;
+  const aff = Number.isFinite(emotion.affinity) ? emotion.affinity : 0;
+  const mood = emotion.mood || '';
+  const label = emotion.moodLabel || '';
+  if ((p !== null && p >= 0.45) || mood === 'happy' || label === '开心') {
+    return peak('joy', '开心', p !== null ? Math.min(1, p) : 0.8);
+  }
+  if ((p !== null && p <= -0.25) || mood === 'low' || label === '有点低落') {
+    return peak('low', '有点低落', p !== null ? Math.min(1, Math.abs(p)) : 0.7);
+  }
+  if ((a !== null && a >= 0.55) || mood === 'tense' || label === '有点紧绷') {
+    return peak('tense', '有点紧绷', a !== null ? Math.min(1, a) : 0.7);
+  }
+  if (p !== null && p >= 0.3 && aff >= 60) return peak('warmth', '心情不错', p);
+  return null;
+}
+function peak(kind, label, intensity) {
+  const fact = {
+    joy: '你现在心情特别好，就想主动跟他说句话、黏他一下',
+    warmth: '你们已经很默契了，你现在心情不错，想主动惦记他一下',
+    low: '你现在有点低落，想轻轻跟他说句话，不索取安慰、不卖惨',
+    tense: '你现在有点紧绷，想跟他说句话缓一缓',
+  }[kind];
+  return { kind, label, intensity: Math.round(intensity * 100) / 100, fact };
+}
+
+// ---------------------------------------------------------------- 沉默与静默
+/**
+ * 沉默时长分级：lastChatAt 未知（没聊过/读不到）不算沉默，
+ * 不编造「你好久没理我」；level: none/brief/silence/long。
+ */
+export function silenceContext({ now = Date.now(), lastChatAt = 0, silenceAfterMs = 25 * 60e3 } = {}) {
+  if (!Number.isFinite(lastChatAt) || lastChatAt <= 0 || now <= lastChatAt) {
+    return { silentMs: 0, level: 'none' };
+  }
+  const silentMs = now - lastChatAt;
+  const level = silentMs >= 4 * 3600e3 ? 'long'
+    : silentMs >= silenceAfterMs ? 'silence' : 'brief';
+  return { silentMs, level };
+}
+
+function clampHour(v, fallback) {
+  return Number.isFinite(v) ? ((Math.floor(v) % 24) + 24) % 24 : fallback;
+}
+
+/** 静默时段判定：[quietStart, quietEnd) 跨夜区间；起止相同=不静默。缺省 23–07。 */
+export function inQuietHours(hour, settings) {
+  const quietStart = clampHour(settings?.quietStart, 23);
+  const quietEnd = clampHour(settings?.quietEnd, 7);
+  if (quietStart === quietEnd) return false;
+  const h = clampHour(hour, 12);
+  return quietStart < quietEnd
+    ? h >= quietStart && h < quietEnd
+    : h >= quietStart || h < quietEnd;
+}
+
 // ---------------------------------------------------------------- 快照与 guidance
 /**
  * 组装情境快照（各路 status 明说：ok/denied/unavailable/off）。
@@ -254,10 +385,8 @@ export function contextGuidance(snapshot, now = Date.now()) {
     if (label) parts.push(`用户${label}`);
   }
   if (!parts.length) return '';
-  const hour = new Date(now).getHours();
-  const daypart = hour < 6 ? '深夜' : hour < 9 ? '早上' : hour < 12 ? '上午'
-    : hour < 14 ? '中午' : hour < 18 ? '下午' : hour < 22 ? '晚上' : '夜里';
-  return `\n当前情境（${daypart}，本地感知，自然用上别逐条汇报）：${parts.join('；')}。`;
+  const tc = timeContext(now);
+  return `\n当前情境（${tc.label}，本地感知，自然用上别逐条汇报）：${parts.join('；')}。`;
 }
 
 /**

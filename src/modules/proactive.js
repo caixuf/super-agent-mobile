@@ -2,8 +2,10 @@
 //
 // 后端框架：信号 → 审议 → 闸门 → 投递，默认关、授权审计。
 // 手机轻量版同构：
-//   signals   四路信号源：久未聊 idle / 提醒到期 reminder /
-//             后台任务完成 task / 深夜情境 late-night（催睡）
+//   signals   信号源：久未聊 idle / 提醒到期 reminder / 后台任务
+//             task / 深夜催睡 late-night / 情绪高点 emotion /
+//             时段情境 time-context（饭点/下班）/ 情境四路
+//             calendar/sms/weather/place（逐项授权才读）
 //   deliberate 审议：多信号同时命中按优先级只选一条，不连发
 //   gate      闸门：总开关（默认关）→ 分信号开关 → 深夜静默 →
 //             每日上限 → 最小间隔 → 同信号同日去重
@@ -23,22 +25,34 @@
 // 不索取、不阻止离开；用户随时可关总开关/分信号，清痕删两键。
 // 纯逻辑 + 注入 storage/now，Node 可测；通知投递注入 deliver。
 import { normalizeMode, proactiveLine, resolvePersona } from './persona.js';
+import {
+  emotionPeak, inQuietHours, nextTimeContextWindow, timeContext,
+} from './context-signals.js';
+
+export { inQuietHours }; // 静默判定单源在 context-signals，此处转出兼容旧引用
 
 export const PROACTIVE_SETTINGS_KEY = 'sa_proactive_v1';
 export const PROACTIVE_STATE_KEY = 'sa_proactive_state_v1';
 
 export const PROACTIVE_SIGNALS = Object.freeze(
-  ['idle', 'reminder', 'task', 'late-night', 'calendar', 'sms', 'weather', 'place']);
-// 审议优先级：要办的事 > 日程 > 重要短信 > 后台结果 > 天气/位置 > 催睡 > 想念
+  ['idle', 'reminder', 'task', 'late-night', 'emotion', 'time-context',
+    'calendar', 'sms', 'weather', 'place']);
+// 审议优先级：要办的事 > 日程 > 重要短信 > 后台结果 > 天气/位置 >
+// 情绪高点 > 催睡 > 想念 > 时段情境（情绪转瞬即逝排想念前；
+// 时段情境最泛，不抢久未聊想念的头条）
 const PRIORITY = Object.freeze({
-  reminder: 0, calendar: 1, sms: 2, task: 3, weather: 4, place: 5, 'late-night': 6, idle: 7,
+  reminder: 0, calendar: 1, sms: 2, task: 3, weather: 4, place: 5,
+  emotion: 6, 'late-night': 7, idle: 8, 'time-context': 9,
 });
 
 export const PROACTIVE_DEFAULTS = Object.freeze({
   enabled: false, // 默认关，用户主动开（与 persona PROACTIVE_DEFAULT_ENABLED 同口径）
   // 情境四路（日历/短信/天气/位置）默认关：涉及本地数据读取，
   // 必须用户逐项主动开并授权，老用户升级不静默新增。
+  // emotion/time-context 不读本地数据（她的情绪快照+时钟），
+  // 与原四路同口径缺省开，总开关仍是主闸；设置可逐项关。
   signals: Object.freeze({ idle: true, reminder: true, task: true, 'late-night': true,
+    emotion: true, 'time-context': true,
     calendar: false, sms: false, weather: false, place: false }),
   quietStart: 23, // 深夜静默 23:00–07:00（late-night 催睡在静默前 22:30 窗口发）
   quietEnd: 7,
@@ -88,16 +102,6 @@ export function normalizeSettings(raw) {
     idleAfterMs: Number.isFinite(s.idleAfterMs) && s.idleAfterMs > 0
       ? s.idleAfterMs : PROACTIVE_DEFAULTS.idleAfterMs,
   };
-}
-
-/** 深夜静默判定：[quietStart, quietEnd) 跨夜区间；起止相同=不静默。 */
-export function inQuietHours(hour, settings) {
-  const { quietStart, quietEnd } = normalizeSettings(settings);
-  if (quietStart === quietEnd) return false;
-  const h = clampHour(hour, 12);
-  return quietStart < quietEnd
-    ? h >= quietStart && h < quietEnd
-    : h >= quietStart || h < quietEnd;
 }
 
 function dateKey(now) {
@@ -175,6 +179,27 @@ function copyFor(signal, ctx) {
           : '位置变了，有事喊我';
       return { title: name, body };
     }
+    case 'emotion': {
+      const kind = ctx.peak?.kind;
+      const body = kind === 'joy'
+        ? (mode === 'companion' ? '我现在心情特别好，就想黏你一下' : '心情不错，跟你报个喜')
+        : kind === 'low'
+          ? (mode === 'companion' ? '有点闷闷的，你陪我说两句呗' : '有点低落，跟你说一声')
+          : kind === 'tense' ? '有点紧绷，陪我说两句缓缓呗'
+            : (mode === 'companion' ? '突然就想惦记你一下' : '想起你了，有事喊我');
+      return { title: name, body };
+    }
+    case 'time-context': {
+      const kind = ctx.timeKind || timeContext(ctx.now).kind;
+      const body = {
+        lunch: '到饭点了，你吃了吗',
+        dinner: mode === 'companion' ? '晚饭吃了没，今天累不累' : '到晚饭点了，先吃饭',
+        morning: mode === 'companion' ? '早呀，今天也黏着你' : '早上好，今天也陪着你',
+        dawn: '起这么早呀，昨晚睡好没',
+        'evening-commute': mode === 'companion' ? '下班啦，路上慢点，我等你' : '下班时段了，路上注意安全',
+      }[kind] || '想起你了，在忙什么呢';
+      return { title: name, body };
+    }
     default:
       return { title: name, body: '' };
   }
@@ -216,6 +241,19 @@ function factsFor(signal, ctx) {
       return { facts: ctx.place?.place === 'home' ? '他刚到家' : '他刚出门', mustInclude: [] };
     case 'late-night':
       return { facts: '现在快到休息时间了，他今晚还在用手机', mustInclude: [] };
+    case 'emotion':
+      return { facts: ctx.peak?.fact || '你想主动跟他说句话', mustInclude: [] };
+    case 'time-context': {
+      const tc = ctx.timeKind
+        ? { hint: { lunch: '现在到午饭点了，可以问一句他吃没吃',
+            dinner: '现在到晚饭点了，可以问一句他吃没吃、今天累不累',
+            morning: '现在是早上，出门上班前的时段',
+            dawn: '现在是清晨，天刚亮不久',
+            'evening-commute': '现在是下班时段，他可能在回家的路上',
+          }[ctx.timeKind] || '你主动关心他一句' }
+        : timeContext(ctx.now);
+      return { facts: `${tc.hint}，你主动关心他一句，别像系统提醒`, mustInclude: [] };
+    }
     default:
       return { facts: '你们已经好几个小时没说话了', mustInclude: [] };
   }
@@ -224,7 +262,7 @@ function factsFor(signal, ctx) {
 // ---------------------------------------------------------------- 信号源
 // 每路信号产出候选 {signal, key, ctx} 或 null；key 用于同日去重。
 function collectSignals(input, settings) {
-  const { now, lastChatAt, reminders = [], taskEvent = null, idleStreak = 0, context = null } = input;
+  const { now, lastChatAt, reminders = [], taskEvent = null, idleStreak = 0, context = null, emotion = null } = input;
   const hour = new Date(now).getHours();
   const out = [];
 
@@ -276,6 +314,23 @@ function collectSignals(input, settings) {
     out.push({ signal: 'late-night', key: `late-night:${dateKey(now)}` });
   }
 
+  // 情绪高点：她开心/低落/紧绷时主动发。刚聊完（<15 分钟）她已
+  // 在聊天里表达过，不再发通知重复；没聊过不编造情绪触发。
+  const peak = emotionPeak(emotion);
+  if (peak && Number.isFinite(lastChatAt) && lastChatAt > 0
+    && now - lastChatAt >= 15 * 60e3) {
+    out.push({ signal: 'emotion', key: `emotion:${dateKey(now)}:${peak.kind}`, peak });
+  }
+
+  // 时段情境：饭点/下班/早上到点主动关心。刚聊过（<30 分钟）不打扰；
+  // late-night 窗口归催睡信号，深夜归静默闸，这里不重复产。
+  const tc = timeContext(now);
+  if (tc.triggerable && tc.kind !== 'late-night'
+    && Number.isFinite(lastChatAt) && lastChatAt > 0
+    && now - lastChatAt >= 30 * 60e3) {
+    out.push({ signal: 'time-context', key: `time:${dateKey(now)}:${tc.kind}`, timeKind: tc.kind });
+  }
+
   // 久未聊：超过阈值且不在静默时段（静默由闸门统一拦，这里只产信号）
   // 未响应退避：连发想念没回，阈值逐级拉长（最高 3 倍），不日课式打扰
   const idleThreshold = settings.idleAfterMs * Math.min(3, 1 + idleStreak);
@@ -304,7 +359,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     sentKeys: Array.isArray(b.sentKeys) ? b.sentKeys.filter((k) => typeof k === 'string') : [],
     log: Array.isArray(b.log) ? b.log.slice(-50) : [],
   } : emptyBot());
-  const BOT_KEY_SIGNALS = new Set(['idle', 'late-night']); // bot 自有信号，去重归 bot
+  const BOT_KEY_SIGNALS = new Set(['idle', 'late-night', 'emotion', 'time-context']); // bot 自有信号，去重归 bot
   function loadState() {
     const base = { v: 2, lastSentAt: 0, sentDate: '', sentToday: 0,
       sentKeys: [], pendingTasks: [], bots: {} };
@@ -322,8 +377,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         } else if (Number.isFinite(s.lastChatAt) || Array.isArray(s.log)) {
           // 旧平铺账迁移归默认 bot；共享去重键留全局，bot 自有键进她的账
           const bot = normBot(s);
-          bot.sentKeys = base.sentKeys.filter((k) => /^(idle|late-night):/.test(k));
-          base.sentKeys = base.sentKeys.filter((k) => !/^(idle|late-night):/.test(k));
+          bot.sentKeys = base.sentKeys.filter((k) => /^(idle|late-night|emotion|time):/.test(k));
+          base.sentKeys = base.sentKeys.filter((k) => !/^(idle|late-night|emotion|time):/.test(k));
           base.bots.xiaotao = bot;
         }
       }
@@ -393,11 +448,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         : null;
       const candidates = collectSignals(
         { now: at, lastChatAt: bot.lastChatAt, reminders: input.reminders,
-          taskEvent: queuedTask, idleStreak: bot.idleStreak, context: input.context },
+          taskEvent: queuedTask, idleStreak: bot.idleStreak, context: input.context,
+          emotion: input.emotion ?? input.emotionMood },
         settings,
       ).filter((c) => settings.signals[c.signal])
-        // 前台抑制：人就在 App 里，idle/催睡不发系统通知砸脸
-        .filter((c) => !(input.foreground && ['idle', 'late-night', 'weather', 'place', 'sms'].includes(c.signal)))
+        // 前台抑制：人就在 App 里，idle/催睡/情绪/时段走 greeting 卡片，不发系统通知砸脸
+        .filter((c) => !(input.foreground && ['idle', 'late-night', 'weather', 'place', 'sms', 'emotion', 'time-context'].includes(c.signal)))
         .sort((a, b) => PRIORITY[a.signal] - PRIORITY[b.signal]);
       if (!candidates.length) return { send: false, reason: 'no-signal' };
       if (inQuietHours(new Date(at).getHours(), settings)) {
@@ -421,6 +477,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         persona: input.persona, mode: input.mode, now: at,
         reminder: pick.reminder, task: pick.task, seed: input.seed,
         calendar: pick.calendar, sms: pick.sms, weather: pick.weather, place: pick.place,
+        peak: pick.peak, timeKind: pick.timeKind,
       };
       const fallbackCopy = copyFor(pick.signal, copyCtx);
       const title = fallbackCopy.title;
@@ -431,8 +488,11 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const gen = await generateLine({
           personaId: botId, mode: input.mode,
           scene: `proactive-${pick.signal}`, facts,
-          emotion: input.emotionMood || '',
-          fallback: body, maxChars: 90, mustInclude,
+          emotion: input.emotion?.moodLabel || input.emotionMood || pick.peak?.label || '',
+          fallback: body,
+          // 拟人短句：陪伴类信号 ≤60 字，事实类（提醒/日程）留 90
+          maxChars: ['idle', 'late-night', 'emotion', 'time-context'].includes(pick.signal) ? 60 : 90,
+          mustInclude,
         });
         body = gen.text;
         source = gen.source;
@@ -492,11 +552,21 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           options.push({ signal: 'late-night', fireAt });
         }
       }
+      // 时段情境预约只作兜底：原生只有一个预约槽，idle/催睡优先，
+      // 没有这两路时才预约下一个饭点/下班窗口（App 被杀也能关心）。
+      if (!options.length && settings.signals['time-context'] && bot.lastChatAt > 0) {
+        const win = nextTimeContextWindow(at);
+        if (win && !inQuietHours(new Date(win.fireAt).getHours(), settings)
+          && !bot.sentKeys.includes(`time:${dateKey(win.fireAt)}:${win.kind}`)) {
+          options.push({ signal: 'time-context', fireAt: win.fireAt, timeKind: win.kind });
+        }
+      }
       options.sort((a, b) => a.fireAt - b.fireAt);
       if (!options.length) return null;
       const pick = options[0];
       const { title, body } = copyFor(pick.signal, {
         persona: input.persona, mode: input.mode, now: pick.fireAt,
+        timeKind: pick.timeKind,
       });
       return { ...pick, title, body };
     },
@@ -510,7 +580,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (!wake || typeof generateLine !== 'function') {
         return wake ? { ...wake, source: 'fallback' } : null;
       }
-      const { facts, mustInclude } = factsFor(wake.signal, {});
+      const { facts, mustInclude } = factsFor(wake.signal, { timeKind: wake.timeKind, now: wake.fireAt });
       const gen = await generateLine({
         personaId: input.persona, mode: input.mode,
         scene: `proactive-${wake.signal}`, facts,

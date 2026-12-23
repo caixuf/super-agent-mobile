@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  checkForUpdate, compareVersions, downloadAndInstall, formatSize,
-  isTrustedDownloadUrl, parseVersion, pickApkAsset,
+  cachedUpdateResult, checkForUpdate, clearUpdateCache, compareVersions,
+  downloadAndInstall, formatCheckedAgo, formatSize,
+  isTrustedDownloadUrl, parseVersion, pickApkAsset, UPDATE_CACHE_TTL_MS,
 } from '../src/modules/app-update.js';
 
 const RELEASE = {
@@ -104,4 +105,168 @@ test('downloadAndInstall 无桥/不可信 URL 明说不假装', async () => {
 test('formatSize', () => {
   assert.equal(formatSize(48365760), '46.1 MB');
   assert.equal(formatSize(0), '');
+});
+
+// ---- 限流缓存（2026-12-23 真机被 GitHub 未登录额度限流）----
+const memStore = () => {
+  const m = new Map();
+  return { get: (k) => m.get(k) ?? null, set: (k, v) => m.set(k, v), _m: m };
+};
+const headersOf = (obj) => ({
+  get: (name) => obj[String(name).toLowerCase()] ?? null,
+});
+
+test('缓存 TTL：新鲜期内零请求，明说刚查过；过 TTL 带 ETag 条件请求 304', async () => {
+  const storage = memStore();
+  let t = 1_700_000_000_000;
+  const now = () => t;
+  let fetches = 0;
+  let seenHeaders = null;
+  const fetchImpl = async (url, init) => {
+    fetches += 1;
+    seenHeaders = init.headers;
+    if (init.headers['If-None-Match'] === 'W/"abc"') {
+      return { ok: false, status: 304, headers: headersOf({}), json: async () => ({}) };
+    }
+    return { ok: true, status: 200, headers: headersOf({ etag: 'W/"abc"' }), json: async () => RELEASE };
+  };
+  const r1 = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(r1.status, 'update');
+  assert.equal(r1.cached, false);
+  assert.equal(fetches, 1);
+
+  t += 60 * 1000; // TTL 内连点
+  const r2 = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(fetches, 1, 'TTL 内不发请求');
+  assert.equal(r2.cached, true);
+  assert.equal(r2.latest, '1.3.7');
+  assert.match(r2.cacheNote, /刚查到/);
+  assert.match(r2.cacheNote, /限流/);
+
+  t += UPDATE_CACHE_TTL_MS; // 过 TTL：条件请求
+  const r3 = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(fetches, 2);
+  assert.equal(seenHeaders['If-None-Match'], 'W/"abc"');
+  assert.equal(r3.status, 'update');
+  assert.equal(r3.cached, true);
+  assert.equal(r3.checkedAt, t, '304 刷新检查时刻');
+  assert.match(r3.cacheNote, /没有更新的发布/);
+
+  // 304 后 TTL 重新计时，紧接着查仍零请求
+  const r4 = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(fetches, 2);
+  assert.equal(r4.cached, true);
+});
+
+test('限流：有缓存用旧结果明说+退避静默期零请求；Retry-After 优先', async () => {
+  const storage = memStore();
+  let t = 1_700_000_000_000;
+  const now = () => t;
+  let mode = 'ok';
+  let fetches = 0;
+  const fetchImpl = async () => {
+    fetches += 1;
+    if (mode === 'limited') {
+      return { ok: false, status: 403, headers: headersOf({ 'retry-after': '1800' }), json: async () => ({}) };
+    }
+    return { ok: true, status: 200, headers: headersOf({}), json: async () => RELEASE };
+  };
+  await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  t += UPDATE_CACHE_TTL_MS + 1000;
+  mode = 'limited';
+  const r = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(r.status, 'update', '限流时仍能看到上次结论');
+  assert.equal(r.cached, true);
+  assert.equal(r.rateLimited, true);
+  assert.equal(r.retryAt, t + 1800 * 1000, 'Retry-After 定静默期');
+  assert.match(r.cacheNote, /被限流了/);
+  assert.match(r.cacheNote, /可能不是最新/);
+  assert.match(r.cacheNote, /约 30 分钟/);
+
+  const before = fetches;
+  t += 10 * 60 * 1000; // 静默期内狂点（含 force）零请求
+  for (const force of [false, true]) {
+    const again = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now, force });
+    assert.equal(again.rateLimited, true);
+    assert.equal(again.cached, true);
+  }
+  assert.equal(fetches, before, '退避期内不狂查');
+
+  t = r.retryAt + 1000; // 静默期过后恢复真查
+  mode = 'ok';
+  const after = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(after.cached, false);
+  assert.equal(fetches, before + 1);
+});
+
+test('限流无缓存：明说等多久且静默期零请求；X-RateLimit-Reset 口径', async () => {
+  const storage = memStore();
+  const t = 1_700_000_000_000;
+  const now = () => t;
+  let fetches = 0;
+  const fetchImpl = async () => {
+    fetches += 1;
+    return {
+      ok: false, status: 429,
+      headers: headersOf({ 'x-ratelimit-reset': String(t / 1000 + 900) }),
+      json: async () => ({}),
+    };
+  };
+  const r = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(r.status, 'error');
+  assert.equal(r.rateLimited, true);
+  assert.equal(r.retryAt, t + 900 * 1000);
+  assert.match(r.message, /约 15 分钟/);
+  const again = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
+  assert.equal(fetches, 1, '无缓存限流后也不狂查');
+  assert.match(again.message, /点多少次都不会真查/);
+});
+
+test('断网用缓存明说；cachedUpdateResult 零请求读缓存；清缓存后真查', async () => {
+  const storage = memStore();
+  let t = 1_700_000_000_000;
+  const now = () => t;
+  await checkForUpdate({
+    fetchImpl: fetchOf(RELEASE), currentVersion: '1.3.7', storage, now,
+  });
+  const peek = cachedUpdateResult({ currentVersion: '1.3.7', storage, now });
+  assert.equal(peek.status, 'latest');
+  assert.equal(peek.cached, true);
+  assert.match(peek.cacheNote, /刚查到|查到的结果/);
+  assert.equal(cachedUpdateResult({ currentVersion: '1.3.7', storage: memStore(), now }), null);
+
+  t += UPDATE_CACHE_TTL_MS + 1000;
+  const offline = await checkForUpdate({
+    fetchImpl: async () => { throw new Error('down'); },
+    currentVersion: '1.3.7', storage, now,
+  });
+  assert.equal(offline.status, 'latest');
+  assert.equal(offline.cached, true);
+  assert.match(offline.cacheNote, /连不上 GitHub/);
+  assert.match(offline.cacheNote, /可能不是最新/);
+
+  assert.equal(clearUpdateCache(storage), true);
+  assert.equal(cachedUpdateResult({ currentVersion: '1.3.7', storage, now }), null);
+});
+
+test('并发检查只发一个请求；formatCheckedAgo 人话', async () => {
+  const storage = memStore();
+  let fetches = 0;
+  const fetchImpl = async () => {
+    fetches += 1;
+    await new Promise((r) => setTimeout(r, 10));
+    return { ok: true, status: 200, headers: headersOf({}), json: async () => RELEASE };
+  };
+  const [a, b] = await Promise.all([
+    checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage }),
+    checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage }),
+  ]);
+  assert.equal(fetches, 1);
+  assert.equal(a.latest, '1.3.7');
+  assert.equal(b.latest, '1.3.7');
+  const t = 1_700_000_000_000;
+  assert.equal(formatCheckedAgo(t, t + 5000), '刚刚');
+  assert.equal(formatCheckedAgo(t, t + 3 * 60000), '3 分钟前');
+  assert.equal(formatCheckedAgo(t, t + 2 * 3600000), '2 小时前');
+  assert.equal(formatCheckedAgo(t, t + 2 * 86400000), '2 天前');
 });

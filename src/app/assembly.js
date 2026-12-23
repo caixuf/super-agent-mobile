@@ -128,8 +128,10 @@ export function createAssembly(ctx) {
     } catch { return null; }
   }
 
-  // 主动问候（进 App/回前台）：App 内卡片，默认开设置可关；
-  // 频率闸在 greeting 模块，情境只用已授权信号+本地提醒+情绪。
+  // 主动开口（进 App/回前台/沉默/情绪/时段）：App 内卡片，默认开
+  // 设置可关；频率闸+静默在 greeting 模块，情境只用已授权信号+
+  // 本地提醒+情绪。tick 是前台周期评估（沉默/情绪/时段），不读
+  // 本地情境四路（省电+少读数据），只用时钟/情绪/久未聊。
   const greeting = ctx.greeting || createGreeting({ generateLine });
   let greetingEvaluating = false;
   async function maybeGreet(trigger = 'boot') {
@@ -137,17 +139,17 @@ export function createAssembly(ctx) {
     if (!greeting.settings().enabled) return null;
     greetingEvaluating = true;
     try {
-      const context = await readCareContext();
+      const context = trigger === 'tick' ? null : await readCareContext();
       let reminders = [];
       try {
         reminders = (secretary.listReminders?.() || [])
           .map(r => ({ title: r.title, at: r.nextFire }));
       } catch { /* 秘书未 load 本轮无提醒情境 */ }
       const a = avatarStore.currentAssistant();
-      let mood = '';
-      try { mood = emotion.snapshot(a.presetId || 'xiaotao').moodLabel; } catch { /* 情绪读不到不编 */ }
+      let emo = null;
+      try { emo = emotion.snapshot(a.presetId || 'xiaotao'); } catch { /* 情绪读不到不编 */ }
       const decision = await greeting.evaluateAsync({
-        trigger, context, reminders, emotionMood: mood,
+        trigger, context, reminders, emotion: emo, emotionMood: emo?.moodLabel || '',
         persona: a.presetId, mode: avatarStore.getIntimacy(),
         lastChatAt: proactive.state(a.presetId).lastChatAt, // 久未聊归当前 bot
       });
@@ -182,7 +184,7 @@ export function createAssembly(ctx) {
         foreground: typeof document !== 'undefined' && !document.hidden,
         persona: avatarStore.currentAssistant().presetId,
         mode: avatarStore.getIntimacy(),
-        emotionMood: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel; } catch { return ''; } })(),
+        emotion: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId); } catch { return null; } })(),
       });
       scheduleCareWake();
       return decision;
@@ -1128,6 +1130,16 @@ export function createAssembly(ctx) {
   // 闸门在 proactive 内（默认关/静默/频率），这里只负责叫醒评估。
   const careTimer = setInterval(() => { evaluateCare(); }, 15 * 60_000);
   try { careTimer?.unref?.(); } catch { /* 同上 */ }
+  // App 内主动开口周期评估：前台每 5 分钟一轮沉默/情绪/时段判定，
+  // 闸门（间隔/上限/静默/去重）在 greeting 内，这里只叫醒；
+  // 后台不评估（系统通知归 proactive 15 分钟轮+原生预约）。
+  const greetTickTimer = setInterval(() => {
+    // 正在生成回复时不插卡打断；lastChatAt 由 sendText 打点，
+    // 正常聊天发送即刷新，沉默判定不会误伤热聊中。
+    if ((typeof document === 'undefined' || !document.hidden)
+      && !store.get().chatBusy) maybeGreet('tick');
+  }, 5 * 60_000);
+  try { greetTickTimer?.unref?.(); } catch { /* 同上 */ }
 
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,

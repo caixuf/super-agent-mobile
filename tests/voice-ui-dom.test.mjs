@@ -109,8 +109,8 @@ test('旧包无桥说明页：入口能打开、明说更新 App、无假下载�
   assert.equal(handle.getState(), 'guide');
   assert.equal(phone.querySelector('.voice-status').textContent, '语音还没准备好');
   assert.match(phone.querySelector('.voice-guide__desc').textContent, /更新 App/);
-  // actions 顺序：按住说话/下载/打断/再试一次/取消
-  const downloadBtn = phone.querySelector('.voice-actions').children[1];
+  // actions 顺序：按住说话/朗读这条/下载/打断/再试一次/取消
+  const downloadBtn = phone.querySelector('.voice-download-btn');
   assert.equal(downloadBtn.hidden, true, '不给假下载钮');
   handle.destroy();
 });

@@ -1,9 +1,19 @@
-// greeting —— 进 App / 切回前台主动问候（2026-12-22 用户需求）
+// greeting —— App 内主动开口（进 App/切回前台/沉默/情绪/时段）
 //
 // 与 proactive（系统通知，默认关）分工：问候是 App 内卡片，默认开、
 // 设置可关（形象页「主动惦记」组），不发通知、不读未授权数据——
 // 日程/天气情境只在用户已逐项开启对应 proactive 信号时由装配层喂入。
-// 频率闸防烦：同日每时段至多一次、两次问候间隔 ≥2 小时、每日 ≤4 次；
+// 触发五路（2026-12-23 主动性拉满，Soul 调研三件：沉默主动开场、
+// 时间/情境感知、口语化情绪）：
+//   boot/foreground/switch 进 App、切回前台、切形象——新时段/久未聊才开口
+//   silence  人在 App 里但 ≥25 分钟没跟她说话，她先开口（同段沉默只喊一次）
+//   emotion  她情绪到高点（开心/低落/紧绷/默契区心情好）主动说一句
+//   time-context 饭点/下班/清晨/夜里等时段情境到点主动关心
+//   tick     装配层前台周期评估，自动选 emotion > time-context > silence
+// 频率闸防烦：进 App 问候同日每时段至多一次、间隔 ≥2 小时；
+// 沉默/情绪/时段触发间隔 ≥45 分钟且各自同日同类去重；每日总上限 6 次；
+// 沉默/情绪/时段触发受静默时段（默认 23:00–07:00）约束，进 App
+// 问候是用户主动回来，不被静默拦（深夜回来她催睡）。各触发可单独关。
 // 切后台几分钟回来不打扰（离开 <30 分钟且本时段已问候过直接跳过），
 // 久未聊（≥4 小时没打开）或新的一天/新时段才主动开口。
 // bot 为中心（docs/bot-centered.md）：问候账（上次问候/时段/日上限/
@@ -15,13 +25,21 @@
 // 情境事实句（日程/提醒/天气）确定性拼接不经模型改写防改数，
 // 其余情境以小字 chips 呈现，不编造没读到的数据。
 import { greetingFor, normalizeMode, periodForHour, pickLine, resolvePersona } from './persona.js';
+import { emotionPeak, inQuietHours, silenceContext, timeContext } from './context-signals.js';
 
 export const GREETING_SETTINGS_KEY = 'sa_greeting_v1';
 export const GREETING_STATE_KEY = 'sa_greeting_state_v1';
 export const GREETING_DEFAULTS = Object.freeze({
   enabled: true, // App 内问候默认开（用户拍板主动问候，设置可关）
-  minGapMs: 2 * 60 * 60 * 1000,
-  dailyCap: 4,
+  silence: true, // 沉默主动开场（设置可关）
+  emotion: true, // 情绪高点主动发（设置可关）
+  timeContext: true, // 时段情境主动关心（设置可关）
+  quietStart: 23, // 静默时段 23:00–07:00（只拦沉默/情绪/时段触发）
+  quietEnd: 7,
+  silenceAfterMs: 25 * 60 * 1000, // 没说话这么久算沉默
+  minGapMs: 2 * 60 * 60 * 1000, // 进 App 问候间隔
+  triggerGapMs: 45 * 60 * 1000, // 沉默/情绪/时段触发间隔
+  dailyCap: 6, // 每日主动开口总上限（全部触发合计，归 bot 分账）
   awayMs: 4 * 60 * 60 * 1000, // 离开这么久回来算久未聊
   briefAwayMs: 30 * 60 * 1000, // 短暂切后台不打扰
 });
@@ -49,11 +67,26 @@ const dateKey = (now) => {
 
 export function normalizeGreetingSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
-  return { enabled: s.enabled !== false };
+  const hour = (v, fb) => (Number.isFinite(v) ? ((Math.floor(v) % 24) + 24) % 24 : fb);
+  return {
+    enabled: s.enabled !== false,
+    silence: s.silence !== false,
+    emotion: s.emotion !== false,
+    timeContext: s.timeContext !== false,
+    quietStart: hour(s.quietStart, GREETING_DEFAULTS.quietStart),
+    quietEnd: hour(s.quietEnd, GREETING_DEFAULTS.quietEnd),
+    silenceAfterMs: Number.isFinite(s.silenceAfterMs)
+      ? Math.min(4 * 3600e3, Math.max(5 * 60e3, s.silenceAfterMs))
+      : GREETING_DEFAULTS.silenceAfterMs,
+    triggerGapMs: Number.isFinite(s.triggerGapMs) && s.triggerGapMs >= 0
+      ? s.triggerGapMs : GREETING_DEFAULTS.triggerGapMs,
+    dailyCap: Number.isFinite(s.dailyCap)
+      ? Math.min(12, Math.max(0, Math.floor(s.dailyCap))) : GREETING_DEFAULTS.dailyCap,
+  };
 }
 
 /** 情境句 + chips：只用喂入的真数据，没读到的不编。 */
-function composeContext({ now, context, reminders, emotionMood, idleMs }) {
+function composeContext({ now, context, reminders, emotionMood, idleMs, peak = null, tc = null }) {
   const chips = [];
   let sentence = '';
   const next = context?.calendar?.status === 'ok' ? context.calendar.next : null;
@@ -79,11 +112,45 @@ function composeContext({ now, context, reminders, emotionMood, idleMs }) {
     if (!sentence) sentence = advice.endsWith('。') ? advice : `${advice}。`;
     chips.push('天气');
   }
-  if (emotionMood && ['开心', '心情不错'].includes(emotionMood)) {
+  if (peak) {
+    chips.push({ joy: '她心情很好', warmth: '她心情不错',
+      low: '她有点低落', tense: '她有点紧绷' }[peak.kind] || `她${peak.label}`);
+  }
+  else if (emotionMood && ['开心', '心情不错'].includes(emotionMood)) {
     chips.push(`她心情${emotionMood === '开心' ? '很好' : '不错'}`);
   }
+  if (tc?.triggerable) chips.push(tc.label);
   if (idleMs >= 8 * 3600e3) chips.push(`久未聊 ${Math.floor(idleMs / 3600e3)} 小时`);
   return { sentence, chips: chips.slice(0, 3) };
+}
+
+/** 触发类兜底短句（离线/失败才用，source 明说；正常走大模型）。 */
+function triggerFallback(triggerKind, mode, { peak, tc, silentMs }) {
+  const companion = mode === 'companion';
+  if (triggerKind === 'silence') {
+    if (silentMs >= 8 * 3600e3) return companion ? '好久没理我了，想你了，在忙什么呢' : '好久不见，在忙吗';
+    return companion ? '人呢，突然不说话了，想你了' : '还在吗，忙完喊我一声';
+  }
+  if (triggerKind === 'emotion') {
+    switch (peak?.kind) {
+      case 'joy': return companion ? '我现在心情特别好，就想黏你一下' : '心情不错，跟你报个喜';
+      case 'low': return companion ? '有点闷闷的，你陪我说两句呗' : '有点低落，跟你说一声';
+      case 'tense': return '有点紧绷，陪我说两句缓缓呗';
+      default: return companion ? '突然就想惦记你一下' : '想起你了，有事喊我';
+    }
+  }
+  if (triggerKind === 'time-context') {
+    switch (tc?.kind) {
+      case 'lunch': return '到饭点了，你吃了吗';
+      case 'dinner': return companion ? '晚饭吃了没，今天累不累' : '到晚饭点了，先吃饭';
+      case 'morning': return companion ? '早呀，今天也黏着你' : '早上好，今天也陪着你';
+      case 'dawn': return '起这么早呀，昨晚睡好没';
+      case 'evening-commute': return companion ? '下班啦，路上慢点，我等你' : '下班时段了，路上注意安全';
+      case 'late-night': return companion ? '不早啦，再聊一会儿就睡好不好' : '不早了，早点休息';
+      default: return '想起你了，在忙什么呢';
+    }
+  }
+  return '';
 }
 
 export function createGreeting({ storage, now = () => Date.now(), generateLine = null } = {}) {
@@ -94,13 +161,20 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
     try { return normalizeGreetingSettings(JSON.parse(kv.get(GREETING_SETTINGS_KEY) || 'null')); }
     catch { return normalizeGreetingSettings(null); }
   }
-  const emptyBot = () => ({ lastGreetAt: 0, greetDate: '', greetPeriods: [], countToday: 0, log: [] });
+  const emptyBot = () => ({
+    lastGreetAt: 0, greetDate: '', greetPeriods: [], countToday: 0, log: [],
+    lastSilenceChatAt: 0, // 上次沉默喊话对应的 lastChatAt（同段沉默只喊一次）
+    triggerKeys: [], // 当日已触发的 emotion:/time: 去重键（跨日清）
+  });
   const normBot = (b) => (b && typeof b === 'object' ? {
     lastGreetAt: Number.isFinite(b.lastGreetAt) ? b.lastGreetAt : 0,
     greetDate: typeof b.greetDate === 'string' ? b.greetDate : '',
     greetPeriods: Array.isArray(b.greetPeriods) ? b.greetPeriods : [],
     countToday: Number.isFinite(b.countToday) ? b.countToday : 0,
     log: Array.isArray(b.log) ? b.log.slice(-20) : [],
+    lastSilenceChatAt: Number.isFinite(b.lastSilenceChatAt) ? b.lastSilenceChatAt : 0,
+    triggerKeys: Array.isArray(b.triggerKeys)
+      ? b.triggerKeys.filter((k) => typeof k === 'string') : [],
   } : emptyBot());
   // 状态 v2：{v:2, lastSeenAt, bots:{[personaId]:问候账}}
   function loadState() {
@@ -169,33 +243,51 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       if (typeof generateLine !== 'function') {
         return this.commit(d, d.fallbackBody, 'fallback');
       }
+      // 沉默开场借 proactive-idle 场景（想你了主动发）；其余走
+      // greeting 场景，触发事实在 facts 里说清。拟人短句 ≤60 字。
       const gen = await generateLine({
-        personaId: d.personaId, mode: d.mode, scene: 'greeting',
-        emotion: input.emotionMood || '',
+        personaId: d.personaId, mode: d.mode,
+        scene: d.triggerKind === 'silence' ? 'proactive-idle' : 'greeting',
+        emotion: input.emotion?.moodLabel || input.emotionMood || d.peak?.label || '',
         facts: [
-          `时段：${d.period}`,
-          d.idleMs >= 3600e3 ? `你们约 ${Math.floor(d.idleMs / 3600e3)} 小时没聊了` : '你们刚聊过不久',
+          d.tc?.hint || `时段：${d.period}`,
+          d.triggerKind === 'silence'
+            ? (d.silentMs >= 3600e3
+              ? `你们约 ${Math.floor(d.silentMs / 3600e3)} 小时没说话了，你先开口打破沉默`
+              : `他已经 ${Math.max(1, Math.floor(d.silentMs / 60e3))} 分钟没跟你说话了，你先开口打破沉默`)
+            : d.triggerKind === 'emotion' ? d.peak?.fact
+              : d.triggerKind === 'time-context' ? '你主动关心他一句，别像系统提醒'
+                : d.idleMs >= 3600e3
+                  ? `你们约 ${Math.floor(d.idleMs / 3600e3)} 小时没聊了` : '你们刚聊过不久',
           d.reason === 'first' ? '这是你第一次主动跟他打招呼' : '',
         ].filter(Boolean).join('；'),
         fallback: d.fallbackGreeting,
-        maxChars: 90,
+        maxChars: 60,
       });
       const body = d.sentence
         ? `${gen.text}${/[。！？…]$/.test(gen.text) ? '' : '。'}${d.sentence}`
         : gen.text;
       return this.commit(d, body, gen.source);
     },
-    /** 过闸判定（不记问候账）：greet 时产出 commit 所需全部上下文。 */
+    /**
+     * 过闸判定（不记问候账）：greet 时产出 commit 所需全部上下文。
+     * trigger: boot/foreground/switch（进 App 问候）/ silence /
+     * emotion / time-context（显式触发）/ tick（前台周期自动选）。
+     * input.emotion 为 emotion.snapshot()，emotionMood 字符串兼容。
+     */
     decide(input = {}) {
       const at = Number.isFinite(input.now) ? input.now : now();
+      const settings = loadSettings();
       const state = loadState();
       const { bot } = botOf(state, input.persona);
       const awayMs = state.lastSeenAt ? at - state.lastSeenAt : Infinity;
       state.lastSeenAt = at;
-      if (!loadSettings().enabled) { saveState(state); return { greet: false, reason: 'disabled' }; }
+      const deny = (reason) => { saveState(state); return { greet: false, reason }; };
+      if (!settings.enabled) return deny('disabled');
       const today = dateKey(at);
       if (bot.greetDate !== today) {
         bot.greetDate = today; bot.greetPeriods = []; bot.countToday = 0;
+        bot.triggerKeys = [];
       }
       const period = periodForHour(new Date(at).getHours());
       const idleMs = Number.isFinite(input.lastChatAt) && input.lastChatAt > 0
@@ -204,43 +296,95 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       const firstEver = !bot.lastGreetAt;
       const newPeriod = !bot.greetPeriods.includes(period);
       const longAway = awayMs >= GREETING_DEFAULTS.awayMs || idleMs >= GREETING_DEFAULTS.awayMs;
-      // 防烦闸：短暂切后台不打扰；间隔/上限硬闸
-      if (!firstEver && awayMs < GREETING_DEFAULTS.briefAwayMs && !newPeriod) {
-        saveState(state); return { greet: false, reason: 'brief-away' };
+      const tc = timeContext(at);
+      const peak = emotionPeak(input.emotion ?? input.emotionMood);
+      const silence = silenceContext({
+        now: at, lastChatAt: input.lastChatAt, silenceAfterMs: settings.silenceAfterMs,
+      });
+      const trigger = input.trigger || 'boot';
+      const presence = ['boot', 'foreground', 'switch'].includes(trigger);
+
+      // 触发判定：显式触发校验条件+开关+去重；tick 自动选一路
+      let triggerKind = presence ? 'presence' : null;
+      let dedupeKey = null;
+      const emotionKey = peak ? `emotion:${peak.kind}` : null;
+      const timeKey = `time:${tc.kind}`;
+      const silenceReady = settings.silence && silence.level !== 'none'
+        && silence.level !== 'brief' && bot.lastSilenceChatAt !== input.lastChatAt;
+      if (!presence) {
+        if (trigger === 'tick') {
+          if (settings.emotion && peak && !bot.triggerKeys.includes(emotionKey)) {
+            triggerKind = 'emotion'; dedupeKey = emotionKey;
+          } else if (settings.timeContext && tc.triggerable
+            && !bot.triggerKeys.includes(timeKey)) {
+            triggerKind = 'time-context'; dedupeKey = timeKey;
+          } else if (silenceReady) {
+            triggerKind = 'silence';
+          } else return deny('no-signal');
+        } else if (trigger === 'silence') {
+          if (!settings.silence) return deny('trigger-disabled');
+          if (silence.level === 'none' || silence.level === 'brief') return deny('no-signal');
+          if (bot.lastSilenceChatAt === input.lastChatAt) return deny('deduped');
+          triggerKind = 'silence';
+        } else if (trigger === 'emotion') {
+          if (!settings.emotion) return deny('trigger-disabled');
+          if (!peak) return deny('no-signal');
+          if (bot.triggerKeys.includes(emotionKey)) return deny('deduped');
+          triggerKind = 'emotion'; dedupeKey = emotionKey;
+        } else if (trigger === 'time-context') {
+          if (!settings.timeContext) return deny('trigger-disabled');
+          if (!tc.triggerable) return deny('no-signal');
+          if (bot.triggerKeys.includes(timeKey)) return deny('deduped');
+          triggerKind = 'time-context'; dedupeKey = timeKey;
+        } else return deny('no-signal');
+        // 静默时段只拦主动触发；进 App 问候是用户主动回来，不拦
+        if (inQuietHours(new Date(at).getHours(), settings)) return deny('quiet-hours');
       }
-      if (bot.lastGreetAt && at - bot.lastGreetAt < GREETING_DEFAULTS.minGapMs) {
-        saveState(state); return { greet: false, reason: 'min-gap' };
+
+      // 防烦闸：短暂切后台不打扰（仅进 App 问候）；间隔/上限硬闸
+      if (presence && !firstEver && awayMs < GREETING_DEFAULTS.briefAwayMs && !newPeriod) {
+        return deny('brief-away');
       }
-      if (bot.countToday >= GREETING_DEFAULTS.dailyCap) {
-        saveState(state); return { greet: false, reason: 'daily-cap' };
-      }
-      if (!firstEver && !newPeriod && !longAway) {
-        saveState(state); return { greet: false, reason: 'already-greeted' };
+      const gapMs = presence ? GREETING_DEFAULTS.minGapMs : settings.triggerGapMs;
+      if (bot.lastGreetAt && at - bot.lastGreetAt < gapMs) return deny('min-gap');
+      if (bot.countToday >= settings.dailyCap) return deny('daily-cap');
+      if (presence && !firstEver && !newPeriod && !longAway) {
+        return deny('already-greeted');
       }
 
       const p = resolvePersona(input.persona);
       const mode = normalizeMode(input.mode);
       const seed = new Date(at).getDate() * 10 + new Date(at).getHours();
       let greeting;
-      if (idleMs >= 8 * 3600e3 && mode === 'companion') {
+      if (!presence) {
+        greeting = triggerFallback(triggerKind, mode,
+          { peak, tc, silentMs: silence.silentMs });
+      } else if (idleMs >= 8 * 3600e3 && mode === 'companion') {
         greeting = pickLine(p, 'miss', seed) || greetingFor(p, new Date(at).getHours(), mode);
       } else {
         greeting = greetingFor(p, new Date(at).getHours(), mode);
         if (idleMs >= 8 * 3600e3) greeting = `好久不见。${greeting}`;
       }
-      const { sentence, chips } = composeContext({
+      const composed = composeContext({
         now: at, context: input.context, reminders: input.reminders,
-        emotionMood: input.emotionMood, idleMs,
+        emotionMood: input.emotionMood || input.emotion?.moodLabel, idleMs, peak, tc,
       });
+      const chips = triggerKind === 'silence'
+        ? [...composed.chips, '她先开口'].slice(0, 3) : composed.chips;
+      const sentence = composed.sentence;
       const fallbackBody = sentence
         ? `${greeting}${greeting.endsWith('。') || greeting.endsWith('！') ? '' : '。'}${sentence}`
         : greeting;
+      const reason = presence
+        ? (firstEver ? 'first' : longAway ? 'long-away' : 'new-period')
+        : triggerKind === 'silence'
+          ? (silence.silentMs >= GREETING_DEFAULTS.awayMs ? 'long-away' : 'silence')
+          : triggerKind === 'emotion' ? 'emotion-peak' : 'time-context';
       return {
-        greet: true, at, period, idleMs, chips, sentence,
+        greet: true, at, period, idleMs, chips, sentence, tc, peak,
+        silentMs: silence.silentMs, dedupeKey, lastChatAt: input.lastChatAt || 0,
         personaId: p.id, mode, title: p.name,
-        fallbackGreeting: greeting, fallbackBody,
-        reason: firstEver ? 'first' : longAway ? 'long-away' : 'new-period',
-        trigger: input.trigger || 'boot',
+        fallbackGreeting: greeting, fallbackBody, reason, trigger, triggerKind,
         _state: state, _bot: bot,
       };
     },
@@ -250,13 +394,16 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
       bot.lastGreetAt = d.at;
       bot.greetPeriods = [...new Set([...bot.greetPeriods, d.period])];
       bot.countToday += 1;
+      if (d.dedupeKey) bot.triggerKeys = [...new Set([...bot.triggerKeys, d.dedupeKey])];
+      if (d.triggerKind === 'silence') bot.lastSilenceChatAt = d.lastChatAt;
       bot.log = [...bot.log,
-        { at: d.at, period: d.period, trigger: d.trigger, body, source }].slice(-20);
+        { at: d.at, period: d.period, trigger: d.trigger, reason: d.reason, body, source }]
+        .slice(-20);
       saveState(state);
       return {
         greet: true, reason: d.reason, title: d.title, body,
         chips: source === 'fallback' ? [...d.chips, '离线文案'].slice(0, 4) : d.chips,
-        period: d.period, source,
+        period: d.period, source, trigger: d.trigger, triggerKind: d.triggerKind,
       };
     },
     clearTraces() {
