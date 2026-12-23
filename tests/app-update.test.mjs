@@ -270,3 +270,67 @@ test('并发检查只发一个请求；formatCheckedAgo 人话', async () => {
   assert.equal(formatCheckedAgo(t, t + 2 * 3600000), '2 小时前');
   assert.equal(formatCheckedAgo(t, t + 2 * 86400000), '2 天前');
 });
+
+// ---- 冲9.0 C线 P1-6：缓存安装钮明说新旧，检查/安装不混淆 ----
+import { updatePresentation } from '../src/modules/app-update.js';
+
+test('P1-6 安装钮文案：真查/刚查缓存/过期缓存/限流缓存四档明说', () => {
+  const t = 1_700_000_000_000;
+  const now = () => t;
+  const base = { status: 'update', latest: '1.4.6', asset: { size: 1024 } };
+  const fresh = updatePresentation({ ...base, cached: false, checkedAt: t },
+    { currentVersion: '1.4.5', now });
+  assert.equal(fresh.installLabel, '下载并安装 v1.4.6');
+  assert.equal(fresh.checkLabel, '检查更新');
+  assert.equal(fresh.stale, false);
+
+  const justCached = updatePresentation(
+    { ...base, cached: true, checkedAt: t - 2 * 60000 },
+    { currentVersion: '1.4.5', now });
+  assert.match(justCached.installLabel, /安装缓存的 v1\.4\.6（2 分钟前查到）/);
+  assert.doesNotMatch(justCached.installLabel, /可能不是最新/);
+
+  const stale = updatePresentation(
+    { ...base, cached: true, checkedAt: t - 2 * 3600000 },
+    { currentVersion: '1.4.5', now });
+  assert.match(stale.installLabel, /安装缓存的 v1\.4\.6（2 小时前查到，可能不是最新）/);
+  assert.match(stale.headline, /可能已经有更新的版/);
+  assert.match(stale.headline, /你现在是 v1\.4\.5/);
+  assert.equal(stale.checkLabel, '重新检查更新', '检查钮与安装钮文案分开');
+  assert.equal(stale.stale, true);
+
+  const limited = updatePresentation(
+    { ...base, cached: true, checkedAt: t - 60000, rateLimited: true, retryAt: t + 30 * 60000 },
+    { currentVersion: '1.4.5', now });
+  assert.match(limited.installLabel, /可能不是最新/, '限流缓存哪怕刚查也明说');
+  assert.match(limited.checkLabel, /限流中.*约 30 分钟后再查/);
+  assert.match(limited.headline, /想装缓存版点安装钮/);
+
+  const verified = updatePresentation(
+    { ...base, cached: true, cacheVerified: true, checkedAt: t },
+    { currentVersion: '1.4.5', now });
+  assert.match(verified.installLabel, /刚跟 GitHub 对过/);
+  assert.equal(verified.stale, false);
+});
+
+test('P1-6 过期缓存的「已最新」不说成定论；cachedUpdateResult 标 stale', async () => {
+  const t = 1_700_000_000_000;
+  const staleLatest = updatePresentation(
+    { status: 'latest', latest: '1.4.5', cached: true, checkedAt: t - 3 * 3600000 },
+    { currentVersion: '1.4.5', now: () => t });
+  assert.match(staleLatest.headline, /缓存里说已是最新/);
+  assert.match(staleLatest.headline, /可能不是最新/);
+  assert.doesNotMatch(staleLatest.headline, /^已经是最新版/);
+
+  const storage = memStore();
+  let clock = t;
+  await checkForUpdate({
+    fetchImpl: fetchOf(RELEASE), currentVersion: '1.3.6', storage, now: () => clock,
+  });
+  clock = t + 2 * 3600000;
+  const peek = cachedUpdateResult({ currentVersion: '1.3.6', storage, now: () => clock });
+  assert.equal(peek.cacheStale, true);
+  assert.match(peek.cacheNote, /可能不是最新/);
+  const pres = updatePresentation(peek, { currentVersion: '1.3.6', now: () => clock });
+  assert.match(pres.installLabel, /安装缓存的 v1\.3\.7.*可能不是最新/);
+});

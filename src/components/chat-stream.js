@@ -160,6 +160,7 @@ export function mountChatStream(el, props = {}) {
 
   let messages = loadMessages();
   const views = new Map(); // id -> bubble handle
+  const capsuleActionEls = new Map(); // id -> unknown 胶囊按钮行
   let busy = false;
   let stick = true; // 是否贴底：用户上翻后不抢滚
   let generation = 0; // clear/destroy 后旧流回调作废
@@ -376,10 +377,20 @@ export function mountChatStream(el, props = {}) {
       capsulePhase: m.capsulePhase || '',
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
       onFootnote: m.capsulePhase === 'queued' && deps.toolLayer
-        ? () => { deps.toolLayer.cancelQueued(m.capsuleId); }
+        ? () => {
+          void (async () => {
+            const r = await deps.toolLayer.cancelQueued(m.capsuleId);
+            if (r && r.ok === false) {
+              m.footnote = r.human || '取消没成，还在排队';
+              syncView(m); save(true);
+            }
+          })();
+        }
         : m.capsulePhase === 'needs-you' && deps.onOpenHost
           ? () => { deps.onOpenHost(); }
-          : m.capsuleRaw
+          : m.capsulePhase === 'unknown'
+            ? undefined // unknown 走胶囊下面三按钮，脚注不冒充展开原文
+            : m.capsuleRaw
             ? () => {
               m.capsuleExpanded = !m.capsuleExpanded;
               m.footnote = m.capsuleExpanded ? '点按收起原文' : '办完啦 · 点按看原文';
@@ -415,12 +426,22 @@ export function mountChatStream(el, props = {}) {
     const view = mountMessageBubble(row, bubbleProps(m));
     if (!animate) row.style.removeProperty('animation');
     views.set(m.id, view);
+    const actions = document.createElement('div');
+    actions.className = 'chat-stream__capsule-actions';
+    actions.style.display = 'none';
+    actions.style.gap = '8px';
+    actions.style.flexWrap = 'wrap';
+    actions.style.padding = '2px 12px 6px 44px';
+    row.append(actions);
+    capsuleActionEls.set(m.id, actions);
+    updateCapsuleActions(m);
     return view;
   }
 
   function renderAll() {
     for (const view of views.values()) view.destroy();
     views.clear();
+    capsuleActionEls.clear();
     list.replaceChildren();
     for (const m of messages) appendView(m, { animate: false });
     renderGuide();
@@ -430,6 +451,101 @@ export function mountChatStream(el, props = {}) {
   function syncView(m) {
     const view = views.get(m.id);
     if (view) view.update(bubbleProps(m));
+    updateCapsuleActions(m);
+  }
+
+  // unknown 胶囊按钮出口（冲9.0 C线 P1）：查进度/确认重派/算了
+  // 清账真接 tool-layer 动作。重派与清账两步确认防误触；重派
+  // 确认走 confirmRetryUnknown 发放的一次性令牌（模型自填不算）。
+  // 回执人话写回气泡，失败明说、按钮保留可再试。
+  function hasUnknownActions() {
+    const t = deps.toolLayer;
+    return !!(t?.checkUnknown && t?.confirmRetryUnknown
+      && t?.retryUnknown && t?.clearUnknown);
+  }
+  function updateCapsuleActions(m) {
+    const elx = capsuleActionEls.get(m.id);
+    if (!elx) return;
+    const show = m.capsulePhase === 'unknown' && m.capsuleId && hasUnknownActions();
+    elx.replaceChildren();
+    elx.style.display = show ? 'flex' : 'none';
+    if (!show) return;
+    const mode = m.capsuleActionMode || '';
+    const defs = mode === 'retry-confirm'
+      ? [['check', '查进度'], ['retry-confirm', '真重派，可能干两遍'], ['cancel-mode', '先不重派']]
+      : mode === 'clear-confirm'
+        ? [['check', '查进度'], ['clear-confirm', '真清账，不再对它'], ['cancel-mode', '先不清']]
+        : [['check', '查进度'], ['retry', '确认重派'], ['clear', '算了清账']];
+    for (const [action, label] of defs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chat-stream__chip';
+      btn.dataset.capsuleAction = action;
+      btn.textContent = m.capsuleActionBusy && action === 'check' ? '查进度中…' : label;
+      btn.disabled = !!m.capsuleActionBusy;
+      btn.addEventListener('click', () => { void doUnknownAction(m, action); });
+      elx.append(btn);
+    }
+  }
+  async function doUnknownAction(m, action) {
+    if (m.capsuleActionBusy || !hasUnknownActions()) return;
+    if (action === 'retry' || action === 'clear') {
+      m.capsuleActionMode = action === 'retry' ? 'retry-confirm' : 'clear-confirm';
+      syncView(m);
+      return;
+    }
+    if (action === 'cancel-mode') {
+      m.capsuleActionMode = '';
+      syncView(m);
+      return;
+    }
+    const base = m.capsuleLine || m.text.split('\n')[0];
+    m.capsuleActionBusy = true;
+    syncView(m);
+    try {
+      if (action === 'check') {
+        const r = await deps.toolLayer.checkUnknown(m.capsuleId);
+        if (m.capsulePhase === 'unknown') {
+          m.text = `${base}\n${r.human || '查过了，还是状态未明，没重复派。'}`;
+          m.footnote = '状态未明 · 刚查过，点下面按钮处理';
+        }
+      } else if (action === 'retry-confirm') {
+        const grant = deps.toolLayer.confirmRetryUnknown(m.capsuleId);
+        if (!grant.ok) {
+          m.text = `${base}\n${grant.human}`;
+          m.footnote = '状态未明 · 没重派，点下面按钮处理';
+        } else {
+          const r = await deps.toolLayer.retryUnknown(m.capsuleId,
+            { confirmationToken: grant.token });
+          if (r.ok) {
+            m.capsulePhase = 'cleared';
+            m.text = `${base}\n已确认重派，主机可能干两遍，新胶囊在下面。`;
+            m.footnote = '已确认重派';
+          } else {
+            m.text = `${base}\n${r.human || r.forModel || '重派没成，账还留着。'}`;
+            m.footnote = '状态未明 · 没重派成，点下面按钮处理';
+          }
+        }
+      } else if (action === 'clear-confirm') {
+        const r = await deps.toolLayer.clearUnknown(m.capsuleId);
+        if (!r.ok && m.capsulePhase === 'unknown') {
+          m.text = `${base}\n${r.human || '清账没成，账还留着。'}`;
+          m.footnote = '状态未明 · 没清成，点下面按钮处理';
+        }
+        // 成功时 tool-layer 回执已把胶囊落 cleared 并写人话。
+      }
+    } catch (e) {
+      if (m.capsulePhase === 'unknown') {
+        m.text = `${base}\n这步没办成（${String(e?.message || e || '出错了')}），账还留着，没重复派。`;
+        m.footnote = '状态未明 · 点下面按钮处理';
+      }
+    } finally {
+      m.capsuleActionBusy = false;
+      m.capsuleActionMode = '';
+      syncView(m);
+      save(true);
+      maybeScroll();
+    }
   }
 
   // 胶囊状态同步（真机缺陷）：候选在面板确认/拒绝后，聊天脚注不残留
@@ -1428,15 +1544,18 @@ export function mountChatStream(el, props = {}) {
       const cap = r.capsule;
       const cid = cap.localId || cap.id;
       let m = messages.find((x) => x.capsuleId === cid);
-      const rawFull = ['done', 'failed', 'unknown', 'needs-you'].includes(r.type) && r.rawText
+      const rawFull = ['done', 'failed', 'unknown', 'needs-you', 'ledger-error'].includes(r.type) && r.rawText
         ? String(r.rawText).slice(0, 3000) : '';
       const text = cap.line;
       const footnote = cap.phase === 'queued' ? '排队中 · 点按取消'
         : cap.phase === 'needs-you' ? '等你确认 · 点按去连接页'
-          : rawFull && rawFull.length > 600 ? '点按看原文全文'
-            : r.type === 'unknown' ? '状态未明 · 不重复派，可让我查进度'
-              : r.type === 'done' ? '后台办完' : '';
-      const terminal = ['done', 'failed', 'unknown', 'needs-you', 'cancelled'].includes(r.type);
+          : cap.phase === 'cleared' ? '已清账'
+            : r.type === 'ledger-error' ? '账本没存上 · 别重复派，点下面按钮处理'
+              : r.type === 'unknown' ? '状态未明 · 不重复派，点下面按钮处理'
+                : r.type === 'cancelled' ? '已取消排队'
+                  : rawFull && rawFull.length > 600 ? '点按看原文全文'
+                    : r.type === 'done' ? '后台办完' : '';
+      const terminal = ['done', 'failed', 'unknown', 'needs-you', 'cancelled', 'ledger-error'].includes(r.type);
       if (m && terminal && messages.indexOf(m) < messages.length - 2) {
         // 终态冒泡到底部：办完邀功不能静默改旧气泡（评审 P1）
         messages = messages.filter((x) => x !== m);
@@ -1451,6 +1570,7 @@ export function mountChatStream(el, props = {}) {
         });
       } else {
         m.text = text; m.footnote = footnote; m.capsulePhase = cap.phase;
+        m.capsuleActionMode = '';
         syncView(m);
       }
       m.capsuleLine = cap.line;

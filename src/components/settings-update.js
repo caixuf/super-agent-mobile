@@ -7,7 +7,7 @@
 import { el } from './primitives.js';
 import {
   cachedUpdateResult, checkForUpdate, currentAppVersion, downloadAndInstall,
-  formatSize, hasUpdateBridge, installDownloaded,
+  hasUpdateBridge, installDownloaded, updatePresentation,
 } from '../modules/app-update.js';
 
 export function mountUpdateSection({ toast } = {}) {
@@ -45,33 +45,28 @@ export function mountUpdateSection({ toast } = {}) {
 
   function say(text) { status.textContent = text; }
 
-  // 渲染一次检查结论（真查/缓存共用）；cacheNote 明说结果新旧，
-  // 限流/刚查过时用户一眼知道为什么没真查、结果是哪次的。
+  // 渲染一次检查结论（真查/缓存共用）。文案派生在 app-update 的
+  // updatePresentation：缓存时安装钮明说「缓存的 vX（多久前查到，
+  // 可能不是最新）」，检查钮与安装钮不混淆，过期缓存不冒充最新。
   function renderResult(r) {
-    const note = r.cacheNote ? ` ${r.cacheNote}` : '';
-    if (r.status === 'latest') {
-      pending = null;
-      installBtn.hidden = true;
-      notes.hidden = true;
-      say((r.ahead
-        ? `你装的 v${current?.versionName} 比 GitHub 最新版 v${r.latest} 还新，不用升。`
-        : `已经是最新版 v${r.latest} 了，不用升。`) + note);
-    } else if (r.status === 'update') {
+    const pres = updatePresentation(r, { currentVersion: current?.versionName });
+    checkBtn.textContent = pres.checkLabel;
+    if (r.status === 'update') {
       pending = r;
-      const size = formatSize(r.asset.size);
-      say((hasUpdateBridge()
-        ? `有新版 v${r.latest}${size ? `（${size}）` : ''}，点下面就能装。`
-        : `有新版 v${r.latest}，在安卓 App 里打开这里就能直接装。`) + note);
+      say(hasUpdateBridge()
+        ? pres.headline
+        : `${pres.headline}（在安卓 App 里打开这里才能直接装。）`);
       if (r.notes) {
         notes.textContent = r.notes.slice(0, 1200);
         notes.hidden = false;
       } else notes.hidden = true;
+      installBtn.textContent = pres.installLabel;
       installBtn.hidden = !hasUpdateBridge();
     } else {
       pending = null;
       installBtn.hidden = true;
       notes.hidden = true;
-      say(r.message + note);
+      say(pres.headline);
     }
   }
 
@@ -97,7 +92,7 @@ export function mountUpdateSection({ toast } = {}) {
     checkBtn.disabled = true;
     installBtn.hidden = true;
     notes.hidden = true;
-    say('正在查 GitHub 最新版…');
+    say('正在对一下 GitHub 最新版…');
     try {
       // TTL 内/限流静默期 checkForUpdate 直接回缓存结论并明说，
       // 这里不另设闸，文案以 cacheNote 为准。
@@ -116,12 +111,15 @@ export function mountUpdateSection({ toast } = {}) {
     checkBtn.disabled = true;
     bar.hidden = false;
     barFill.style.width = '0%';
-    say(`正在下载 v${pending.latest}…`);
+    const pres = updatePresentation(pending, { currentVersion: current?.versionName });
+    const what = pres.fromCache
+      ? `缓存的 v${pending.latest}（可能不是最新）` : `v${pending.latest}`;
+    say(`正在下载${what}…`);
     try {
       const r = await downloadAndInstall(pending.asset, (p) => {
         if (p?.percent >= 0) {
           barFill.style.width = `${p.percent}%`;
-          say(`正在下载 v${pending.latest}… ${p.percent}%`);
+          say(`正在下载${what}… ${p.percent}%`);
         }
       });
       if (r?.needsPermission) {

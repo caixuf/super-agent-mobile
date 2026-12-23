@@ -201,14 +201,71 @@ export function cachedUpdateResult({ currentVersion, storage, now } = {}) {
   const nowMs = typeof now === 'function' ? now() : Date.now();
   const cache = loadCache(resolveStorage(storage));
   if (!cache?.release) return null;
+  const ageMs = Math.max(0, nowMs - cache.checkedAt);
+  const stale = ageMs >= UPDATE_CACHE_TTL_MS;
   return {
     ...resultFromRelease(cache.release, currentVersion),
     cached: true,
     checkedAt: cache.checkedAt,
-    cacheNote: `这是${formatCheckedAgo(cache.checkedAt, nowMs)}查到的结果，`
-      + '点「检查更新」可再对一次（刚查过不会重复查，免得被 GitHub 限流）。',
+    cacheAgeMs: ageMs,
+    cacheStale: stale,
+    cacheNote: stale
+      ? `这是${formatCheckedAgo(cache.checkedAt, nowMs)}查到的缓存结果，`
+        + '可能不是最新；点「检查更新」再对一次。'
+      : `这是${formatCheckedAgo(cache.checkedAt, nowMs)}查到的结果，`
+        + '点「检查更新」可再对一次（刚查过不会重复查，免得被 GitHub 限流）。',
     ...(cache.backoffUntil > nowMs
       ? { rateLimited: true, retryAt: cache.backoffUntil } : {}),
+  };
+}
+
+/**
+ * 检查结论 → 设置页展示文案（评审 P1：缓存安装钮不能冒充最新）。
+ * 检查与安装两钮文案严格分开：检查钮只说查，安装钮带版本；
+ * 用缓存时安装钮明说「缓存的 vX（多久前查到，可能不是最新）」，
+ * 过期缓存的「已最新」也不许说成定论。纯函数，设置页只渲染。
+ */
+export function updatePresentation(result, { currentVersion, now } = {}) {
+  const nowMs = typeof now === 'function' ? now() : Date.now();
+  const r = result || {};
+  const ageMs = r.checkedAt ? Math.max(0, nowMs - r.checkedAt) : 0;
+  const stale = !!r.cached && !r.cacheVerified
+    && (r.cacheStale || ageMs >= UPDATE_CACHE_TTL_MS
+      || r.rateLimited || r.offline);
+  const fromCache = !!r.cached && !r.cacheVerified;
+  const ago = r.checkedAt ? formatCheckedAgo(r.checkedAt, nowMs) : '';
+  const checkLabel = r.rateLimited
+    ? `检查更新（限流中，${humanWait((r.retryAt || nowMs) - nowMs)}后再查）`
+    : stale ? '重新检查更新' : '检查更新';
+  if (r.status === 'update') {
+    const size = formatSize(r.asset?.size);
+    const installLabel = r.cacheVerified
+      ? `下载并安装 v${r.latest}（刚跟 GitHub 对过）`
+      : fromCache
+        ? `安装缓存的 v${r.latest}（${ago}查到${stale ? '，可能不是最新' : ''}）`
+        : `下载并安装 v${r.latest}`;
+    const headline = fromCache
+      ? `缓存里有新版 v${r.latest}${size ? `（${size}）` : ''}`
+        + `${currentVersion ? `，你现在是 v${currentVersion}` : ''}；`
+        + `这是${ago}查到的${stale ? '，可能已经有更新的版' : ''}。`
+        + (r.rateLimited
+          ? `GitHub 限流中，${humanWait((r.retryAt || nowMs) - nowMs)}后才能再查；想装缓存版点安装钮。`
+          : '想确认最新先点「检查更新」，想直接装缓存版点安装钮。')
+      : `有新版 v${r.latest}${size ? `（${size}）` : ''}，点安装钮就能装。`;
+    return { headline, installLabel, checkLabel, stale, fromCache };
+  }
+  if (r.status === 'latest') {
+    const headline = r.ahead
+      ? `你装的 v${currentVersion} 比 GitHub 最新版 v${r.latest} 还新，不用升。`
+        + (stale ? `（这是${ago}查到的缓存，可能不是最新。）` : '')
+      : stale
+        ? `缓存里说已是最新 v${r.latest}，但那是${ago}查的，可能不是最新；点「重新检查更新」再对一次。`
+        : `已经是最新版 v${r.latest} 了，不用升。`;
+    return { headline, installLabel: '', checkLabel, stale, fromCache };
+  }
+  return {
+    headline: r.message || '检查更新没成，稍后再试',
+    installLabel: '', checkLabel, stale, fromCache,
   };
 }
 
@@ -242,8 +299,10 @@ async function checkForUpdateInner({
     if (!cache?.release) return null;
     const r = resultFromRelease(cache.release, currentVersion);
     // 派生为 error（如有新版没安装包）也如实回缓存结论，不为它反复真查。
+    const ageMs = Math.max(0, nowMs - cache.checkedAt);
     return {
       ...r, cached: true, checkedAt: cache.checkedAt,
+      cacheAgeMs: ageMs, cacheStale: ageMs >= UPDATE_CACHE_TTL_MS,
       cacheNote: note, ...extra,
     };
   };
@@ -270,7 +329,7 @@ async function checkForUpdateInner({
   }
   const doFetch = fetchImpl || globalThis.fetch;
   if (typeof doFetch !== 'function') {
-    return cachedResult('这个环境没法联网，这是上次查到的结果，可能不是最新。')
+    return cachedResult('这个环境没法联网，这是上次查到的结果，可能不是最新。', { offline: true })
       || { status: 'error', message: '这个环境没法联网查更新' };
   }
   let res;
@@ -285,14 +344,14 @@ async function checkForUpdateInner({
   } catch {
     return cachedResult(
       `连不上 GitHub，这是${formatCheckedAgo(cache?.checkedAt, nowMs)}`
-      + '查到的结果，可能不是最新。')
+      + '查到的结果，可能不是最新。', { offline: true })
       || { status: 'error', message: '连不上 GitHub，检查下网络再试' };
   }
   if (res?.status === 304 && cache?.release) {
     // 没新版：刷新检查时刻（TTL 重新计时），结果仍是缓存那份，明说。
     saveCache(store, { ...cache, checkedAt: nowMs, failures: 0, backoffUntil: 0 });
     const hit = cachedResult('刚跟 GitHub 对过，没有更新的发布（条件请求，不耗额度）。');
-    return hit ? { ...hit, checkedAt: nowMs }
+    return hit ? { ...hit, checkedAt: nowMs, cacheAgeMs: 0, cacheStale: false, cacheVerified: true }
       : { status: 'error', message: 'GitHub 返回看不懂，稍后再试' };
   }
   if (!res?.ok) {

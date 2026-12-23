@@ -15,7 +15,7 @@ const {
   TOOL_REGISTRY, availableTools, validateToolCall, toOpenAITools,
   toAnthropicTools, extractNativeToolCalls, parseJsonIntent,
   toolPromptSection, capsuleFromTask, translateDispatchEvent,
-  deriveAvatarState, createToolLayer,
+  deriveAvatarState, createToolLayer, normalizeTaskText, sameTaskKind,
 } = await import('../src/modules/tool-layer.js');
 const { llm, chatWithTools } = await import('../src/modules/llm.js');
 
@@ -188,7 +188,9 @@ test('断连队列：排队明示可取消，连上冲队列', async () => {
   assert.equal(layer.queue().length, 1);
   // 取消
   const r2 = await layer.execute({ name: 'delegate_task', args: { task: '另一件' } });
-  assert.equal(layer.cancelQueued(r2.capsule.id), true);
+  const cancelled = await layer.cancelQueued(r2.capsule.id);
+  assert.equal(cancelled.ok, true);
+  assert.match(cancelled.human, /已取消排队/);
   assert.equal(layer.queue().length, 1);
   // 未连上不冲
   assert.equal((await layer.flushQueue()).flushed, 0);
@@ -524,7 +526,8 @@ test('unknown：卡 running 但主机列表查不到→早退 unknown 明说没�
   const s = await layer.execute({ name: 'task_status', args: { id: u.id } });
   assert.match(s.forModel, /状态未明/);
   assert.match(s.forModel, /主机任务列表里查不到它/);
-  assert.match(s.forModel, new RegExp(`retry_unknown_id=${u.id}`));
+  assert.match(s.forModel, /确认重派/);
+  assert.match(s.forModel, /算了清账/);
 });
 
 test('unknown：同内容重复派被闸拦；未确认 retry 不派，确认后清账重派', async () => {
@@ -555,9 +558,21 @@ test('unknown：同内容重复派被闸拦；未确认 retry 不派，确认后
   const noConfirm = await layer.retryUnknown(u.id);
   assert.equal(noConfirm.needsConfirm, true);
   assert.equal(dispatches, 1, '未确认绝不重派');
+  // 布尔 confirmed / 模型自填 retry_unknown_id 都不算用户确认
+  const boolConfirm = await layer.retryUnknown(u.id, { confirmed: true });
+  assert.equal(boolConfirm.needsConfirm, true);
+  const selfFilled = await layer.execute({
+    name: 'delegate_task', args: { task: '算 84+47', retry_unknown_id: u.id },
+  });
+  assert.equal(selfFilled.ok, false);
+  assert.equal(selfFilled.error, 'retry-needs-user-confirm');
+  assert.match(selfFilled.forModel, /自填.*不算|点胶囊/);
+  assert.equal(dispatches, 1, '硬闸：无 UI 令牌绝不重派');
 
   mode = 'done';
-  const retried = await layer.retryUnknown(u.id, { confirmed: true });
+  const grant = layer.confirmRetryUnknown(u.id);
+  assert.equal(grant.ok, true);
+  const retried = await layer.retryUnknown(u.id, { confirmationToken: grant.token });
   assert.equal(retried.ok, true);
   assert.equal(dispatches, 2, '用户确认后才真重派');
   await waitFor(() => receipts.at(-1)?.type === 'done');
@@ -652,4 +667,268 @@ test('task_status 主机查不了：明说没查成并报本地未明件，不�
   assert.match(s.forModel, /没查成/);
   assert.match(s.forModel, /状态未明/);
   assert.match(s.forModel, /别重复派/);
+});
+
+// ---- 冲9.0 C线 P1：账本竞态/saveQueue失败/归一防重/令牌硬闸/按钮出口 ----
+const seedUnknown = (storage, entry) => storage.set('sa_tool_queue_v1', JSON.stringify([{
+  id: 'u1', args: { task: '算 73+58', title: '算 73+58' }, queuedAt: Date.now(),
+  status: 'unknown', reason: 'not-found', hostIds: ['h1'], at: Date.now(), ...entry,
+}]));
+const failStorage = (base) => {
+  const s = { fail: false,
+    get: (k) => base.get(k),
+    set: (k, v) => (s.fail ? false : base.set(k, v)) };
+  return s;
+};
+
+test('P1-3 归一化指纹：空白标点大小写礼貌前缀同义动词收敛，数字不同不合并', () => {
+  assert.equal(normalizeTaskText('请帮我算一下 73 + 58！谢谢'), normalizeTaskText('算73+58'));
+  assert.equal(normalizeTaskText('麻烦计算73+58。'), normalizeTaskText('再算一算 73+58'));
+  assert.equal(normalizeTaskText('Please 修 CI'), normalizeTaskText('修ci'));
+  assert.notEqual(normalizeTaskText('算73+58'), normalizeTaskText('算73+59'));
+  assert.notEqual(normalizeTaskText('写周报'), normalizeTaskText('写月报'));
+  const entry = { args: { task: '把CI的失败用例全部修好并跑测试' }, at: Date.now() };
+  assert.equal(sameTaskKind('把CI失败用例全部修好跑测试', entry), 'variant');
+  assert.equal(sameTaskKind('把CI的失败用例全部修好并跑测试', entry), 'exact');
+  assert.equal(sameTaskKind('写一份新的周报汇总', entry), null);
+  // 变体只在 24h 窗内拦；归一相等未清账一直拦
+  const old = { ...entry, at: Date.now() - 25 * 3600 * 1000 };
+  assert.equal(sameTaskKind('把CI失败用例全部修好跑测试', old), null);
+  assert.equal(sameTaskKind('把CI的失败用例全部修好并跑测试', old), 'exact');
+});
+
+test('P1-3 变体说法绕不过防重复派；不同任务不误伤', async () => {
+  let dispatches = 0;
+  const storage = memStorage(); seedUnknown(storage);
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] }; },
+    }),
+    storage, ...fastReconcile,
+  });
+  for (const variant of ['请帮我算一下 73 + 58！谢谢', '麻烦计算73+58', '再算73+58']) {
+    const r = await layer.execute({ name: 'delegate_task', args: { task: variant } });
+    assert.equal(r.ok, false, variant);
+    assert.equal(r.error, 'unknown-duplicate');
+    assert.equal(r.unknownId, 'u1');
+  }
+  assert.equal(dispatches, 0, '变体说法一律不重复派');
+  const diff = await layer.execute({ name: 'delegate_task', args: { task: '算 73+59' } });
+  assert.equal(diff.ok, true, '数字不同的新任务不误伤');
+  await waitFor(() => dispatches === 1);
+  assert.equal(layer.unknownEntries().length, 1, '旧 unknown 账还在');
+});
+
+test('P1-1 并发 delegate 不丢账：离线并发排队全入账、id 不重复', async () => {
+  const layer = createToolLayer({
+    connect: fakeConnect({ state: 'offline' }), storage: memStorage(),
+  });
+  const rs = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+    layer.execute({ name: 'delegate_task', args: { task: `任务${i}` } })));
+  assert.ok(rs.every((r) => r.ok && r.queued));
+  const q = layer.queue();
+  assert.equal(q.length, 8);
+  assert.equal(new Set(q.map((x) => x.id)).size, 8);
+  assert.deepEqual(q.map((x) => x.args.task).sort(),
+    Array.from({ length: 8 }, (_, i) => `任务${i}`).sort());
+});
+
+test('P1-1 并发 task_status 清账不覆盖并发新派的账', async () => {
+  const storage = memStorage(); seedUnknown(storage);
+  let releaseList;
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { return new Promise(() => {}); }, // 新派单挂住，sending 账留存
+      async listTasks() {
+        await new Promise((r) => { releaseList = r; });
+        return { tasks: [{ id: 'h1', title: '算 73+58', status: 'done' }], count: 1 };
+      },
+    }),
+    storage, ...fastReconcile,
+  });
+  const statusP = layer.execute({ name: 'task_status', args: {} });
+  const delegateP = layer.execute({ name: 'delegate_task', args: { task: '另一件新活' } });
+  const dr = await delegateP;
+  assert.equal(dr.ok, true);
+  releaseList();
+  const s = await statusP;
+  assert.equal(s.resolved.length, 1, 'unknown 对上终态清账');
+  const q = layer.queue();
+  assert.equal(q.length, 1, '并发新账没被清账快照覆盖');
+  assert.equal(q[0].args.task, '另一件新活');
+  assert.equal(q[0].status, 'sending');
+});
+
+test('P1-1 并发 cancel/clear/delegate 串行化不丢账；外部实例改账版本校验重算', async () => {
+  const storage = memStorage();
+  storage.set('sa_tool_queue_v1', JSON.stringify([
+    { id: 'q1', args: { task: '排队件' }, queuedAt: 1, status: 'queued' },
+    { id: 'u1', args: { task: '未明件' }, queuedAt: 1, status: 'unknown', at: Date.now() },
+  ]));
+  const layer = createToolLayer({
+    connect: fakeConnect({ state: 'offline' }), storage,
+  });
+  const [cancel, clear, dep] = await Promise.all([
+    layer.cancelQueued('q1'),
+    layer.clearUnknown('u1'),
+    layer.execute({ name: 'delegate_task', args: { task: '新排队件' } }),
+  ]);
+  assert.equal(cancel.ok, true);
+  assert.equal(clear.ok, true);
+  assert.equal(dep.ok, true);
+  assert.deepEqual(layer.queue().map((x) => x.args.task), ['新排队件']);
+
+  // 外部实例在版本校验读时改账：mutate 拿新账重算，不覆盖外部账
+  const base = memStorage();
+  let armed = false; let gets = 0;
+  const tricky = {
+    get: (k) => {
+      if (armed && (gets += 1) === 2) {
+        base.set(k, JSON.stringify([
+          { id: 'ext1', args: { task: '外部实例的账' }, queuedAt: 1, status: 'queued' },
+        ]));
+      }
+      return base.get(k);
+    },
+    set: (k, v) => base.set(k, v),
+  };
+  const layer2 = createToolLayer({
+    connect: fakeConnect({ state: 'offline' }), storage: tricky,
+  });
+  armed = true;
+  const r2 = await layer2.execute({ name: 'delegate_task', args: { task: '我的新件' } });
+  assert.equal(r2.ok, true);
+  assert.deepEqual(layer2.queue().map((x) => x.args.task).sort(),
+    ['外部实例的账', '我的新件'], '版本冲突重算，两边账都在');
+});
+
+test('P1-2 saveQueue 失败显式：task_status 清账失败明说、账留存、不落假终态', async () => {
+  const base = memStorage(); seedUnknown(base);
+  const storage = failStorage(base);
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async listTasks() { return { tasks: [{ id: 'h1', title: '算 73+58', status: 'done' }], count: 1 }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  storage.fail = true;
+  const s = await layer.execute({ name: 'task_status', args: {} });
+  assert.equal(s.ledgerClearFailed, true);
+  assert.deepEqual(s.resolved, [], '清账没存上不报已清');
+  assert.match(s.forModel, /清账没存上/);
+  assert.equal(layer.unknownEntries().length, 1, '账还留着');
+  assert.ok(!receipts.some((r) => r.type === 'done'), '不落假终态胶囊');
+  assert.equal(layer.ledgerStorageOk(), false);
+  storage.fail = false;
+  const s2 = await layer.execute({ name: 'task_status', args: {} });
+  assert.equal(s2.resolved.length, 1, '存好了下次查清账');
+  assert.equal(layer.unknownEntries().length, 0);
+});
+
+test('P1-2 saveQueue 失败显式：直派结账失败发 ledger-error、flush 停冲明说不重派', async () => {
+  const base = memStorage();
+  const storage = failStorage(base);
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { storage.fail = true; return { text: '', cards: [] }; },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  await layer.execute({ name: 'delegate_task', args: { task: '没回音的活' } });
+  await waitFor(() => receipts.some((r) => r.type === 'ledger-error'));
+  assert.match(receipts.find((r) => r.type === 'ledger-error').capsule.line, /账本没存上/);
+  assert.equal(layer.queue()[0].status, 'sending', '账没假清，留 sending 待重启转未明');
+
+  const base2 = memStorage();
+  base2.set('sa_tool_queue_v1', JSON.stringify([
+    { id: 'q1', args: { task: '排队件' }, queuedAt: 1, status: 'queued' },
+  ]));
+  const storage2 = failStorage(base2);
+  let dispatches = 0;
+  const receipts2 = [];
+  const layer2 = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() {
+        dispatches += 1; storage2.fail = true;
+        return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] };
+      },
+    }),
+    storage: storage2, onReceipt: (r) => receipts2.push(r),
+  });
+  const f = await layer2.flushQueue();
+  assert.equal(f.reason, 'storage-failed');
+  assert.ok(receipts2.some((r) => r.type === 'ledger-error'));
+  storage2.fail = false;
+  await layer2.flushQueue();
+  assert.equal(dispatches, 1, '结账失败留 sending，不重派');
+});
+
+test('P1-4/5 令牌一次性绑单号；查进度/清账按钮动作人话回执', async () => {
+  const storage = memStorage(); seedUnknown(storage);
+  let dispatches = 0;
+  const receipts = [];
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: '131', cards: [{ id: 'h2', status: 'done' }] }; },
+      async listTasks() { return { tasks: [], count: 0 }; },
+    }),
+    storage, onReceipt: (r) => receipts.push(r), ...fastReconcile,
+  });
+  const check = await layer.checkUnknown('u1');
+  assert.match(check.human, /还是查不到/);
+  assert.match(check.human, /确认重派/);
+  assert.equal(dispatches, 0, '查进度不派单');
+
+  const grant = layer.confirmRetryUnknown('u1');
+  const wrong = await layer.retryUnknown('u1', { confirmationToken: 'forged' });
+  assert.equal(wrong.ok, false);
+  assert.equal(dispatches, 0, '伪造令牌不放行');
+  // 伪造尝试不烧真令牌；真令牌用一次即烧
+  const grant2 = layer.confirmRetryUnknown('u1');
+  const okRetry = await layer.retryUnknown('u1', { confirmationToken: grant2.token });
+  assert.equal(okRetry.ok, true);
+  await waitFor(() => dispatches === 1);
+  const reuse = await layer.retryUnknown('u1', { confirmationToken: grant2.token });
+  assert.equal(reuse.ok, false, '令牌不可重放');
+  assert.equal(grant.ok, true);
+
+  // 清账出口：人话 + 胶囊 cleared；清不存在的账明说不乱动
+  const storage2 = memStorage(); seedUnknown(storage2);
+  const receipts2 = [];
+  const layer2 = createToolLayer({
+    connect: fakeConnect(), storage: storage2,
+    onReceipt: (r) => receipts2.push(r),
+  });
+  const cleared = await layer2.clearUnknown('u1');
+  assert.equal(cleared.ok, true);
+  assert.match(cleared.human, /已清账/);
+  assert.equal(receipts2.at(-1).capsule.phase, 'cleared');
+  const again = await layer2.clearUnknown('u1');
+  assert.equal(again.ok, false);
+  assert.match(again.human, /不在状态未明账本/);
+});
+
+test('P1-4 令牌过期不放行', async () => {
+  let clock = Date.now();
+  const storage = memStorage();
+  storage.set('sa_tool_queue_v1', JSON.stringify([{
+    id: 'u9', args: { task: '过期令牌件' }, queuedAt: clock,
+    status: 'unknown', reason: 'not-found', hostIds: [], at: clock,
+  }]));
+  let dispatches = 0;
+  const layer = createToolLayer({
+    connect: fakeConnect({
+      async dispatch() { dispatches += 1; return { text: 'ok', cards: [{ id: 'h2', status: 'done' }] }; },
+    }),
+    storage, now: () => clock, retryConfirmTtlMs: 1000, ...fastReconcile,
+  });
+  const grant = layer.confirmRetryUnknown('u9');
+  clock += 2000;
+  const r = await layer.retryUnknown('u9', { confirmationToken: grant.token });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'retry-needs-user-confirm');
+  assert.equal(dispatches, 0);
 });
