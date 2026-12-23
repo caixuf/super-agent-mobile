@@ -108,9 +108,48 @@ if (cleaned) keptParas.push(cleaned);
 return keptParas.join('\n');
 }
 
-/** 助理回复定稿卫生：剥舞台指示 + 复读去重。 */
+/**
+* 剥仿写回执标记（2026-12-23 P1 假成功）：真回执尾巴
+* 「（MiniMax 生图 1 张，约 ¥0.143，只存你手机本地）」进历史后，
+* 模型下一轮照格式仿写假成功+现编价格。进模型的历史与定稿都剥
+* 掉这类计费标记（本地真回执上屏不走这里，显示不受影响），
+* 模型没原文可仿、回路先断一半；另一半靠 guardFakeToolReceipt。
+*/
+export function stripFakeReceiptMarks(text) {
+return String(text?? '')
+.replace(/[（(][^（）()]{0,60}(?:生图|只存你手机本地)[^（）()]{0,60}¥[^（）()]{0,30}[）)]/g, '')
+.replace(/[ \t]{2,}/g, ' ')
+.trim();
+}
+
+/**
+* 假成功后闸：模型路径里没有 send_photo/post_moment 工具（本地
+* 指令命中才真执行），所以他要照片/朋友圈时模型谎称「换好了/
+* 发你啦/朋友圈发好啦」或仿写计费回执，一律换成明说没真发，
+* 不许假成功上屏。正常聊天与报价讨论不动（判据窄：完成宣称+
+* 他的请求语境，或生图计费仿写格式本身）。
+*/
+export function guardFakeToolReceipt(text, userText = '') {
+const s = String(text?? '');
+const u = String(userText?? '');
+if (!s) return s;
+const billingImitation = /MiniMax\s*生图|生图\s*\d+\s*张[^。\n]{0,24}¥|约\s*¥\s*[\d.]+[^。\n]{0,16}(?:只存|本地)/.test(s);
+const askedPhoto = /(?:照片|自拍|再发|又发|再来|发一|发两)/.test(u) && /张|照片|自拍/.test(u);
+const photoClaim = /(?:照片|自拍).{0,10}(?:发你啦|发好了|发过去了|发啦)|换好了|发你啦/.test(s);
+const askedMoments = /朋友圈|动态/.test(u);
+const momentsClaim = /朋友圈.{0,8}(?:发好|发了|发出去|发啦)/.test(s);
+if (askedMoments && momentsClaim && !billingImitation) {
+return '哎，这条朋友圈我没真发出去，刚才那句不算数。你再说一次「发个朋友圈」，我真发到她的朋友圈里。';
+}
+if (billingImitation || (askedPhoto && photoClaim)) {
+return '哎，这张我没真发出来，刚才那句不算数，也没扣费。你再说一次「再发一张」，我走真生图发你，确认卡会先弹出来。';
+}
+return s;
+}
+
+/** 助理回复定稿卫生：剥舞台指示 + 仿写回执标记 + 复读去重。 */
 export function cleanAssistantText(text) {
-return dedupeRepeatedText(stripStageDirections(text));
+return dedupeRepeatedText(stripFakeReceiptMarks(stripStageDirections(text)));
 }
 
 function bigramSet(s) {

@@ -141,3 +141,23 @@ test('persona identity 已导出，场景 prompt 不再 undefined', () => {
   assert.ok(!p.includes('undefined'), p);
   assert.match(p, /糖糖/);
 });
+
+test('续发省略形（2026-12-23 P1 假成功根因）：再发一张不带照片名词也命中', () => {
+  const cases = [
+    ['再发一张，换日常装在咖啡馆里', { scene: '日常装在咖啡馆里', count: 1 }],
+    ['再发一张', { count: 1 }],
+    ['再来一张', { count: 1 }],
+    ['再拍一张给我看看', { count: 1 }],
+    ['又发一张，在海边', { scene: '在海边', count: 1 }],
+    ['再发两张，穿红裙', { scene: '穿红裙', count: 2 }],
+    ['发一张，换到窗边', { scene: '换到窗边', count: 1 }],
+  ];
+  for (const [text, args] of cases) {
+    const got = parseChatIntent(text);
+    assert.equal(got?.tool, 'send_photo', text);
+    assert.deepEqual(got.args, args, text);
+  }
+  for (const text of ['不要再发一张', '别再发了', '再发一张吗', '他说再发一张', '昨天再发一张了']) {
+    assert.equal(parseChatIntent(text), null, text);
+  }
+});

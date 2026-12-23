@@ -24,7 +24,7 @@ import { visionStore, parseDataUrl, visionCandidateText, currentVisionSupport } 
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
-import { cleanAssistantText, cleanHistoryForModel, stripStageDirections } from '../modules/chat-hygiene.js';
+import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFakeToolReceipt } from '../modules/chat-hygiene.js';
 import { emotion } from '../modules/emotion.js';
 import { receiptLine, createIntimacy } from '../modules/persona.js';
 import { lineGen } from '../modules/line-gen.js';
@@ -1114,15 +1114,18 @@ export function mountChatStream(el, props = {}) {
       if (!rawFinal) throw new Error('模型返回了空内容');
       // 定稿卫生：括号舞台指示与段内复读不落盘、不进下一轮历史
       // （流式过程已上屏，定稿替换为干净版）。剥到只剩旁白时
-      // 给一句人话，不把舞台指示端给用户。
-      const finalText = cleanAssistantText(rawFinal) || '嗯，我在听，你继续说。';
+      // 给一句人话，不把舞台指示端给用户。假成功后闸先行：模型
+      // 路径没真调发照片/朋友圈工具，谎称发好/仿写计费回执换成
+      // 明说没真发（2026-12-23 P1）。
+      const finalText = cleanAssistantText(guardFakeToolReceipt(rawFinal, userText))
+        || '嗯，我在听，你继续说。';
       // 分段定稿：单段保持旧口径整段 finalText；多段（插话切段）
       // 逐段 trim、空段撤掉，脚注/抽取落末段，顺序不回填合并。
       const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
       if (segments.length === 1) {
         out.text = finalText;
       } else {
-        for (const seg of segments) seg.text = cleanAssistantText(seg.text);
+        for (const seg of segments) seg.text = cleanAssistantText(guardFakeToolReceipt(seg.text, userText));
         const kept = segments.filter((s) => s.text);
         for (const seg of segments) {
           if (!seg.text) removeMessage(seg.id);

@@ -399,6 +399,7 @@ export function createAssembly(ctx) {
         cfg, count: 1, aspectRatio: '4:3', referenceImages,
         prompt: scenePrompt(post.personaId, post.scene,
           { kind: post.kind, mode: avatarStore.getIntimacy(),
+            sceneText: post.sceneText || '',
             hasReference: referenceImages.length > 0 }),
       });
       const raw = r.images?.[0]?.dataUrl || '';
@@ -575,9 +576,9 @@ export function createAssembly(ctx) {
     photo: { referenceImages: photoReferenceImages },
     secretary,
     moments: {
-      post: async ({ kind, text }) => clearing
+      post: async ({ kind, text, scene }) => clearing
         ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
-        : afterMomentPost(await moments.postAsync({ ...momentsCtx(), kind, text, source: 'chat' })),
+        : afterMomentPost(await moments.postAsync({ ...momentsCtx(), kind, text, sceneText: scene || '', source: 'chat' })),
     },
     readClipboard: async () => {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createMoments, momentText, replyText, MOMENTS_KEY, MOMENTS_LIMITS,
+  createMoments, momentText, replyText, MOMENTS_KEY, MOMENTS_LIMITS, scenePrompt,
 } from '../src/modules/moments.js';
 import { parseChatIntent, createChatToolExecutor } from '../src/modules/chat-tools.js';
 
@@ -309,4 +309,41 @@ test('庆祝动态配图不串当前形象：pending 人设与当前不同则不
   assert.equal(r.ok, true);
   assert.equal(r.post.personaId, 'xiaotao');
   assert.equal(r.post.image, '', '不把晴晴的图配到小桃署名下');
+});
+
+test('聊天解析变体（2026-12-23 P1 触发失效）：换场景/在你的朋友圈里发+scene 透传', async () => {
+  const a = parseChatIntent('发个朋友圈吧，换个场景');
+  assert.equal(a?.tool, 'post_moment');
+  assert.equal(a.args.kind, 'daily');
+  const b = parseChatIntent('在你的朋友圈里发一条动态吧');
+  assert.equal(b?.tool, 'post_moment');
+  const c = parseChatIntent('发条朋友圈，换到海边');
+  assert.equal(c?.tool, 'post_moment');
+  assert.match(c.args.scene || '', /海边/);
+  const d = parseChatIntent('你发一条朋友圈吧，在咖啡馆里');
+  assert.equal(d?.tool, 'post_moment');
+  assert.match(d.args.scene || '', /咖啡馆/);
+  assert.equal(parseChatIntent('不要发朋友圈'), null);
+  assert.equal(parseChatIntent('发照片到朋友圈'), null);
+  // scene 透传到 moments 落盘（枚举映射+原文保留），场景图 prompt 用得上
+  const st = memStorage();
+  const mm = createMoments({ storage: st, now: () => T0 });
+  const r = mm.post({ personaId: 'tangtang', kind: 'daily', source: 'chat', sceneText: '换到海边栈道' });
+  assert.equal(r.ok, true);
+  assert.equal(r.post.scene, 'seaside');
+  assert.match(r.post.sceneText || '', /海边/);
+  const st2 = memStorage();
+  const mm2 = createMoments({ storage: st2, now: () => T0 });
+  const r2 = mm2.post({ personaId: 'tangtang', kind: 'daily', source: 'chat', sceneText: '雪山木屋前' });
+  assert.equal(r2.ok, true);
+  assert.match(r2.post.sceneText || '', /雪山/);
+  assert.match(scenePrompt('tangtang', r2.post.scene, { sceneText: r2.post.sceneText }), /雪山/);
+  // 执行器把 scene 交给 deps，不丢弃
+  let seen = null;
+  const ex = createChatToolExecutor({
+    moments: { post: async (args) => { seen = args; return { ok: true }; } },
+  });
+  const er = await ex.execute(parseChatIntent('发条朋友圈，换到海边'));
+  assert.equal(er.ok, true);
+  assert.match(seen.scene || '', /海边/);
 });

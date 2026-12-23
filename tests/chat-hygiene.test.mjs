@@ -110,3 +110,26 @@ test('抽取接地闸：只在助理回复里的购物幻觉不进记忆，用�
   assert.deepEqual(out, ['用户喜欢喝冰美式']);
   configureExtraction(null);
 });
+
+test('假成功后闸（2026-12-23 P1）：模型仿写生图回执/谎称发好被拦，正常聊天不动', async () => {
+  const { guardFakeToolReceipt } = await import('../src/modules/chat-hygiene.js');
+  const fake = '换好了，日常装在咖啡馆里，好看吗？（MiniMax 生图 1 张，约 ¥0.025）';
+  const out = guardFakeToolReceipt(fake, '再发一张，换日常装在咖啡馆里');
+  assert.doesNotMatch(out, /¥0\.025|换好了/);
+  assert.match(out, /没真发|没发出来/);
+  const fakeMoments = guardFakeToolReceipt('朋友圈发好啦，去看看吧', '发个朋友圈吧，换个场景');
+  assert.match(fakeMoments, /没真发|没发出去/);
+  // 正常聊天/报价讨论不动
+  assert.equal(guardFakeToolReceipt('嗯，我在呢，过来靠会儿', '在吗'), '嗯，我在呢，过来靠会儿');
+  assert.equal(
+    guardFakeToolReceipt('生图大概一毛多一张，你确认了我再发', '发照片贵吗'),
+    '生图大概一毛多一张，你确认了我再发');
+  // 系统提示词明说她的朋友圈+不许编回执，旧覆盖自动补尾巴
+  const def = defaultSystemPrompt('你是糖糖。');
+  assert.match(def, /她的朋友圈/);
+  assert.match(def, /不是微信朋友圈|不要说自己没有朋友圈/);
+  assert.match(def, /没真发|不许编|别仿写/);
+  const storage = fakeStorage();
+  setSystemPromptOverride('你是小桃。（不写括号旁白，一条消息说完不分段）', storage);
+  assert.ok(effectiveSystemPrompt('人设', storage).includes(STYLE_TAIL));
+});

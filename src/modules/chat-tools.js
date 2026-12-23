@@ -165,7 +165,8 @@ function isGuarded(t) {
   // 否定动作（不要换/别切/不想生成…）；「别暧昧了」「不要动画」
   // 这类否定即指令的形态由匹配器先行处理，不进这里（见 parse 顺序）。
   // 画须带量词/成（画一个/画成），免得「不要动画」的画字误伤
-  if (/(不要|别|不用|不想|不许|禁止|停止|无需).{0,3}(换|切|生成|画(?:一个|个|一张|张|成)|改名|变成|开启|打开|发(?:一|1|两|2)?(?:张|个)?(?:照片|自拍|相片|图)|拍(?:一|1|两|2)?(?:张|个)?(?:照片|自拍|相片))/u.test(t)) return true;
+  if (/(不要|别|不用|不想|不许|禁止|停止|无需).{0,3}(换|切|生成|画(?:一个|个|一张|张|成)|改名|变成|开启|打开|(?:再)?发(?:一|1|两|2|三|3|四|4)?(?:张|个)?(?:照片|自拍|相片|图)?|拍(?:一|1|两|2)?(?:张|个)?(?:照片|自拍|相片))/u.test(t)) return true;
+  if (/^(别|不要)再发了?$/u.test(t)) return true;
   return false;
 }
 
@@ -252,9 +253,27 @@ export function parseChatIntent(text) {
     return intent('send_photo',
       { ...(scene ? { scene: scene.slice(0, CHAT_TOOL_LIMITS.sceneMax) } : {}), count }, 0.95);
   }
+  // 续发省略形（2026-12-23 P1 假成功根因）：「再发一张，换日常装
+  // 在咖啡馆里」省略了「照片」名词，三条 send_photo 正则全不命中，
+  // 掉回模型后它照上一张真回执格式仿写了假成功+现编价格。续发
+  // 形态（再/又+发/来/拍+N张[，场景]）与「发一张，换到窗边」
+  // 直达本地执行器，确认闸+真生图，不给模型仿写机会。
+  m = t.match(/^(?:再|又)(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?张(?:给我看看|给我|看看|看一下)?(?:[，,：:]\s*(.+))?(?:吧|呀|呗)?$/u)
+    || t.match(/^发(?:一|1|两|2|三|3|四|4)张[，,：:]\s*(.+)$/u);
+  if (m) {
+    let scene = cleanDescription(m[1] || '');
+    scene = scene.replace(/^换(?![到成个])/u, '');
+    if (/朋友圈|动态/u.test(scene)) return null;
+    const count = Math.min(parseCount(t, 1), CHAT_TOOL_LIMITS.photoCountMax);
+    return intent('send_photo',
+      { ...(scene ? { scene: scene.slice(0, CHAT_TOOL_LIMITS.sceneMax) } : {}), count }, 0.95);
+  }
   // 提到照片但没说清发不发（如「发照片到朋友圈」）不猜，交正常
-  // 聊天——朋友圈有自己的指令，别把照片误发进聊天。
-  if (/(?:照片|自拍)/u.test(t) && /(?:发|拍|来一?张)/u.test(t)) return null;
+  // 聊天——朋友圈有自己的指令，别把照片误发进聊天。带朋友圈/
+  // 动态的说法不在此截胡，落到下面 post_moment 解析（2026-12-23
+  // P1：守卫提前 return null 把朋友圈指令也挡了）。
+  if (/(?:照片|自拍)/u.test(t) && /(?:发|拍|来一?张)/u.test(t)
+    && !/(?:朋友圈|动态)/u.test(t)) return null;
 
   // ---- 生成助理形象
   m = t.match(/(?:生成|画|做|设计|创作)(?:\d+|[一二两三四五六七八九十])?\s*(?:张|个|幅)?\s*(.+?)(?:的)?(?:形象|头像|样子|立绘|人设图)$/u)
@@ -279,17 +298,35 @@ export function parseChatIntent(text) {
     return intent('set_intimacy_mode', { mode: 'assistant' }, 0.95);
   }
 
-  // ---- 她的朋友圈：发条朋友圈 / 发个动态（可带正文/庆祝/想念）
-  m = t.match(/^(?:帮我|给我|替我)?(?:发|发一条|发个|来一条)(?:条|个)?(?:朋友圈|动态)(?:[：:，,]\s*(.+)|((?:庆祝|想念|心情|日常)(?:一下)?))?(?:吧|呀|呗)?$/u)
-    || t.match(/^(?:发|来)(?:一条|个)?(?:庆祝|想念|心情|日常)(?:的)?(?:朋友圈|动态)$/u);
+  // ---- 她的朋友圈：发条朋友圈 / 发个动态（可带正文/庆祝/想念/场景）
+  // 2026-12-23 P1 触发失效：「发个朋友圈吧，换个场景」（吧不在句尾）
+  // 与「在你的朋友圈里发一条动态吧」都不在旧正则覆盖内，掉回模型
+  // 后被当微信朋友圈拒绝；用户指定的场景此前也被丢弃。放宽形态+
+  // scene 透传（执行器→moments 落盘→场景生图 prompt）。
+  m = t.match(/^(?:你)?(?:帮我|给我|替我)?(?:在(?:你的|你自己的)?朋友圈(?:里)?\s*)?(?:发|来)(?:一条|一个|条|个)?(?:朋友圈|动态)(?:吧|呀|呗)?(?:[：:，,]\s*(.+))?$/u)
+    || t.match(/^(?:你)?(?:发|来)(?:一条|个)?(?:庆祝|想念|心情|日常)(?:的)?(?:朋友圈|动态)(?:吧|呀|呗)?(?:[：:，,]\s*(.+))?$/u)
+    || t.match(/^(?:帮我|给我|替我)?(?:发|发一条|发个|来一条)(?:条|个)?(?:朋友圈|动态)(?:[：:，,]\s*(.+)|((?:庆祝|想念|心情|日常)(?:一下)?))?(?:吧|呀|呗)?$/u);
   if (m) {
     const rest = (m[1] || m[2] || '').trim();
     const kind = /庆祝/u.test(t) ? 'celebrate'
       : /想念|想我/u.test(t) ? 'miss'
       : /心情/u.test(t) ? 'mood' : 'daily';
-    const text = rest && !/^(庆祝|想念|心情|日常)(一下)?$/u.test(rest)
-      ? rest.replace(/^(庆祝|想念|心情|日常)[：:，,]?\s*/u, '').slice(0, 280) : '';
-    return intent('post_moment', { kind, ...(text ? { text } : {}) }, 0.95);
+    // rest 分类：场景说法（换到海边/在咖啡馆里/换个场景）走 scene
+    // 透传；庆祝一下类只定 kind；其余是用户指定正文。
+    let text = '';
+    let scene = '';
+    if (rest && !/^(庆祝|想念|心情|日常)(一下)?$/u.test(rest)) {
+      const sceneCue = /^(换|在|去|到|配|穿)/u.test(rest)
+        || /(场景|海边|海滩|咖啡馆|书房|夜市|窗边|花园|雪山|街头|公园|卧室|阳台)/u.test(rest);
+      if (sceneCue) {
+        scene = /^(换个场景|换场景|换个地方)$/u.test(rest)
+          ? '' : rest.slice(0, CHAT_TOOL_LIMITS.sceneMax);
+      } else {
+        text = rest.replace(/^(庆祝|想念|心情|日常)[：:，,]?\s*/u, '').slice(0, 280);
+      }
+    }
+    return intent('post_moment',
+      { kind, ...(text ? { text } : {}), ...(scene ? { scene } : {}) }, 0.95);
   }
   if (/(?:朋友圈|动态)/u.test(t) && /(?:发|来一条)/u.test(t)) return null;
 
@@ -402,8 +439,11 @@ function validateArgs(tool, args) {
     case 'post_moment': {
       const kind = ['daily', 'mood', 'miss', 'celebrate'].includes(a.kind) ? a.kind : 'daily';
       const text = typeof a.text === 'string' ? a.text.trim() : '';
+      const scene = typeof a.scene === 'string' ? a.scene.trim() : '';
       if (text.length > 280 || /[\u0000-\u001f\u007f]/u.test(text)) return null;
-      return text ? { kind, text } : { kind };
+      if (scene.length > CHAT_TOOL_LIMITS.sceneMax
+        || /[\u0000-\u001f\u007f]/u.test(scene)) return null;
+      return { kind, ...(text ? { text } : {}), ...(scene ? { scene } : {}) };
     }
     case 'set_icon':
       return ['xiaotao', 'yujie', 'heart', 'plain'].includes(a.icon)
@@ -792,7 +832,7 @@ export function createChatToolExecutor(deps = {}) {
           if (typeof post !== 'function') {
             return fail('not-wired', receipt(deps, '朋友圈入口还没接好，这条没发出去。'));
           }
-          const r = await post({ kind: args.kind, text: args.text || '' });
+          const r = await post({ kind: args.kind, text: args.text || '', scene: args.scene || '' });
           if (!r?.ok) {
             return fail(r?.reason || 'post-failed',
               receipt(deps, r?.message || '这条动态没发出去。'));

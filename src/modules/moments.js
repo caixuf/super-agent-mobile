@@ -195,10 +195,27 @@ export function sceneForMoment({ kind = 'daily', mood = '', period = '', seed = 
   if (period === 'evening' || period === 'night') return 'night-market';
   return ['cafe', 'study', 'seaside'][n % 3];
 }
-/** 场景生图 prompt：人设一致性（identity 单源）+ 场景 + 情绪。 */
-export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assistant', hasReference = true } = {}) {
+/** 用户指定场景原文 → 场景池枚举（映射不上回 ''，原文仍保留）。 */
+export function sceneIdForText(sceneText) {
+  const s = String(sceneText || '');
+  if (/咖啡/u.test(s)) return 'cafe';
+  if (/海边|海滩|海岛/u.test(s)) return 'seaside';
+  if (/书房|图书馆/u.test(s)) return 'study';
+  if (/夜市|小吃街/u.test(s)) return 'night-market';
+  if (/窗边|夜色/u.test(s)) return 'window';
+  if (/花园|花海/u.test(s)) return 'garden';
+  return '';
+}
+
+/** 场景生图 prompt：人设一致性（identity 单源）+ 场景 + 情绪。
+ * 用户聊天里指定了场景（sceneText）就按他说的场景生，不丢弃
+ * （2026-12-23 P1：指定场景此前被解析层吞掉）。 */
+export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assistant', hasReference = true, sceneText = '' } = {}) {
   const p = resolvePersona(personaId);
-  const scene = MOMENT_SCENES[sceneId] || MOMENT_SCENES.cafe;
+  const custom = String(sceneText || '').trim().slice(0, 120);
+  const scene = custom
+    ? { label: custom, prompt: `${custom.replace(/^(换到|换成|换个|换|去|到)/u, '')}，生活气息，柔和光线，浅景深` }
+    : (MOMENT_SCENES[sceneId] || MOMENT_SCENES.cafe);
   const moodTx = kind === 'celebrate' ? '开心庆祝的神情'
     : kind === 'miss' ? '带着想念的温柔神情'
       : kind === 'mood' ? '心情很好的神情' : '自然放松的神情';
@@ -311,6 +328,7 @@ function sanitizePost(raw) {
     imageData: typeof raw.imageData === 'string' && raw.imageData.startsWith('data:image/')
       && raw.imageData.length <= 600_000 ? raw.imageData : '',
     scene: MOMENT_SCENES[raw.scene] ? raw.scene : '',
+    sceneText: typeof raw.sceneText === 'string' ? raw.sceneText.trim().slice(0, 120) : '',
     imageStatus: ['preset', 'generating', 'generated', 'fallback'].includes(raw.imageStatus)
       ? raw.imageStatus : 'preset',
     trigger: typeof raw.trigger === 'string' ? raw.trigger.slice(0, 32) : '',
@@ -492,7 +510,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     return body;
   }
 
-  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', trigger = '', textSource = 'fallback' }) {
+  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', sceneText = '', trigger = '', textSource = 'fallback' }) {
     const s = load();
     const p = resolvePersona(personaId);
     const post = {
@@ -503,6 +521,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       image: typeof image === 'string' && !image.startsWith('data:') ? image : '',
       imageRef: typeof image === 'string' && image.startsWith('data:') ? 'current' : '',
       imageData: '', scene: MOMENT_SCENES[scene] ? scene : '',
+      sceneText: String(sceneText || '').trim().slice(0, 120),
       imageStatus: 'preset', trigger: String(trigger || '').slice(0, 32),
       createdAt: ts, liked: false, likeCounted: false, comments: [],
     };
@@ -593,7 +612,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
      */
     post({ personaId, mode = 'assistant', kind = 'daily', text = '', image = '',
       source = 'manual', privateMode = false, trigger = '', mood = '',
-      textSource = '' } = {}) {
+      textSource = '', sceneText = '' } = {}) {
       const ts = now();
       if (privateMode) {
         return { ok: false, reason: 'private', message: '私密模式开着，她不发动态。关掉私密模式再发。' };
@@ -606,11 +625,12 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       const effTextSource = textSource || (body ? 'chat' : 'fallback');
       if (!body) body = fallbackMomentText(personaId, effKind, mode, ts);
       const snap = snapshotState();
-      const scene = sceneForMoment({
+      // 用户指定场景优先：能映射场景池就映射，原文一并落盘供生图
+      const scene = sceneIdForText(sceneText) || sceneForMoment({
         kind: effKind, mood, period: periodForHour(new Date(ts).getHours()),
         seed: Math.floor(ts / 3600_000),
       });
-      const post = doPost({ personaId, mode, kind: effKind, text: body, image, source, ts, scene, trigger, textSource: effTextSource });
+      const post = doPost({ personaId, mode, kind: effKind, text: body, image, source, ts, scene, sceneText, trigger, textSource: effTextSource });
       if (!saveOrRollback(snap)) {
         return { ok: false, reason: 'storage-full', message: '手机存储满了，这条没存上，删几条旧动态再试。' };
       }
@@ -625,7 +645,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     async postAsync(args = {}) {
       const { personaId, mode = 'assistant', kind = 'daily', text = '',
         source = 'manual', privateMode = false, trigger = '', mood = '',
-        facts = '' } = args;
+        facts = '', sceneText = '' } = args;
       if (privateMode || String(text || '').trim() || typeof generateLine !== 'function') {
         return this.post(args);
       }
@@ -638,6 +658,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       const gen = await generateLine({
         personaId, mode, scene, emotion: mood,
         facts: [facts, `时段：${periodForHour(new Date(ts).getHours())}`,
+          sceneText ? `配图场景：${sceneText}` : '',
           trigger ? `触发原因：${trigger}` : ''].filter(Boolean).join('；'),
         fallback: fallbackMomentText(personaId, effKind, mode, ts),
         maxChars: 140,
