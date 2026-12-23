@@ -429,7 +429,7 @@
   font-size: var(--fs-xs); line-height: 1.5;
 }
 .avatar-picker__pause-today {
-  align-self: flex-start; min-height: 2.25rem;
+  align-self: flex-start; min-height: 2.75rem;
   margin-top: var(--space-2); padding: .3rem .8rem;
   border: 1px solid var(--border); border-radius: var(--radius-pill, 99px);
   background: none; color: var(--text); font: inherit;

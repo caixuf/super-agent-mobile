@@ -60,7 +60,7 @@
   font-size: var(--fs-xs, .75rem); line-height: 1.4;
 }
 .greeting-card__pause {
-  flex: none; min-height: 2rem; padding: .2rem .6rem;
+  flex: none; min-height: 2.75rem; padding: .2rem .6rem;
   border: 1px solid var(--border); border-radius: 99px;
   background: transparent; color: var(--muted);
   font-size: var(--fs-xs, .75rem); cursor: pointer;
