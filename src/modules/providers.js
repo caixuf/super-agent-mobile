@@ -119,7 +119,7 @@ export const PROVIDERS = [
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
-    note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。',
+    note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。同一把 key 还管生图和云端朗读（默认真人音色，按字走额度）。',
     imageGen: { supported: true, model: 'MiniMax-H3-Image', note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
     vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
   },

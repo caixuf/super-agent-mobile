@@ -283,3 +283,24 @@ TTS 模型 v1.0（4 中文女声、八形象复用 + playbackRate
 （jieba，v2 未用，本机不带 dict 合成实测通过）；旧
 v1.0 目录 prepare 时自动清理。选声与样音见
 report/kokoro11-20261223/。真机下载/出声未验。
+
+## TTS 默认云端（2026-12-24 用户拍板）
+
+朗读默认走 MiniMax 云端真人音色，Kokoro 只做离线兜底
+（与大模型优先/本地小模型兜底同口径）：
+
+| 项 | 口径 |
+|---|---|
+| 通路 | `POST api.minimax.cn/v1/t2a_v2`，`speech-2.8-hd`，同一把 MiniMax 国内 key（与聊天/生图同源：当前模型不是 MiniMax 时从已保存档案找 key），Bearer 鉴权，hex mp3 回传 |
+| 音色 | 八形象各配系统音色（小桃甜心小玲/澜姐御姐/绒绒俏皮萌妹/夜魅妩媚御姐/晴晴少女/糖糖甜美/霜序淡雅学姐/暖姐温暖闺蜜），逐句情绪透传 happy/sad/angry/surprised；官方音色表核实 id，听感未真机试听定版，回调只改 `cloud-tts.js` 音色表 |
+| 播放 | WebAudio 解码 + Analyser 真电平律动；逐句合成、下一句预取与本句播放重叠，首音只等第一句 |
+| 回落 | 无 key/私密模式（私密未知同）不上云直接 Kokoro；云端断网/额度耗尽/限流/播放被系统拦，Kokoro 补读剩余句并在返回值明说 `cloudError`；两边都不可用两边原因一起报，不假成功 |
+| 计费 | 按字走用户 MiniMax 额度，单次 POST 零自动重试防重复扣费；打断 abort 在途合成+停播放，不回落续读 |
+| 界面 | 音色行明示「（云端）/（本地）」；下载引导明说朗读默认云端、本地只兜底（模型下载主要为本地听写+离线兜底） |
+
+实现：`src/modules/cloud-tts.js`（能力判定/合成/错误分类，
+与 image-gen 同口径）+ `voice-facade.js` 路由/预取/回落 +
+`assembly.js` key 选源注入。钉子 `tests/cloud-tts.test.mjs`
+12 条（假 fetch/假播放全链）。残差：真 key 云端出声/首音
+延迟/八音色听感未真机验（MiniMax 额度 2026-12-23 已耗光，
+恢复后真机点朗读验）；未打包未发 Release（9.0 口径）。

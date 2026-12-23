@@ -29,6 +29,9 @@ import {
 import {
   classifySentenceEmotion, avatarStateForEmotion,
 } from '../modules/expression.js';
+import {
+  cloudTtsCapability, cloudVoiceForPersona, synthesizeCloudTts,
+} from '../modules/cloud-tts.js';
 
 // 浏览器 Network Information API 粗判计量网络：cellular 才拦
 // 大下载确认；wifi/ethernet 放行；读不到回 unknown（不拦、
@@ -107,6 +110,101 @@ export function aggregateModelState(snapshot = {}) {
   };
 }
 
+// 云端音频播放器（WebAudio 解码 mp3 + Analyser 真电平）。
+// 自动播放被系统拦（AudioContext 起不来）明说失败，门面据此
+// 回落 Kokoro 原生播放，不假装读过。stop() 幂等，被停的
+// play 以 {interrupted:true} 收尾，不冒充播完。
+export function createCloudAudioPlayer({
+  AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext,
+} = {}) {
+  let ctx = null;
+  let source = null;
+  let levelTimer = null;
+  let settle = null; // 当前 play 的收尾函数（stop/onended 共用）
+
+  function stopImpl() {
+    if (levelTimer) { clearInterval(levelTimer); levelTimer = null; }
+    const s = source; source = null;
+    if (s) {
+      s.onended = null;
+      try { s.stop(); } catch { /* 已停 */ }
+      try { s.disconnect(); } catch { /* 已断 */ }
+    }
+    const done = settle; settle = null;
+    done?.({ interrupted: true });
+  }
+
+  return {
+    async play({ audioBase64, onLevel } = {}) {
+      if (!AudioContextImpl) {
+        const e = new Error('这个环境放不了云端音频');
+        e.code = 'voice/tts-failed';
+        throw e;
+      }
+      stopImpl(); // 新一句顶掉旧一句
+      if (!ctx) ctx = new AudioContextImpl();
+      if (ctx.state === 'suspended') {
+        // resume 可能因无用户手势一直挂起：有界等，起不来明说。
+        await Promise.race([
+          Promise.resolve(ctx.resume()).catch(() => {}),
+          new Promise(res => setTimeout(res, 800)),
+        ]);
+      }
+      if (ctx.state !== 'running') {
+        const e = new Error('云端音频没能开始播放（系统拦了自动播放）');
+        e.code = 'voice/tts-failed';
+        throw e;
+      }
+      const bin = atob(String(audioBase64 || ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const buffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      return new Promise((resolve, reject) => {
+        let finished = false;
+        const done = (r) => {
+          if (finished) return;
+          finished = true;
+          if (levelTimer) { clearInterval(levelTimer); levelTimer = null; }
+          if (settle === done) settle = null;
+          resolve(r);
+        };
+        settle = done;
+        try {
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          source = ctx.createBufferSource();
+          source.buffer = buffer;
+          source.connect(analyser);
+          analyser.connect(ctx.destination);
+          source.onended = () => { source = null; done({ interrupted: false }); };
+          if (typeof onLevel === 'function') {
+            const data = new Float32Array(analyser.fftSize);
+            levelTimer = setInterval(() => {
+              try {
+                analyser.getFloatTimeDomainData(data);
+                let sum = 0;
+                for (const v of data) sum += v * v;
+                onLevel(levelFromRms(Math.sqrt(sum / data.length)));
+              } catch { /* 电平是展示量，坏帧不掐播放 */ }
+            }, 50);
+            levelTimer.unref?.();
+          }
+          source.start();
+        } catch (e) {
+          settle = null;
+          reject(e);
+        }
+      });
+    },
+    stop: stopImpl,
+    destroy() {
+      stopImpl();
+      try { ctx?.close?.(); } catch { /* 已关 */ }
+      ctx = null;
+    },
+  };
+}
+
 /**
  * createVoiceFacade({ bridge, getPresetId, confirmMetered, networkType })
  * bridge: Capacitor.Plugins.Voice（voiceBridgeOrNull 探测结果），
@@ -114,6 +212,13 @@ export function aggregateModelState(snapshot = {}) {
  * getPresetId: () -> 当前形象 presetId（音色表选声，缺省小桃）。
  * confirmMetered: (message) -> Promise<boolean> 蜂窝大下载确认，
  *         缺省拒绝（不擅自用流量，明说原因抛给 UI）。
+ * getCloudTtsCfg: () -> MiniMax cfg（base/key/providerId/
+ *         privateMode，装配层从已保存档案选源，与生图同源）。
+ *         配了 key 且非私密时朗读默认走 MiniMax 云端真人
+ *         音色；无 key/私密/云端失败回落 Kokoro 本地兜底。
+ *         缺省不注入 = 纯本地（旧行为，单测/网页口径不变）。
+ * synthesizeCloud / playCloudAudio: 云端合成/播放注入点
+ *         （测试假实现；缺省真实现 cloud-tts + WebAudio）。
  */
 export function createVoiceFacade({
   bridge = null,
@@ -122,6 +227,9 @@ export function createVoiceFacade({
   confirmMetered = async () => false,
   networkType = () => detectNetworkType(),
   doc = globalThis.document, // 测试注入；切后台收口监听对象
+  getCloudTtsCfg = null,
+  synthesizeCloud = synthesizeCloudTts,
+  playCloudAudio = null,
 } = {}) {
   if (!bridge) return null;
 
@@ -142,6 +250,17 @@ export function createVoiceFacade({
   let listenOwner = 0; // 最近一次真正进原生开麦的世代（旧启动清理不许停新麦）
   const routeChangeCbs = new Set();
   const isHidden = () => !!doc?.hidden;
+  // 云端朗读在途收口：打断/切后台/拔耳机时 abort 合成请求
+  // + 停 WebAudio 播放，与原生 stopSpeaking 同一入口。
+  let cloudAbort = null;
+  let cloudPlayer = playCloudAudio || null;
+  const cloudCfgNow = () => {
+    try { return getCloudTtsCfg?.() || null; } catch { return null; }
+  };
+  const cloudReady = () => {
+    const cfg = cloudCfgNow();
+    return cfg && cloudTtsCapability(cfg).supported ? cfg : null;
+  };
 
   wireVoiceEvents(bridge, session, {
     onFinal: (text) => {
@@ -161,6 +280,9 @@ export function createVoiceFacade({
     speakInterrupted = true;
     speakLevelCb = null;
     speakEndCb = null;
+    try { cloudAbort?.abort(); } catch { /* 已取消 */ }
+    cloudAbort = null;
+    try { cloudPlayer?.stop?.(); } catch { /* 已停 */ }
     try { bridge.stopSpeaking(); } catch { /* 原生已停 */ }
     if (session.state === 'speaking') session.cancel('interrupt');
   }
@@ -361,14 +483,21 @@ export function createVoiceFacade({
     },
 
     // 当前形象音色（UI 明示用谁的声音读；未知形象回落小桃
-    // 且 fallback 明说，不冒充专属音色）。
+    // 且 fallback 明说，不冒充专属音色）。配了 MiniMax key
+    // 且非私密时报云端音色（默认引擎），否则报 Kokoro 本地。
     voiceInfo() {
-      return voiceForPersona(getPresetId());
+      if (cloudReady()) {
+        const v = cloudVoiceForPersona(getPresetId());
+        return { ...v, voice: v.voiceId };
+      }
+      return { ...voiceForPersona(getPresetId()), engine: 'kokoro-local' };
     },
 
-    // 朗读回复：音色按当前形象选（voiceForPersona）。播完
-    // onEnd；被打断/被新一句顶掉不调 onEnd（不冒充播完）。
-    // 清洗后无可朗读文字/合成模型未就绪明说失败，不假成功。
+    // 朗读回复：默认 MiniMax 云端真人音色（配了 key 且非
+    // 私密），无 key/私密/云端失败回落 Kokoro 本地兜底；
+    // 两边都不可用明说失败，不假成功。播完 onEnd；被打断/
+    // 被新一句顶掉不调 onEnd（不冒充播完）。返回值带 engine
+    // 明说实际用哪边读的，云端失败回落时带 cloudError 原因。
     async speak(text, { onLevel, onEnd, onSegment: onSegCall } = {}) {
       // 先校验后占世代：空文本/纯代码符号明说失败，但绝不
       // 掐正在读的旧读（旧实现先 ++speakGen，空调用把旧读
@@ -389,65 +518,154 @@ export function createVoiceFacade({
       // 新读顶掉，回来照样开口串话的旧病不复发）。
       const gen = ++speakGen;
       speakActiveGen = gen;
-      const prep = await ensurePrepared().catch((e) => {
-        if (speakActiveGen === gen) speakActiveGen = 0;
-        throw e;
-      });
-      if (gen !== speakGen) {
-        if (speakActiveGen === gen) speakActiveGen = 0;
-        return { interrupted: true, voice: null };
-      }
-      if (isHidden()) { // 准备途中切后台：回来不开口
-        if (speakActiveGen === gen) speakActiveGen = 0;
-        return { interrupted: true, voice: null, reason: 'background' };
-      }
-      if (!prep?.ttsReady) {
-        if (speakActiveGen === gen) speakActiveGen = 0;
-        const e = new Error('合成模型还没下载好，现在只能看文字回复');
-        e.code = 'voice/models-missing';
-        throw e;
-      }
-      const voice = voiceForPersona(getPresetId());
-      if (session.state === 'listening' || session.state === 'speaking') {
-        session.cancel('speak'); // 新一句顶掉旧态（原生 speak 同口径）
-      }
-      speakLevelCb = onLevel ? { gen, cb: onLevel } : null;
-      speakEndCb = onEnd || null;
-      speakInterrupted = false;
-      session.beginSpeaking();
-      try {
-        // 逐句送原生（切句理由见 splitSpeakSentences）：任一
-        // 句被打断/被新读顶掉即停队列，不再送后面的句子。
-        let interrupted = false;
-        for (let i = 0; i < sentences.length; i++) {
-          const sentence = sentences[i];
-          if (speakInterrupted || gen !== speakGen) { interrupted = true; break; }
-          // 逐句表情：播哪句切哪张脸（回调抛错不掐朗读）
-          const segCb = onSegCall || onSegment;
-          if (typeof segCb === 'function') {
-            const emotion = classifySentenceEmotion(sentence);
-            try {
-              segCb({
-                emotion, state: avatarStateForEmotion(emotion),
-                text: sentence, index: i, total: sentences.length,
-              });
-            } catch { /* 表情回调失败不挡出声 */ }
-          }
+      const stale = () => speakInterrupted || gen !== speakGen;
+      const segCb = onSegCall || onSegment;
+      const emitSegment = (sentence, i) => {
+        const emotion = classifySentenceEmotion(sentence);
+        if (typeof segCb === 'function') {
+          try {
+            segCb({
+              emotion, state: avatarStateForEmotion(emotion),
+              text: sentence, index: i, total: sentences.length,
+            });
+          } catch { /* 表情回调失败不挡出声 */ }
+        }
+        return emotion;
+      };
+      // Kokoro 本地逐句朗读（兜底/无云端共用）：fromIndex 起
+      // 读剩余句子，返回是否被打断。模型未就绪明说抛错。
+      const speakLocal = async (fromIndex) => {
+        const prep = await ensurePrepared();
+        if (stale()) return { interrupted: true };
+        if (!prep?.ttsReady) {
+          const e = new Error('合成模型还没下载好，现在只能看文字回复');
+          e.code = 'voice/models-missing';
+          throw e;
+        }
+        const voice = voiceForPersona(getPresetId());
+        for (let i = fromIndex; i < sentences.length; i++) {
+          if (stale()) return { interrupted: true, voice };
+          emitSegment(sentences[i], i);
           // eslint-disable-next-line no-await-in-loop
           const r = await bridge.speak({
-            text: sentence,
+            text: sentences[i],
             voice: voice.voice, sid: voice.sid,
             speed: voice.speed, pitch: voice.pitch,
           });
-          if (r?.interrupted || speakInterrupted || gen !== speakGen) {
-            interrupted = true; break;
-          }
+          if (r?.interrupted || stale()) return { interrupted: true, voice };
         }
-        if (!interrupted && gen === speakGen) {
+        return { interrupted: false, voice };
+      };
+      try {
+        if (session.state === 'listening' || session.state === 'speaking') {
+          session.cancel('speak'); // 新一句顶掉旧态（原生 speak 同口径）
+        }
+        speakLevelCb = onLevel ? { gen, cb: onLevel } : null;
+        speakEndCb = onEnd || null;
+        speakInterrupted = false;
+        session.beginSpeaking();
+
+        const cfg = cloudReady();
+        let result = null;
+        if (cfg) {
+          // 云端优先：逐句合成、下一句预取与本句播放重叠，
+          // 首音只等第一句合成。任一句云端失败（断网/额度/
+          // 限流/播放被拦）回落 Kokoro 读剩余句子并明说
+          // cloudError；被用户打断不回落、不续读。
+          const voice = { ...cloudVoiceForPersona(getPresetId()) };
+          voice.voice = voice.voiceId;
+          const ctrl = new AbortController();
+          cloudAbort = ctrl;
+          if (!cloudPlayer) cloudPlayer = createCloudAudioPlayer();
+          const synth = (i) => synthesizeCloud({
+            cfg, text: sentences[i], presetId: getPresetId(),
+            emotion: classifySentenceEmotion(sentences[i]),
+            signal: ctrl.signal,
+          });
+          let played = 0;
+          let cloudError = null;
+          let nextSynth = synth(0);
+          nextSynth.catch(() => {}); // 预取失败在 await 处明说，不裸奔 unhandled
+          for (let i = 0; i < sentences.length; i++) {
+            if (stale()) { result = { interrupted: true, voice, engine: 'minimax-cloud' }; break; }
+            let audio;
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              audio = await nextSynth;
+            } catch (e) {
+              if (stale() || e?.kind === 'aborted') {
+                result = { interrupted: true, voice, engine: 'minimax-cloud' };
+              } else cloudError = e;
+              break;
+            }
+            if (stale()) { result = { interrupted: true, voice, engine: 'minimax-cloud' }; break; }
+            if (isHidden()) { result = { interrupted: true, voice, engine: 'minimax-cloud', reason: 'background' }; break; }
+            // 预取下一句与本句播放重叠（合成已计费，打断时
+            // abort 掐掉在途请求，不再多扣后面的句子）。
+            nextSynth = i + 1 < sentences.length ? synth(i + 1) : null;
+            nextSynth?.catch(() => {});
+            emitSegment(sentences[i], i);
+            let playResult;
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              playResult = await cloudPlayer.play({
+                audioBase64: audio.audioBase64, mime: audio.mime,
+                onLevel: (v) => {
+                  if (gen === speakGen) speakLevelCb?.cb(v);
+                },
+              });
+            } catch (e) {
+              if (stale()) result = { interrupted: true, voice, engine: 'minimax-cloud' };
+              else cloudError = e;
+              break;
+            }
+            if (playResult?.interrupted || stale()) {
+              result = { interrupted: true, voice, engine: 'minimax-cloud' };
+              break;
+            }
+            played = i + 1;
+          }
+          if (cloudAbort === ctrl) cloudAbort = null;
+          if (!result && cloudError) {
+            // 云端断了：Kokoro 顶上读剩余句子。本地也不可用
+            // 时把两边原因一起明说，不只报一边误导排查。
+            try {
+              const local = await speakLocal(played);
+              result = {
+                interrupted: local.interrupted, voice: local.voice,
+                engine: 'kokoro-local',
+                cloudError: cloudError.message || String(cloudError),
+              };
+            } catch (localErr) {
+              if (stale()) {
+                result = { interrupted: true, voice, engine: 'minimax-cloud' };
+              } else {
+                const e = new Error(
+                  `云端朗读失败（${cloudError.message || cloudError}），`
+                  + `本地兜底也读不了（${localErr.message || localErr}）`);
+                e.code = 'voice/tts-failed';
+                throw e;
+              }
+            }
+          }
+          if (!result) result = { interrupted: false, voice, engine: 'minimax-cloud' };
+        } else {
+          // 无云端（没配 key/私密模式）：纯 Kokoro 本地，
+          // 模型未就绪明说只能看文字（旧口径不变）。
+          if (isHidden()) {
+            return { interrupted: true, voice: null, reason: 'background' };
+          }
+          const local = await speakLocal(0);
+          result = {
+            interrupted: local.interrupted, voice: local.voice,
+            engine: 'kokoro-local',
+          };
+        }
+        if (!result.interrupted && gen === speakGen) {
           if (session.state === 'speaking') session.speakingDone();
           speakEndCb?.();
         }
-        return { interrupted, voice };
+        return result;
       } catch (e) {
         // 旧读失败不许把新读的状态机打回 idle。
         if (gen === speakGen && session.state === 'speaking') {

@@ -1437,6 +1437,13 @@ export function createAssembly(ctx) {
               }, ev.until - Date.now() + 100);
             },
             getPresetId: () => avatarStore.currentAssistant().presetId,
+            // 朗读默认 MiniMax 云端真人音色，Kokoro 离线兜底：
+            // key 与生图同源（当前模型不是 MiniMax 时从已保存
+            // 档案找），私密/私密未知一律不上云、走本地。
+            getCloudTtsCfg: () => ({
+              ...imageGenCfg(),
+              privateMode: !!(llm.privateMode || llm.privateModeUnknown),
+            }),
             confirmMetered: message => confirmDialog({
               title: '用移动网络下载？', body: message,
               okLabel: '用流量下载', cancelLabel: '连 Wi-Fi 再下',

@@ -889,7 +889,11 @@ export function mountVoiceUi(anchor, props = {}) {
   function voiceLabel() {
     try {
       const v = adapter.voiceInfo?.();
-      return v?.name ? `${v.name}的音色` : '';
+      if (!v?.name) return '';
+      // 引擎明示：默认云端真人音色，本地 Kokoro 离线兜底。
+      const engine = v.engine === 'minimax-cloud' ? '（云端）'
+        : v.engine === 'kokoro-local' ? '（本地）' : '';
+      return `${v.name}的音色${engine}`;
     } catch { return ''; }
   }
   // 录音时长 + 音量人话（聆听计时器与 render 共用）
@@ -966,7 +970,8 @@ export function mountVoiceUi(anchor, props = {}) {
     } else if (state === 'guide') {
       status.textContent = '先把语音模型带回家';
       transcriptEl.textContent = '';
-      guideDesc.textContent = `下载一次，之后${name()}在手机本地听你说话，不上传录音。`;
+      guideDesc.textContent = `下载一次，之后${name()}在手机本地听你说话，不上传录音。`
+        + '朗读默认走 MiniMax 云端真人音色，本地音色只在断网时兜底。';
       guideMeta.textContent = `模型约 ${sizeText} · 建议连 Wi-Fi 下载`;
       downloadBtn.textContent = `下载模型（约 ${sizeText}）`;
       progressWrap.hidden = true;
