@@ -575,7 +575,7 @@ export function proactiveSpeakGate({
 } = {}) {
   if (speakEnabled !== true) return { speak: false, reason: 'speak-off' };
   if (privateMode) return { speak: false, reason: 'private' };
-  if (ttsMode === 'manual') return { speak: false, reason: 'tts-manual' };
+  if (ttsMode !== 'auto') return { speak: false, reason: ttsMode === 'manual' ? 'tts-manual' : 'tts-unknown' }; // 未知按不念
   if (inQuiet) return { speak: false, reason: 'quiet-hours' };
   if (foreground !== true) return { speak: false, reason: 'background' };
   return { speak: true, reason: 'ok' };

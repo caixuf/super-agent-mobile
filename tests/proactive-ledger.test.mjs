@@ -224,6 +224,8 @@ test('主动出声默认克制：开关/TTS手动/静默/私密/后台任一不�
   assert.equal(proactiveSpeakGate({ ...base, speakEnabled: false }).reason, 'speak-off');
   assert.equal(proactiveSpeakGate({ ...base, speakEnabled: undefined }).reason, 'speak-off');
   assert.equal(proactiveSpeakGate({ ...base, ttsMode: 'manual' }).reason, 'tts-manual');
+  assert.equal(proactiveSpeakGate({ ...base, ttsMode: null }).reason, 'tts-unknown');
+  assert.equal(proactiveSpeakGate({ ...base, ttsMode: '垃圾值' }).speak, false);
   assert.equal(proactiveSpeakGate({ ...base, inQuiet: true }).reason, 'quiet-hours');
   assert.equal(proactiveSpeakGate({ ...base, privateMode: true }).reason, 'private');
   assert.equal(proactiveSpeakGate({ ...base, foreground: false }).reason, 'background');

@@ -1142,6 +1142,7 @@ export function createAssembly(ctx) {
         }
         const voiceProps = {
           assistantName: store.get().assistant?.name || '',
+          isPrivateMode: () => !!(llm.privateMode || llm.privateModeUnknown),
           isBusy: () => store.get().chatBusy,
           onTranscript: async text => sendText(text),
         };
