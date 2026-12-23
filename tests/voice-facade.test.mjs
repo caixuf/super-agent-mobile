@@ -154,19 +154,19 @@ test('识别模型未就绪开麦明说，不假装在听', async () => {
   assert.equal(facade.session.state, 'idle');
 });
 
-test('朗读按形象选音色（澜姐 sid48 慢压），播完 onEnd + 回 idle', async () => {
+test('朗读按形象选音色（澜姐 zf_099 sid57 慢半拍不变调），播完 onEnd + 回 idle', async () => {
   const bridge = fakeBridge();
   const facade = createVoiceFacade({ bridge, getPresetId: () => 'lanjie' });
   let ended = false;
   const r = await facade.speak('好呀，我记下了。', { onEnd: () => { ended = true; } });
   assert.equal(r.interrupted, false);
-  assert.equal(r.voice.voice, 'zf_xiaoyi');
+  assert.equal(r.voice.voice, 'zf_099');
   assert.equal(ended, true);
   assert.equal(facade.session.state, 'idle');
   const speakCall = bridge.calls.find(c => c[0] === 'speak')[1];
   assert.deepEqual(
     { sid: speakCall.sid, speed: speakCall.speed, pitch: speakCall.pitch },
-    { sid: 48, speed: 0.94, pitch: 0.92 });
+    { sid: 57, speed: 0.95, pitch: 1.0 });
 });
 
 test('朗读切句逐句送原生（首音不等整段合成），打断停队列', async () => {

@@ -534,7 +534,7 @@ test('G P2 voice update({privateMode}) 压过回调：变化停播清草稿', as
     },
     stopSpeaking() { stopSpeak += 1; releaseSpeak?.(); },
     async audioRoute() { return 'speaker'; },
-    voiceInfo() { return { name: '小桃', voice: 'zf_xiaoxiao', sid: 47, fallback: false }; },
+    voiceInfo() { return { name: '小桃', voice: 'zf_001', sid: 3, fallback: false }; },
   };
   // 装配同款接线：isPrivateMode 回调（现查）+ update 真传变化
   let callbackPrivate = false;

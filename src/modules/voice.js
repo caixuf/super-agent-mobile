@@ -388,61 +388,67 @@ export function createLevelSmoother({ attack = 0.55, release = 0.18 } = {}) {
 }
 
 // ----------------------------------------------------------------
-// ③ 七形象音色映射（Kokoro sherpa 版）
+// ③ 八形象音色映射（Kokoro v1.1-zh sherpa 版，2026-12-23 升级）
 // ----------------------------------------------------------------
-// 核实（2026-12-22 查 sherpa-onnx scripts/kokoro/v1.0/run.sh
-// 与 Kokoro-82M VOICES）：中文女声只有 4 个——zf_xiaobei
-// （东北话）、zf_xiaoni、zf_xiaoxiao、zf_xiaoyi；voices.bin
-// 按 run.sh 顺序打包，sid 为其下标（jf_alpha=37 与外部记载
-// 吻合）：zf_xiaobei=45、zf_xiaoni=46、zf_xiaoxiao=47、
-// zf_xiaoyi=48。七形象必然复用音色，靠 speed/pitch 拉开
-// 区分度；zf_xiaobei 是东北腔，七形象人设都不沾，故不用。
-// pitch 说明：Kokoro 本身无音调参数，pitch 是原生播放层
-// 变调倍率（resample/WSOLA 由原生线实现）；原生未实现前
-// pitch 只作参数透传，不冒充已生效——真机试听后回调本表。
-// speed 是 sherpa OfflineTts 的 speed 参数（1.0 正常）。
+// 旧 v1.0 只有 4 个中文女声、八形象被迫复用 + playbackRate
+// 变调拉区分度，变调同时变速、听感发假（用户真机评「low」）。
+// v1.1-zh（kokoro-int8-multi-lang-v1_1）103 说话人、中文女声
+// zf_* 55 个（sid 3..57，sherpa 官方映射表核实），八形象各
+// 配独立音色，pitch 恒 1.0 不再变调，只靠音色本体 + 轻微
+// speed 区分。选声依据：zf_001 自然清晰（社区多处推荐为
+// 默认女声）、zf_094 自然温柔、zf_073 柔和、zf_002 旁白
+// 清晰；其余按本机 sherpa-onnx 同模型合成实测基频（F0）
+// 分档选（御姐/恶魔取低 F0、软萌/甜心取高 F0），样本与
+// 数据见 report/kokoro11-20261223/。真机试听后可回调本表，
+// 只改 sid/voice 一处。
 
 export const KOKORO_ZH_FEMALE_VOICES = Object.freeze([
-  Object.freeze({ voice: 'zf_xiaobei', sid: 45, note: '东北话，七形象不用' }),
-  Object.freeze({ voice: 'zf_xiaoni', sid: 46, note: '清亮' }),
-  Object.freeze({ voice: 'zf_xiaoxiao', sid: 47, note: '甜润' }),
-  Object.freeze({ voice: 'zf_xiaoyi', sid: 48, note: '沉稳' }),
+  Object.freeze({ voice: 'zf_001', sid: 3, note: '自然清晰，社区默认推荐女声' }),
+  Object.freeze({ voice: 'zf_002', sid: 4, note: '旁白清晰' }),
+  Object.freeze({ voice: 'zf_008', sid: 10, note: '低基频' }),
+  Object.freeze({ voice: 'zf_028', sid: 20, note: '高基频甜亮' }),
+  Object.freeze({ voice: 'zf_047', sid: 30, note: '中低基频冷静' }),
+  Object.freeze({ voice: 'zf_073', sid: 40, note: '柔和高基频' }),
+  Object.freeze({ voice: 'zf_094', sid: 56, note: '自然温柔，社区推荐' }),
+  Object.freeze({ voice: 'zf_099', sid: 57, note: '最低基频档' }),
 ]);
 
 // presetId 与 avatar.js ASSISTANT_PRESETS 同源（xiaotao/lanjie/
 // tu-er/xiao-emo/qingchun/tangtang/shuangxu/nuanjie），改形象 id 须同步。
+// pitch 恒 1.0：独立音色已拉开区分度，不再 playbackRate 变调
+// （变调=变速+共振峰漂移，是旧版发假的主因之一）。
 export const PERSONA_VOICES = Object.freeze({
   xiaotao: Object.freeze({ // 小桃 甜妹
-    name: '小桃', voice: 'zf_xiaoxiao', sid: 47, speed: 1.05, pitch: 1.06,
-    note: '甜润底色 + 略快略高，灵动小秘书',
+    name: '小桃', voice: 'zf_001', sid: 3, speed: 1.02, pitch: 1.0,
+    note: '自然清晰默认女声，灵动小秘书',
   }),
   lanjie: Object.freeze({ // 澜姐 御姐
-    name: '澜姐', voice: 'zf_xiaoyi', sid: 48, speed: 0.94, pitch: 0.92,
-    note: '沉稳底色 + 慢半拍压低，从容有气场',
+    name: '澜姐', voice: 'zf_099', sid: 57, speed: 0.95, pitch: 1.0,
+    note: '低基频 + 慢半拍，从容有气场',
   }),
   'tu-er': Object.freeze({ // 绒绒 兔耳软萌
-    name: '绒绒', voice: 'zf_xiaoni', sid: 46, speed: 1.12, pitch: 1.15,
-    note: '清亮底色 + 快而高，蹦蹦跳跳',
+    name: '绒绒', voice: 'zf_073', sid: 40, speed: 1.08, pitch: 1.0,
+    note: '柔和高基频 + 略快，蹦蹦跳跳',
   }),
   'xiao-emo': Object.freeze({ // 夜魅 小恶魔
-    name: '夜魅', voice: 'zf_xiaoyi', sid: 48, speed: 0.90, pitch: 0.88,
-    note: '与澜姐同底色但更慢更低，魅惑拖尾',
+    name: '夜魅', voice: 'zf_008', sid: 10, speed: 0.92, pitch: 1.0,
+    note: '低基频更慢，魅惑拖尾',
   }),
   qingchun: Object.freeze({ // 晴晴 清纯日常
-    name: '晴晴', voice: 'zf_xiaoxiao', sid: 47, speed: 0.98, pitch: 1.00,
-    note: '与小桃同底色但原速原调，邻家自然',
+    name: '晴晴', voice: 'zf_002', sid: 4, speed: 0.98, pitch: 1.0,
+    note: '旁白清晰原速，邻家自然',
   }),
   tangtang: Object.freeze({ // 糖糖 粉裙甜心
-    name: '糖糖', voice: 'zf_xiaoxiao', sid: 47, speed: 1.08, pitch: 1.10,
-    note: '甜润底色 + 更快更高，爱展示讨夸',
+    name: '糖糖', voice: 'zf_028', sid: 20, speed: 1.06, pitch: 1.0,
+    note: '高基频甜亮 + 略快，爱展示讨夸',
   }),
   shuangxu: Object.freeze({ // 霜序 冷艳科技
-    name: '霜序', voice: 'zf_xiaoni', sid: 46, speed: 1.00, pitch: 0.95,
-    note: '清亮底色压一点调，冷静精准',
+    name: '霜序', voice: 'zf_047', sid: 30, speed: 1.0, pitch: 1.0,
+    note: '中低基频原速，冷静精准',
   }),
   nuanjie: Object.freeze({ // 暖姐 治愈
-    name: '暖姐', voice: 'zf_xiaoyi', sid: 48, speed: 0.96, pitch: 0.97,
-    note: '沉稳底色微慢，温柔耐心',
+    name: '暖姐', voice: 'zf_094', sid: 56, speed: 0.96, pitch: 1.0,
+    note: '自然温柔微慢，温柔耐心',
   }),
 });
 
@@ -508,19 +514,19 @@ export const VOICE_MODELS = Object.freeze([
     requiredFor: Object.freeze(['listening']),
   }),
   Object.freeze({
-    id: 'tts-kokoro-int8-multi-lang-v1_0',
+    id: 'tts-kokoro-int8-multi-lang-v1_1',
     kind: 'tts',
-    label: '语音合成（Kokoro int8 多语言 v1.0）',
-    approxBytes: 132353410,
-    archive: 'kokoro-int8-multi-lang-v1_0.tar.bz2',
+    label: '语音合成（Kokoro v1.1-zh int8 真人音色）',
+    approxBytes: 147052523,
+    archive: 'kokoro-int8-multi-lang-v1_1.tar.bz2',
     files: Object.freeze([
       'model.int8.onnx', 'voices.bin', 'tokens.txt',
       'lexicon-zh.txt', 'lexicon-us-en.txt', 'lexicon-gb-en.txt',
       'phone-zh.fst', 'date-zh.fst', 'number-zh.fst', 'espeak-ng-data',
     ]),
-    url: GH_MIRROR + 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2',
-    urls: withMirror('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2'),
-    sha256: '72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653',
+    url: GH_MIRROR + 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2',
+    urls: withMirror('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2'),
+    sha256: '259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c',
     requiredFor: Object.freeze(['speaking']),
   }),
 ]);

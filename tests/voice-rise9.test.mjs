@@ -40,7 +40,7 @@ function fakeAdapter(overrides = {}) {
     async speak(text) { calls.speak.push(text); return { interrupted: false }; },
     stopSpeaking() { calls.stopSpeak += 1; },
     async audioRoute() { return adapter.route || 'speaker'; },
-    voiceInfo() { return { name: '小桃', voice: 'zf_xiaoxiao', sid: 47, fallback: false }; },
+    voiceInfo() { return { name: '小桃', voice: 'zf_001', sid: 3, fallback: false }; },
     finalText: '',
     route: 'speaker',
     ...overrides,

@@ -31,9 +31,9 @@ export const VOICE_UI_STATES = Object.freeze([
   'thinking', 'speaking', 'error',
 ]);
 
-// 与 modules/voice.js 模型清单对齐的约数：VAD 2MB + ASR 42MB + TTS 125MB。
+// 与 modules/voice.js 模型清单对齐的约数：VAD 0.6MB + ASR 133MB + TTS 147MB（Kokoro v1.1-zh）。
 // 真核心接入后体积以 getModelState() 回报为准，此值仅 mock 演示用。
-const MOCK_MODEL_BYTES = 253 * 1024 * 1024; // 与真清单总量同量级（实测约 253MB）
+const MOCK_MODEL_BYTES = 280 * 1024 * 1024; // 与真清单总量同量级（实测约 280MB）
 const MOCK_MODEL_KEY = 'sa_voice_mock_model_v1';
 
 // 按住说话容错参数（真机反馈「按钮不灵敏、按着太容易松」后

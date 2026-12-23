@@ -361,24 +361,26 @@ test('八形象音色表与 avatar 预设 id 一一对应', () => {
 test('音色均为已核实 zf_* 女声，sid 与 voices.bin 顺序表一致', () => {
   const sidByVoice = Object.fromEntries(
     KOKORO_ZH_FEMALE_VOICES.map(v => [v.voice, v.sid]));
+  // v1.1-zh 官方映射（sid 3..57 中文女声）：八形象各一独立音色
   assert.deepEqual(sidByVoice, {
-    zf_xiaobei: 45, zf_xiaoni: 46, zf_xiaoxiao: 47, zf_xiaoyi: 48,
+    zf_001: 3, zf_002: 4, zf_008: 10, zf_028: 20,
+    zf_047: 30, zf_073: 40, zf_094: 56, zf_099: 57,
   });
   for (const [id, v] of Object.entries(PERSONA_VOICES)) {
     assert.ok(v.voice.startsWith('zf_'), `${id} 须中文女声`);
-    assert.notEqual(v.voice, 'zf_xiaobei', `${id} 不用东北腔`);
+    assert.ok(v.sid >= 3 && v.sid <= 57, `${id} sid 在中文女声段`);
     assert.equal(v.sid, sidByVoice[v.voice], `${id} sid 对齐`);
     assert.ok(v.speed >= 0.85 && v.speed <= 1.2, `${id} speed 合理`);
     assert.ok(v.pitch >= 0.85 && v.pitch <= 1.2, `${id} pitch 合理`);
   }
-  // 七形象参数组合互不相同（复用音色靠参数拉开）
-  const combos = new Set(Object.values(PERSONA_VOICES)
-    .map(v => `${v.voice}/${v.speed}/${v.pitch}`));
-  assert.equal(combos.size, 8);
+  // 八形象独立音色互不复用，且 pitch 恒 1.0 不变调（真人感）
+  const voices = new Set(Object.values(PERSONA_VOICES).map(v => v.voice));
+  assert.equal(voices.size, 8);
+  for (const v of Object.values(PERSONA_VOICES)) assert.equal(v.pitch, 1.0);
 });
 
 test('voiceForPersona 未知形象回落小桃并明说 fallback', () => {
-  assert.equal(voiceForPersona('lanjie').voice, 'zf_xiaoyi');
+  assert.equal(voiceForPersona('lanjie').voice, 'zf_099');
   assert.equal(voiceForPersona('lanjie').fallback, false);
   const fb = voiceForPersona('custom-xyz');
   assert.equal(fb.presetId, 'xiaotao');
@@ -393,13 +395,13 @@ test('模型清单三件套：VAD/ASR/TTS 体积量级与文件清单', () => {
   assert.deepEqual(VOICE_MODELS.map(m => m.kind), ['vad', 'asr', 'tts']);
   const vad = voiceModelById('vad-silero');
   const asr = voiceModelById('asr-zipformer-zh-int8');
-  const tts = voiceModelById('tts-kokoro-int8-multi-lang-v1_0');
+  const tts = voiceModelById('tts-kokoro-int8-multi-lang-v1_1');
   // 2026-12-23 模拟器全链实测钉版：ASR 资产名带日期后缀
   // （漏后缀上游无此文件、下载必 404），体积/sha256 按上游
   // 资产实测，不再是约数猜测。
   assert.equal(vad.approxBytes, 643854);
   assert.equal(asr.approxBytes, 132634597);
-  assert.equal(tts.approxBytes, 132353410);
+  assert.equal(tts.approxBytes, 147052523);
   assert.equal(asr.archive,
     'sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2');
   for (const m of VOICE_MODELS) {
@@ -433,7 +435,7 @@ test('voiceReadiness 人话降级：全缺/缺听/缺说/齐全分开说清', ()
   assert.match(none.message, /还没下载/);
   assert.match(none.message, /打字/);
 
-  const ttsOnly = voiceReadiness({ 'tts-kokoro-int8-multi-lang-v1_0': 'ready' });
+  const ttsOnly = voiceReadiness({ 'tts-kokoro-int8-multi-lang-v1_1': 'ready' });
   assert.equal(ttsOnly.canSpeak, true);
   assert.equal(ttsOnly.canListen, false);
   assert.match(ttsOnly.message, /朗读/);
@@ -548,7 +550,7 @@ test('下载失败停在当前模型，明说可续传，后面的不连环下',
   const snap = mgr.getSnapshot();
   assert.equal(snap['vad-silero'].state, 'ready');
   assert.equal(snap['asr-zipformer-zh-int8'].state, 'failed');
-  assert.equal(snap['tts-kokoro-int8-multi-lang-v1_0'].state, 'missing', 'TTS 未被连环下载');
+  assert.equal(snap['tts-kokoro-int8-multi-lang-v1_1'].state, 'missing', 'TTS 未被连环下载');
 });
 
 test('首源失败自动换下一源续传，不整单失败', async () => {

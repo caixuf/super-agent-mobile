@@ -87,3 +87,14 @@ demand from ggml-org Hugging Face repos (sha256 pinned in
 `src/modules/local-llm.js`): Qwen3-1.7B (Apache-2.0) and
 Gemma 3 1B QAT (Gemma Terms of Use — weights remain subject
 to those terms; the app only downloads them at user request).
+
+## sherpa-onnx / Kokoro v1.1-zh (voice)
+
+On-device speech recognition/synthesis uses sherpa-onnx
+(Apache-2.0, https://github.com/k2-fsa/sherpa-onnx) with
+ONNX Runtime (MIT). The Kokoro v1.1-zh int8 TTS model
+(Apache-2.0, package LICENSE in the model archive) is not
+bundled in the APK; it is downloaded on demand from the
+sherpa-onnx release at the user's request. The espeak-ng-data
+and jieba dict directories in the model archive are not
+extracted or used.

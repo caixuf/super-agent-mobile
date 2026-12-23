@@ -86,7 +86,7 @@ test('真机形状桥全链装配：麦钮注入 composer，未下载模型打�
   const actions = phone.querySelector('.voice-actions');
   const downloadBtn = actions.children.find(b => b.textContent.includes('下载模型'));
   assert.ok(downloadBtn && !downloadBtn.hidden, '下载钮可见');
-  assert.match(downloadBtn.textContent, /253 MB/);
+  assert.match(downloadBtn.textContent, /267 MB/);
   assert.match(phone.querySelector('.voice-guide__desc').textContent, /不上传录音/);
   // 点下载：三模型顺序真下（假桥），完成后进 ready 按住说话
   dom.fire(downloadBtn, 'click', {});

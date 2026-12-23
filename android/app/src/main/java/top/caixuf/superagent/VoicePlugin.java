@@ -110,7 +110,11 @@ public class VoicePlugin extends Plugin {
     // espeak-ng-data（v2 不用，解包跳过、校验跳过，见类注释）。
     private static final String ID_VAD = "vad-silero";
     private static final String ID_ASR = "asr-zipformer-zh-int8";
-    private static final String ID_TTS = "tts-kokoro-int8-multi-lang-v1_0";
+    private static final String ID_TTS = "tts-kokoro-int8-multi-lang-v1_1";
+    // 旧 Kokoro v1.0 目录（2026-12-23 升 v1.1-zh 真人音色）：
+    // prepare 时清掉释放约 170MB，JS 清单已只认 v1_1，
+    // 留着只占盘、不会再被加载。
+    private static final String ID_TTS_LEGACY = "tts-kokoro-int8-multi-lang-v1_0";
     private static final Map<String, String[]> REQUIRED_FILES = new ConcurrentHashMap<>();
     static {
         REQUIRED_FILES.put(ID_VAD, new String[]{"silero_vad.onnx"});
@@ -301,6 +305,7 @@ public class VoicePlugin extends Plugin {
                 call.getInt("vadSilenceMs", 450) / 1000f);
         prepareExec.execute(() -> {
             try {
+                cleanupLegacyTts();
                 File asrDir = resolvePrivateDir(call.getString("asrDir", ""), modelDir(ID_ASR));
                 File ttsDir = resolvePrivateDir(call.getString("ttsDir", ""), modelDir(ID_TTS));
                 File vadFile = resolvePrivateDir(call.getString("vadPath", ""),
@@ -353,6 +358,27 @@ public class VoicePlugin extends Plugin {
         for (String f : files) arr.put(f);
         entry.put("files", arr);
         return entry;
+    }
+
+    /** 清旧 Kokoro v1.0 模型目录/校验记录/半成品，只删已知 id。 */
+    private void cleanupLegacyTts() {
+        try {
+            deleteRecursively(modelDir(ID_TTS_LEGACY));
+            //noinspection ResultOfMethodCallIgnored
+            new File(modelsRoot(), ID_TTS_LEGACY + ".sha256").delete();
+            //noinspection ResultOfMethodCallIgnored
+            partFile(ID_TTS_LEGACY).delete();
+        } catch (Throwable ignored) {
+            // 清不掉不拦 prepare：旧目录只是占盘，不影响 v1.1 加载。
+        }
+    }
+
+    private static void deleteRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteRecursively(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
     }
 
     private Vad createVad(File model) {
@@ -1024,6 +1050,12 @@ public class VoicePlugin extends Plugin {
                     if (rel.startsWith("espeak-ng-data/") || rel.equals("espeak-ng-data")) {
                         continue;
                     }
+                    // v1.1 包内 dict/ 是 jieba 分词字典，sherpa
+                    // v2 dictDir 未用（本机同模型不带 dict 合成
+                    // 实测通过），不落盘省空间、少一份数据许可面。
+                    if (rel.startsWith("dict/") || rel.equals("dict")) {
+                        continue;
+                    }
                     File outFile = new File(dir, rel).getCanonicalFile();
                     if (!outFile.getPath().startsWith(dirCanonical + File.separator)) {
                         throw new IOException("模型包内路径越界，已拒绝：" + rel);
@@ -1092,7 +1124,8 @@ public class VoicePlugin extends Plugin {
         for (int i = 0; i < files.length(); i++) {
             String name = files.optString(i, "");
             if (name.isEmpty() || name.equals("espeak-ng-data")
-                    || name.startsWith("espeak-ng-data/")) continue;
+                    || name.startsWith("espeak-ng-data/")
+                    || name.equals("dict") || name.startsWith("dict/")) continue;
             if (!present(new File(modelDir(id), name))) missing.add(name);
         }
         if (!missing.isEmpty()) {

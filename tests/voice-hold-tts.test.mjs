@@ -40,7 +40,7 @@ function fakeAdapter(overrides = {}) {
     cancelListening() { calls.cancel += 1; },
     async speak(text) { calls.speak.push(text); return { interrupted: false }; },
     stopSpeaking() { calls.stopSpeak += 1; },
-    voiceInfo() { return { name: '澜姐', voice: 'zf_xiaoyi', sid: 48, fallback: false }; },
+    voiceInfo() { return { name: '澜姐', voice: 'zf_099', sid: 57, fallback: false }; },
     finalText: '',
     ...overrides,
   };
@@ -400,7 +400,7 @@ test('facade：清洗 markdown、空文本明说、voiceInfo、并发新读顶�
     async cancelDownload() {}, async verifyModel() { return { ok: true }; },
   };
   const facade = createVoiceFacade({ bridge, getPresetId: () => 'lanjie' });
-  assert.equal(facade.voiceInfo().voice, 'zf_xiaoyi');
+  assert.equal(facade.voiceInfo().voice, 'zf_099');
   await assert.rejects(facade.speak('```js\nlet a=1\n```'),
     (e) => e.code === 'voice/tts-failed' && /没有能朗读/.test(e.message));
   assert.deepEqual(speakCalls, [], '空文本不送原生假装读');
