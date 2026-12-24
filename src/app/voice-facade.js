@@ -32,6 +32,7 @@ import {
 import {
   cloudTtsCapability, cloudVoiceForPersona, synthesizeCloudTts,
 } from '../modules/cloud-tts.js';
+import { planVoiceCues, createAntiRepeat, createThreeTrackMixer } from '../modules/voice-mix.js';
 
 // 浏览器 Network Information API 粗判计量网络：cellular 才拦
 // 大下载确认；wifi/ethernet 放行；读不到回 unknown（不拦、
@@ -121,6 +122,7 @@ export function createCloudAudioPlayer({
   let source = null;
   let levelTimer = null;
   let settle = null; // 当前 play 的收尾函数（stop/onended 共用）
+  let mixer = null; // 三轨混音（人声/音效/环境，ducking+淡出）
 
   function stopImpl() {
     if (levelTimer) { clearInterval(levelTimer); levelTimer = null; }
@@ -130,12 +132,13 @@ export function createCloudAudioPlayer({
       try { s.stop(); } catch { /* 已停 */ }
       try { s.disconnect(); } catch { /* 已断 */ }
     }
+    mixer?.fadeOutAll(0.35);
     const done = settle; settle = null;
     done?.({ interrupted: true });
   }
 
   return {
-    async play({ audioBase64, onLevel } = {}) {
+    async play({ audioBase64, onLevel, cue = null } = {}) {
       if (!AudioContextImpl) {
         const e = new Error('这个环境放不了云端音频');
         e.code = 'voice/tts-failed';
@@ -174,9 +177,21 @@ export function createCloudAudioPlayer({
           analyser.fftSize = 512;
           source = ctx.createBufferSource();
           source.buffer = buffer;
+          // 三轨：人声进 voice 轨，动作音效/环境同步触发，
+          // 说话期 ducking 压副轨，收尾淡出不硬切。
+          if (!mixer) mixer = createThreeTrackMixer(ctx);
           source.connect(analyser);
-          analyser.connect(ctx.destination);
-          source.onended = () => { source = null; done({ interrupted: false }); };
+          analyser.connect(mixer ? mixer.tracks.voice : ctx.destination);
+          if (mixer && cue) {
+            if (cue.fadeIn) mixer.startAmbience(cue.ambience);
+            mixer.playSfx(cue);
+            mixer.duck(true);
+          }
+          source.onended = () => {
+            source = null;
+            if (mixer) { mixer.duck(false); if (cue?.fadeOut) mixer.fadeOutAll(0.6); }
+            done({ interrupted: false });
+          };
           if (typeof onLevel === 'function') {
             const data = new Float32Array(analyser.fftSize);
             levelTimer = setInterval(() => {
@@ -520,6 +535,11 @@ export function createVoiceFacade({
       speakActiveGen = gen;
       const stale = () => speakInterrupted || gen !== speakGen;
       const segCb = onSegCall || onSegment;
+      // 三轨混音计划：槽位/动作音效/环境/防重复/节奏收尾
+      const cues = planVoiceCues(sentences, {
+        emotions: sentences.map(x => classifySentenceEmotion(x)),
+        antiRepeat: createAntiRepeat(),
+      });
       const emitSegment = (sentence, i) => {
         const emotion = classifySentenceEmotion(sentence);
         if (typeof segCb === 'function') {
@@ -543,9 +563,21 @@ export function createVoiceFacade({
           throw e;
         }
         const voice = voiceForPersona(getPresetId());
+        // Kokoro 原生单轨：音效/环境副轨走 WebAudio 同步垫，
+        // 无 AudioContext（单测/网页）静默跳过，人声照常。
+        let sideMixer = null; let sideCtx = null;
+        try {
+          const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+          if (AC) { sideCtx = new AC(); sideMixer = createThreeTrackMixer(sideCtx); }
+        } catch { sideMixer = null; }
+        try {
         for (let i = fromIndex; i < sentences.length; i++) {
           if (stale()) return { interrupted: true, voice };
           emitSegment(sentences[i], i);
+          if (sideMixer && cues[i]) {
+            if (cues[i].fadeIn || i === fromIndex) sideMixer.startAmbience(cues[i].ambience);
+            sideMixer.playSfx(cues[i]); sideMixer.duck(true);
+          }
           // eslint-disable-next-line no-await-in-loop
           const r = await bridge.speak({
             text: sentences[i],
@@ -555,6 +587,10 @@ export function createVoiceFacade({
           if (r?.interrupted || stale()) return { interrupted: true, voice };
         }
         return { interrupted: false, voice };
+        } finally {
+          sideMixer?.fadeOutAll(0.6);
+          setTimeout(() => { try { sideCtx?.close?.(); } catch {} }, 800);
+        }
       };
       try {
         if (session.state === 'listening' || session.state === 'speaking') {
@@ -609,7 +645,7 @@ export function createVoiceFacade({
             try {
               // eslint-disable-next-line no-await-in-loop
               playResult = await cloudPlayer.play({
-                audioBase64: audio.audioBase64, mime: audio.mime,
+                audioBase64: audio.audioBase64, mime: audio.mime, cue: cues[i],
                 onLevel: (v) => {
                   if (gen === speakGen) speakLevelCb?.cb(v);
                 },
@@ -661,6 +697,7 @@ export function createVoiceFacade({
             engine: 'kokoro-local',
           };
         }
+        result.cues = cues.map(c => ({ action: c.action, ambience: c.ambience, intensity: c.intensity }));
         if (!result.interrupted && gen === speakGen) {
           if (session.state === 'speaking') session.speakingDone();
           speakEndCb?.();
