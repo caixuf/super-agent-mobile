@@ -62,12 +62,13 @@ test('朋友圈 scenePrompt 带身份子句与标志配饰', () => {
   assert.match(noRef, /人物形象固定为/);
 });
 
-test('八形象夏日穿搭造型预设齐（无审查触发词） + companion 朋友圈带造型、assistant 不带', () => {
+test('八形象夏日穿搭造型预设齐（无审查触发词） + 朋友圈默认最sao不看档位', () => {
   for (const p of ASSISTANT_PRESETS) assert.ok(COOL_OUTFIT_PRESETS[p.id], p.id);
   assert.match(coolOutfitFor('tangtang'), /夏日/);
   for (const p of ASSISTANT_PRESETS) assert.doesNotMatch(COOL_OUTFIT_PRESETS[p.id], /吊带|露肩|丝袜|清凉|魅惑|肌肤/, p.id);
-  assert.match(scenePrompt('tangtang', 'cafe', { mode: 'companion' }), /造型：/);
-  assert.doesNotMatch(scenePrompt('tangtang', 'cafe', { mode: 'assistant' }), /造型：/);
+  // 2026-12-24 用户拍板 app 默认最 sao：两档都带默认 sao 造型
+  assert.match(scenePrompt('tangtang', 'cafe', { mode: 'companion' }), /默认最sao档/);
+  assert.match(scenePrompt('tangtang', 'cafe', { mode: 'assistant' }), /默认最sao档/);
   assert.match(coolVideoPrompt('xiaotao'), /造型：/);
   assert.match(coolVideoPrompt('xiaotao'), /9:16/);
 });

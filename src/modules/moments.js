@@ -24,7 +24,7 @@
 // 本模块零 DOM 依赖、注入 storage/now，可在 Node 直接测。
 
 import { PERSONAS, resolvePersona, normalizeMode, periodForHour } from './persona.js';
-import { composeIdentityPrompt, coolOutfitFor } from './identity-anchor.js';
+import { composeImagePrompt } from './image-preset.js';
 
 export const MOMENTS_KEY = 'sa_moments_v1';
 export const MOMENT_KINDS = Object.freeze(['daily', 'mood', 'miss', 'celebrate']);
@@ -222,11 +222,16 @@ export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assist
   // 形象固定化：身份子句单源前置（identity-anchor），装配层
   // 永远带锚点参考图走 edits；读不到参考图时 hasReference=false
   // 走描述锚定，不假装一致。
-  const outfit = normalizeMode(mode) === 'companion' ? `造型：${coolOutfitFor(p.id)}，` : '';
-  return composeIdentityPrompt(p.id,
-    `${p.name}本人，${outfit}${scene.prompt}，${moodTx}，`
-    + '3D 渲染质感，半身像，构图适合朋友圈配图，画面干净无文字无水印',
-    { hasReference });
+  // 内置生图预设默认启用：锚点逐字复用 + 默认最 sao 造型
+  // （不看亲密度档位 mode，保留参数兼容旧调用），用户指定
+  // 场景里带服装时以用户为准不叠默认档。
+  void mode;
+  return composeImagePrompt({
+    personaId: p.id, subject: `${p.name}本人`,
+    scene: `${scene.prompt}，${moodTx}`, hasReference,
+    framing: '半身像，构图适合朋友圈配图',
+    style: '3D 渲染质感，画面干净无文字无水印',
+  });
 }
 
 /** 评论回复文案：按评论情绪粗分夸奖/想念/日常，人设模板即时回。 */

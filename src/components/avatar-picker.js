@@ -25,6 +25,7 @@ import { createProactive, formatProactiveLedger } from '../modules/proactive.js'
 import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 import { composeIdentityPrompt } from '../modules/identity-anchor.js';
+import { applyImagePreset } from '../modules/image-preset.js';
 import { customPersonaStore } from '../modules/custom-persona.js';
 
 const GEN_COUNTS = [2, 4];
@@ -232,10 +233,14 @@ export function mountAvatarPicker(root, props = {}) {
         : [];
       // 形象固定化：勾了参考当前形象就前置身份子句（有参考图
       // 强约束、无参考图描述锚定），防生成新形象时脸漂移。
-      const prompt = mode === 'assistant' && refCheck.checked
-        ? composeIdentityPrompt(store.currentAssistant().presetId,
-          promptInput.value.trim(),
-          { hasReference: referenceImages.length > 0 })
+      // 内置生图预设：助理形象手写 prompt 没指定服装默认补
+      // 最 sao 档，指定了以用户为准；用户头像不套造型预设。
+      const prompt = mode === 'assistant'
+        ? applyImagePreset(refCheck.checked
+          ? composeIdentityPrompt(store.currentAssistant().presetId,
+            promptInput.value.trim(),
+            { hasReference: referenceImages.length > 0 })
+          : promptInput.value.trim())
         : promptInput.value.trim();
       const result = await deps.generate({
         cfg: imageGenCfg(), prompt, referenceImages, count: genCount,

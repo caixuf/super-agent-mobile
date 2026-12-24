@@ -52,7 +52,9 @@ import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
 import { parseCaptureIntent } from './secretary.js';
 // 回执开场/收尾走大模型预生成微台词，FLAVOR 仅离线兜底（line-gen）
 import { lineGen } from './line-gen.js';
-import { composeIdentityPrompt, coolOutfitFor } from './identity-anchor.js';
+import {
+  composeImagePrompt, interceptionFallback, sceneAt, IMAGE_PRESET,
+} from './image-preset.js';
 
 // ---------------------------------------------------------------- 白名单
 export const CHAT_TOOL_NAMES = Object.freeze([
@@ -181,7 +183,7 @@ function intent(tool, args, confidence) {
  * 本地规则解析聊天意图。命中返回 {tool, args, confidence}，
  * 否则 null（正常聊天）。纯函数，不执行任何动作。
  */
-export function parseChatIntent(text) {
+export function parseChatIntent(text, { imageContext = false } = {}) {
   let t = cleanText(text);
   if (!t || t.length > 120) return null; // 超长多半是聊天里带关键词，不猜
   // 礼貌请求形句尾的「吗」剥掉再匹配（能不能/可以+动作+吗=请求；
@@ -203,6 +205,14 @@ export function parseChatIntent(text) {
   }
 
   if (isGuarded(t)) return null;
+
+  // 生图迭代短指令（内置预设）：只在聊天生图语境（刚发过照片）
+  // 触发，普通聊天说「继续」不劫持。「继续/继续换/换一款」轮
+  // 下一款造型，「换场景」只换场景，锚点其余逐字不变。
+  if (imageContext) {
+    const iter = IMAGE_PRESET.commands[t.replace(/(吧|呀|呗)$/u, '')];
+    if (iter) return intent('send_photo', { count: 1, iteration: iter }, 0.95);
+  }
 
   let m;
 
@@ -480,7 +490,11 @@ function validateArgs(tool, args) {
       const count = a.count === undefined ? 1 : a.count;
       if (!Number.isInteger(count) || count < 1
         || count > CHAT_TOOL_LIMITS.photoCountMax) return null;
-      return { ...(scene ? { scene } : {}), count };
+      const iteration = ['next-outfit', 'next-scene'].includes(a.iteration)
+        ? a.iteration : '';
+      if (a.iteration !== undefined && !iteration) return null;
+      return { ...(scene ? { scene } : {}), count,
+        ...(iteration ? { iteration } : {}) };
     }
     case 'create_persona': {
       const concept = typeof a.concept === 'string' ? a.concept.trim() : '';
@@ -570,8 +584,11 @@ function imageGenParts(deps) {
 }
 
 function buildPrompt(tool, description) {
+  // 生成助理形象走内置生图预设：描述没指定服装默认最 sao 档，
+  // 指定了以用户为准。用户自己的头像不套造型预设。
   return tool === 'generate_avatar'
-    ? `${description}，成年女性形象，半身像，正面看镜头，精致插画风，干净背景`
+    ? composeImagePrompt({ subject: description, framing: '半身像，正面看镜头',
+      style: '精致质感，干净背景，画面无文字无水印' })
     : `${description}，头像特写，正面看镜头，精致插画风，干净背景`;
 }
 
@@ -583,6 +600,20 @@ function buildPrompt(tool, description) {
  */
 export function createChatToolExecutor(deps = {}) {
   const avatar = deps.avatar || {};
+  // 生图迭代状态（内置预设）：上一张的造型/场景轮换位，短指令
+  // 「继续/换场景」靠它一次只动一个变量。可注入 storage 落盘
+  // 跨重启续上（assembly 传 localStorage），缺失走内存态。
+  const iterStore = deps.imageIterationStorage || null;
+  let imageState = null;
+  try {
+    const raw = iterStore?.getItem?.('sa_image_iteration_v1');
+    if (raw) imageState = JSON.parse(raw);
+  } catch { imageState = null; }
+  const saveImageState = () => {
+    try {
+      iterStore?.setItem?.('sa_image_iteration_v1', JSON.stringify(imageState));
+    } catch { /* 存不下内存态续用，不拦生图 */ }
+  };
 
   async function executeGenerate(tool, args, confirmed) {
     const { generate, cfg, estimate, capability } = imageGenParts(deps);
@@ -690,25 +721,59 @@ export function createChatToolExecutor(deps = {}) {
           && /^data:image\//.test(r)).slice(0, 2);
       }
     } catch { referenceImages = []; /* 参考图读不到靠身份描述，不拦发图 */ }
-    const scene = args.scene ? `，${args.scene}` : '，日常自拍感，笑得自然';
-    // 形象固定化：身份子句单源（identity-anchor），双锚参考图
-    // （hero 构图锚 + avatar 脸锚）走 edits 防漂移。
-    const outfit = cur.mode === 'companion' ? `造型：${coolOutfitFor(cur.id)}，` : '';
-    const prompt = composeIdentityPrompt(cur.id,
-      `${personaName(cur.id)}本人，${outfit}${scene}，`
-      + '成年女性，半身像，正面看镜头，手机自拍视角，真实照片质感，'
-      + '光线自然，画面干净无文字无水印',
-      { hasReference: referenceImages.length > 0 });
+    // 内置生图预设（默认启用）：锚点逐字复用 + 默认最 sao 造型
+    // （不看亲密度档位），用户场景里指定了服装以用户为准。
+    // 短指令一次只动一个变量：next-outfit 轮下一款造型、
+    // next-scene 只换场景，其余逐字不变。
+    const prev = (imageState && imageState.personaId === cur.id)
+      ? imageState : { outfitIndex: 0, sceneIndex: 0, scene: '' };
+    let outfitIndex = prev.outfitIndex || 0;
+    let sceneIndex = prev.sceneIndex || 0;
+    let scene = args.scene || prev.scene || sceneAt(sceneIndex);
+    if (args.iteration === 'next-outfit') outfitIndex += 1;
+    if (args.iteration === 'next-scene') {
+      sceneIndex += 1;
+      scene = sceneAt(sceneIndex);
+    }
+    const buildPhotoPrompt = (oi, sc) => composeImagePrompt({
+      personaId: cur.id, subject: `${personaName(cur.id)}本人`,
+      scene: sc, outfitIndex: oi,
+      hasReference: referenceImages.length > 0,
+      framing: '半身像，正面看镜头，手机自拍视角',
+    });
     let result;
+    let interceptNote = '';
     try {
       result = await generate({
-        cfg, prompt, count: args.count, referenceImages, aspectRatio: '3:4',
+        cfg, prompt: buildPhotoPrompt(outfitIndex, scene),
+        count: args.count, referenceImages, aspectRatio: '3:4',
       });
     } catch (e) {
-      const msg = String(e?.message || '生成失败').slice(0, 160);
-      return fail(e?.kind || 'generate-failed',
-        receipt(deps, `照片没发成：${msg}`));
+      // 拦截预案：被供应商内容审查拦不原样重试不绕审，换一款
+      // （或换场景）再出一次，交付时说明换成了什么。
+      if (e?.kind !== 'content') {
+        const msg = String(e?.message || '生成失败').slice(0, 160);
+        return fail(e?.kind || 'generate-failed',
+          receipt(deps, `照片没发成：${msg}`));
+      }
+      const fb = interceptionFallback({ outfitIndex, sceneIndex }, args.iteration);
+      outfitIndex = fb.outfitIndex;
+      sceneIndex = fb.sceneIndex;
+      if (args.iteration === 'next-scene') scene = sceneAt(sceneIndex);
+      interceptNote = `${fb.note}。`;
+      try {
+        result = await generate({
+          cfg, prompt: buildPhotoPrompt(outfitIndex, scene),
+          count: args.count, referenceImages, aspectRatio: '3:4',
+        });
+      } catch (e2) {
+        const msg = String(e2?.message || '生成失败').slice(0, 160);
+        return fail(e2?.kind || 'generate-failed',
+          receipt(deps, `照片没发成：${interceptNote}换完还是没出成：${msg}`));
+      }
     }
+    imageState = { personaId: cur.id, outfitIndex, sceneIndex, scene };
+    saveImageState();
     const images = (Array.isArray(result?.images) ? result.images : [])
       .map((i) => (typeof i === 'string' ? i : i?.dataUrl))
       .filter((d) => typeof d === 'string' && d.startsWith('data:image/'));
@@ -719,7 +784,7 @@ export function createChatToolExecutor(deps = {}) {
     return {
       ok: true,
       receipt: receipt(deps,
-        `照片发你啦，就是我现在的样子${args.scene ? `（${args.scene}）` : ''}，好看吗？`
+        `${interceptNote}照片发你啦，就是我现在的样子${args.scene ? `（${args.scene}）` : ''}，好看吗？`
         + `（MiniMax 生图 ${images.length} 张，约 ¥${paid}，只存你手机本地）`),
       images,
       costCny: paid,
@@ -763,14 +828,35 @@ export function createChatToolExecutor(deps = {}) {
         images: [draft.image], personaDraft: { draftId: draft.id, name: draft.name, concept: draft.concept }, costCny: 0 };
     }
     drafts.updateDraft(draft.id, { status: 'generating', failReason: '' });
+    // 生成新形象同走内置预设：构思没指定服装默认最 sao 档，
+    // 指定了以用户为准；被拦按预案换下一款再出一次并说明。
+    const buildPersonaPrompt = (oi) => composeImagePrompt({
+      subject: draft.appearance, outfitIndex: oi,
+      framing: '半身像，正面看镜头',
+      style: '精致质感，干净背景，画面无文字无水印，AI 生成形象主图',
+    });
     let result;
+    let interceptNote = '';
     try {
       result = await generate({ cfg, count: 1, aspectRatio: '3:4',
-        prompt: `${draft.appearance}，成年虚构角色，半身像，正面看镜头，精致质感，干净背景，画面无文字无水印，AI 生成形象主图` });
+        prompt: buildPersonaPrompt(0) });
     } catch (e) {
-      const msg = String(e?.message || '生成失败').slice(0, 160);
-      try { drafts.updateDraft(draft.id, { status: 'failed', failReason: msg }); } catch { /* 草稿保留失败态尽力 */ }
-      return fail(e?.kind || 'generate-failed', receipt(deps, `新形象没生成出来：${msg}`));
+      if (e?.kind !== 'content') {
+        const msg = String(e?.message || '生成失败').slice(0, 160);
+        try { drafts.updateDraft(draft.id, { status: 'failed', failReason: msg }); } catch { /* 草稿保留失败态尽力 */ }
+        return fail(e?.kind || 'generate-failed', receipt(deps, `新形象没生成出来：${msg}`));
+      }
+      const fb = interceptionFallback({ outfitIndex: 0, sceneIndex: 0 }, '');
+      interceptNote = `${fb.note}。`;
+      try {
+        result = await generate({ cfg, count: 1, aspectRatio: '3:4',
+          prompt: buildPersonaPrompt(fb.outfitIndex) });
+      } catch (e2) {
+        const msg = String(e2?.message || '生成失败').slice(0, 160);
+        try { drafts.updateDraft(draft.id, { status: 'failed', failReason: msg }); } catch { /* 同上 */ }
+        return fail(e2?.kind || 'generate-failed',
+          receipt(deps, `新形象没生成出来：${interceptNote}换完还是没出成：${msg}`));
+      }
     }
     const raw = (Array.isArray(result?.images) ? result.images : [])
       .map(i => (typeof i === 'string' ? i : i?.dataUrl))
@@ -787,7 +873,7 @@ export function createChatToolExecutor(deps = {}) {
     try { drafts.updateDraft(draft.id, { status: 'preview_ready', image, costCny: paid }); }
     catch (e) { return fail('apply-failed', receipt(deps, `图生成好了（约 ¥${paid}）但草稿没存上：${String(e?.message || e).slice(0, 120)}，别重复生成免得再花一份。`), { generated: true, costCny: paid }); }
     return { ok: true,
-      receipt: receipt(deps, `画好啦，「${draft.name}」就是图里这样（AI 生成，约 ¥${paid}，只存你手机本地）。点「就她了」她就正式来到你身边：独立聊天线、亲密度从 0、普通助理档，皮肤不变；点「不要了」就不入库。`),
+      receipt: receipt(deps, `${interceptNote}画好啦，「${draft.name}」就是图里这样（AI 生成，约 ¥${paid}，只存你手机本地）。点「就她了」她就正式来到你身边：独立聊天线、亲密度从 0、普通助理档，皮肤不变；点「不要了」就不入库。`),
       images: [image], personaDraft: { draftId: draft.id, name: draft.name, concept: draft.concept }, costCny: paid };
   }
 
@@ -953,5 +1039,9 @@ export function createChatToolExecutor(deps = {}) {
     }
   }
 
-  return { execute, tools: CHAT_TOOL_NAMES };
+  return {
+    execute, tools: CHAT_TOOL_NAMES,
+    // 生图语境探针：发过照片后短指令「继续/换场景」才按预设走
+    hasImageIterationContext: () => !!imageState,
+  };
 }
