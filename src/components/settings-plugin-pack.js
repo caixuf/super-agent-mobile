@@ -13,8 +13,8 @@ import {
 
 export function mountPluginPackSection(deps) {
   const { signal, setStatus, getProps, onChanged } = deps;
-  const box = el('div', 'settings__backup');
-  const head = el('div', 'settings__backup-head');
+  const box = el('div', 'settings__backup settings__plugin-pack');
+  const head = el('div', 'settings__pack-head');
   head.append(
     el('b', null, '插件包（贴贴包）'),
     el('small', null, '导入即生效 · 可导出分享 · 可卸载 · 只存本机不上传'),
@@ -24,7 +24,7 @@ export function mountPluginPackSection(deps) {
     + '不带 API Key、不执行代码、不带链接，校验不过整包拒绝。'
     + '导入会切到暧昧陪伴档并按包拉亲密度、开启包里的主动规则；卸载恢复导入前的样子并删掉包带的记忆种子。'
     + '尺度由你选的模型定，包只负责把亲密度和主动性拉满。');
-  const statusLine = el('p', 'settings__hint settings__backup-summary');
+  const statusLine = el('p', 'settings__hint settings__pack-summary');
   statusLine.setAttribute('aria-live', 'polite');
 
   const btnRow = el('div', 'settings__btn-row');
@@ -34,7 +34,7 @@ export function mountPluginPackSection(deps) {
   importBtn.type = 'button';
   importBtn.append(iconEl('file-text', { className: 'settings__icon' }),
     document.createTextNode('导入插件包文件'));
-  const pasteToggleBtn = el('button', 'settings__btn settings__btn--ghost', '粘贴文本导入');
+  const pasteToggleBtn = el('button', 'settings__btn settings__btn--ghost', '粘贴包文本导入');
   pasteToggleBtn.type = 'button';
   pasteToggleBtn.setAttribute('aria-expanded', 'false');
   const exportBtn = el('button', 'settings__btn settings__btn--ghost');
@@ -45,26 +45,26 @@ export function mountPluginPackSection(deps) {
   uninstallBtn.type = 'button';
   btnRow.append(tietieBtn, importBtn, pasteToggleBtn, exportBtn, uninstallBtn);
 
-  const importFile = el('input', 'settings__backup-file');
+  const importFile = el('input', 'settings__pack-file');
   importFile.type = 'file';
   importFile.accept = '.json,application/json,text/plain';
   importFile.hidden = true;
   importFile.setAttribute('aria-label', '选择插件包文件');
 
-  const pasteBox = el('div', 'settings__backup-out');
+  const pasteBox = el('div', 'settings__pack-out');
   pasteBox.hidden = true;
-  const pasteText = el('textarea', 'settings__backup-text');
+  const pasteText = el('textarea', 'settings__pack-text');
   pasteText.rows = 4;
   pasteText.placeholder = '把插件包文件里的全部文本粘贴到这里';
   pasteText.setAttribute('aria-label', '粘贴插件包文本');
-  const pasteParseBtn = el('button', 'settings__btn settings__btn--ghost', '解析并预览');
+  const pasteParseBtn = el('button', 'settings__btn settings__btn--ghost', '解析包并预览');
   pasteParseBtn.type = 'button';
   pasteBox.append(pasteText, pasteParseBtn);
 
-  const previewBox = el('div', 'settings__backup-preview');
+  const previewBox = el('div', 'settings__pack-preview');
   previewBox.hidden = true;
   const previewTitle = el('b', null, '导入预览');
-  const previewSummary = el('p', 'settings__hint settings__backup-summary');
+  const previewSummary = el('p', 'settings__hint settings__pack-summary');
   previewSummary.setAttribute('aria-live', 'polite');
   const previewBtnRow = el('div', 'settings__btn-row');
   const confirmBtn = el('button', 'settings__btn settings__btn--primary', '确认导入并生效');
@@ -74,10 +74,10 @@ export function mountPluginPackSection(deps) {
   previewBtnRow.append(confirmBtn, cancelBtn);
   previewBox.append(previewTitle, previewSummary, previewBtnRow);
 
-  const exportOut = el('div', 'settings__backup-out');
+  const exportOut = el('div', 'settings__pack-out');
   exportOut.hidden = true;
   const exportHint = el('p', 'settings__hint');
-  const exportText = el('textarea', 'settings__backup-text');
+  const exportText = el('textarea', 'settings__pack-text');
   exportText.readOnly = true;
   exportText.rows = 4;
   exportText.setAttribute('aria-label', '插件包文本（可全选复制分享）');
