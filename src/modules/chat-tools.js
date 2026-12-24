@@ -54,6 +54,7 @@ import { parseCaptureIntent } from './secretary.js';
 import { lineGen } from './line-gen.js';
 import {
   composeImagePrompt, interceptionFallback, sceneAt, IMAGE_PRESET,
+  userSpecifiedOutfit,
 } from './image-preset.js';
 
 // ---------------------------------------------------------------- 白名单
@@ -250,14 +251,24 @@ export function parseChatIntent(text, { imageContext = false } = {}) {
   // 形态：发一张照片 / 发张自拍给我 / 你发你的照片给我看看 /
   // 能发一张照片吗 / 发一张穿红裙的照片 / 发张照片，在海边 /
   // 拍一张你穿旗袍的照片 / 给我看看你的照片。
-  m = t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(.+?)的(?:照片|自拍|相片)(?:给我|给我看看|看看|看一下)?(?:吧|呀|呗)?$/u)
-    || t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(?:你的|你自己的)?(?:照片|自拍|相片|图片|图)(?:给我|给我看看|看看|看一下)?(?:[，,：:]\s*(.+))?(?:吧|呀|呗)?$/u)
-    || t.match(/^(?:给我)?看看你的?(?:照片|自拍|相片|样子)(?:吧|呀)?$/u);
+  // 2026-12-24 真机缺陷：修饰语不带「的」全不命中——「发张
+  // 泳衣照片看看」掉回模型，只回撩话反问姿势、没真生图（假
+  // 派单）。修饰语后「的」改可选，并补看看X照片/X照片发来/
+  // 穿X发张照片/X图等明确要照片的形态，姿势场景不反问、按
+  // 默认 sao 预设自己定。
+  m = t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(.+?)(?:的)?(?:照片|自拍|相片|照)(?:给我|给我看看|看看|看一下)?(?:吧|呀|呗)?$/u)
+    || t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?张(.{2,}?)(?:的)?图(?:给我|给我看看|看看|看一下)?(?:吧|呀|呗)?$/u)
+    || t.match(/^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我|再)?\s*(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(?:你的|你自己的)?(?:照片|自拍|相片|图片|图|照)(?:给我|给我看看|看看|看一下)?(?:[，,：:]\s*(.+))?(?:吧|呀|呗)?$/u)
+    || t.match(/^(?:给我)?看看你的?(?:照片|自拍|相片|样子)(?:吧|呀)?$/u)
+    || t.match(/^(?:给我)?看看(.+?)(?:的)?(?:照片|自拍|相片)(?:吧|呀)?$/u)
+    || t.match(/^(.+?)(?:的)?(?:照片|自拍|相片)(?:发来|发给我看看|发给我|给我看看|看看)(?:吧|呀|呗)?$/u)
+    || t.match(/^(穿.+?)(?:发|来|拍)(?:一|1|两|2|三|3|四|4)?(?:张|个)?(?:照片|自拍|相片)?(?:给我看看|给我|看看|看一下)?(?:吧|呀|呗)?$/u)
+    || t.match(/^(?:发|来)(?:一|1)张(?:给我看看|看看|看一下)(?:吧|呀|呗)?$/u);
   if (m) {
     let scene = cleanDescription(m[1] || '');
-    // 「你的/你自己的」不是场景；「我/我的照片」是用户自己的图，不猜
-    if (/^(你|你的|你自己|你自己的)$/u.test(scene)) scene = '';
-    if (/^(我|我的|本人|自己)$/u.test(scene)) return null;
+    // 「你的/你自己的/这张」不是场景；「我/我的照片」是用户自己的图，不猜
+    if (/^(你|你的|你自己|你自己的|这张|那张|一张)$/u.test(scene)) scene = '';
+    if (/^(我|我的|我穿|本人|自己)/u.test(scene) && !/^我家/u.test(scene)) return null;
     if (/朋友圈|动态/u.test(scene)) return null;
     scene = scene.replace(/^你(?=穿|在|戴|拿|抱|坐|站|躺|笑)/u, '');
     const count = Math.min(parseCount(t, 1), CHAT_TOOL_LIMITS.photoCountMax);
@@ -735,9 +746,17 @@ export function createChatToolExecutor(deps = {}) {
       sceneIndex += 1;
       scene = sceneAt(sceneIndex);
     }
+    // 用户指定服装（如泳衣）进造型段覆盖默认 sao 档，锚点不变。
+    // 被内容审查拦时预案换款：放下用户指定、轮默认 sao 下一款
+    // 再出一次（不原样重试），回执明说换成了什么。
+    let useUserOutfit = true;
     const buildPhotoPrompt = (oi, sc) => composeImagePrompt({
       personaId: cur.id, subject: `${personaName(cur.id)}本人`,
-      scene: sc, outfitIndex: oi,
+      // 拦截换款后场景段也不能再带用户指定服装，否则等于原样
+      // 重试；换回轮换场景 + 默认 sao 下一款。
+      scene: useUserOutfit ? sc : sceneAt(sceneIndex),
+      outfitIndex: oi,
+      outfitText: useUserOutfit && userSpecifiedOutfit(sc) ? sc : '',
       hasReference: referenceImages.length > 0,
       framing: '半身像，正面看镜头，手机自拍视角',
     });
@@ -757,6 +776,7 @@ export function createChatToolExecutor(deps = {}) {
           receipt(deps, `照片没发成：${msg}`));
       }
       const fb = interceptionFallback({ outfitIndex, sceneIndex }, args.iteration);
+      useUserOutfit = false;
       outfitIndex = fb.outfitIndex;
       sceneIndex = fb.sceneIndex;
       if (args.iteration === 'next-scene') scene = sceneAt(sceneIndex);

@@ -30,6 +30,68 @@ test('解析正例：发一张照片及变体', () => {
   }
 });
 
+test('解析正例：修饰语不带「的」也触发（2026-12-24 泳衣照假派单）', () => {
+  const cases = [
+    ['发张泳衣照片看看', { scene: '泳衣', count: 1 }],
+    ['来一张泳衣照片', { scene: '泳衣', count: 1 }],
+    ['看看泳衣照片', { scene: '泳衣', count: 1 }],
+    ['泳衣照片发来', { scene: '泳衣', count: 1 }],
+    ['发张比基尼照片', { scene: '比基尼', count: 1 }],
+    ['发张泳衣照看看', { scene: '泳衣', count: 1 }],
+    ['发张泳衣图看看', { scene: '泳衣', count: 1 }],
+    ['穿泳衣发张照片', { scene: '穿泳衣', count: 1 }],
+    ['来一张看看', { count: 1 }],
+  ];
+  for (const [text, args] of cases) {
+    const got = parseChatIntent(text);
+    assert.equal(got?.tool, 'send_photo', text);
+    assert.deepEqual(got.args, args, text);
+  }
+  for (const text of [
+    '不要发泳衣照片', '聊聊泳衣照片', '泳衣照片好看吗',
+    '他说发张泳衣照片', '发张我的泳衣照片', '发张地图看看',
+    '今天天气不错', '继续',
+  ]) {
+    assert.equal(parseChatIntent(text), null, text);
+  }
+});
+
+test('泳衣照执行：用户指定服装覆盖默认 sao，锚点逐字在 prompt', async () => {
+  const { deps, calls } = fakeDeps({ confirm: async () => true });
+  const ex = createChatToolExecutor(deps);
+  const r = await ex.execute(parseChatIntent('发张泳衣照片看看'));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.images, ['data:image/jpeg;base64,AAAA']);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].prompt, /造型：泳衣/);
+  assert.ok(!calls[0].prompt.includes('默认最sao档'), calls[0].prompt);
+  assert.match(calls[0].prompt, /同一张脸/);
+});
+
+test('泳衣照被内容审查拦：换默认款重试一次，回执说明，不原样重试', async () => {
+  const { deps, calls } = fakeDeps({ confirm: async () => true });
+  let n = 0;
+  deps.imageGen.generateAvatarImages = async (opts) => {
+    calls.push(opts);
+    n += 1;
+    if (n === 1) {
+      const e = new Error('内容审查未通过');
+      e.kind = 'content';
+      throw e;
+    }
+    return { images: [{ dataUrl: 'data:image/jpeg;base64,BBBB' }], costCny: 0.143 };
+  };
+  const ex = createChatToolExecutor(deps);
+  const r = await ex.execute(parseChatIntent('发张泳衣照片看看'));
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].prompt, /泳衣/);
+  assert.ok(!calls[1].prompt.includes('泳衣'), calls[1].prompt);
+  assert.match(calls[1].prompt, /默认最sao档/);
+  assert.match(r.receipt, /被供应商拦了/);
+  assert.match(r.receipt, /照片发你啦/);
+});
+
 test('解析负例：否定/疑问/引用/假设/过去/朋友圈不触发', () => {
   for (const text of [
     '不要发照片', '别发自拍了', '发一张照片吗', '你觉得发照片好看吗',

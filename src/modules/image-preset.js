@@ -104,7 +104,7 @@ export function sceneAt(index = 0) {
 
 // 用户是否明确指定了服装/风格：命中则默认 sao 档不叠加，
 // 以用户指定为准（含保守/日常/正经这类收敛指定）。
-const USER_OUTFIT_RE = /穿|裙|旗袍|制服|西装|卫衣|毛衣|针织|日常装|正装|泳装|睡衣|汉服|礼服|外套|上衣|裤|装扮|造型|保守|正经|得体|端庄/u;
+const USER_OUTFIT_RE = /穿|裙|旗袍|制服|西装|卫衣|毛衣|针织|日常装|正装|泳装|泳衣|比基尼|内衣|吊带|睡衣|汉服|礼服|外套|上衣|裤|装扮|造型|保守|正经|得体|端庄/u;
 export function userSpecifiedOutfit(text) {
   return USER_OUTFIT_RE.test(String(text || ''));
 }
