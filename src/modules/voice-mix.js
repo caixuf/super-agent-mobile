@@ -107,7 +107,19 @@ export function planVoiceCues(sentences = [], { emotions = [], hour, antiRepeat 
 // duck(true) 人声说话压副轨，duck(false) 缓升；stop 淡出收尾。
 export function createThreeTrackMixer(ctx) {
   if (!ctx?.createGain) return null;
-  const master = ctx.createGain(); master.gain.value = 1; master.connect(ctx.destination);
+  const master = ctx.createGain(); master.gain.value = 1;
+  // 输出电平采样点在 master 之后（真出声证据）：旧实现只在
+  // 人声轨前采样，master 被 fadeOutAll 拉到 0 后电平照样
+  // 有读数，假 PASS。analyser 串在 master 与 destination 间。
+  let outputAnalyser = null;
+  try {
+    if (ctx.createAnalyser) {
+      outputAnalyser = ctx.createAnalyser();
+      outputAnalyser.fftSize = 512;
+      master.connect(outputAnalyser);
+      outputAnalyser.connect(ctx.destination);
+    } else master.connect(ctx.destination);
+  } catch { outputAnalyser = null; try { master.connect(ctx.destination); } catch {} }
   const mk = (v) => { const g = ctx.createGain(); g.gain.value = v; g.connect(master); return g; };
   const tracks = { voice: mk(MIX_LEVELS.voice), sfx: mk(MIX_LEVELS.sfx), ambience: mk(MIX_LEVELS.ambience) };
   const ramp = (param, to, sec = 0.25) => {
@@ -195,6 +207,33 @@ export function createThreeTrackMixer(ctx) {
     playSfx, startAmbience,
     playBreath() { return playSfx({ sfx: { kind: 'breath', base: 320, rate: 0.9, detune: 0 } }); },
     fadeOutAll(sec = 0.5) { ramp(master.gain, 0, sec); stopAmbience(sec); },
+    // fadeOutAll 把 master 拉到 0 是收尾动作；mixer 被复用时
+    // 下一句播放前必须恢复，否则后续全部静音（真机没声音
+    // 根因）。立即取消已排程 ramp 并钉回标称增益。
+    restore() {
+      const setNow = (param, v) => {
+        try {
+          param.cancelScheduledValues(ctx.currentTime);
+          param.setValueAtTime(v, ctx.currentTime);
+        } catch { param.value = v; }
+      };
+      setNow(master.gain, 1);
+      setNow(tracks.voice.gain, MIX_LEVELS.voice);
+      setNow(tracks.sfx.gain, MIX_LEVELS.sfx);
+      if (ambienceNodes.length) setNow(tracks.ambience.gain, MIX_LEVELS.duckAmbience);
+    },
+    // master 后真输出电平 {rms, peak}；无 analyser 回 null
+    // （不冒充测到）。
+    getOutputLevel() {
+      if (!outputAnalyser?.getFloatTimeDomainData) return null;
+      try {
+        const data = new Float32Array(outputAnalyser.fftSize);
+        outputAnalyser.getFloatTimeDomainData(data);
+        let sum = 0; let peak = 0;
+        for (const v of data) { sum += v * v; peak = Math.max(peak, Math.abs(v)); }
+        return { rms: Math.sqrt(sum / data.length), peak };
+      } catch { return null; }
+    },
     stop() { stopAmbience(0.2); try { master.disconnect(); } catch {} },
   };
 }

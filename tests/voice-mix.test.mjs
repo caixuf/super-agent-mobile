@@ -61,6 +61,27 @@ test('混音器 ducking 压副轨', () => {
   assert.equal(mixer.tracks.sfx.gain.value, MIX_LEVELS.sfx);
 });
 
+test('fadeOutAll 后 restore 恢复 master（复用 mixer 不静音回归）', () => {
+  const fakeParam = () => ({ value: 0, cancelScheduledValues() {}, setValueAtTime(v) { this.value = v; }, linearRampToValueAtTime(v) { this.value = v; }, exponentialRampToValueAtTime(v) { this.value = v; } });
+  const ctx = {
+    currentTime: 0, sampleRate: 48000, destination: {},
+    createGain() { return { gain: fakeParam(), connect() {}, disconnect() {} }; },
+    createAnalyser() { return { fftSize: 512, connect() {}, getFloatTimeDomainData(d) { d.fill(0.25); } }; },
+    createBuffer: () => ({ getChannelData: () => new Float32Array(10) }),
+    createBufferSource: () => ({ connect() {}, start() {}, stop() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: '', frequency: fakeParam(), connect() {} }),
+    createOscillator: () => ({ type: '', frequency: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, detune: fakeParam(), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const mixer = createThreeTrackMixer(ctx);
+  mixer.fadeOutAll(0.6);
+  assert.equal(mixer.master.gain.value, 0); // 收尾淡出拉死
+  mixer.restore(); // 下一句播放前恢复
+  assert.equal(mixer.master.gain.value, 1);
+  assert.equal(mixer.tracks.voice.gain.value, MIX_LEVELS.voice);
+  const lvl = mixer.getOutputLevel(); // master 后采样
+  assert.ok(lvl.peak > 0.2 && lvl.rms > 0.2);
+});
+
 import { prosodyFor } from '../src/modules/voice-mix.js';
 test('真人韵律：情绪波动/停顿/呼吸/句尾起伏', () => {
   const a = prosodyFor({ emotion: 'happy', text: '今天好开心呀！', index: 1, intensity: 2 });

@@ -164,12 +164,13 @@ export function createCloudAudioPlayer({
       const buffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
       return new Promise((resolve, reject) => {
         let finished = false;
+        let outputPeak = 0; // master 后真输出峰值（出声证据）
         const done = (r) => {
           if (finished) return;
           finished = true;
           if (levelTimer) { clearInterval(levelTimer); levelTimer = null; }
           if (settle === done) settle = null;
-          resolve(r);
+          resolve({ ...r, peakLevel: outputPeak });
         };
         settle = done;
         try {
@@ -180,6 +181,9 @@ export function createCloudAudioPlayer({
           // 三轨：人声进 voice 轨，动作音效/环境同步触发，
           // 说话期 ducking 压副轨，收尾淡出不硬切。
           if (!mixer) mixer = createThreeTrackMixer(ctx);
+          // 上一句 fadeOutAll/stop 把 master 拉到 0，复用
+          // mixer 前必须恢复增益，否则这一句起全部静音。
+          mixer?.restore?.();
           source.connect(analyser);
           analyser.connect(mixer ? mixer.tracks.voice : ctx.destination);
           if (mixer && cue) {
@@ -193,14 +197,23 @@ export function createCloudAudioPlayer({
             if (mixer) { mixer.duck(false); if (cue?.fadeOut) mixer.fadeOutAll(0.6); }
             done({ interrupted: false });
           };
-          if (typeof onLevel === 'function') {
+          // 电平采样走 master 后输出（真出声证据+UI 律动同源）；
+          // 无输出 analyser 时回落人声轨前采样，peakLevel 留 0
+          // 由调用方按「没测到」处理，不冒充。
+          {
             const data = new Float32Array(analyser.fftSize);
             levelTimer = setInterval(() => {
               try {
-                analyser.getFloatTimeDomainData(data);
-                let sum = 0;
-                for (const v of data) sum += v * v;
-                onLevel(levelFromRms(Math.sqrt(sum / data.length)));
+                const out = mixer?.getOutputLevel?.();
+                if (out) {
+                  outputPeak = Math.max(outputPeak, out.peak);
+                  onLevel?.(levelFromRms(out.rms));
+                } else if (typeof onLevel === 'function') {
+                  analyser.getFloatTimeDomainData(data);
+                  let sum = 0;
+                  for (const v of data) sum += v * v;
+                  onLevel(levelFromRms(Math.sqrt(sum / data.length)));
+                }
               } catch { /* 电平是展示量，坏帧不掐播放 */ }
             }, 50);
             levelTimer.unref?.();
@@ -627,6 +640,7 @@ export function createVoiceFacade({
             signal: ctrl.signal,
           });
           let played = 0;
+          let peakLevel = 0;
           let cloudError = null;
           let nextSynth = synth(0);
           nextSynth.catch(() => {}); // 预取失败在 await 处明说，不裸奔 unhandled
@@ -667,6 +681,18 @@ export function createVoiceFacade({
               result = { interrupted: true, voice, engine: 'minimax-cloud' };
               break;
             }
+            // 真出声校验：master 后峰值近零 = 实际没声音
+            // （增益被拉死/路由静音），明说失败回落 Kokoro，
+            // 不许再拿 interrupted=false 假 PASS。注入的假
+            // 播放器无 peakLevel 字段时跳过（没测到不冒充）。
+            if (typeof playResult?.peakLevel === 'number'
+              && playResult.peakLevel < 0.0008) {
+              const e = new Error('云端音频播了但没出声（输出电平为零）');
+              e.code = 'voice/tts-silent';
+              cloudError = e;
+              break;
+            }
+            peakLevel = Math.max(peakLevel, playResult?.peakLevel || 0);
             played = i + 1;
           }
           if (cloudAbort === ctrl) cloudAbort = null;
@@ -692,7 +718,7 @@ export function createVoiceFacade({
               }
             }
           }
-          if (!result) result = { interrupted: false, voice, engine: 'minimax-cloud' };
+          if (!result) result = { interrupted: false, voice, engine: 'minimax-cloud', peakLevel };
         } else {
           // 无云端（没配 key/私密模式）：纯 Kokoro 本地，
           // 模型未就绪明说只能看文字（旧口径不变）。
