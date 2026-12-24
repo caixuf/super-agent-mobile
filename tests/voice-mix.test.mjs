@@ -60,3 +60,16 @@ test('混音器 ducking 压副轨', () => {
   mixer.duck(false);
   assert.equal(mixer.tracks.sfx.gain.value, MIX_LEVELS.sfx);
 });
+
+import { prosodyFor } from '../src/modules/voice-mix.js';
+test('真人韵律：情绪波动/停顿/呼吸/句尾起伏', () => {
+  const a = prosodyFor({ emotion: 'happy', text: '今天好开心呀！', index: 1, intensity: 2 });
+  const b = prosodyFor({ emotion: 'happy', text: '真的好开心！', index: 2, intensity: 2 });
+  assert.notEqual(a.speedFactor, b.speedFactor); // 相邻句波动不恒定
+  assert.ok(a.pauseBeforeMs > 0);
+  assert.equal(prosodyFor({ emotion: 'neutral', text: '你想我了吗？', index: 1 }).tail, 'rise');
+  assert.equal(prosodyFor({ emotion: 'shy', text: '那个……人家有点不好意思说出口啦', index: 1 }).breath, true);
+  assert.ok(prosodyFor({ emotion: 'sleepy', text: '困了', index: 1 }).speedFactor < 0.9);
+  const cues = planVoiceCues(['哈哈抱抱', '晚安睡吧'], { emotions: ['laugh', 'sleepy'], hour: 23 });
+  assert.ok(cues[1].prosody.pauseBeforeMs > cues[0].prosody.pauseBeforeMs);
+});

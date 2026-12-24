@@ -184,6 +184,7 @@ export function createCloudAudioPlayer({
           analyser.connect(mixer ? mixer.tracks.voice : ctx.destination);
           if (mixer && cue) {
             if (cue.fadeIn) mixer.startAmbience(cue.ambience);
+            if (cue.prosody?.breath) mixer.playBreath();
             mixer.playSfx(cue);
             mixer.duck(true);
           }
@@ -204,7 +205,7 @@ export function createCloudAudioPlayer({
             }, 50);
             levelTimer.unref?.();
           }
-          source.start();
+          source.start(ctx.currentTime + (cue?.prosody?.breath ? 0.28 : 0));
         } catch (e) {
           settle = null;
           reject(e);
@@ -576,13 +577,20 @@ export function createVoiceFacade({
           emitSegment(sentences[i], i);
           if (sideMixer && cues[i]) {
             if (cues[i].fadeIn || i === fromIndex) sideMixer.startAmbience(cues[i].ambience);
+            if (cues[i].prosody?.breath) sideMixer.playBreath();
             sideMixer.playSfx(cues[i]); sideMixer.duck(true);
+          }
+          if (cues[i]?.prosody?.pauseBeforeMs) {
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise(r => setTimeout(r, cues[i].prosody.pauseBeforeMs));
+            if (stale()) return { interrupted: true, voice };
           }
           // eslint-disable-next-line no-await-in-loop
           const r = await bridge.speak({
             text: sentences[i],
             voice: voice.voice, sid: voice.sid,
-            speed: voice.speed, pitch: voice.pitch,
+            speed: voice.speed * (cues[i]?.prosody?.speedFactor || 1),
+            pitch: (voice.pitch || 1) * (1 + (cues[i]?.prosody?.pitchShift || 0) * 0.03),
           });
           if (r?.interrupted || stale()) return { interrupted: true, voice };
         }
@@ -615,7 +623,7 @@ export function createVoiceFacade({
           if (!cloudPlayer) cloudPlayer = createCloudAudioPlayer();
           const synth = (i) => synthesizeCloud({
             cfg, text: sentences[i], presetId: getPresetId(),
-            emotion: classifySentenceEmotion(sentences[i]),
+            emotion: classifySentenceEmotion(sentences[i]), prosody: cues[i]?.prosody,
             signal: ctrl.signal,
           });
           let played = 0;

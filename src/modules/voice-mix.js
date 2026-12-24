@@ -98,6 +98,7 @@ export function planVoiceCues(sentences = [], { emotions = [], hour, antiRepeat 
       ambience: ambienceFor({ hour, text }),
       slot: slotLine({ emotion: emotions[i], intensity: rhythm[i].intensity, variant: i }),
       levels: { ...MIX_LEVELS },
+      prosody: prosodyFor({ emotion: emotions[i], text, index: i, intensity: rhythm[i].intensity }),
     };
   });
 }
@@ -192,7 +193,40 @@ export function createThreeTrackMixer(ctx) {
       if (ambienceNodes.length) ramp(tracks.ambience.gain, on ? MIX_LEVELS.duckAmbience : MIX_LEVELS.ambience, 0.3);
     },
     playSfx, startAmbience,
+    playBreath() { return playSfx({ sfx: { kind: 'breath', base: 320, rate: 0.9, detune: 0 } }); },
     fadeOutAll(sec = 0.5) { ramp(master.gain, 0, sec); stopAmbience(sec); },
     stop() { stopAmbience(0.2); try { master.disconnect(); } catch {} },
+  };
+}
+
+// 真人韵律（2026-12-24 用户追加）：情绪波动（逐句语速/音高
+// 微变不恒定）、语气停顿（句前停顿随情绪/句长）、呼吸感
+// （长句/情绪句前轻吸气）、句尾起伏（问句上扬/陈述下沉/
+// 撒娇拖尾）。纯计划函数，云端/Kokoro 共用同一口径。
+const PROSODY = Object.freeze({
+  happy:     { speed: 1.06, pitch: 2,  pause: 180 },
+  laugh:     { speed: 1.10, pitch: 3,  pause: 150 },
+  shy:       { speed: 0.92, pitch: 1,  pause: 420 },
+  sad:       { speed: 0.88, pitch: -2, pause: 520 },
+  angry:     { speed: 1.04, pitch: -1, pause: 220 },
+  surprised: { speed: 1.08, pitch: 4,  pause: 260 },
+  sleepy:    { speed: 0.85, pitch: -2, pause: 600 },
+  thinking:  { speed: 0.94, pitch: 0,  pause: 480 },
+  troubled:  { speed: 0.93, pitch: -1, pause: 450 },
+  neutral:   { speed: 1.0,  pitch: 0,  pause: 240 },
+});
+export function prosodyFor({ emotion = 'neutral', text = '', index = 0, intensity = 1 } = {}) {
+  const base = PROSODY[emotion] || PROSODY.neutral;
+  // 情绪波动：相邻句交替微扰，避免每句同速同调的机器感
+  const wave = index === 0 ? 0 : index % 2 === 0 ? 1 : -1;
+  const speedFactor = +(base.speed + wave * 0.02 * intensity).toFixed(3);
+  const pitchShift = base.pitch + (intensity >= 2 ? wave : 0);
+  const tail = /[?？]$/.test(text.trim()) ? 'rise'
+    : /[~～…]$/.test(text.trim()) || emotion === 'shy' ? 'soft-fall'
+    : /[!！]$/.test(text.trim()) ? 'bright-fall' : 'fall';
+  return {
+    speedFactor, pitchShift, tail,
+    pauseBeforeMs: index === 0 ? 0 : base.pause + Math.min(300, text.length * 4),
+    breath: index > 0 && (text.length >= 18 || ['shy', 'sad', 'sleepy', 'laugh'].includes(emotion)),
   };
 }

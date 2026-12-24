@@ -241,7 +241,7 @@ export function hexToBase64(hex) {
 // 合成一句：返回 {audioBase64, mime, model, voiceId,
 // usageCharacters, transport}。零自动重试（重试=重复计费）。
 export async function synthesizeCloudTts({
-  cfg, text, presetId = '', emotion = '', fetchImpl,
+  cfg, text, presetId = '', emotion = '', prosody = null, fetchImpl,
   timeoutMs = CLOUD_TTS_TIMEOUT_MS, signal,
 } = {}) {
   const sentence = String(text || '').trim();
@@ -272,9 +272,9 @@ export async function synthesizeCloudTts({
     stream: false,
     voice_setting: {
       voice_id: voice.voiceId,
-      speed: voice.speed,
+      speed: Math.min(2, Math.max(0.5, voice.speed * (prosody?.speedFactor || 1))),
       vol: 1,
-      pitch: 0,
+      pitch: Math.min(12, Math.max(-12, Math.round(prosody?.pitchShift || 0))),
       ...(cloudEmotion ? { emotion: cloudEmotion } : {}),
     },
     audio_setting: {
