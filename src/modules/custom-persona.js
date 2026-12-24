@@ -59,7 +59,9 @@ export function validateProposal(args = {}) {
 export function buildPersonaText(p) {
   const rel = p.relationship ? `你和他的关系定位：${p.relationship}。` : '';
   const pers = p.personality ? `性格：${p.personality}。` : '';
-  return `你是用户的个人助理${p.name}（成年虚构角色，AI 生成形象）。形象构思：${p.concept}。${pers}${rel}`
+  const gender = /男生|男性|帅哥|男友|男朋友|男主|少年郎|公子/u
+    .test(`${p.concept} ${p.appearance}`) ? '成年男性' : '成年女性女生';
+  return `你是用户的个人助理${p.name}（${gender}虚构角色，AI 生成形象）。形象构思：${p.concept}。${pers}${rel}`
     + '说话像真人：短句、自然、有反应，先接话再办事；结论先行，不油腻、不说教、不格式化长墙。'
     + '他谈正事时专业可靠，办完留一句有温度的尾巴；他调戏逗你就机灵接住，不装傻、不转移话题。'
     + '只发你说的话：不写括号或星号里的动作、表情、心理旁白。';

@@ -75,6 +75,18 @@ export const IMAGE_SCENE_ROTATION = Object.freeze([
 
 const normIndex = (i, len) => ((Math.floor(i) || 0) % len + len) % len;
 
+// 性别锚点（2026-12-24 翻车修复）：新形象构思没写性别时
+// 「练剑小仙侠」被生图模型画成男的。口径：构思明确写男性
+// 才走男性锚点，其余一律女生锚点打头+负向钉死，不靠模型猜。
+const EXPLICIT_MALE_RE = /男生|男性|帅哥|男友|男朋友|男主|少年郎|公子|他是男/u;
+export function genderAnchorFor(text) {
+  if (EXPLICIT_MALE_RE.test(String(text || ''))) {
+    return '成年男性虚构角色，男性面孔与身形，不是女性';
+  }
+  return '成年女性虚构角色，女生，女性面孔与身形，长发，'
+    + '不是男性，不要男性面孔、不要男装短发造型';
+}
+
 export function saoOutfitAt(index = 0) {
   return SAO_OUTFIT_ROTATION[normIndex(index, SAO_OUTFIT_ROTATION.length)];
 }
@@ -131,7 +143,7 @@ export function composeImagePrompt({
     : (specified ? `造型：${specified}` : '');
   const head = personaId
     ? `${identityClause(personaId, { hasReference })}。${anchorBlock(personaId)}`
-    : '成年虚构角色';
+    : genderAnchorFor(`${subjectText} ${sceneText}`);
   return [head, subjectText, outfit, CLOTHING_STRUCTURE_CLAUSE,
     sceneText, framing, style, IDENTITY_NEGATIVE]
     .filter(Boolean).join('。');
@@ -141,8 +153,11 @@ export function composeImagePrompt({
 // 服装就补默认最 sao 档 + 服装结构段，写了就原样尊重。
 export function applyImagePreset(prompt, { outfitIndex = 0 } = {}) {
   const body = String(prompt || '').trim();
-  if (!body || userSpecifiedOutfit(body)) return body;
-  return `${body}。${saoOutfitPrompt(outfitIndex)}。${CLOTHING_STRUCTURE_CLAUSE}`;
+  if (!body) return body;
+  const anchored = /女性|女生|女孩|姐姐|姑娘|男性|男生|帅哥/u.test(body)
+    ? body : `${genderAnchorFor(body)}。${body}`;
+  if (userSpecifiedOutfit(body)) return anchored;
+  return `${anchored}。${saoOutfitPrompt(outfitIndex)}。${CLOTHING_STRUCTURE_CLAUSE}`;
 }
 
 // 拦截预案：被供应商内容审查拦（kind=content）时换什么。

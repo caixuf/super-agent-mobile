@@ -31,7 +31,20 @@ test('默认 sao 档进入提示词：聊天/朋友圈不看亲密度档位', ()
   // 生成新形象：构思没指定服装默认 sao
   const persona = composeImagePrompt({ subject: '练剑小仙侠' });
   assert.match(persona, /默认最sao档/);
-  assert.match(persona, /成年虚构角色/);
+  assert.match(persona, /成年女性虚构角色/);
+});
+
+test('性别锚点：没明说男性一律女生，明说男性才走男性（小小飞翻车回归）', () => {
+  const p = composeImagePrompt({ subject: 'Q版女生小仙侠，御飞剑练剑' });
+  assert.match(p, /^成年女性虚构角色，女生/);
+  assert.match(p, /不是男性/);
+  const ambiguous = composeImagePrompt({ subject: '练剑小仙侠' });
+  assert.match(ambiguous, /成年女性/);
+  assert.doesNotMatch(ambiguous, /成年男性/);
+  const male = composeImagePrompt({ subject: '帅哥剑客' });
+  assert.match(male, /成年男性虚构角色/);
+  // 手写 prompt 没性别词也补女生锚点
+  assert.match(applyImagePreset('海边半身像'), /成年女性/);
 });
 
 test('用户指定服装/风格覆盖默认，不叠加 sao 档', () => {
@@ -46,7 +59,8 @@ test('用户指定服装/风格覆盖默认，不叠加 sao 档', () => {
   const m = scenePrompt('tangtang', 'cafe', { sceneText: '穿西装在咖啡馆' });
   assert.doesNotMatch(m, /默认最sao档/);
   // 手写 prompt 链：写了服装原样，没写补默认档
-  assert.equal(applyImagePreset('红裙半身像'), '红裙半身像');
+  assert.match(applyImagePreset('红裙半身像'), /成年女性.*红裙半身像/);
+  assert.doesNotMatch(applyImagePreset('红裙半身像'), /默认最sao档/);
   assert.match(applyImagePreset('海边半身像'), /默认最sao档/);
 });
 

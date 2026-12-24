@@ -816,11 +816,21 @@ export function createChatToolExecutor(deps = {}) {
           { needsConfirm: true, pending: { tool: 'create_persona', args, count: 1, costCny } });
       }
     }
+    // 小小飞专属构思补全（2026-12-24 翻车修复）：只说「练剑
+    // 小仙侠，叫小小飞」时补女生 Q 版安妙依风锚点，用户给了
+    // appearance/personality 则以用户为准不覆盖。
+    const isXiaoxiaofei = args.name_hint === '小小飞' || /小小飞/u.test(args.concept);
+    const appearance = args.appearance || (isXiaoxiaofei
+      ? 'Q版女生小仙侠，安妙依风原创形象：成年女性Q版比例，'
+        + '长发发髻配发簪，仙气裙装，御飞剑练剑，活泼灵动甜妹，开发搭子气质'
+      : args.concept);
+    const personality = args.personality || (isXiaoxiaofei
+      ? '活泼灵动、甜妹声、开发搭子，结论先行有证据' : '');
     let draft;
     try {
       draft = drafts.createDraft(
-        { concept: args.concept, name_hint: args.name_hint, appearance: args.appearance || args.concept,
-          personality: args.personality || '', relationship: args.relationship || '', voice_style: args.voice_style },
+        { concept: args.concept, name_hint: args.name_hint, appearance,
+          personality, relationship: args.relationship || '', voice_style: args.voice_style },
         { creatorId: currentPersona(deps).id });
     } catch (e) { return fail('invalid-args', receipt(deps, String(e?.message || e).slice(0, 160))); }
     if (draft.status === 'preview_ready' && draft.image) {

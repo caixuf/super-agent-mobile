@@ -54,3 +54,20 @@ test('executor: 确认闸后生图出草稿预览, 取消不生图', async () =>
   assert.equal(genCalls, 1);
   assert.equal(r2.personaDraft.draftId, r.personaDraft.draftId);
 });
+test('小小飞构思补全女生Q版锚点 + 人设文本钉女性', async () => {
+  const store = createCustomPersonaStore({ storage: mem() });
+  let prompt = '';
+  const ex = createChatToolExecutor({
+    personaDrafts: store, confirm: async () => true,
+    imageGen: { generateAvatarImages: async (o) => { prompt = o.prompt; return { images: [{ dataUrl: IMG }], costCny: 0.143 }; },
+      estimateAvatarSetCost: () => 0.143, capability: () => ({ supported: true }), cfg: {} },
+  });
+  const r = await ex.execute({ tool: 'create_persona', args: { concept: '练剑小仙侠', name_hint: '小小飞' } });
+  assert.equal(r.ok, true);
+  assert.match(prompt, /成年女性虚构角色，女生/);
+  assert.match(prompt, /Q版女生小仙侠/);
+  assert.match(prompt, /安妙依风/);
+  assert.match(prompt, /不是男性/);
+  const d = store.getDraft(r.personaDraft.draftId);
+  assert.match(d.appearance, /成年女性Q版比例/);
+});
