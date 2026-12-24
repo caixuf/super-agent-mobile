@@ -193,7 +193,8 @@ test('白名单越权拒绝：未知工具与非法参数一律不执行', async
   }
   assert.deepEqual(calls, []); // 一个 dep 都没被调用
   assert.deepEqual([...CHAT_TOOL_NAMES].sort(), [
-    'capture_note', 'generate_avatar', 'generate_user_avatar', 'post_moment', 'read_clipboard', 'send_photo',
+    'capture_note',
+      'create_persona', 'generate_avatar', 'generate_user_avatar', 'post_moment', 'read_clipboard', 'send_photo',
     'set_animation', 'set_icon', 'set_intimacy_mode', 'set_persona',
     'set_preset', 'set_reminder', 'set_theme', 'set_user_name',
   ]);

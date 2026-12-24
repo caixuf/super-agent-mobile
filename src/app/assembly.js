@@ -16,6 +16,7 @@ import { clearTraces as securityClearTraces, secureStore, privateModeGateState }
 import { avatarStore, ASSISTANT_PRESETS, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
+import { customPersonaStore, greetingForCustom } from '../modules/custom-persona.js';
 import { createMoments, scenePrompt } from '../modules/moments.js';
 import { anchorCandidates } from '../modules/identity-anchor.js';
 import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
@@ -1177,6 +1178,8 @@ export function createAssembly(ctx) {
       get cfg() { return imageGenCfg(); },
     },
     photo: { referenceImages: photoReferenceImages },
+    personaDrafts: customPersonaStore,
+    compressImage: compressGenerated,
     secretary,
     moments: {
       post: async ({ kind, text, scene }) => clearing
@@ -1187,7 +1190,13 @@ export function createAssembly(ctx) {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
       return navigator.clipboard.readText();
     },
-    confirm: info => confirmDialog(info.tool === 'send_photo' ? {
+    confirm: info => confirmDialog(info.tool === 'create_persona' ? {
+      title: '生成新形象预览？',
+      body: `她来给你造一个新朋友「${info.args?.name_hint || info.args?.concept || ''}」：${info.args?.concept || ''}。`
+        + `生成 1 张主形象图，约 ¥${info.costCny}（MiniMax 生图按张估算，实际以供应商账单为准）。`
+        + '确认后立即生成并计费；预览不满意可以不要，不入库。图片只存手机本地，构思描述会发给你自己配置的生图供应商。',
+      okLabel: '生成预览', cancelLabel: '先不要',
+    } : info.tool === 'send_photo' ? {
       title: '发照片？',
       body: `走 MiniMax 生图给你发 ${info.count} 张我现在的照片${info.args?.scene ? `（${info.args.scene}）` : ''}，约 ¥${info.costCny}`
         + '（1K 按张估算，实际以供应商账单为准）。确认后立即生成并计费，照片只存手机本地。',
@@ -1205,7 +1214,24 @@ export function createAssembly(ctx) {
     const intent = parseChatIntent(text);
     if (!intent) return null;
     const r = await chatToolExecutor.execute(intent);
+    if (r.personaDraft) return { text: r.receipt, images: r.images || [], personaDraft: r.personaDraft };
     return r.images?.length ? { text: r.receipt, images: r.images } : r.receipt;
+  };
+  // 预览卡按钮动作：入库令牌只在这里（按钮）发放，模型伪造不了。
+  const personaDraftAction = async (action, draftId) => {
+    if (action === 'discard') {
+      customPersonaStore.discardDraft(draftId);
+      return { text: '好，这份预览不要了，没入库。想再造一个跟我说就行。' };
+    }
+    if (action === 'commit') {
+      const token = customPersonaStore.issueCommitToken(draftId);
+      if (!token) return { text: '这份预览已经不在了，没入库。重新跟我说生成一个吧。' };
+      const persona = customPersonaStore.commitDraft(draftId, token);
+      avatarStore.setPreset(persona.id); // 切到她：独立聊天线，皮肤不变
+      refreshAll();
+      return { text: `${greetingForCustom(persona)}（${persona.name}已入库，AI 生成形象；亲密度从 0 开始，普通助理档）`, switched: true, personaId: persona.id };
+    }
+    return { text: '这个动作我做不了。' };
   };
 
   const propsFor = createProps({
@@ -1218,7 +1244,7 @@ export function createAssembly(ctx) {
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
-    chatTool: handleChatTool, moments: momentsApi,
+    chatTool: handleChatTool, personaDraftAction, moments: momentsApi,
   });
 
   function refreshCounts() {

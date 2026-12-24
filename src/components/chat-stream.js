@@ -118,6 +118,7 @@ export function mountChatStream(el, props = {}) {
     // 聊天驱动配置（v1.1）：装配层注入 handleChatTool(text)->回执|null；
     // 命中本地指令真执行并回执，不走模型；未注入/未命中走正常聊天。
     chatTool: typeof props.deps?.chatTool === 'function' ? props.deps.chatTool : null,
+    personaDraftAction: typeof props.deps?.personaDraftAction === 'function' ? props.deps.personaDraftAction : null,
     extractByLLM: props.deps?.extractByLLM || defaultExtractByLLM,
     // 工具层（A 方案）：装配层注入；未注入则纯聊天（测试/降级不假装有后台）。
     toolLayer: props.deps?.toolLayer || null,
@@ -238,6 +239,8 @@ export function mountChatStream(el, props = {}) {
           retryText: m.retryText || '',
           imageIds: Array.isArray(m.imageIds) ? m.imageIds.filter((x) => typeof x === 'string') : [],
           retryImageIds: Array.isArray(m.retryImageIds) ? m.retryImageIds.filter((x) => typeof x === 'string') : [],
+          personaDraftId: typeof m.personaDraftId === 'string' ? m.personaDraftId : '',
+          personaDraftDone: m.personaDraftDone === true,
         }));
     } catch {
       return [];
@@ -467,6 +470,22 @@ export function mountChatStream(el, props = {}) {
   function updateCapsuleActions(m) {
     const elx = capsuleActionEls.get(m.id);
     if (!elx) return;
+    // 新形象预览卡按钮：就她了（入库切线）/ 不要了（删草稿）
+    if (m.personaDraftId && !m.personaDraftDone && deps.personaDraftAction) {
+      elx.replaceChildren();
+      elx.style.display = 'flex';
+      for (const [action, label] of [['commit', '就她了'], ['discard', '不要了']]) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-stream__chip';
+        btn.dataset.personaDraftAction = action;
+        btn.textContent = m.personaDraftBusy ? '处理中…' : label;
+        btn.disabled = !!m.personaDraftBusy;
+        btn.addEventListener('click', () => { void doPersonaDraftAction(m, action); });
+        elx.append(btn);
+      }
+      return;
+    }
     const show = m.capsulePhase === 'unknown' && m.capsuleId && hasUnknownActions();
     elx.replaceChildren();
     elx.style.display = show ? 'flex' : 'none';
@@ -486,6 +505,29 @@ export function mountChatStream(el, props = {}) {
       btn.disabled = !!m.capsuleActionBusy;
       btn.addEventListener('click', () => { void doUnknownAction(m, action); });
       elx.append(btn);
+    }
+  }
+  async function doPersonaDraftAction(m, action) {
+    if (m.personaDraftBusy || !deps.personaDraftAction) return;
+    m.personaDraftBusy = true;
+    syncView(m);
+    try {
+      const r = await deps.personaDraftAction(action, m.personaDraftId);
+      m.personaDraftDone = true;
+      m.personaDraftBusy = false;
+      syncView(m); save(true);
+      if (r?.switched) {
+        // 切到新形象线后她的问候落新线
+        await new Promise(res => (typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => requestAnimationFrame(res)) : setTimeout(res, 50)));
+        if (!destroyed) assistantReply(String(r.text || '我来啦。'));
+      } else {
+        assistantReply(String(r?.text || '好。'));
+      }
+    } catch (e) {
+      m.personaDraftBusy = false;
+      syncView(m);
+      assistantReply(`这步没办成：${String(e?.message || e).slice(0, 120)}。预览还在，可以再点一次。`);
     }
   }
   async function doUnknownAction(m, action) {
@@ -667,9 +709,9 @@ export function mountChatStream(el, props = {}) {
     if (onBusyChange) onBusyChange(busy);
   }
 
-  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [] } = {}) {
+  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [], personaDraftId = '' } = {}) {
     lastReplyText = String(text || '');
-    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds });
+    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds, personaDraftId });
     maybeScroll();
     save(true);
     return m;
@@ -903,7 +945,7 @@ export function mountChatStream(el, props = {}) {
           assistantReply(String(receipt.text || '')
             + (saveFailed && !imageIds.length
               ? '（照片生成了但没存进手机本地存储，删点旧图再让我发一次。）' : ''),
-          { imageIds });
+          { imageIds, personaDraftId: receipt.personaDraft?.draftId || '' });
           return;
         }
         assistantReply(String(receipt));

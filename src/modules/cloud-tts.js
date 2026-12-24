@@ -17,6 +17,7 @@
 // scrub），与 image-gen 同口径。出站走 native-http 原生桥
 // （绕 CORS），注入 fetchImpl 明说 transport='injected'。
 
+import { customPersonaStore, VOICE_STYLE_PRESET } from './custom-persona.js';
 import { providerById, providerByBase, readBodyCapped, cancelResponseBody } from './providers.js';
 import { resolveOutboundFetch } from './native-http.js';
 import { validateEndpoint } from './security.js';
@@ -64,6 +65,14 @@ export const DEFAULT_CLOUD_VOICE_ID = 'xiaotao';
 
 // 未知形象回落小桃并明说 fallback（与 voiceForPersona 同口径）。
 export function cloudVoiceForPersona(presetId) {
+  // 自定义形象按 voice_style 映射现有音色目录
+  if (typeof presetId === 'string' && presetId.startsWith('custom_')) {
+    try {
+      const c = customPersonaStore.get(presetId);
+      const mapped = c ? VOICE_STYLE_PRESET[c.voiceStyle] : null;
+      if (mapped && PERSONA_CLOUD_VOICES[mapped]) return { presetId, ...PERSONA_CLOUD_VOICES[mapped], name: c.name, fallback: false, engine: 'minimax-cloud' };
+    } catch { /* 注册表读不到回落默认 */ }
+  }
   const hit = PERSONA_CLOUD_VOICES[presetId];
   if (hit) return { presetId, ...hit, fallback: false, engine: 'minimax-cloud' };
   return {

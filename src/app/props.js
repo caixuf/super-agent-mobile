@@ -22,7 +22,7 @@ export function createProps(ctx) {
     store, navigate, refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
-    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, moments,
+    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments,
     chatWithTools = null, toolLayer = null, localLlm = null,
   } = ctx;
   const goto = route => navigate(route);
@@ -339,7 +339,7 @@ export function createProps(ctx) {
         onBusyChange: cb.onBusyChange, onPhaseChange: cb.onPhaseChange, onTurnEnd: cb.onTurnEnd, onAvatarEvent: cb.onAvatarEvent, onExpression: cb.onExpression, onGotoMemory: cb.onGotoMemory,
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
         // 大模型优先：兜底开启也不关工具循环，路由在装配层传输内判定。
-        deps: { chatStream, chatTool, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
+        deps: { chatStream, chatTool, personaDraftAction, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
       };
       // writePause/privateMode 必须进 props 签名（R5 体验 P1 回归根因）：
       // 面板内部直读 llm 判暂停，但 router 靠 props 签名决定是否 update；

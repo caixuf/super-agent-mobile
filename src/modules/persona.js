@@ -540,7 +540,7 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
       if (!raw) return state;
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (parsed && typeof parsed === 'object' && parsed.personas) {
-        for (const id of PERSONA_IDS) {
+        for (const id of [...PERSONA_IDS, ...Object.keys(parsed.personas).filter(k => /^custom_/.test(k))]) {
           const e = parsed.personas[id];
           if (e && typeof e === 'object') {
             state.personas[id] = {
@@ -561,12 +561,13 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     if (!s.personas[id]) s.personas[id] = emptyEntry();
     return s.personas[id];
   }
+  const pidOf = (id) => (/^custom_/.test(String(id || '')) ? String(id) : resolvePersona(id).id);
   function view(id) {
     const p = resolvePersona(id);
-    const e = entry(p.id);
+    const e = entry(pidOf(id));
     const lv = levelForScore(e.score);
     return {
-      personaId: p.id,
+      personaId: pidOf(id),
       score: e.score,
       turns: e.turns,
       facts: e.facts,
@@ -576,7 +577,7 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     };
   }
   function add(id, delta) {
-    const p = resolvePersona(id);
+    const p = { id: pidOf(id) };
     const e = entry(p.id);
     const before = levelForScore(e.score).level;
     e.score = Math.min(INTIMACY_GAINS.cap, e.score + Math.max(0, Math.floor(delta) || 0));
@@ -591,7 +592,7 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     get: (personaId) => view(personaId),
     /** 聊天一轮（用户发+她回算一轮）；facts=本轮新记住的事实条数。 */
     recordTurn(personaId, { facts = 0 } = {}) {
-      const p = resolvePersona(personaId);
+      const p = { id: pidOf(personaId) };
       const e = entry(p.id);
       e.turns += 1;
       const f = Math.max(0, Math.floor(facts) || 0);
@@ -600,7 +601,7 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     },
     /** 单独记一条被记住的事实（+5）。 */
     recordFact(personaId, count = 1) {
-      const p = resolvePersona(personaId);
+      const p = { id: pidOf(personaId) };
       const n = Math.max(0, Math.floor(count) || 0);
       entry(p.id).facts += n;
       return add(p.id, n * INTIMACY_GAINS.fact);
@@ -609,7 +610,7 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     add,
     /** 直接设分（插件包导入拉满/卸载恢复快照专用，钳 0..999）。 */
     setScore(personaId, score) {
-      const p = resolvePersona(personaId);
+      const p = { id: pidOf(personaId) };
       const e = entry(p.id);
       e.score = Math.min(INTIMACY_GAINS.cap, Math.max(0, Math.floor(score) || 0));
       e.updatedAt = now();
@@ -620,7 +621,7 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     reset(personaId) {
       const s = load();
       if (personaId) {
-        const p = resolvePersona(personaId);
+        const p = { id: pidOf(personaId) };
         s.personas[p.id] = emptyEntry();
         save();
         return view(p.id);

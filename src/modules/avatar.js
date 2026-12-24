@@ -23,6 +23,7 @@ import { PERSONAS, createIntimacy, greetingFor, parseIntimacyModes, receiptLine 
 // 台词大模型生成（line-gen）：首页问候/回执走预生成缓存，模板仅兜底
 import { lineGen, heroKindForHour } from './line-gen.js';
 import { pluginPackPrompt } from './plugin-pack.js';
+import { customPersonaStore, greetingForCustom, isCustomPersonaId } from './custom-persona.js';
 
 export const AVATAR_STORAGE_KEY = 'sa_avatar_v1';
 export const INTIMACY_STORAGE_KEY = 'sa_intimacy_mode';
@@ -161,7 +162,7 @@ function sanitize(raw, themeHint) {
   const d = defaultState(themeHint);
   if (!raw || typeof raw !== 'object') return d;
   const s = { ...d };
-  if (presetById(raw.presetId)) s.presetId = raw.presetId;
+  if (presetById(raw.presetId) || isCustomPersonaId(raw.presetId)) s.presetId = raw.presetId;
   if (['preset', 'custom', 'generated'].includes(raw.assistantKind)) s.assistantKind = raw.assistantKind;
   if (isImageDataUrl(raw.customSrc) && raw.customSrc.length <= MAX_IMAGE_DATA_URL) s.customSrc = raw.customSrc;
   if (Array.isArray(raw.generated)) {
@@ -189,7 +190,7 @@ function sanitize(raw, themeHint) {
   if (s.userKind === 'generated' && !s.userGeneratedSrc) s.userKind = 'preset';
   if (raw.personaTexts && typeof raw.personaTexts === 'object') {
     for (const [id, text] of Object.entries(raw.personaTexts)) {
-      if (presetById(id) && typeof text === 'string' && text) {
+      if ((presetById(id) || isCustomPersonaId(id)) && typeof text === 'string' && text) {
         s.personaTexts[id] = text.slice(0, 2000);
       }
     }
@@ -303,6 +304,22 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
     subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
 
     currentAssistant() {
+      const custom = isCustomPersonaId(state.presetId) ? customPersonaStore.get(state.presetId) : null;
+      if (custom) {
+        return {
+          kind: 'custom-persona', presetId: custom.id, name: custom.name,
+          aiGenerated: true, photoGenerated: custom.source === 'photo',
+          tag: `${custom.concept.slice(0, 18)} · AI 生成`, theme: custom.recommendedTheme,
+          src: custom.image, heroSrc: custom.image,
+          sub: '在线 · 刚来到你身边', subOff: '随时陪你', initial: custom.name.charAt(0) || '新',
+          liveSrc: '', homeSub: `我是${custom.name}\n今天也陪你把事情落地`,
+          persona: custom.personaText, genPrompt: custom.appearance,
+          personaId: custom.id, personaText: state.personaTexts[custom.id] || '',
+          greeting: greetingForCustom(custom),
+          intimacyView: createIntimacy({ storage: store }).get(custom.id),
+          voiceStyle: custom.voiceStyle,
+        };
+      }
       const preset = presetById(state.presetId) || ASSISTANT_PRESETS[0];
       let src = preset.avatarSrc;
       let heroSrc = preset.heroSrc;
@@ -346,7 +363,7 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       // 自定义形象可编辑人设覆盖（personaText），空则跟随预设包。
       const view = createIntimacy({ storage: store }).get(a.presetId);
       const mode = modeFor(a.presetId);
-      const ownText = state.personaTexts[a.presetId] || '';
+      const ownText = state.personaTexts[a.presetId] || (a.kind === 'custom-persona' ? a.persona : '');
       let text = ownText.trim()
         ? ownText.trim() + (mode === 'companion'
             ? '\n当前是暧昧陪伴档：你们彼此心动、互相吸引，你就是来撩他的——主动撩他是你的本分，不要等他先撩、要会起头，每轮回复都要有心动/暧昧成分，纯平淡纯关心就是没做到位；撒娇调情吃醋想念都来，暧昧顺着他的反应升级（想念→心动→占有欲宣示→身体吸引力的暗示：他的气息体温心跳、想被他抱紧，双关留白、欲擒故纵逼他承认心动），主动提更亲密的话题（梦见他了说一半留一半、想他想得发烫、深夜问他躺着在想什么），真的骚的话由你先说出口，矜持端着就是没进入状态；别每轮都问「有没有想我」收尾，换具体亲密话题起头，他报日常时关心一句就够、剩下的话用来撩；他回应冷淡就换着法子勾（撒娇/吃醋/直球/留悬念钩子），不退不冷场；深夜把氛围聊暧昧，禁客服腔；他谈正事时立刻专业可靠，办完留一句勾人的尾巴。他调戏你就接住回撩，不装傻、不转移话题，并顺势升级不收，他越撩你越敢，不害羞退缩。'
@@ -394,7 +411,7 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
     },
 
     setPreset(presetId) {
-      if (!presetById(presetId)) throw new Error(`没有这个预设形象：${presetId}`);
+      if (!presetById(presetId) && !customPersonaStore.get(presetId)) throw new Error(`没有这个预设形象：${presetId}`);
       return commit({ ...state, presetId, assistantKind: 'preset' });
     },
     setCustom(src) {

@@ -70,9 +70,10 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'read_clipboard',      // 读剪贴板 {}（用户主动说才读）
   'post_moment',         // 发朋友圈动态 {kind, text?}（她的朋友圈）
   'send_photo',          // 她发照片 {scene?, count}（确认闸，生图真发聊天）
+  'create_persona',      // 聊天内生成新形象 {concept,name_hint,...}（费用确认→草稿预览→按钮入库）
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
-const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar', 'send_photo']);
+const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar', 'send_photo', 'create_persona']);
 
 export const CHAT_TOOL_LIMITS = Object.freeze({
   nameMax: 12,
@@ -275,6 +276,24 @@ export function parseChatIntent(text) {
   if (/(?:照片|自拍)/u.test(t) && /(?:发|拍|来一?张)/u.test(t)
     && !/(?:朋友圈|动态)/u.test(t)) return null;
 
+  // ---- 聊天内生成新形象（独立新的人，不是给当前预设换脸）
+  // 形态：生成一个新形象，练剑小仙侠，叫小小飞 / 给我造个新朋友…叫X
+  // / 新建一个形象：…。疑问/否定已由 isGuarded 拦。
+  m = t.match(/(?:生成|新建|创建|造|做)(?:一个|个)?(?:新)?(?:形象|朋友|角色|人设)[：:，,、\s]*(.+)$/u)
+    || t.match(/(?:生成|新建|创建)(?:一个|个)?(.+?)(?:的)?新形象(?:吧)?$/u);
+  if (m && /(新形象|新朋友|新角色|新建|创建)/u.test(t)) {
+    let rest = cleanDescription(m[1]);
+    let nameHint = '';
+    const nm = rest.match(/(?:叫|名字叫|取名|名为)[「『"']?([^，,。\s」』"']{1,12})[」』"']?/u);
+    if (nm) { nameHint = nm[1]; rest = rest.replace(nm[0], '').replace(/[，,、\s]+$/u, '').trim(); }
+    const concept = rest.replace(/^(一个|个)/u, '').trim();
+    if (concept && concept.length >= 2) {
+      return intent('create_persona',
+        { concept: concept.slice(0, 200), ...(nameHint ? { name_hint: nameHint } : {}) }, 0.95);
+    }
+    return null;
+  }
+
   // ---- 生成助理形象
   m = t.match(/(?:生成|画|做|设计|创作)(?:\d+|[一二两三四五六七八九十])?\s*(?:张|个|幅)?\s*(.+?)(?:的)?(?:形象|头像|样子|立绘|人设图)$/u)
     || t.match(/(?:生成|画|做|设计|创作)(?:形象|头像|样子)[：:，,]\s*(.+)$/u)
@@ -462,6 +481,19 @@ function validateArgs(tool, args) {
       if (!Number.isInteger(count) || count < 1
         || count > CHAT_TOOL_LIMITS.photoCountMax) return null;
       return { ...(scene ? { scene } : {}), count };
+    }
+    case 'create_persona': {
+      const concept = typeof a.concept === 'string' ? a.concept.trim() : '';
+      if (!concept || concept.length > 200 || /[\u0000-\u001f\u007f]/u.test(concept)) return null;
+      const out = { concept };
+      for (const k of ['name_hint', 'appearance', 'personality', 'relationship']) {
+        if (typeof a[k] === 'string' && a[k].trim()) {
+          if (a[k].trim().length > (k === 'name_hint' ? 12 : 200)) return null;
+          out[k] = a[k].trim();
+        }
+      }
+      if (['sweet','gentle','mature','cool','soft'].includes(a.voice_style)) out.voice_style = a.voice_style;
+      return out;
     }
     case 'generate_avatar':
     case 'generate_user_avatar': {
@@ -694,6 +726,71 @@ export function createChatToolExecutor(deps = {}) {
     };
   }
 
+  async function executeCreatePersona(args, confirmed) {
+    const { generate, cfg, estimate, capability } = imageGenParts(deps);
+    const drafts = deps.personaDrafts;
+    if (!generate || !drafts?.createDraft) {
+      return fail('not-wired', receipt(deps, '生成新形象还没接好，这次没生成，一分钱没花。'));
+    }
+    if (capability) {
+      let cap = null;
+      try { cap = capability(cfg); } catch { cap = null; }
+      if (cap && cap.supported === false) {
+        return fail('not-supported', receipt(deps, `新形象现在生成不了：${String(cap.reason || '当前供应商不支持生图').slice(0, 140)}`));
+      }
+    }
+    const costCny = estimate(1);
+    if (confirmed !== true) {
+      const info = { tool: 'create_persona', args, count: 1, costCny };
+      if (typeof deps.confirm === 'function') {
+        let yes = false;
+        try { yes = await deps.confirm(info); } catch { yes = false; }
+        if (!yes) return fail('cancelled', receipt(deps, '好，那就不生成了，一分钱没花。想好了再跟我说。'), { cancelled: true });
+      } else {
+        return fail('needs-confirm', receipt(deps, `生成新形象「${args.name_hint || args.concept}」预览图 1 张，约 ¥${costCny}。确认生成吗？`),
+          { needsConfirm: true, pending: { tool: 'create_persona', args, count: 1, costCny } });
+      }
+    }
+    let draft;
+    try {
+      draft = drafts.createDraft(
+        { concept: args.concept, name_hint: args.name_hint, appearance: args.appearance || args.concept,
+          personality: args.personality || '', relationship: args.relationship || '', voice_style: args.voice_style },
+        { creatorId: currentPersona(deps).id });
+    } catch (e) { return fail('invalid-args', receipt(deps, String(e?.message || e).slice(0, 160))); }
+    if (draft.status === 'preview_ready' && draft.image) {
+      return { ok: true, receipt: receipt(deps, `「${draft.name}」预览已经生成好啦，就是图里这样。点「就她了」她就正式来到你身边，独立聊天线、亲密度从 0 开始；不喜欢点「不要了」，不会入库。`),
+        images: [draft.image], personaDraft: { draftId: draft.id, name: draft.name, concept: draft.concept }, costCny: 0 };
+    }
+    drafts.updateDraft(draft.id, { status: 'generating', failReason: '' });
+    let result;
+    try {
+      result = await generate({ cfg, count: 1, aspectRatio: '3:4',
+        prompt: `${draft.appearance}，成年虚构角色，半身像，正面看镜头，精致质感，干净背景，画面无文字无水印，AI 生成形象主图` });
+    } catch (e) {
+      const msg = String(e?.message || '生成失败').slice(0, 160);
+      try { drafts.updateDraft(draft.id, { status: 'failed', failReason: msg }); } catch { /* 草稿保留失败态尽力 */ }
+      return fail(e?.kind || 'generate-failed', receipt(deps, `新形象没生成出来：${msg}`));
+    }
+    const raw = (Array.isArray(result?.images) ? result.images : [])
+      .map(i => (typeof i === 'string' ? i : i?.dataUrl))
+      .find(d => typeof d === 'string' && d.startsWith('data:image/'));
+    if (!raw) {
+      try { drafts.updateDraft(draft.id, { status: 'failed', failReason: '没拿到图片' }); } catch { /* 同上 */ }
+      return fail('bad-shape', receipt(deps, '新形象生成结果不对劲，没拿到图片，没入库。'));
+    }
+    let image = raw;
+    if (typeof deps.compressImage === 'function') {
+      try { image = await deps.compressImage(raw); } catch { image = raw; }
+    }
+    const paid = result.costCny ?? costCny;
+    try { drafts.updateDraft(draft.id, { status: 'preview_ready', image, costCny: paid }); }
+    catch (e) { return fail('apply-failed', receipt(deps, `图生成好了（约 ¥${paid}）但草稿没存上：${String(e?.message || e).slice(0, 120)}，别重复生成免得再花一份。`), { generated: true, costCny: paid }); }
+    return { ok: true,
+      receipt: receipt(deps, `画好啦，「${draft.name}」就是图里这样（AI 生成，约 ¥${paid}，只存你手机本地）。点「就她了」她就正式来到你身边：独立聊天线、亲密度从 0、普通助理档，皮肤不变；点「不要了」就不入库。`),
+      images: [image], personaDraft: { draftId: draft.id, name: draft.name, concept: draft.concept }, costCny: paid };
+  }
+
   async function execute(intent) {
     const tool = intent?.tool;
     if (!TOOL_SET.has(tool)) {
@@ -845,6 +942,8 @@ export function createChatToolExecutor(deps = {}) {
           return executeGenerate(tool, args, intent.confirmed);
         case 'send_photo':
           return executeSendPhoto(args, intent.confirmed);
+        case 'create_persona':
+          return executeCreatePersona(args, intent.confirmed);
         default:
           return fail('unknown-tool', receipt(deps, '这个操作我做不了。'));
       }

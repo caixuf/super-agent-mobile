@@ -25,6 +25,7 @@ import { createProactive, formatProactiveLedger } from '../modules/proactive.js'
 import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 import { composeIdentityPrompt } from '../modules/identity-anchor.js';
+import { customPersonaStore } from '../modules/custom-persona.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -900,7 +901,8 @@ export function mountAvatarPicker(root, props = {}) {
       if (stageHandle) stageHandle.update({ src: a.src, state: 'idle', videoSrc: a.liveSrc || '' });
       else if (previewImg.getAttribute('src') !== a.src) previewImg.src = a.src;
       previewName.textContent = a.name;
-      previewTag.textContent = a.kind === 'preset' ? a.tag
+      previewTag.textContent = a.kind === 'custom-persona' ? a.tag
+        : a.kind === 'preset' ? a.tag
         : a.kind === 'custom' ? `${a.tag} · 自定义图`
           : a.photoGenerated ? `${a.tag} · 照片生成 · AI 生成` : `${a.tag} · AI 生成图`;
       for (const [id, b] of presetBtns) {
@@ -908,8 +910,48 @@ export function mountAvatarPicker(root, props = {}) {
         b.setAttribute('aria-checked', String(on));
         b.dataset.on = String(on);
       }
-      // 生成图集
+      // 自定义形象（聊天内生成入库，独立的人）
       generatedWrap.replaceChildren();
+      const customs = customPersonaStore.list();
+      if (customs.length) {
+        generatedWrap.append(sectionTitle('我的新形象 · AI 生成'));
+        const grid = el('div', 'avatar-picker__grid avatar-picker__grid--gen');
+        for (const c of customs) {
+          const cell = el('div', 'avatar-picker__gen-cell');
+          const b = el('button', 'avatar-picker__tile m-press-soft');
+          b.type = 'button';
+          b.dataset.customPersona = c.id;
+          const on = state.presetId === c.id;
+          b.dataset.on = String(on);
+          b.setAttribute('aria-label', on ? `当前形象${c.name}` : `切换到${c.name}`);
+          const img = el('img', 'avatar-picker__tile-img');
+          img.src = c.image; img.alt = ''; img.loading = 'lazy';
+          const check = el('span', 'avatar-picker__tile-mark');
+          check.append(iconEl('check'));
+          b.append(img, check, el('span', 'avatar-picker__tile-name', on ? `${c.name} · 使用中` : c.name));
+          b.addEventListener('click', () => {
+            try { store.setPreset(c.id); say(`切换到${c.name}了，皮肤不变`, 'ok'); }
+            catch (e) { say(e?.message || '没切换成', 'error'); }
+          });
+          const del = el('button', 'avatar-picker__gen-del m-press-icon');
+          del.type = 'button';
+          del.setAttribute('aria-label', `删除形象${c.name}`);
+          del.append(iconEl('trash'));
+          let armed = false;
+          del.addEventListener('click', () => {
+            if (!armed) { armed = true; say(`再点一次删除「${c.name}」：形象图和人设包会删掉，聊天线保留在本地`, 'error'); return; }
+            try {
+              customPersonaStore.remove(c.id);
+              if (store.getState().presetId === c.id) store.setPreset('xiaotao');
+              say(`已删除「${c.name}」`, 'ok'); paint();
+            } catch (e) { say(e?.message || '没删掉', 'error'); }
+          });
+          cell.append(b, del);
+          grid.append(cell);
+        }
+        generatedWrap.append(grid);
+      }
+      // 生成图集
       if (state.generated.length) {
         generatedWrap.append(sectionTitle('我的生成图'));
         const grid = el('div', 'avatar-picker__grid avatar-picker__grid--gen');

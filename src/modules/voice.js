@@ -17,6 +17,7 @@
 // 冻结契约表（改表须协调者批准）；登记前 SaError.code 仍可
 // 分类，UI 按 code 分支不受影响。
 
+import { customPersonaStore, VOICE_STYLE_PRESET } from './custom-persona.js';
 import { SaError } from './errors.js';
 
 export const VOICE_ERR = Object.freeze({
@@ -457,6 +458,14 @@ export const DEFAULT_PERSONA_VOICE_ID = 'xiaotao';
 // 未知形象（custom/generated 跟随预设，理论上不会传未知 id）
 // 回落小桃并明说 fallback，不静默装作配了专属音色。
 export function voiceForPersona(presetId) {
+  // 自定义形象按 voice_style 映射现有音色目录
+  if (typeof presetId === 'string' && presetId.startsWith('custom_')) {
+    try {
+      const c = customPersonaStore.get(presetId);
+      const mapped = c ? VOICE_STYLE_PRESET[c.voiceStyle] : null;
+      if (mapped && PERSONA_VOICES[mapped]) return { presetId, ...PERSONA_VOICES[mapped], name: c.name, fallback: false };
+    } catch { /* 注册表读不到回落默认 */ }
+  }
   const hit = PERSONA_VOICES[presetId];
   if (hit) return { presetId, ...hit, fallback: false };
   return {
