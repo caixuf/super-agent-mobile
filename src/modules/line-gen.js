@@ -14,6 +14,7 @@
 // 本模块零 DOM 依赖、注入 complete/storage/now，Node 可测。
 // complete(messages, opts) -> string（llm.chatComplete 同签名）。
 import { resolvePersona, normalizeMode, periodForHour } from './persona.js';
+import { pluginPackPrompt, pluginPackTriggerHint } from './plugin-pack.js';
 
 export const LINEGEN_KEY = 'sa_linegen_v1';
 export const MICRO_KINDS = Object.freeze([
@@ -136,6 +137,19 @@ export function createLineGen({
     } else if (Number.isFinite(level) && level === 1) {
       parts.push('你们已经熟起来了：语气放松亲近一点，带一点惦记感。');
     }
+    // 插件包（贴贴包等）：人设深度 + 本场景触发提示拼入，话术仍由
+    // 大模型现生成（包里只有方向，不写死台词）。无包为空串。
+    try {
+      const packText = pluginPackPrompt(kv, p.id);
+      if (packText) parts.push(packText);
+      const on = scene === 'greeting' ? 'app-open'
+        : scene === 'proactive-idle' ? 'idle'
+        : scene === 'proactive-emotion' ? 'emotion'
+        : scene === 'proactive-late-night' ? 'late-night'
+        : scene === 'proactive-time-context' ? 'time-context' : '';
+      const hint = on ? pluginPackTriggerHint(kv, on) : '';
+      if (hint) parts.push(`【插件包主动触发】${hint}`);
+    } catch { /* 包损坏不挡台词生成 */ }
     if (facts) parts.push(`【真事实，只能用这些，不许编造或改动】${facts}`);
     // 内容钩子：最近话题/记住的事，自然带一句证明你记得，别硬凑别复述整句
     const hookText = typeof hook === 'string'
@@ -249,6 +263,7 @@ export function createLineGen({
             role: 'system',
             content: [
               p.systemPrompt(m, { title: ctx.title || undefined }),
+              ...(() => { try { const t = pluginPackPrompt(kv, p.id); return t ? [t] : []; } catch { return []; } })(),
               '',
               '【这次的任务】为下面每个场景各写 3 句不同的话，每句不超过 30 字，口语、像真人，不要括号旁白，不要照抄人设示例。',
               ...spec.map(([k, d]) => `- ${k}：${d}`),

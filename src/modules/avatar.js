@@ -22,6 +22,7 @@
 import { PERSONAS, createIntimacy, greetingFor, parseIntimacyModes, receiptLine } from './persona.js';
 // 台词大模型生成（line-gen）：首页问候/回执走预生成缓存，模板仅兜底
 import { lineGen, heroKindForHour } from './line-gen.js';
+import { pluginPackPrompt } from './plugin-pack.js';
 
 export const AVATAR_STORAGE_KEY = 'sa_avatar_v1';
 export const INTIMACY_STORAGE_KEY = 'sa_intimacy_mode';
@@ -353,6 +354,12 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
           + '\n只发你说的话：不写括号或星号里的动作、表情、心理旁白，不自述场景，情绪直接用话说。'
         : (PERSONAS[a.presetId]?.systemPrompt(mode, { title: view.title }) || a.persona);
       if (state.userName) text += `\n用户昵称是「${state.userName}」，称呼他时自然用上。`;
+      // 插件包（贴贴包等）人设深度段：导入即生效，与形象不强绑定；
+      // 无包为空串。自定义系统提示词覆盖整段替换时不跟随（旧口径）。
+      try {
+        const packText = pluginPackPrompt(store, a.presetId);
+        if (packText) text += `\n${packText}`;
+      } catch { /* 包数据损坏不挡聊天 */ }
       return text;
     },
     // 自定义人设只写当前 bot（或指定 bot），切 bot 不带走

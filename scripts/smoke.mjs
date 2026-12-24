@@ -30,6 +30,8 @@ if (process.env.SA_SMOKE_NO_BUILD) {
 const SUBMODULES = new Map([
   ['settings-provider', 'settings'],
   ['settings-backup', 'settings'],
+  // 贴贴包插件包区共享 settings.css（2026-12-24），同口径豁免。
+  ['settings-plugin-pack', 'settings'],
   ['settings-config', 'settings'],
   ['connect-sections', 'connect'],
   // R14 架构 P3 抽件：只读视图共享件无 DOM/CSS，父件 connect

@@ -607,6 +607,15 @@ export function createIntimacy({ storage, now = () => Date.now() } = {}) {
     },
     /** 通用加分（A 线特殊事件用）；负数忽略，只增不减。 */
     add,
+    /** 直接设分（插件包导入拉满/卸载恢复快照专用，钳 0..999）。 */
+    setScore(personaId, score) {
+      const p = resolvePersona(personaId);
+      const e = entry(p.id);
+      e.score = Math.min(INTIMACY_GAINS.cap, Math.max(0, Math.floor(score) || 0));
+      e.updatedAt = now();
+      save();
+      return view(p.id);
+    },
     /** 重置：传 id 只清该人设，不传清全部。返回重置后的 view/快照。 */
     reset(personaId) {
       const s = load();

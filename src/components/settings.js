@@ -22,6 +22,7 @@ import { llm as defaultLlm } from '../llm.js';
 import { mountProviderSection } from './settings-provider.js';
 import { createConfigState } from './settings-config.js';
 import { mountBackupSection } from './settings-backup.js';
+import { mountPluginPackSection } from './settings-plugin-pack.js';
 import { mountLocalLlmSection } from './settings-local-llm.js';
 import { mountUpdateSection } from './settings-update.js';
 import { clearTraces as defaultClearTraces } from '../modules/security.js';
@@ -439,6 +440,12 @@ export function mountSettings(root, props) {
     onImported: () => renderStorageSub(),
   });
   const backupBox = backupSection.box;
+  const pluginPackSection = mountPluginPackSection({
+    signal, setStatus,
+    getProps: () => p,
+    onChanged: () => { renderStorageSub(); },
+  });
+  const pluginPackBox = pluginPackSection.box;
 
   const tracesBtns = makeButtons({ saveLabel: '清除对话痕迹', testLabel: 'x', clearLabel: 'x' });
   tracesBtns.testBtn.remove(); tracesBtns.clearBtn.remove(); tracesBtns.discardBtn.remove();
@@ -448,7 +455,7 @@ export function mountSettings(root, props) {
   tracesAllBtn.type = 'button';
   tracesAllBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除全部本机数据'));
   tracesBtns.row.append(tracesAllBtn);
-  privacyCard.card.append(flowList, privateRow, autoMemRow, backupBox, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
+  privacyCard.card.append(flowList, privateRow, autoMemRow, pluginPackBox, backupBox, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
 
   const hasLocalEndpoint = () => !!(llmStoreRef.cfg && llmStoreRef.cfg.localBase);
 

@@ -264,6 +264,14 @@ const KNOWN_SYSTEM_MARKERS = ['工具：', '她的朋友圈', '怎么说话最�
 export function extractLocalCallerContext(callerSystem) {
   const text = String(callerSystem || '').trim();
   if (!text) return { text: '', keptMemory: 0, droppedChars: 0 };
+  // 插件包（贴贴包等）深度段短提取：全量系统词会被丢弃，包段
+  // 截前 180 字保留骨架（专属关系/主动贴近），离线小模型也生效；
+  // 其余部分照旧只抽记忆事实。
+  const packIdx = text.indexOf('【插件包「');
+  const packShort = packIdx >= 0
+    ? text.slice(packIdx, packIdx + 190).replace(/\s+/g, ' ').trim() : '';
+  const withPack = (r) => packShort
+    ? { ...r, text: [packShort, r.text].filter(Boolean).join('\n') } : r;
   const memIdx = text.indexOf('你本地记住的关于用户的事');
   if (memIdx >= 0) {
     const tail = text.slice(memIdx);
@@ -274,15 +282,15 @@ export function extractLocalCallerContext(callerSystem) {
       .map(l => (l.length > 60 ? `${l.slice(0, 60)}…` : l));
     const kept = facts.length
       ? `你记住他的事（自然用上，别逐条复述）：${facts.join('；')}` : '';
-    return { text: kept, keptMemory: facts.length, droppedChars: text.length - kept.length };
+    return withPack({ text: kept, keptMemory: facts.length, droppedChars: text.length - kept.length });
   }
   const known = KNOWN_SYSTEM_MARKERS.some(m => text.includes(m));
-  if (!known && text.length <= 300) return { text, keptMemory: 0, droppedChars: 0 };
+  if (!known && text.length <= 300) return withPack({ text, keptMemory: 0, droppedChars: 0 });
   if (!known) {
     const r = truncateHead(text, 300);
-    return { text: r.text, keptMemory: 0, droppedChars: text.length - r.text.length };
+    return withPack({ text: r.text, keptMemory: 0, droppedChars: text.length - r.text.length });
   }
-  return { text: '', keptMemory: 0, droppedChars: text.length };
+  return withPack({ text: '', keptMemory: 0, droppedChars: text.length });
 }
 
 export function buildLocalPrompt(messages, {
