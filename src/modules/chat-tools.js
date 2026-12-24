@@ -52,7 +52,7 @@ import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
 import { parseCaptureIntent } from './secretary.js';
 // 回执开场/收尾走大模型预生成微台词，FLAVOR 仅离线兜底（line-gen）
 import { lineGen } from './line-gen.js';
-import { composeIdentityPrompt } from './identity-anchor.js';
+import { composeIdentityPrompt, coolOutfitFor } from './identity-anchor.js';
 
 // ---------------------------------------------------------------- 白名单
 export const CHAT_TOOL_NAMES = Object.freeze([
@@ -661,8 +661,9 @@ export function createChatToolExecutor(deps = {}) {
     const scene = args.scene ? `，${args.scene}` : '，日常自拍感，笑得自然';
     // 形象固定化：身份子句单源（identity-anchor），双锚参考图
     // （hero 构图锚 + avatar 脸锚）走 edits 防漂移。
+    const outfit = cur.mode === 'companion' ? `造型：${coolOutfitFor(cur.id)}，` : '';
     const prompt = composeIdentityPrompt(cur.id,
-      `${personaName(cur.id)}本人${scene}，`
+      `${personaName(cur.id)}本人，${outfit}${scene}，`
       + '成年女性，半身像，正面看镜头，手机自拍视角，真实照片质感，'
       + '光线自然，画面干净无文字无水印',
       { hasReference: referenceImages.length > 0 });

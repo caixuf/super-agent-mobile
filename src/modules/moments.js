@@ -24,7 +24,7 @@
 // 本模块零 DOM 依赖、注入 storage/now，可在 Node 直接测。
 
 import { PERSONAS, resolvePersona, normalizeMode, periodForHour } from './persona.js';
-import { composeIdentityPrompt } from './identity-anchor.js';
+import { composeIdentityPrompt, coolOutfitFor } from './identity-anchor.js';
 
 export const MOMENTS_KEY = 'sa_moments_v1';
 export const MOMENT_KINDS = Object.freeze(['daily', 'mood', 'miss', 'celebrate']);
@@ -222,8 +222,9 @@ export function scenePrompt(personaId, sceneId, { kind = 'daily', mode = 'assist
   // 形象固定化：身份子句单源前置（identity-anchor），装配层
   // 永远带锚点参考图走 edits；读不到参考图时 hasReference=false
   // 走描述锚定，不假装一致。
+  const outfit = normalizeMode(mode) === 'companion' ? `造型：${coolOutfitFor(p.id)}，` : '';
   return composeIdentityPrompt(p.id,
-    `${p.name}本人，${scene.prompt}，${moodTx}，`
+    `${p.name}本人，${outfit}${scene.prompt}，${moodTx}，`
     + '3D 渲染质感，半身像，构图适合朋友圈配图，画面干净无文字无水印',
     { hasReference });
 }

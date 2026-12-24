@@ -37,7 +37,7 @@ test('插件包区：一键装→预览→确认生效→卸载', async () => {
   byText(section.box, '确认导入并生效').click();
   await tick(); await tick();
   assert.equal(pluginPackStatus().active?.id, 'tietie');
-  assert.equal(seeds.size, 10, '10 条记忆种子落本地记忆');
+  assert.equal(seeds.size, 24, '24 条记忆种子落本地记忆');
   assert.match(section.box.textContent, /贴贴包已生效/);
   assert.ok(changed >= 1);
 

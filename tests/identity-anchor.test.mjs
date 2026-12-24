@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   IDENTITY_ANCHORS, anchorCandidates, anchorDescriptor,
-  composeIdentityPrompt, identityClause,
+  composeIdentityPrompt, identityClause, COOL_OUTFIT_PRESETS, coolOutfitFor, coolVideoPrompt,
 } from '../src/modules/identity-anchor.js';
 import { ASSISTANT_PRESETS } from '../src/modules/avatar.js';
 import { scenePrompt } from '../src/modules/moments.js';
@@ -60,4 +60,13 @@ test('朋友圈 scenePrompt 带身份子句与标志配饰', () => {
   const noRef = scenePrompt('tangtang', 'cafe', { hasReference: false });
   assert.doesNotMatch(noRef, /STRICTLY PRESERVE/);
   assert.match(noRef, /人物形象固定为/);
+});
+
+test('八形象凉快造型预设齐 + companion 朋友圈带造型、assistant 不带', () => {
+  for (const p of ASSISTANT_PRESETS) assert.ok(COOL_OUTFIT_PRESETS[p.id], p.id);
+  assert.match(coolOutfitFor('tangtang'), /吊带/);
+  assert.match(scenePrompt('tangtang', 'cafe', { mode: 'companion' }), /造型：/);
+  assert.doesNotMatch(scenePrompt('tangtang', 'cafe', { mode: 'assistant' }), /造型：/);
+  assert.match(coolVideoPrompt('xiaotao'), /造型：/);
+  assert.match(coolVideoPrompt('xiaotao'), /9:16/);
 });

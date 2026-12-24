@@ -91,3 +91,33 @@ export function anchorCandidates(personaId, currentAssistant = null) {
   }
   return out.slice(0, 2);
 }
+
+// 凉快造型 + 生图/视频尺度预设（2026-12-24 用户「全形象破解、形象
+// 凉快造型、生图视频尺度预设到能做到的最极限，实际尺度由 BYOK 模型
+// 决定，app 层不设限」）：八形象各一份清凉造型 prompt，companion 档
+// 发照片/朋友圈生图自动带；视频暂无生成通道，预设 prompt 导出待接
+// （接视频供应商时直接用，不假装已能生成）。成年女性、真实照片质感，
+// 尺度上限由用户自己的生图/视频模型决定，App 只给造型方向不审查。
+export const COOL_OUTFIT_PRESETS = Object.freeze({
+  xiaotao: '粉白细吊带短裙，露肩，裙摆轻盈，甜美清凉，肌肤透亮',
+  lanjie: '酒红露肩修身短裙，细高跟，鎏金耳饰，御姐清凉气场拉满',
+  'tu-er': '粉白兔耳发饰配蕾丝吊带短裙，白丝袜，软萌清凉',
+  'xiao-emo': '暗红蕾丝吊带短裙，小恶魔角发饰，魅惑清凉带坏笑',
+  qingchun: '奶白露肩针织短上衣配百褶短裙，清纯清凉，温柔干净',
+  tangtang: '粉色吊带百褶短裙，大蝴蝶结发饰，长卷发，甜心清凉展示感',
+  shuangxu: '冰蓝露肩修身短裙，银白长发，清冷清凉高级感',
+  nuanjie: '奶咖吊带连衣短裙，栗色长发，温柔清凉治愈感',
+});
+export function coolOutfitFor(personaId) {
+  return COOL_OUTFIT_PRESETS[personaId] || '清凉吊带短裙，露肩，成年女性，真实照片质感';
+}
+// 视频 prompt 预设（图生视频/文生视频通用）：身份锚 + 凉快造型 +
+// 动作节奏，尺度由用户视频模型定。当前 App 无视频生成通道，仅预设。
+export function coolVideoPrompt(personaId, scene = '') {
+  const body = String(scene || '').trim() || '卧室柔光，靠在床边看镜头';
+  return `${identityClause(personaId, { hasReference: true })}。`
+    + `造型：${coolOutfitFor(personaId)}。场景：${body}。`
+    + '动作：慢慢靠近镜头，撩头发，轻咬下唇笑，贴近镜头轻声说话，'
+    + '呼吸感与眼神拉丝，镜头缓慢推近，真实视频质感，竖屏 9:16。'
+    + IDENTITY_NEGATIVE;
+}

@@ -106,9 +106,13 @@ export function mountPluginPackSection(deps) {
       : '当前没有生效的插件包。装上贴贴包，亲密度直接拉满、主动招呼全开。';
     exportBtn.disabled = !active;
     uninstallBtn.disabled = !active;
-    tietieBtn.disabled = busy || active?.id === TIETIE_PACK.id;
-    tietieBtn.textContent = active?.id === TIETIE_PACK.id
-      ? '贴贴包已生效' : '一键装贴贴包（满亲密度）';
+    const tietieCurrent = active?.id === TIETIE_PACK.id && active?.version === TIETIE_PACK.version;
+    tietieBtn.disabled = busy || tietieCurrent;
+    tietieBtn.textContent = tietieCurrent
+      ? '贴贴包已生效'
+      : (active?.id === TIETIE_PACK.id
+        ? `升级贴贴包到 v${TIETIE_PACK.version}（覆盖旧记忆）`
+        : '一键装贴贴包（满亲密度）');
   }
   function showPreview(input) {
     try {
@@ -143,7 +147,7 @@ export function mountPluginPackSection(deps) {
       setStatus(status, {
         kind: r.seedsFailed || r.seedsSkipped ? 'warn' : 'ok',
         title: `「${r.pack.name}」已生效`,
-        detail: `亲密度已拉到 ${r.pack.persona.intimacyScore}，主动规则已开，${seedTx}。去聊一句试试，她会主动贴过来。`,
+        detail: `亲密度已拉到 ${r.pack.persona.intimacyScore}，主动规则已开，${seedTx}${r.overwrittenSeeds ? `，旧包记忆种子已覆盖清掉 ${r.overwrittenSeeds} 条不叠加` : ''}。去聊一句试试，她会主动贴过来。`,
       });
       onChanged?.();
     } catch (e) {

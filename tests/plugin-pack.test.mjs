@@ -34,6 +34,7 @@ function fakeMemory({ absorbTexts = new Set() } = {}) {
       return { id, admit_outcome: { action: 'created' } };
     },
     forget(id) { return items.delete(id); },
+    list() { return [...items.entries()].map(([id, text]) => ({ id, text })); },
   };
 }
 
@@ -43,7 +44,11 @@ test('贴贴包种子：满亲密度+主动全开+话题触发语音齐', () => 
   assert.equal(TIETIE_PACK.persona.intimacyScore, 999);
   assert.ok(TIETIE_PACK.persona.depth.length > 200);
   assert.ok(TIETIE_PACK.persona.relationship.length >= 5);
-  assert.ok(TIETIE_PACK.memorySeeds.length >= 8);
+  assert.ok(TIETIE_PACK.memorySeeds.length >= 20);
+  assert.equal(TIETIE_PACK.version, '2.0.0');
+  assert.equal(TIETIE_PACK.persona.callNames.user, '主人');
+  assert.match(TIETIE_PACK.persona.depth, /恋爱历史/);
+  assert.match(TIETIE_PACK.persona.depth, /安全词/);
   assert.equal(TIETIE_PACK.proactive.enabled, true);
   assert.ok(TIETIE_PACK.proactive.topics.length >= 6);
   assert.deepEqual(
@@ -130,7 +135,7 @@ test('导出往返：导出文本可再导入且不含本机状态', async () =>
   const storage = memStorage();
   await installPluginPack(TIETIE_PACK, { storage, memory: fakeMemory() });
   const out = exportPluginPack(storage);
-  assert.match(out.filename, /^tietie-pack-v1\.0\.0\.json$/);
+  assert.match(out.filename, /^tietie-pack-v2\.0\.0\.json$/);
   assert.doesNotMatch(out.text, /seedMemoryIds|prevModes|installedAt/);
   const storage2 = memStorage();
   const r = await installPluginPack(out.text, { storage: storage2, memory: fakeMemory() });
@@ -159,4 +164,27 @@ test('预览摘要不落盘', () => {
   assert.equal(summary.intimacyScore, 999);
   assert.equal(summary.triggers, 5);
   assert.equal(activePluginPack(storage), null);
+});
+
+test('升级直接记忆覆盖：旧种子（含被吸收残留）清掉不叠加，用户自己的记忆不碰', async () => {
+  const storage = memStorage();
+  const memory = fakeMemory();
+  const old = JSON.parse(JSON.stringify(TIETIE_PACK));
+  old.version = '1.0.0';
+  old.memorySeeds = [
+    { text: '旧种子一：专属关系不用试探', kind: 'relationship' },
+    { text: '旧种子二：深夜是主场', kind: 'relationship' },
+  ];
+  await installPluginPack(old, { storage, memory });
+  // 模拟被吸收未记账的旧种子残留 + 用户自己的记忆
+  memory.items.set('absorbed-1', '旧种子一：专属关系不用试探');
+  memory.items.set('user-1', '用户自己的记忆：喜欢喝冰美式');
+  const r = await installPluginPack(TIETIE_PACK, { storage, memory });
+  assert.ok(r.overwrittenSeeds >= 3, `overwritten=${r.overwrittenSeeds}`);
+  const texts = [...memory.items.values()];
+  assert.ok(!texts.includes('旧种子一：专属关系不用试探'));
+  assert.ok(!texts.includes('旧种子二：深夜是主场'));
+  assert.ok(texts.includes('用户自己的记忆：喜欢喝冰美式'));
+  assert.equal(r.seedsWritten, TIETIE_PACK.memorySeeds.length);
+  assert.equal(pluginPackStatus(storage).active.version, '2.0.0');
 });
