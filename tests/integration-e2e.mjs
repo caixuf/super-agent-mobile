@@ -284,22 +284,23 @@ try {
   await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
 
   // 双主题
-  await evaluate(`document.querySelector('[aria-label="切换到澜姐御姐主题"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到深空皮肤"]')?.click()`);
   await waitFor('nova 主题', `document.body.dataset.theme === 'nova'`);
   await click('#tab-home');
   await sleep(600);
   await shot('nova-home-430x932.png');
   step('Nova 主题切换');
-  await evaluate(`document.querySelector('[aria-label="切换到小桃粉白主题"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到粉白皮肤"]')?.click()`);
   await waitFor('回小桃', `document.body.dataset.theme === 'xiaotao'`);
 
-  // 聊天驱动配置（v1.1）：「换成御姐」本地真执行+回执+暗色即变，不走模型
+  // 聊天驱动配置（v1.1）：「换成御姐」本地真执行+回执，不走模型；
+  // 主题解绑（2026-12-24）：换形象不换皮肤，theme 保持粉白。
   await click('#tab-chat');
   await sendChat('换成御姐');
   await waitFor('聊天换御姐回执', `document.querySelector('#screen-chat').innerText.includes('换成澜姐了')`);
-  await waitFor('聊天换御姐界面即变', `document.body.dataset.theme === 'nova'`);
+  await waitFor('聊天换御姐皮肤不变', `document.body.dataset.theme === 'xiaotao'`);
   await shot('chat-set-lanjie.png');
-  step('聊天驱动配置：换成御姐真执行+回执+界面即变');
+  step('聊天驱动配置：换成御姐真执行+回执+皮肤不变（解绑）');
   await sendChat('换成小桃');
   await waitFor('聊天换回小桃', `document.body.dataset.theme === 'xiaotao'
     && document.querySelector('#screen-chat').innerText.includes('换成小桃了')`);

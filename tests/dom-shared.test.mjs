@@ -319,11 +319,11 @@ test('核心链路：BYOK 保存（DOM 级）+ 主题单写权行为（M5/M7）'
   assert.deepEqual(themeChanges, ['nova']);
   assert.equal(document.body.dataset.theme, 'xiaotao',
     'settings 不直写 body[data-theme]（单写权在装配层）');
-  assert.match(root.textContent, /当前：澜姐御姐/, '本屏 UI 已同步');
+  assert.match(root.textContent, /当前：深空皮肤/, '本屏 UI 已同步');
   // update 路径同样不直写
   settings.update({ theme: 'xiaotao' });
   assert.equal(document.body.dataset.theme, 'xiaotao');
-  assert.match(root.textContent, /当前：小桃粉白/);
+  assert.match(root.textContent, /当前：粉白皮肤/);
 
   // BYOK 保存：填地址/模型/Key -> 保存 -> store 落盘、Key 不回显
   // 表单顺序 地址→Key→列表→模型名（R4 P2）：按 id 取不靠 DOM 次序猜

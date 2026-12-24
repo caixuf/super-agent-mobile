@@ -933,7 +933,7 @@ export function createAssembly(ctx) {
   const toolLayer = createToolLayer({
     connect,
     phoneControl,
-    personaName: () => themeMeta(store.get().theme).name,
+    personaName: () => avatarStore.currentAssistant().name, // 主题解绑：台词名跟形象不跟皮肤
     personaId: () => avatarStore.currentAssistant().presetId,
     personaMode: () => avatarStore.getIntimacy(),
     isPrivatePaused: () => llm.memoryWritePaused === true,

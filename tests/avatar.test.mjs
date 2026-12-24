@@ -31,9 +31,9 @@ test('预设八形象齐全且无未成年表述，澜姐绑暗色槽位', () =>
   assert.equal(ASSISTANT_PRESETS[0].theme, 'xiaotao');
 });
 
-test('默认形象随已存主题：nova->澜姐，小桃->小桃', () => {
+test('主题解绑：默认形象不随皮肤，nova皮肤仍小桃', () => {
   const dark = createAvatarStore({ storage: fakeStorage({ sa_theme: 'nova' }) });
-  assert.equal(dark.currentAssistant().name, '澜姐');
+  assert.equal(dark.currentAssistant().name, '小桃');
   const light = createAvatarStore({ storage: fakeStorage({}) });
   assert.equal(light.currentAssistant().name, '小桃');
 });
@@ -62,7 +62,7 @@ test('custom 上传：校验图片与上限，名字人设跟随预设', () => {
   const a = store.currentAssistant();
   assert.equal(a.kind, 'custom');
   assert.equal(a.src, IMG);
-  assert.equal(a.name, '澜姐');
+  assert.equal(a.name, '小桃');
   assert.throws(() => store.setCustom('https://x/y.jpg'), /不是可用的图片/);
   assert.throws(
     () => store.setCustom('data:image/jpeg;base64,' + 'A'.repeat(MAX_IMAGE_DATA_URL)),

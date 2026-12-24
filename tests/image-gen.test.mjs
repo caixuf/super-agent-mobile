@@ -193,6 +193,7 @@ test('错误分类人话 + 零重试：401/402/429/404/500 各只发一次 POST'
     [401, 'auth', /key 被拒绝/], [403, 'auth', /key 被拒绝/],
     [402, 'balance', /余额不足/], [429, 'rate-limit', /限流/],
     [404, 'not-supported', /没有生图接口/], [500, 'server', /服务出错/],
+    [400, 'content', /上游原因：upstream says/],
   ];
   for (const [status, kind, re] of cases) {
     const { calls, fetchImpl } = mockFetch({

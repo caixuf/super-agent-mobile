@@ -156,9 +156,9 @@ test('settings onThemeChange 必填：无回调禁用明说，不静默不一致
   const novaBtn = root.querySelector('[data-theme-pick="nova"]');
   assert.equal(novaBtn.disabled, true, '无回调主题钮禁用');
   assert.match(root.textContent, /onThemeChange/, '明说缺回调');
-  assert.match(root.textContent, /当前：小桃粉白/, '当前主题如实');
+  assert.match(root.textContent, /当前：粉白皮肤/, '当前主题如实');
   novaBtn.click();
-  assert.match(root.textContent, /当前：小桃粉白/, '点击不假装已切深空');
+  assert.match(root.textContent, /当前：粉白皮肤/, '点击不假装已切深空');
   handle.destroy();
 });
 

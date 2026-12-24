@@ -48,13 +48,13 @@ export const ASSISTANT_PRESETS = Object.freeze([
     genPrompt: '御姐型成熟女性助理，长发微卷，酒红与墨黑配色鎏金点缀，优雅有气场，暖金光晕，3D 渲染质感，半身像',
   },
   {
-    id: 'tu-er', name: '绒绒', tag: '兔耳 · 粉白蕾丝', theme: 'xiaotao',
+    id: 'tu-er', name: '绒绒', tag: '兔耳 · 黑长直真人', theme: 'xiaotao',
     avatarSrc: 'assets/presets/tu-er-avatar.jpg', heroSrc: 'assets/presets/tu-er-hero.jpg',
     liveSrc: 'assets/presets/tu-er-live.mp4',
     sub: '在线 · 蹦蹦跳跳陪你', subOff: '蹦蹦跳跳陪你', initial: '绒',
     homeSub: '元气满满\n今天的事我都听着呢',
     persona: '你是用户的个人助理绒绒，软萌粘人、元气满满，爱撒娇但做事利落；结论先行，不油腻、不说教。',
-    genPrompt: '成年女性助理，粉白兔耳发饰与蕾丝裙装，软萌元气，粉色柔光，3D 渲染质感，半身像',
+    genPrompt: '成年女性，黑长直发，黑色蕾丝兔耳发饰，白蕾丝上衣黑蝴蝶结，粉腮红，真实照片质感，半身像',
   },
   {
     id: 'xiao-emo', name: '夜魅', tag: '小恶魔 · 暗红魅惑', theme: 'nova',
@@ -141,7 +141,7 @@ function defaultState(themeHint) {
   return {
     v: 1,
     assistantKind: 'preset', // preset | custom | generated
-    presetId: themeHint === 'nova' ? 'lanjie' : 'xiaotao',
+    presetId: 'xiaotao', // 主题解绑：默认形象不随皮肤
     customSrc: '',
     generated: [], // [{id, src, at, prompt, origin}] origin: '' | 'photo'
     generatedId: '',
@@ -358,7 +358,9 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       // 无包为空串。自定义系统提示词覆盖整段替换时不跟随（旧口径）。
       try {
         const packText = pluginPackPrompt(store, a.presetId);
-        if (packText) text += `\n${packText}`;
+        // 贴贴包前置：此前拼在长人设末尾被稀释（用户评 low），
+        // 包规则优先执行，人设只管语气风格。
+        if (packText) text = `${packText}\n【以下人设只管语气风格，与插件包冲突时以插件包为准】\n${text}`;
       } catch { /* 包数据损坏不挡聊天 */ }
       return text;
     },
@@ -463,8 +465,7 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       return { removedPhoto: hadPhoto, removedGenerated: removedGen };
     },
     resetAssistant(presetId) {
-      const target = presetById(presetId) ? presetId
-        : (themeHint === 'nova' ? 'lanjie' : 'xiaotao');
+      const target = presetById(presetId) ? presetId : 'xiaotao';
       return commit({ ...state, assistantKind: 'preset', presetId: target, customSrc: '', generatedId: '' });
     },
 

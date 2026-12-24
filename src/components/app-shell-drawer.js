@@ -120,8 +120,8 @@ export function createAppShellDrawer({
         { key: 'settings', icon: 'sliders', title: '模型与同步设置', sub: 'API · 私密模式 · 备份', action: 'settings' },
         {
           key: 'theme', icon: meta.toggleIcon,
-          title: s.theme === 'nova' ? '切换小桃粉白' : '切换澜姐御姐',
-          sub: `当前 · ${s.theme === 'nova' ? '澜姐御姐' : '小桃粉白'}`,
+          title: s.theme === 'nova' ? '切换粉白皮肤' : '切换深空皮肤',
+          sub: `当前皮肤 · ${s.theme === 'nova' ? '深空酒红' : '粉白'} · 不换形象`,
           action: 'theme',
         },
         { key: 'about', icon: 'info', title: '关于本地记忆', sub: '数据存在哪里、怎么删', action: 'about' },

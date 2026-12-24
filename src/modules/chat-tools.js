@@ -742,7 +742,7 @@ export function createChatToolExecutor(deps = {}) {
           await setTheme(args.theme);
           return {
             ok: true,
-            receipt: receipt(deps, args.theme === 'nova' ? '切到深空暗色了，眼睛舒服点。' : '切回小桃粉白了，亮堂堂的。'),
+            receipt: receipt(deps, args.theme === 'nova' ? '切到深空皮肤了，眼睛舒服点，形象不变。' : '切回粉白皮肤了，亮堂堂的，形象不变。'),
           };
         }
         case 'set_intimacy_mode': {

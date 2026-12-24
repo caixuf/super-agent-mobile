@@ -53,7 +53,7 @@ export class ImageGenError extends Error {
   constructor(kind, message, { status, detail, transport } = {}) {
     super(message);
     this.name = 'ImageGenError';
-    // kind: auth|balance|rate-limit|timeout|not-supported|private|
+    // kind: auth|balance|rate-limit|timeout|not-supported|private|content|
     // no-key|bad-input|insecure|network|server|http|bad-shape|
     // download|too-large|aborted
     this.kind = kind;
@@ -179,8 +179,11 @@ function classifyStatus(status, detail, key) {
     return new ImageGenError('server',
       `对方服务出错（${status}）：不是你的配置问题；这次可能已扣费，稍后确认余额再决定要不要重试`, opts);
   }
-  return new ImageGenError('http',
-    `对方拒绝了生图请求（${status}）：核对提示词与参考图是否合规`, opts);
+  // 400 多为内容审查/参数拒绝：把上游原因（已 scrub）带上屏，
+  // 不然用户只看到「拒绝了」无从改词（2026-12-24 生图坏了复盘）。
+  const why = detail ? `，上游原因：${scrub(detail, key).slice(0, 120)}` : '';
+  return new ImageGenError(status === 400 ? 'content' : 'http',
+    `对方拒绝了生图请求（${status}）${why}。换个日常穿搭/场景说法再试，这次未生成不扣费`, opts);
 }
 
 // 参考图入参归一：字符串（data URI 或 https URL）或
@@ -412,7 +415,13 @@ export async function generateAvatarImages({
       try {
         const { text: errText } = await readBodyCapped(res, RESPONSE_MAX_BYTES,
           { race: raceAbort });
-        try { detail = JSON.parse(errText)?.error?.message || ''; }
+        try {
+          const j = JSON.parse(errText);
+          const e = j?.error || {};
+          detail = [e.code || e.type || j?.base_resp?.status_code,
+            e.message || j?.base_resp?.status_msg || j?.message]
+            .filter(Boolean).join(' ');
+        }
         catch { detail = String(errText).replace(/\s+/g, ' ').trim(); }
       } catch (e) {
         const abortErr = classifyAbort(e);

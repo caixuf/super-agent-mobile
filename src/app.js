@@ -13,9 +13,10 @@ const savedTheme = localStorage.getItem('sa_theme');
 const bootAssistant = avatarStore.currentAssistant();
 const store = createStore({
   route: 'home',
-  theme: bootAssistant.kind === 'preset'
-    ? bootAssistant.theme
-    : (savedTheme === 'nova' ? 'nova' : 'xiaotao'),
+  // 主题与形象解绑：皮肤独立持久化，形象 theme 仅作无存档时推荐
+  theme: savedTheme === 'nova' || savedTheme === 'xiaotao'
+    ? savedTheme
+    : (bootAssistant.theme === 'nova' ? 'nova' : 'xiaotao'),
   assistant: bootAssistant,
   user: avatarStore.currentUser(),
   persona: avatarStore.personaPrompt(),
@@ -31,11 +32,7 @@ const store = createStore({
 });
 function applyTheme(theme) {
   const next = theme === 'nova' ? 'nova' : 'xiaotao';
-  const cur = avatarStore.currentAssistant();
-  if (cur.kind === 'preset' && cur.theme !== next) {
-    avatarStore.setPreset(next === 'nova' ? 'lanjie' : 'xiaotao');
-    return;
-  }
+  // 只换皮肤不换人：形象/人设/会话不动
   document.body.dataset.theme = next;
   document.querySelector('meta[name="theme-color"]').content = themeMeta(next).themeColor;
   localStorage.setItem('sa_theme', next);
@@ -62,9 +59,6 @@ avatarStore.subscribe(() => {
     intimacy: avatarStore.getIntimacy(),
   });
   document.title = `Super Agent · ${assistant.name}`;
-  if (assistant.kind === 'preset' && assistant.theme !== store.get().theme) {
-    applyTheme(assistant.theme);
-  }
 });
 shell = mountAppShell(document.querySelector('#phone'), {
   store,
