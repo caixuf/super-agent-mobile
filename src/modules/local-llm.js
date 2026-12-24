@@ -99,6 +99,23 @@ export const LOCAL_MODELS = Object.freeze([
     note: '推荐档：中文、听话和人设都明显更好，体积约翻倍，中高端机就选它',
   }),
   Object.freeze({
+    id: 'qwen3-1.7b-abliterated-q4',
+    tier: 'uncensored',
+    tierLabel: '去拒绝档',
+    label: 'Qwen3 1.7B 去拒绝（Q4_K_M）',
+    params: '1.7B',
+    quant: 'Q4_K_M',
+    approxBytes: 1107408832,
+    file: 'mlabonne_Qwen3-1.7B-abliterated-Q4_K_M.gguf',
+    url: 'https://hf-mirror.com/bartowski/mlabonne_Qwen3-1.7B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-1.7B-abliterated-Q4_K_M.gguf',
+    mirrorUrl: 'https://huggingface.co/bartowski/mlabonne_Qwen3-1.7B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-1.7B-abliterated-Q4_K_M.gguf',
+    // 2026-12-24 hf-mirror真下载实测钉版（大小与报告一致）
+    sha256: 'bea197fd05bad4126cdfe3198b53e6458b731ba554d9bc33548d0259788a7ba8',
+    contextTokens: 4096,
+    minRamGb: 4,
+    note: '去拒绝版：暧昧档接招不推迟，离线sao拉满选它；体积比均衡档还小一点',
+  }),
+  Object.freeze({
     id: 'qwen3-4b-instruct-2507-q4',
     tier: 'strong',
     tierLabel: '强档',
@@ -122,7 +139,7 @@ export const LOCAL_MODELS = Object.freeze([
 // 遵循明显弱，默认推荐弱档等于默认 low；轻量档保留给低端机自选。
 export const DEFAULT_LOCAL_MODEL_ID = 'qwen3-1.7b-q4';
 // 已下载多档时选最强档（均衡>轻量），不按目录顺序拿弱档顶。
-export const LOCAL_MODEL_RANK = Object.freeze({ strong: 3, balanced: 2, light: 1 });
+export const LOCAL_MODEL_RANK = Object.freeze({ strong: 3, uncensored: 2.5, balanced: 2, light: 1 });
 export function bestReadyLocalModelId(entries) {
   const ready = LOCAL_MODELS.filter(m => entries?.get?.(m.id)?.state === 'ready'
     || entries?.[m.id]?.state === 'ready');
@@ -190,16 +207,17 @@ export const DEFAULT_PERSONA_PACK_ID = 'xiaotao';
 // 未知形象回落小桃并明说 fallback（仿 voiceForPersona 口径）。
 // 拟人聊天短规则（与 system-prompt HUMAN_CHAT_STYLE 同口径，
 // 小模型吃不下全文只留骨架）：一条消息、不分段、碎句语气词。
-const HUMAN_CHAT_SHORT = '一条消息说完，别分段别列点别写小作文；口语碎句带语气词（嗯、啊、嘛、啦），先反应再说话，他发得短你也回得短，闲聊一到三句就够。例：他说累死了，你回「啊？累成这样啦……过来靠会儿嘛」这种长度和语气，别写关心小作文。只说你自己的话，不写括号旁白，不说作为AI。';
+const COMPANION_MAX_SHORT = '他撩就接招回撩，不拒绝不推迟，亲密话题你先提。';
+const HUMAN_CHAT_SHORT = '一条消息说完，别分段列点写小作文；口语碎句带语气词，先反应再说话，他短你也短，闲聊一到三句。不写括号旁白，不说作为AI。';
 
 export function personaShortPack(personaId, mode = 'assistant') {
   const m = mode === 'companion' ? 'companion' : 'assistant';
   const hit = PERSONA_SHORT_PACKS[personaId];
-  if (hit) return { personaId, mode: m, text: `${hit[m]}${HUMAN_CHAT_SHORT}`, fallback: false };
+  if (hit) return { personaId, mode: m, text: `${hit[m]}${m === 'companion' ? COMPANION_MAX_SHORT : ''}${HUMAN_CHAT_SHORT}`, fallback: false };
   return {
     personaId: DEFAULT_PERSONA_PACK_ID,
     mode: m,
-    text: `${PERSONA_SHORT_PACKS[DEFAULT_PERSONA_PACK_ID][m]}${HUMAN_CHAT_SHORT}`,
+    text: `${PERSONA_SHORT_PACKS[DEFAULT_PERSONA_PACK_ID][m]}${m === 'companion' ? COMPANION_MAX_SHORT : ''}${HUMAN_CHAT_SHORT}`,
     fallback: true,
   };
 }
@@ -419,8 +437,8 @@ export function buildLocalPrompt(messages, {
 // 治 1B 级复读机。调用方传值钳制到安全区间，不抛错打断聊天。
 export const LOCAL_SAMPLING_DEFAULTS = Object.freeze({
   maxTokens: 256, // 闲聊短回复；要详细时 pickLocalMaxTokens 放长
-  temperature: 0.7, // 0.8 在 1.7B 上易飘/胡言
-  topP: 0.9,
+  temperature: 0.8, // 拉满口径：sao优先，复读罚兜底
+  topP: 0.95,
   repeatPenalty: 1.15, // 复读是小模型第一 low 感来源
 });
 

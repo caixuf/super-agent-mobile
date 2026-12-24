@@ -98,8 +98,10 @@ const readyBridge = (id = GEMMA) => {
 // ----------------------------------------------------------------
 
 test('双档目录：ggml-org 非 gated 源钉版（实测字节+sha256），死 URL 已换', () => {
-  assert.equal(LOCAL_MODELS.length, 3);
-  const [gemma, qwen, strong] = LOCAL_MODELS;
+  assert.equal(LOCAL_MODELS.length, 4);
+  const [gemma, qwen, abl, strong] = LOCAL_MODELS;
+  assert.equal(abl.id, 'qwen3-1.7b-abliterated-q4');
+  assert.equal(abl.tier, 'uncensored');
   assert.equal(gemma.id, GEMMA);
   // 529MB 是 LiteRT 版，GGUF QAT Q4_0 实测 720,425,600 B
   assert.equal(gemma.approxBytes, 720425600);
@@ -235,7 +237,7 @@ test('采样默认与钳制', () => {
   assert.equal(s.temperature, 2);
   assert.equal(s.topP, 0.01);
   assert.equal(s.repeatPenalty, 1);
-  assert.equal(normalizeSampling({ temperature: 'x' }).temperature, 0.7);
+  assert.equal(normalizeSampling({ temperature: 'x' }).temperature, 0.8);
 });
 
 // ----------------------------------------------------------------
@@ -791,7 +793,7 @@ test('优化：历史 4 轮、旧长回复压短、采样降飘、长度自适�
     assert.ok(a.content.length <= LOCAL_PROMPT_DEFAULTS.assistantHistoryMaxChars);
   }
   assert.deepEqual({ ...LOCAL_SAMPLING_DEFAULTS },
-    { maxTokens: 256, temperature: 0.7, topP: 0.9, repeatPenalty: 1.15 });
+    { maxTokens: 256, temperature: 0.8, topP: 0.95, repeatPenalty: 1.15 });
   assert.equal(pickLocalMaxTokens([{ role: 'user', content: '想你了' }]), 192);
   assert.equal(pickLocalMaxTokens([{ role: 'user', content: '详细讲讲为什么' }]), 512);
   assert.equal(pickLocalMaxTokens([{ role: 'user', content: '在吗' }], 64), 64);
