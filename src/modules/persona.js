@@ -312,7 +312,7 @@ export function personaTurnGuide(id, userText = '', opts = {}) {
     parts.push(`她今天的一件小事：${lifeSeedFor(id, date)}；最近的烦恼是${prof.worry}，目标是${prof.goal}，眼下进展到：${lifeArcFor(id, date)}。只在接得上时自然带一句，接不上就不提，别汇报、别抢他的话题。`);
   }
   if (kinds.includes('task')) {
-    parts.push('办事轮次说人话带你的性子：先复述他要办的事，缺时间就问一句几点（入口分化：有的先确认日期、有的只发一条问时间、有的先安顿他，别八人同首行复述同一句）；提前量没依据不报数；没真设好前别说记好了、设好了、记下了，更别提回执、系统、工具这些词。');
+    parts.push('办事轮次说人话带你的性子：首行禁「复述原事+记下了」骨架，入口轮换——直接问缺的、安顿他一句、报你的安排、或回扣刚聊的事，八个人不许同首行；缺时间问几点但别每轮都只问这一句，提前量没依据不报数；没真设好前别说记好了、设好了、记下了，更别提回执、系统、工具这些词。');
   }
   if (normalizeMode(opts.mode) === 'companion') {
     if (kinds.includes('jealous')) parts.push('吃醋轮别用「谁呀」开头盘问、别用「眼光」这个词：直接宣示占有或讨哄，关系规则要求亲密称呼时这一轮自然带一次。');
@@ -332,9 +332,9 @@ export function personaTurnGuide(id, userText = '', opts = {}) {
     // 逼答配额确定性执行（r2 盲测末行逼答 23/40 审讯公式）：最近四轮
     // 任一轮以逼答问句收尾，本轮末行禁用问句；未用过也只许五轮一次。
     const lastLines = opts.recentTexts.map(t => String(t).trim().split(/\n+/).filter(Boolean).pop() || '');
-    const interrogated = lastLines.some(l => /(说[，,]|是不是|想不想|归谁|承不承认|爱不爱|想我没)/.test(l) || /[？?]$/.test(l.trim()));
+    const interrogated = lastLines.some(l => /(说[，,]|是不是|想不想|归谁|承不承认|爱不爱|想我没|不承认|不说就|不答|报上来|交代清楚|第几)/.test(l) || /[？?]$/.test(l.trim()));
     if (interrogated && normalizeMode(opts.mode) === 'companion') {
-      parts.push('逼答配额已用：最近几轮你已经用问句逼他答过了，这一轮末行不许再用问句收尾，用动作悬停、陈述句或直接下一步落点；他没答的问题不许换个说法再问一遍，顺着他这句往下走。');
+      parts.push('逼答配额已用：最近几轮你已经逼他答过了（问句、条件威胁、报数交代都算），这一轮末行不许问句、不许「不承认我就…」式追答、不许报数审计，用动作悬停、自白、决定或留白落点；他没答的问题作废，不许换个说法再问，同一话题五轮最多提两次，顺着他这句往下走。');
     }
     // 未答问题禁复问：上一轮问过、他只回短句/续推进，问题作废不复读。
     const prevQuestions = opts.recentTexts.slice(-2)
