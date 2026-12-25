@@ -39,7 +39,10 @@ export const PROPS = Object.freeze([
   { id: 'flowers', label: '花束', tier: 0, prompt: '抱着一束花' },
   { id: 'wine', label: '酒杯', tier: 1, prompt: '手里端着一杯红酒' },
   { id: 'selfie', label: '自拍', tier: 1, prompt: '举着手机对镜自拍' },
-  { id: 'tietie-prop', label: '专属道具', tier: 2, prompt: '带着你们专属约定里的小道具' },
+  { id: 'massager', overlay: true, label: '按摩棒', tier: 1, prompt: '手边放着一支粉色按摩棒' },
+  { id: 'feather', overlay: true, label: '羽毛棒', tier: 1, prompt: '手里拿着一支羽毛棒' },
+  { id: 'ribbon', overlay: true, label: '丝带', tier: 1, prompt: '手腕系着一条丝带' },
+  { id: 'tietie-prop', overlay: true, label: '专属道具', tier: 2, prompt: '带着你们专属约定里的小道具' },
 ]);
 export const sceneById = (id) => SCENES.find(x => x.id === id) || SCENES[0];
 export const propById = (id) => PROPS.find(x => x.id === id) || PROPS[0];
@@ -72,16 +75,96 @@ function loadAll(storage) {
   } catch { /* 脏数据回空 */ }
   return {};
 }
-/** 已生成造型图（本机存，dataUrl）：{personaId:{outfitId:dataUrl}} */
+/** 换装组合图本地缓存：键=形象+造型+场景+道具（+视角/表情后缀），
+ *  命中零生成零扣费。体积上限：最多 24 张 / 约 4.5MB，超限 LRU 淘汰
+ *  最久未用（localStorage 配额约 5MB，留余量给记忆/设置）。可查可清：
+ *  wardrobeCacheStats / clearWardrobeCache，互动页换装栏有入口。 */
+export const WARDROBE_CACHE_MAX_ENTRIES = 24;
+export const WARDROBE_CACHE_MAX_BYTES = 4.5 * 1024 * 1024;
+const META_KEY = '__cacheMeta';
+function cacheEntries(all) {
+  const out = [];
+  for (const [pid, bag] of Object.entries(all || {})) {
+    if (!bag || typeof bag !== 'object') continue;
+    for (const [key, val] of Object.entries(bag)) {
+      if (key.startsWith('__') || typeof val !== 'string') continue;
+      out.push({ pid, key, bytes: val.length, at: all[META_KEY]?.[`${pid}|${key}`] || 0 });
+    }
+  }
+  return out;
+}
+export function wardrobeCacheStats(storage) {
+  const entries = cacheEntries(loadAll(storage));
+  return {
+    count: entries.length,
+    bytes: entries.reduce((n, e) => n + e.bytes, 0),
+    maxEntries: WARDROBE_CACHE_MAX_ENTRIES,
+    maxBytes: WARDROBE_CACHE_MAX_BYTES,
+  };
+}
+export function clearWardrobeCache(storage, personaId) {
+  const all = loadAll(storage);
+  if (personaId) {
+    const cur = all[personaId]?.__current;
+    all[personaId] = cur ? { __current: cur } : {};
+    if (all[META_KEY]) {
+      for (const k of Object.keys(all[META_KEY])) {
+        if (k.startsWith(`${personaId}|`)) delete all[META_KEY][k];
+      }
+    }
+  } else {
+    for (const pid of Object.keys(all)) {
+      if (pid === META_KEY) continue;
+      const cur = all[pid]?.__current;
+      all[pid] = cur ? { __current: cur } : {};
+    }
+    all[META_KEY] = {};
+  }
+  try { storage.setItem(WARDROBE_KEY, JSON.stringify(all)); return true; }
+  catch { return false; }
+}
+function evictWardrobeCache(all, keepPid, keepKey) {
+  let entries = cacheEntries(all).sort((a, b) => a.at - b.at);
+  let bytes = entries.reduce((n, e) => n + e.bytes, 0);
+  while (entries.length > WARDROBE_CACHE_MAX_ENTRIES || bytes > WARDROBE_CACHE_MAX_BYTES) {
+    const victim = entries.find(e => !(e.pid === keepPid && e.key === keepKey));
+    if (!victim) break;
+    delete all[victim.pid][victim.key];
+    if (all[META_KEY]) delete all[META_KEY][`${victim.pid}|${victim.key}`];
+    bytes -= victim.bytes;
+    entries = entries.filter(e => e !== victim);
+  }
+}
+/** 已生成造型图（本机存，dataUrl）：{personaId:{comboKey:dataUrl}}，
+ *  comboKey=造型|场景|道具，视角图 comboKey|view-<id>，表情 comboKey|expr-<id>。 */
 export function wardrobeImage(storage, personaId, outfitId) {
-  return loadAll(storage)?.[personaId]?.[outfitId] || '';
+  const all = loadAll(storage);
+  const hit = all?.[personaId]?.[outfitId] || '';
+  if (hit) { // LRU 触摸：命中刷新使用时间
+    all[META_KEY] = { ...(all[META_KEY] || {}), [`${personaId}|${outfitId}`]: Date.now() };
+    try { storage.setItem(WARDROBE_KEY, JSON.stringify(all)); } catch { /* 触摸失败不影响命中 */ }
+  }
+  return hit;
 }
 export function saveWardrobeImage(storage, personaId, outfitId, dataUrl) {
   if (!dataUrl?.startsWith('data:image/')) return false;
   const all = loadAll(storage);
   all[personaId] = { ...(all[personaId] || {}), [outfitId]: dataUrl };
+  all[META_KEY] = { ...(all[META_KEY] || {}), [`${personaId}|${outfitId}`]: Date.now() };
+  evictWardrobeCache(all, personaId, outfitId);
   try { storage.setItem(WARDROBE_KEY, JSON.stringify(all)); return true; }
   catch { return false; } // 配额爆明说失败，不假报已存
+}
+/** 造型八视角缓存齐套才返回 {viewId:dataUrl}，缺一张回 null 走单图。 */
+export const VIEW_IDS = Object.freeze(['front', 'front-left45', 'left90', 'back-left135', 'back', 'back-right225', 'right90', 'front-right315']);
+export function wardrobeViewSet(storage, personaId, comboKey) {
+  const out = {};
+  for (const id of VIEW_IDS) {
+    const img = wardrobeImage(storage, personaId, `${comboKey}|view-${id}`);
+    if (!img) return null;
+    out[id] = img;
+  }
+  return out;
 }
 export function currentOutfit(storage, personaId) {
   return loadAll(storage)?.[personaId]?.__current || 'daily';

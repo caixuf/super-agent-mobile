@@ -126,3 +126,11 @@
 .touch__fps{position:absolute;z-index:4;right:12px;bottom:calc(var(--safe-b,0px) + 110px);
   font-size:10px;color:rgba(255,255,255,.75);background:rgba(30,14,22,.32);
   border-radius:99px;padding:2px 7px;pointer-events:none}
+.touch__affection{position:absolute;z-index:4;right:12px;top:calc(var(--safe-t,0px) + 88px);
+  background:rgba(30,14,22,.38);color:#ffd7e4;border:1px solid rgba(255,255,255,.35);
+  border-radius:999px;padding:3px 9px;font-size:11px;pointer-events:none;backdrop-filter:blur(10px)}
+.touch__affection[hidden]{display:none!important}
+.touch__prop-overlay{position:absolute;left:0;top:0;width:56px;height:93px;pointer-events:none;opacity:0;transition:opacity .35s;z-index:6;filter:drop-shadow(0 6px 14px rgba(0,0,0,.35))}
+.touch__prop-overlay.is-on{opacity:1}
+.touch__prop-img{width:56px;height:93px;display:block;object-fit:contain}
+.touch__prop-overlay.is-buzz .touch__prop-img{animation:prop-buzz .4s ease-in-out}

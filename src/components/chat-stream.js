@@ -27,6 +27,7 @@ import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFakeToolReceipt, ensureReplyText } from '../modules/chat-hygiene.js';
 import { splitBubbles, burstDelays, isSeriousRequest } from '../modules/human-chat.js';
 import { emotion } from '../modules/emotion.js';
+import { touchSummary } from '../modules/touch-memory.js';
 import { receiptLine, createIntimacy, personaTurnGuide } from '../modules/persona.js';
 import { lineGen } from '../modules/line-gen.js';
 // 记住回执：大模型预生成微台词优先，模板池仅离线兜底
@@ -1181,6 +1182,8 @@ export function mountChatStream(el, props = {}) {
     const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId)
       + (personaGuide ? `\n${personaGuide}` : '') + ctxGuide
       + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
+      + (!state.privateMode && touchSummary(localStorage, state.presetId)
+        ? `\n${touchSummary(localStorage, state.presetId)}` : '')
       + (recalled.length
         // 召回片段进注入前剥舞台指示并去重：记忆里若混进旧回复的
         // 括号旁白/复读段，不许原样回喂教模型继续演（真机缺陷）。

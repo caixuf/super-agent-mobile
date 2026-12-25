@@ -521,3 +521,4 @@ button.m-press-icon:active {
 @keyframes touch-float{to{transform:translate(-50%,-190%) scale(1.35);opacity:0}}
 @keyframes touch-breathe{0%,100%{scale:1}50%{scale:1.018}}
 @keyframes touch-dial-sway{50%{transform:rotate(7deg) translateY(-2px)}}
+@keyframes prop-buzz{0%,100%{transform:translateX(0)}25%{transform:translateX(-1.5px) rotate(-1.5deg)}50%{transform:translateX(1.5px) rotate(1.5deg)}75%{transform:translateX(-1px)}}

@@ -373,6 +373,8 @@ export function createProps(ctx) {
         tietieActive: !!touch?.tietieActive?.(),
         generateLine: touch?.generateLine || null,
         onTouchLine: touch?.onTouchLine || null,
+        onTouchEvent: touch?.onTouchEvent || null,
+        generateOutfitViews: touch?.generateOutfitViews || null,
         generateOutfit: touch?.generateOutfit || null,
         confirmDlg,
       };

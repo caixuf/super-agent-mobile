@@ -6,11 +6,14 @@ import { el } from './primitives.js';
 import {
   TOUCH_ACTIONS, zonesFor, zonesForAzimuth, zonesCalibrated, touchTier,
   createTouchState, evaluateTouch, stopTouch, resumeTouch, decayHeart, touchFacts,
+  coverRect, pointToImagePct, AVATAR25D_ASSET_SIZE,
+  personBoxFromPixels, zoneTransformFromBox, applyZoneTransform, invertZonePoint,
 } from '../modules/touch-interact.js';
 import { readTtsMode } from '../modules/greeting.js';
 import {
-  outfitsForTier, scenesForTier, propsForTier,
+  outfitsForTier, scenesForTier, propsForTier, propById,
   wardrobeImage, saveWardrobeImage, currentOutfit, setCurrentOutfit,
+  wardrobeViewSet, wardrobeCacheStats, clearWardrobeCache, VIEW_IDS,
 } from '../modules/wardrobe.js';
 import { persona3d, VIEW_PRESETS, PROPS_3D } from '../modules/avatar3d-zones.js';
 import { mountAvatar25d } from './avatar25d.js';
@@ -83,7 +86,27 @@ export function mountTouchInteract(root, props) {
     reducedMotion: reducedMotion(),
     onFps: (fps, worst) => { if (!mode3d) fpsTag.textContent = `${fps} fps · 2.5D（最差 ${worst}）`; },
   });
-  stage.append(bubble, sourceTag, meter, fpsTag, viewBar, handPointer);
+  const affectionTag = el('span', 'touch__affection');
+  affectionTag.hidden = true;
+  // 道具贴图叠加层：透明底道具 SVG + 男手持握，跟随触点，命中震动动画
+  const propOverlay = el('div', 'touch__prop-overlay');
+  propOverlay.setAttribute('aria-hidden', 'true');
+  propOverlay.innerHTML = '<img class="touch__prop-img" src="assets/prop-massager.webp" alt="">';
+  let propHideTimer = null;
+  function paintPropOverlay(clientX, clientY, show = false) {
+    // 默认不常驻：仅动作命中时出现 1.8s，随后淡出
+    if (!currentProp()?.overlay) { propOverlay.classList.remove('is-on'); return; }
+    if (show) {
+      propOverlay.classList.add('is-on');
+      clearTimeout(propHideTimer);
+      propHideTimer = setTimeout(() => propOverlay.classList.remove('is-on'), 1800);
+    }
+    const r = stage.getBoundingClientRect();
+    const px = clientX == null ? r.width * 0.68 : clientX - r.left;
+    const py = clientY == null ? r.height * 0.55 : clientY - r.top;
+    propOverlay.style.transform = `translate(${px - 40}px, ${py - 14}px)`;
+  }
+  stage.append(bubble, sourceTag, meter, affectionTag, fpsTag, viewBar, handPointer, propOverlay);
 
   const tabBar = el('div', 'touch__bar touch__tabs');
   let wardrobeTab = 'outfit';
@@ -258,10 +281,32 @@ export function mountTouchInteract(root, props) {
   }
   // 底图统一入口：探针 img 保尺寸口径，2.5D 引擎拿同图分层渲染；
   // 多视角/真表情资产只在默认装扮时对得上姿势，其余单图 2.5D 明说。
+  let zoneTransform = null; // 换装单图自动微调（多视角/默认装扮为 null 用逐角度表）
   function setStageImage(src, multiView = false) {
     img.src = src || '';
     engine25d.setPersona(personaId());
-    engine25d.setBase(src || '', { multiView });
+    const viewSrcs = multiView ? null : wardrobeViewSet(localStorage, personaId(), comboKey());
+    engine25d.setBase(src || '', { multiView, viewSrcs });
+    zoneTransform = null;
+    if (!multiView && !viewSrcs && src?.startsWith('data:image/')) {
+      // 同姿势复用坐标 + 人物包围盒自动微调，profile 按组合缓存
+      const profileKey = `sa_touch_zone_profile_${personaId()}_${comboKey()}`;
+      try { zoneTransform = JSON.parse(localStorage.getItem(profileKey) || 'null'); } catch { zoneTransform = null; }
+      if (!zoneTransform) {
+        const probe = new Image();
+        probe.onload = () => {
+          try {
+            const cv = document.createElement('canvas'); cv.width = 88; cv.height = 118;
+            const cx2 = cv.getContext('2d'); cx2.drawImage(probe, 0, 0, 88, 118);
+            const box = personBoxFromPixels(cx2.getImageData(0, 0, 88, 118));
+            zoneTransform = zoneTransformFromBox(box);
+            if (zoneTransform) localStorage.setItem(profileKey, JSON.stringify(zoneTransform));
+            if (stage.classList.contains('show-zones')) paintZones();
+          } catch { /* 估不准回落复用坐标，不乱漂 */ }
+        };
+        probe.src = src;
+      }
+    }
   }
   function paintHead() {
     const name = p.assistant?.name || '她';
@@ -271,7 +316,7 @@ export function mountTouchInteract(root, props) {
       !saved && comboKey() === 'daily|bedroom|none');
     paintOutfits();
     stage.setAttribute('aria-label', `和${name}互动，选动作后点她身上`);
-    paintChips();
+    paintChips(); paintPropOverlay();
     if (AVATAR3D_ENABLED && persona3d(personaId()) && enginePersona !== personaId() && !engine3d) void mount3d();
     else setMode3d(mode3d, true);
   }
@@ -279,13 +324,25 @@ export function mountTouchInteract(root, props) {
   // 不能按舞台百分比（cover 裁切/黑边都会让热区漂移）。
   function imageRect() {
     const r = stage.getBoundingClientRect();
-    const iw = img.naturalWidth || 720; const ih = img.naturalHeight || 1280;
-    const scale = Math.max(r.width / iw, r.height / ih); // cover 满屏，坐标按裁切矩形换算
-    const w = iw * scale; const h = ih * scale;
-    return { left: (r.width - w) * 0.5, top: (r.height - h) * 0.18, width: w, height: h, stage: r };
+    // 实际渲染图尺寸：多视角模式显示 880×1184 视角资产，img 探针是
+    // hero 720×1280，混用会让触点横坐标压偏（假阴性根因）。
+    const multi = !!engine25d.stats().multiView;
+    const iw = multi ? AVATAR25D_ASSET_SIZE.width : (img.naturalWidth || 720);
+    const ih = multi ? AVATAR25D_ASSET_SIZE.height : (img.naturalHeight || 1280);
+    return { ...coverRect(r.width, r.height, iw, ih), stage: r };
   }
   let outfitBusy = false;
-  const comboKey = () => `${currentOutfit(localStorage, personaId())}|${localStorage.getItem(`sa_touch_scene_${personaId()}`) || 'bedroom'}|${localStorage.getItem(`sa_touch_prop_${personaId()}`) || 'none'}`;
+  // 成人道具透明贴图叠加，不进组合图键、不触发生成零扣费；可选生成组合图才走确认卡缓存
+  const comboKey = () => {
+    const propId = localStorage.getItem(`sa_touch_prop_${personaId()}`) || 'none';
+    return `${currentOutfit(localStorage, personaId())}|${localStorage.getItem(`sa_touch_scene_${personaId()}`) || 'bedroom'}|${propById(propId)?.overlay ? 'none' : propId}`;
+  };
+  const currentProp = () => propById(localStorage.getItem(`sa_touch_prop_${personaId()}`) || 'none');
+  function paintAffection(stats) {
+    if (!stats) return;
+    affectionTag.hidden = false;
+    affectionTag.textContent = `亲密 ${stats.intimacy ?? '-'} · 好感 ${stats.affinity >= 0 ? '+' : ''}${stats.affinity ?? '-'} · 互动 ${stats.total ?? 0} 次`;
+  }
   function paintOutfits() {
     for (const t of tabBar.children) t.classList.toggle('is-on', t.dataset.tab === wardrobeTab);
     outfitBar.replaceChildren();
@@ -296,6 +353,7 @@ export function mountTouchInteract(root, props) {
       prop: localStorage.getItem(`sa_touch_prop_${personaId()}`) || 'none',
     }[wardrobeTab];
     for (const o of lists[wardrobeTab]) {
+      if (wardrobeTab === 'prop' && tier() === 0 && o.tier > 0) continue; // 亲密道具助理档隐藏
       const c = el('button', 'touch__chip touch__outfit', o.locked ? `${o.label}🔒` : o.label);
       c.type = 'button';
       c.classList.toggle('is-on', o.id === cur);
@@ -303,6 +361,49 @@ export function mountTouchInteract(root, props) {
       c.addEventListener('click', () => void pickWardrobe(o));
       outfitBar.append(c);
     }
+    // 组合图缓存可查可清 + 造型八视角生成（确认卡扣费先行，缓存后零生成）
+    const stats = wardrobeCacheStats(localStorage);
+    const cacheChip = el('button', 'touch__chip', `缓存 ${stats.count} 张 ${(stats.bytes / 1048576).toFixed(1)}MB · 清除`);
+    cacheChip.type = 'button';
+    cacheChip.addEventListener('click', async () => {
+      const ok = p.confirmDlg ? await p.confirmDlg({
+        title: '清除换装缓存？', body: `已缓存 ${stats.count} 张组合图（上限 ${stats.maxEntries} 张/${(stats.maxBytes / 1048576).toFixed(1)}MB，超限自动淘汰最久未用）。清除后重新选组合要重新生成扣费。`,
+        okLabel: '清除', cancelLabel: '保留',
+      }) : true;
+      if (ok) { clearWardrobeCache(localStorage, personaId()); setBubble('缓存清啦，记忆好感都还在。', 'notice'); paintOutfits(); }
+    });
+    outfitBar.append(cacheChip);
+    if (comboKey() !== 'daily|bedroom|none' && !wardrobeViewSet(localStorage, personaId(), comboKey())) {
+      const viewsChip = el('button', 'touch__chip', '生成八视角环绕');
+      viewsChip.type = 'button'; viewsChip.disabled = outfitBusy;
+      viewsChip.addEventListener('click', () => void generateViews());
+      outfitBar.append(viewsChip);
+    }
+  }
+  async function generateViews() {
+    if (typeof p.generateOutfitViews !== 'function') { setBubble('八视角生成还没接上。', 'error'); return; }
+    const ok = p.confirmDlg ? await p.confirmDlg({
+      title: '生成这个造型的八视角？',
+      body: '生成 8 张视角图约 ¥1.29（按张估算，实际以供应商账单为准），生成后按造型缓存，环绕零扣费；未生成时走单图 2.5D+自动热区。',
+      okLabel: '生成', cancelLabel: '先不',
+    }) : true;
+    if (!ok) return;
+    outfitBusy = true; paintOutfits();
+    setBubble('等我转一圈给你看…', 'thinking');
+    try {
+      const [outfitId, sceneId, propId] = comboKey().split('|');
+      const views = await p.generateOutfitViews({ personaId: personaId(), outfitId, sceneId, propId });
+      let saved = 0;
+      for (const id of VIEW_IDS) {
+        if (views?.[id] && saveWardrobeImage(localStorage, personaId(), `${comboKey()}|view-${id}`, views[id])) saved += 1;
+      }
+      if (saved >= 8) {
+        setStageImage(views.front);
+        setBubble('八视角好啦，拖着我转圈看。', 'notice');
+      } else setBubble(`只生成了 ${saved}/8 张，先单图陪你，缓存里的不重复扣费。`, 'error');
+    } catch (e) {
+      setBubble(`没生成成：${e?.message || e}`, 'error');
+    } finally { outfitBusy = false; paintOutfits(); setWardrobeOpen(false); }
   }
   function setWardrobeOpen(open) {
     wardrobe.hidden = !open;
@@ -326,6 +427,11 @@ export function mountTouchInteract(root, props) {
       }
       setBubble('换好啦，好看吗？夸我。', 'notice');
       paintOutfits(); setWardrobeOpen(false);
+      return;
+    }
+    if (wardrobeTab === 'prop' && o.overlay) {
+      paintOutfits(); setWardrobeOpen(false); paintPropOverlay();
+      setBubble(`${o.label}拿好啦，贴图叠加不生成新图，点她身上试试。`, 'notice');
       return;
     }
     const key = comboKey();
@@ -356,7 +462,8 @@ export function mountTouchInteract(root, props) {
   function paintZones() {
     stage.querySelectorAll('.touch__zone').forEach(n => n.remove());
     const ir = imageRect();
-    for (const z of zonesForAzimuth(personaId(), engine25d.stats().azimuth)) {
+    for (const raw of zonesForAzimuth(personaId(), engine25d.stats().azimuth)) {
+      const z = applyZoneTransform(raw, zoneTransform);
       const d = el('div', 'touch__zone');
       d.style.left = `${ir.left + z.x / 100 * ir.width}px`;
       d.style.top = `${ir.top + z.y / 100 * ir.height}px`;
@@ -431,7 +538,8 @@ export function mountTouchInteract(root, props) {
         });
         if (destroyed || token !== lineToken) return;
         if (r?.source !== 'model' || !r.text?.trim()) {
-          setBubble('模型没接上这一下，再碰我一次嘛。', 'error');
+          try { localStorage.setItem('sa_touch_line_error', JSON.stringify({ reason: r?.reason || 'empty', at: Date.now() })); } catch { /* 诊断落盘失败不挡台词 */ }
+          setBubble(`模型没接上这一下（${r?.reason || 'empty'}），再碰我一次嘛。`, 'error');
           return;
         }
         const text = r.text.trim();
@@ -452,6 +560,7 @@ export function mountTouchInteract(root, props) {
     handPointer.style.left = `${e.clientX - r.left}px`;
     handPointer.style.top = `${e.clientY - r.top}px`;
     handPointer.classList.add('is-visible');
+    paintPropOverlay(e.clientX, e.clientY);
     handPointer.classList.toggle('is-pressing', pressing);
     clearTimeout(handFadeTimer);
     if (e.pointerType !== 'mouse' && !pressing) {
@@ -480,13 +589,22 @@ export function mountTouchInteract(root, props) {
     // 点按/按住/短抚过口径不变（classifyTouchGesture 阈值 72px）。
     if (orbiting || classifyTouchGesture({ dx, dy, durationMs: Date.now() - downAt }) === 'orbit') {
       orbiting = false;
-      engine25d.orbitEnd(orbitVel);
+      // 按住停稳再松手不该带惯性飞走：末次移动超 250ms 速度清零
+      engine25d.orbitEnd(Date.now() - orbitLastT > 250 ? 0 : orbitVel);
+      // 惯性滑行期间热区跟随重绘，停稳后圈与身体同角度（旧圈残留=错位假象）
+      if (stage.classList.contains('show-zones')) {
+        const repaint = setInterval(() => {
+          if (destroyed || !stage.classList.contains('show-zones')) { clearInterval(repaint); return; }
+          paintZones();
+        }, 120);
+        setTimeout(() => { clearInterval(repaint); if (!destroyed) paintZones(); }, 1600);
+      }
       return;
     }
     const ir = imageRect();
     if (!ir.width || !ir.height) return;
-    const px = (e.clientX - ir.stage.left - ir.left) / ir.width * 100;
-    const py = (e.clientY - ir.stage.top - ir.top) / ir.height * 100;
+    const rawPt = pointToImagePct(ir, e.clientX - ir.stage.left, e.clientY - ir.stage.top);
+    const { px, py } = invertZonePoint(rawPt.px, rawPt.py, zoneTransform);
     const gesture = classifyTouchGesture({ dx, dy, durationMs: Date.now() - downAt });
     state = decayHeart(state);
     const result = evaluateTouch(state, {
@@ -494,6 +612,12 @@ export function mountTouchInteract(root, props) {
     });
     if (result.ok) {
       state = result.nextState;
+      const prop = currentProp();
+      result.event = { ...result.event, prop: prop.id, propLabel: prop.id === 'none' ? '' : prop.label };
+      try { paintAffection(p.onTouchEvent?.({ personaId: personaId(), event: result.event })); } catch { /* 记忆落账失败不打断互动 */ }
+      if (prop.id === 'massager') { try { navigator.vibrate?.([60, 40, 60]); } catch { /* 无震动硬件明说不假装 */ } }
+      paintPropOverlay(e.clientX, e.clientY, true);
+      propOverlay.classList.remove('is-buzz'); void propOverlay.offsetWidth; propOverlay.classList.add('is-buzz');
       meterNum.textContent = String(state.heart);
       fx(px, py);
       // 即时层同帧：形变回弹+脸红+表情（<100ms），台词仍走大模型
@@ -517,6 +641,7 @@ export function mountTouchInteract(root, props) {
       setBubble('好啦，继续吧，轻一点哦。', 'notice');
     } else {
       state = stopTouch(state);
+      try { paintAffection(p.onTouchEvent?.({ personaId: personaId(), event: { action: '停', stopped: true } })); } catch { /* 同上 */ }
       lineToken += 1;
       meterNum.textContent = '0';
       stopBtn.textContent = '继续';

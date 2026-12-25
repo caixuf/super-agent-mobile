@@ -342,6 +342,31 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
       };
     },
 
+    /** 互动页触摸事件：心动/害羞进 PAD，好感随部位档位/动作/道具涨；
+     *  停（stop）轻微回落。返回 snapshot + deltaAffinity。 */
+    processTouch(personaId, event = {}, { at = now() } = {}) {
+      const { key, e } = decayed(personaId, at);
+      const bump = (k, d) => { e[k] = clampVal(e[k] + d * (1 - Math.abs(e[k]) * 0.7)); };
+      let rawDelta = 0;
+      if (event.action === '停' || event.stopped) {
+        bump('arousal', -0.15); bump('pleasure', -0.03); rawDelta = -0.3;
+      } else {
+        const tier = Math.max(0, Math.min(2, event.tier || 0));
+        bump('pleasure', 0.10 + tier * 0.06);
+        bump('arousal', 0.12 + tier * 0.10 + (event.prop && event.prop !== 'none' ? 0.08 : 0));
+        bump('dominance', -0.03 - tier * 0.02); // 害羞躲闪感
+        rawDelta = (0.6 + tier * 0.7)
+          * (event.action === '亲' || event.action === '抱' ? 1.5 : 1)
+          * (event.prop && event.prop !== 'none' ? 1.4 : 1);
+        e.consecutiveFrustrated = 0;
+      }
+      e.lastTone = 'touch';
+      const deltaAffinity = applyAffinity(key, e, rawDelta, 'touch', at);
+      e.updatedAt = at;
+      save();
+      return { ...view(key, at), deltaAffinity };
+    },
+
     /** 审计尾巴（最近 n 条好感度变动，可查）。 */
     audit(personaId, limit = 20) {
       const s = load();

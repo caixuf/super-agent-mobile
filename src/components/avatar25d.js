@@ -18,6 +18,8 @@ export function mountAvatar25d(host, opts = {}) {
   let visible = true;
   let baseSrc = '';
   let multiView = false; // 仅糖糖默认装扮时多视角/表情资产才对得上姿势
+  let viewSrcs = null; // 换装造型八视角缓存 {viewId:dataUrl}，生成一次按造型缓存
+  const viewPath = (view) => viewSrcs?.[view.id] || avatar25dViewPath(personaId, view.id);
   let azimuth = 0;
   let orbitStartAzimuth = 0;
   let currentViewId = 'front';
@@ -170,8 +172,8 @@ export function mountAvatar25d(host, opts = {}) {
     currentViewId = (frac < 0.5 ? a : b).id;
     const setImg = (im, view, op) => {
       if (!viewAssets.has(view.id)) { im.style.opacity = '0'; return; }
-      const path = avatar25dViewPath(personaId, view.id);
-      if (!im.src.endsWith(path)) im.src = path;
+      const path = viewPath(view);
+      if (im.src !== path && !im.src.endsWith(path)) im.src = path;
       im.style.transition = 'none';
       im.style.opacity = String(op);
     };
@@ -196,17 +198,19 @@ export function mountAvatar25d(host, opts = {}) {
       azimuth = 0; currentViewId = 'front'; simTiltY = 0;
     },
     /** 换底图：multiView=true 表示糖糖默认装扮，多视角/表情资产对得上。 */
-    setBase(src, { multiView: mv = false } = {}) {
+    setBase(src, { multiView: mv = false, viewSrcs: vs = null } = {}) {
       baseSrc = src || '';
-      multiView = !!mv && hasAvatar25dAssets(personaId);
+      viewSrcs = vs && Object.keys(vs).length >= 8 ? vs : null;
+      multiView = viewSrcs ? true : (!!mv && hasAvatar25dAssets(personaId));
+      if (viewSrcs) { viewAssets.clear(); for (const id of Object.keys(viewSrcs)) viewAssets.add(id); }
       azimuth = 0; currentViewId = 'front'; simTiltY = 0;
       viewImg.style.opacity = '0'; viewImgB.style.opacity = '0';
       exprImg.style.opacity = '0';
       expr = 'calm'; blush.style.opacity = '0';
       // 多视角时底图必须用视角资产本身，禁止 hero 卧室图与 A-pose 视角/表情图
       // 不同构图叠加（旧图未撤冲突=双影黑影，用户亲动作复现确诊）。
-      setLayerSrc(multiView ? avatar25dViewPath(personaId, 'front') : baseSrc);
-      if (multiView && !probedOnce) probeAssets();
+      setLayerSrc(multiView ? viewPath(AVATAR25D_VIEWS[0]) : baseSrc);
+      if (multiView && !viewSrcs && !probedOnce) probeAssets(); else paintTag();
       if (multiView) renderViews();
       else paintTag();
       if (reduced) applyPose(nowS());
@@ -296,7 +300,7 @@ export function mountAvatar25d(host, opts = {}) {
       return {
         fps: fpsCounter.fps, worstFps: fpsCounter.worstFps,
         azimuth, view: currentViewId, expression: expr, reducedMotion: reduced,
-        mode: multiView && viewAssets.size ? 'multi-view' : 'single-image-2.5d',
+        mode: multiView && viewAssets.size ? 'multi-view' : 'single-image-2.5d', multiView,
         assets: { views: viewAssets.size, expressions: exprAssets.size },
       };
     },

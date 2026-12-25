@@ -15,6 +15,7 @@ import { voiceBridgeOrNull, validateVoicePlugin } from '../modules/voice.js';
 import { clearTraces as securityClearTraces, secureStore, privateModeGateState } from '../modules/security.js';
 import { avatarStore, ASSISTANT_PRESETS, imageToSquareDataUrl, MAX_IMAGE_DATA_URL } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
+import { recordTouch, touchHook, clearTouchMemory } from '../modules/touch-memory.js';
 import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.js';
 import { customPersonaStore, greetingForCustom } from '../modules/custom-persona.js';
 import { createMoments, scenePrompt } from '../modules/moments.js';
@@ -145,6 +146,8 @@ export function createAssembly(ctx) {
     let memories = [];
     try { memories = memory.list?.() || []; } catch { /* 记忆读不到不编 */ }
     const last = hookLedger.last(personaId);
+    const th = touchHook(localStorage, personaId);
+    if (th && last.key !== th.key) return th; // 互动记忆进主动/朋友圈钩子轮换
     return pickRecentHook({
       thread, memories, lastKey: last.key, lastKind: last.kind,
     });
@@ -1261,6 +1264,15 @@ export function createAssembly(ctx) {
       onTouchLine: ({ personaId, text }) => persistProactive({
         personaId, id: `touch-${Date.now()}`, text, at: Date.now(), kind: 'touch',
       }),
+      // 摸摸接记忆/好感/情绪：本地聚合不上传，私密模式不写不涨
+      onTouchEvent: ({ personaId, event }) => {
+        if (isPrivate()) return null;
+        const rec = recordTouch(localStorage, personaId, event);
+        const emo = emotion.processTouch(personaId, event);
+        const gain = event.stopped ? 0 : Math.max(1, Math.round(rec.gain));
+        const inti = gain ? createIntimacy({}).add(personaId, gain) : createIntimacy({}).get(personaId);
+        return { total: rec.total, affection: rec.affection, affinity: emo.affinity, intimacy: inti.score };
+      },
       // 换装生图：双锚 edits 锁脸同姿势，约 ¥0.143/张，确认在组件层
       generateOutfit: async ({ personaId, outfitId, sceneId, propId }) => {
         const referenceImages = await anchorReferenceImages(personaId);
@@ -1271,6 +1283,25 @@ export function createAssembly(ctx) {
         const raw = r.images?.[0]?.dataUrl || '';
         if (!raw) throw new Error('生图没返回图片');
         return { dataUrl: await compressGenerated(raw).catch(() => raw) };
+      },
+      // 造型八视角：同造型同场景逐角度生成，组件层按组合缓存，确认卡在组件层
+      generateOutfitViews: async ({ personaId, outfitId, sceneId, propId }) => {
+        const referenceImages = await anchorReferenceImages(personaId);
+        const views = [
+          ['front', '正面'], ['front-left45', '左前45度'], ['left90', '左侧90度'],
+          ['back-left135', '左后135度'], ['back', '背面'], ['back-right225', '右后225度'],
+          ['right90', '右侧90度'], ['front-right315', '右前315度'],
+        ];
+        const out = {};
+        for (const [id, label] of views) {
+          const r = await generateAvatarImages({
+            cfg: imageGenCfg(), count: 1, aspectRatio: '3:4', referenceImages,
+            prompt: `${outfitPrompt(personaId, outfitId, { hasReference: referenceImages.length > 0, sceneId, propId })}，${label}视角，纯色浅灰背景，全身完整`,
+          });
+          const raw = r.images?.[0]?.dataUrl || '';
+          if (raw) out[id] = await compressGenerated(raw).catch(() => raw);
+        }
+        return out;
       },
     },
   });
@@ -1624,7 +1655,7 @@ export function createAssembly(ctx) {
         careToastDay.clear();
         try { localStorage.removeItem(CARE_TOAST_KEY); } catch { /* 后端登记键再清 */ }
       });
-      await step('avatar', () => { avatarStore.invalidateAfterClear?.(); clearPersonaTraces(); });
+      await step('avatar', () => { avatarStore.invalidateAfterClear?.(); clearPersonaTraces(); clearTouchMemory(localStorage); });
       await step('phoneControl', async () => { await phoneControl.stopSession?.('清痕'); phoneControl.clearAudit?.(); });
       await step('localLlm', async () => {
         // 本地模型文件在 filesDir/models，清痕全清一并删（偏好键

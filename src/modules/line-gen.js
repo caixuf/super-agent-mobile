@@ -199,7 +199,9 @@ export function createLineGen({
         }
         return { text, source: 'model' };
       } catch (e) {
-        return { ...fb, reason: e?.code || 'generate-failed' };
+        lastReason = e?.code || 'generate-failed';
+        if (attempt === 0) continue; // 瞬时网络/超时重试一次，不一击回落
+        return { ...fb, reason: lastReason };
       }
     }
     return { ...fb, reason: lastReason };

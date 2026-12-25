@@ -12,7 +12,8 @@ test('互动页人物全屏：壳顶栏底栏收起，舞台铺满', () => {
   assert.match(css, /is-touch-immersive #footerMount\{display:none!important\}/);
   assert.match(css, /\.touch__stage\{position:absolute;inset:0/);
   assert.match(css, /object-position:50% 18%/);
-  assert.match(js, /\(r\.height - h\) \* 0\.18/); // 热区坐标跟裁切同口径
+  assert.match(js, /coverRect\(r\.width, r\.height, iw, ih\)/); // 热区坐标跟裁切同口径
+  assert.match(js, /AVATAR25D_ASSET_SIZE/); // 多视角用资产尺寸不用 hero 探针
 });
 
 test('控件默认压缩：换装收起、整组可收起再展开、选完自动收', () => {
