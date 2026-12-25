@@ -22,7 +22,7 @@ export function mountAvatar25d(host, opts = {}) {
   let orbitStartAzimuth = 0;
   let currentViewId = 'front';
   let expr = 'calm';
-  let exprTimer = null;
+  let exprTimer = null; let exprToken = 0;
   let azimuthTimer = null;
   const viewAssets = new Set();
   const exprAssets = new Set();
@@ -203,8 +203,11 @@ export function mountAvatar25d(host, opts = {}) {
       viewImg.style.opacity = '0'; viewImgB.style.opacity = '0';
       exprImg.style.opacity = '0';
       expr = 'calm'; blush.style.opacity = '0';
-      setLayerSrc(baseSrc);
+      // 多视角时底图必须用视角资产本身，禁止 hero 卧室图与 A-pose 视角/表情图
+      // 不同构图叠加（旧图未撤冲突=双影黑影，用户亲动作复现确诊）。
+      setLayerSrc(multiView ? avatar25dViewPath(personaId, 'front') : baseSrc);
       if (multiView && !probedOnce) probeAssets();
+      if (multiView) renderViews();
       else paintTag();
       if (reduced) applyPose(nowS());
     },
@@ -231,10 +234,12 @@ export function mountAvatar25d(host, opts = {}) {
       blush.style.opacity = backFacing ? '0' : String(blushLevel(expr, combo));
       const realFace = multiView && currentViewId === 'front' && exprAssets.has(expr) && expr !== 'calm';
       if (realFace) {
-        exprImg.src = avatar25dExprPath(personaId, expr);
+        exprToken += 1; exprImg.src = avatar25dExprPath(personaId, expr);
         exprImg.style.opacity = '1'; // 360ms 交叉淡化真换脸
       } else {
-        exprImg.style.opacity = '0'; // 无资产：形变+腮红模拟，tag 已明说
+        exprImg.style.opacity = '0'; // 旧表情层淡出即撤，禁止与新图长时间共存
+        const tk = ++exprToken;
+        setTimeout(() => { if (!destroyed && tk === exprToken) exprImg.removeAttribute('src'); }, 180);
       }
       clearTimeout(exprTimer);
       if (expr !== 'calm') {
