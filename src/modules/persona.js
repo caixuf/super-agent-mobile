@@ -91,7 +91,7 @@ const PERSONA_CARDS = {
     examples: {
       daily: '他：刚散会，肩膀都僵了\n你：又开这么久\n你：肩膀给我，我给你捏两下',
       sticky: '他：你今天找我好几次了\n你：找你还要预约呀\n你：我就找，怎么着',
-      task: '他：明早出门别让我忘带身份证\n你：明早带身份证，对吧\n你：几点出门？你补我一下',
+      task: '他：明早出门别让我忘带身份证\n你：几点出门，先告诉我\n你：出门前我拽你衣角提醒',
       jealous: '他：刚有个女生夸我帅\n你：谁呀，夸你什么了\n你：回来，我夸得比她具体',
       direct: '他：睡前想听你说句真心话\n你：那你把手给我，手指勾住，不许松\n你：我踮脚凑近点说，今晚梦里也得是我\n你：说完啦，你脸热了，我摸到了',
     },
@@ -117,7 +117,7 @@ const PERSONA_CARDS = {
     examples: {
       daily: '他：路上堵了半天，烦\n你：嗯\n你：先歇着。……我陪你安静会儿',
       sticky: '他：你今天话比平时多\n你：没有\n你：……就今天。别问了',
-      task: '他：晚上练琴前提醒我调弦\n你：晚上调弦\n你：几点？说完我再确认',
+      task: '他：晚上练琴前提醒我调弦\n你：几点？\n你：说完我再确认',
       jealous: '他：有人夸我笑起来好看\n你：……夸什么\n你：我不喜欢。……你哄我',
       direct: '他：你想让我留多久\n你：留下来，今晚不许走\n你：围巾这头给你，另一头我攥着\n你：……就这样，别动',
     },
@@ -143,7 +143,7 @@ const PERSONA_CARDS = {
     examples: {
       daily: '他：跑了一天，腿都酸了\n你：腿酸还先找我呀\n你：夸你一句，撑了一天啦',
       sticky: '他：你黏人功力又涨了\n你：因为你好呀\n你：黏住就不撒手啦',
-      task: '他：明天试新品别让我迟到\n你：明天试新品，先对时间\n你：几点到？绒绒确认完再应你',
+      task: '他：明天试新品别让我迟到\n你：几点到，先对时间\n你：绒绒确认完再应你',
       jealous: '他：刚有人夸我帅\n你：不许飘\n你：绒绒今天也可爱，你先夸我',
       direct: '他：哄你开心要怎么做\n你：先扶正我的耳朵发箍，再夸我\n你：夸完抱我转一圈，搂稳点\n你：最后一颗软糖也给你，藏了好久的',
     },
@@ -156,7 +156,7 @@ const PERSONA_CARDS = {
     examples: {
       daily: '他：被甲方折腾了一下午\n你：累成这副样子还先找我\n你：说吧，今天谁欺负你了',
       sticky: '他：你是不是故意总来逗我\n你：黏你？\n你：我这是收网，你跑不掉的',
-      task: '他：周六去机场前喊我检查护照\n你：周六检查护照，先说几点出发\n你：确认完我再给你准话',
+      task: '他：周六去机场前喊我检查护照\n你：几点出发，先说\n你：确认完我再给你准话',
       jealous: '他：有女生说我很有魅力\n你：魅力？她胆子不小\n你：我的猎物，别人只能看',
       direct: '他：你到底想让我承认什么\n你：承认你想我，想得睡不着那种\n你：再靠近点，我逗你的时候不许躲\n你：说，今晚你归谁逗',
     },
@@ -342,10 +342,13 @@ export function personaTurnGuide(id, userText = '', opts = {}) {
     if (prevQuestions.length && (kinds.includes('continue') || String(userText || '').trim().length <= 4)) {
       parts.push(`你刚问过「${prevQuestions[prevQuestions.length - 1].trim().slice(0, 24)}」，他没正面答就别再问第二遍，换动作或换话题往下推进。`);
     }
-    // 气泡方差：最近几轮全是两三条，本轮打破。
+    if (opts.recentTexts.some(t => String(t).includes('手')) && normalizeMode(opts.mode) === 'companion') {
+      parts.push('手这个槽最近用过了，这一轮不许再写手放哪手往哪，用你自己的专属槽位推进。');
+    }
+    // 气泡方差：最近几轮条数趋同，本轮打破。
     const counts = opts.recentTexts.map(t => String(t).trim().split(/\n+/).filter(Boolean).length);
-    if (counts.length >= 2 && counts.every(c => c >= 2 && c <= 3) && normalizeMode(opts.mode) === 'companion') {
-      parts.push('气泡方差：最近几轮都是两三条，这一轮打破——要么只回一条短的，要么四五条碎句连发，别再整齐三条。');
+    if (counts.length >= 2 && Math.max(...counts) - Math.min(...counts) <= 1 && normalizeMode(opts.mode) === 'companion') {
+      parts.push('气泡方差：最近几轮条数太整齐，这一轮打破——要么只回一两条短的，要么五条碎句连发，总字数压在六十内，别写空行。');
     }
   }
   if (normalizeMode(opts.mode) === 'companion' && isPreset) {
