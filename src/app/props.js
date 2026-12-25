@@ -22,7 +22,7 @@ export function createProps(ctx) {
     store, navigate, refreshAll, refreshHost, refreshSecretaryPerms,
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
-    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments,
+    getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments, touch = null,
     chatWithTools = null, toolLayer = null, localLlm = null,
   } = ctx;
   const goto = route => navigate(route);
@@ -59,11 +59,7 @@ export function createProps(ctx) {
         if (store.get().avatarExpression === ev) store.set({ avatarExpression: null });
       }, ev.until - Date.now() + 100);
     },
-    onAvatarTap: () => {
-      // 点她：害羞与心动交替（摸头钩子）
-      const cur = store.get().avatarEvent?.state;
-      cb.onAvatarEvent(cur === 'shy' ? 'love' : 'shy');
-    },
+    onAvatarTap: () => goto('touch'), // 点头像/大图进全屏互动页（完整形象）
     onGotoMemory: () => goto('memory'),
     toast: (m, o) => toast(m, o),
     onThemeChange: theme => applyTheme(theme),
@@ -372,6 +368,14 @@ export function createProps(ctx) {
         ...base, moments, personaMap: momentsPersonaMap(), toast: cb.toast, confirmDlg,
         privateMode: !!s.privateMode, onCountsChange: cb.refreshAll,
       };
+      case 'touch': return {
+        ...base, onBack: () => goto('chat'),
+        tietieActive: !!touch?.tietieActive?.(),
+        generateLine: touch?.generateLine || null,
+        onTouchLine: touch?.onTouchLine || null,
+        generateOutfit: touch?.generateOutfit || null,
+        confirmDlg,
+      };
       case 'user-avatar': return {
         ...base, mode: 'user', llm, onBack: () => goto('me'), onGoto: cb.goto,
       };
@@ -392,4 +396,5 @@ export const ROUTE_DEPS = {
   avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],
   'user-avatar': ['theme', 'user', 'llmConfigured', 'privateMode'],
   moments: ['theme', 'assistant', 'intimacy', 'privateMode'],
+  touch: ['theme', 'assistant', 'intimacy', 'privateMode'],
 };

@@ -1,0 +1,52 @@
+/* 形象互动页：全屏全身图 + 动作条，去面板化，图是唯一主角 */
+.touch{padding:0!important}
+.touch__wrap{display:flex;flex-direction:column;height:100%;min-height:0}
+.touch__head{display:flex;align-items:center;gap:10px;padding:10px 14px}
+.touch__title{flex:1;font-weight:700;font-size:16px}
+.touch__btn{border:1px solid var(--line,#f3dde6);background:var(--surface,#fff);color:inherit;
+  border-radius:999px;padding:0 14px;font-size:14px;height:44px;min-height:44px;cursor:pointer}
+.touch__btn.is-on{background:#ff6b9d;color:#fff;border-color:#ff6b9d}
+.touch__stage{position:relative;flex:1;min-height:44px;overflow:hidden;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;touch-action:manipulation;user-select:none;background:#fff5f8}
+.touch__img{width:100%;height:100%;object-fit:cover;display:block;
+  transition:transform .35s;pointer-events:none}
+.touch__stage.is-reacting .touch__img{animation:touch-sway .6s ease}
+.touch__bubble{position:absolute;left:14px;right:76px;top:14px;background:rgba(255,255,255,.94);
+  border-radius:16px 16px 16px 4px;padding:10px 12px;font-size:14px;line-height:1.45;color:#3a2430;
+  box-shadow:0 6px 20px rgba(0,0,0,.12);min-height:44px;pointer-events:none}
+.touch__source{position:absolute;left:14px;top:calc(14px + 52px);font-size:11px;color:#c2607f;
+  background:rgba(255,255,255,.85);border-radius:99px;padding:2px 8px;pointer-events:none}
+.touch__meter{position:absolute;right:12px;top:14px;background:rgba(255,255,255,.9);
+  border-radius:14px;padding:7px 10px;font-size:11px;text-align:center;color:#c2607f;pointer-events:none}
+.touch__meter b{display:block;font-size:17px;color:#ff4d87}
+.touch__zone{position:absolute;border:1.5px dashed rgba(255,60,120,.75);
+  background:rgba(255,107,157,.14);border-radius:50%;transform:translate(-50%,-50%);
+  display:none;pointer-events:none}
+.touch__zone i{position:absolute;left:50%;top:-9px;transform:translateX(-50%);font-style:normal;
+  font-size:10px;background:#ff6b9d;color:#fff;border-radius:99px;padding:1px 6px;white-space:nowrap}
+.touch__stage.show-zones .touch__zone{display:block}
+.touch__ripple{position:absolute;width:18px;height:18px;border:3px solid #ff6b9d;border-radius:50%;
+  transform:translate(-50%,-50%);animation:touch-rip .7s ease-out forwards;pointer-events:none}
+.touch__heart{position:absolute;color:#ff4d87;font-size:20px;transform:translate(-50%,-50%);
+  animation:touch-float 1.1s ease-out forwards;pointer-events:none}
+.touch__bar{display:flex;gap:7px;flex-wrap:nowrap;overflow-x:auto;padding:10px 14px 4px;scrollbar-width:none}
+.touch__chip{border:1.5px solid #ffc2d4;background:#fff;color:#a03d5f;border-radius:999px;
+  padding:0 18px;font-size:16px;height:44px;min-height:44px;flex:0 0 auto;cursor:pointer}
+.touch__chip.is-on{background:#ff6b9d;color:#fff;border-color:#ff6b9d;font-weight:700}
+.touch__chip:disabled{opacity:.32}
+.touch__foot{display:flex;align-items:center;gap:12px;padding:8px 14px 16px}
+.touch__stop{border:0;border-radius:12px;padding:0 22px;font-size:15px;height:44px;min-height:44px;font-weight:700;
+  background:#ffe1e1;color:#c22;cursor:pointer}
+.touch__hint{font-size:13px;opacity:.65}
+@media (prefers-reduced-motion:reduce){
+  .touch__stage.is-reacting .touch__img{animation:none}
+  .touch__ripple,.touch__heart{animation:none;opacity:0}
+}
+.touch__outfits{padding-top:8px}
+.touch__outfit{font-size:14px;height:38px;min-height:44px}
+.touch__stage.is-alive .touch__img{animation:touch-breathe 4.6s ease-in-out infinite}
+.touch__stage[data-idle="tilt-l"] .touch__img{transform:rotate(-2.2deg) scale(1.015)}
+.touch__stage[data-idle="tilt-r"] .touch__img{transform:rotate(2.2deg) scale(1.015)}
+.touch__stage[data-idle="lean"] .touch__img{transform:scale(1.06) translateY(1.5%)}
+.touch__stage[data-idle="hop"] .touch__img{transform:translateY(-2.4%) scale(1.02)}
+.touch__img{rotate:var(--gaze,0deg)}

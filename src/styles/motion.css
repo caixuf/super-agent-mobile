@@ -515,3 +515,8 @@ button.m-press-icon:active {
   45% { transform: rotate(2.6deg) translate(0.6%, 1.6%) scale(0.994); }
   70% { transform: rotate(0.4deg) translateY(0.2%) scale(0.998); }
 }
+/* 形象互动页动效（keyframes 单份收口） */
+@keyframes touch-sway{25%{transform:rotate(-1.1deg) scale(1.012)}60%{transform:rotate(.9deg)}}
+@keyframes touch-rip{to{width:86px;height:86px;opacity:0}}
+@keyframes touch-float{to{transform:translate(-50%,-190%) scale(1.35);opacity:0}}
+@keyframes touch-breathe{0%,100%{scale:1}50%{scale:1.018}}

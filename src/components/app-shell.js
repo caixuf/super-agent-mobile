@@ -26,6 +26,7 @@ export const ROUTES = [
   { key: 'avatar', label: '换个形象', icon: 'sparkles', secondary: true },
   { key: 'user-avatar', label: '我的头像', icon: 'user', secondary: true },
   { key: 'moments', label: '她的朋友圈', icon: 'image', secondary: true },
+  { key: 'touch', label: '形象互动', icon: 'heart-fill', secondary: true },
 ];
 const ROUTE_KEYS = ROUTES.map(r => r.key);
 const TAB_ROUTES = ROUTES.filter(r => !r.secondary);
@@ -82,6 +83,7 @@ const PLACEHOLDER = {
   avatar: { icon: 'sparkles', title: '形象库正在装配中', body: '形象组件还没到齐，当前形象不受影响。' },
   'user-avatar': { icon: 'user', title: '头像页正在装配中', body: '头像组件还没到齐，当前头像不受影响。' },
   moments: { icon: 'image', title: '朋友圈正在装配中', body: '朋友圈组件还没到齐，她的动态都还在手机里。' },
+  touch: { icon: 'heart-fill', title: '互动页正在装配中', body: '互动组件还没到齐，先回聊天陪她说话。' },
 };
 
 export function mountAppShell(root, props) {
@@ -135,6 +137,15 @@ export function mountAppShell(root, props) {
   topbar.append(drawerBtn, avatar, who, themeBtn);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
+  // 点头像出完整形象进互动页（用户定版入口）
+  avatar.setAttribute('role', 'button');
+  avatar.setAttribute('tabindex', '0');
+  avatar.setAttribute('aria-label', '打开形象互动');
+  avatar.style.cursor = 'pointer';
+  avatar.addEventListener('click', () => navigate('touch'));
+  avatar.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('touch'); }
+  });
   drawerBtn.addEventListener('click', () => setDrawer(!drawerOpen));
 
   // ---------- 左侧抽屉（308px）：DOM/渲染/焦点陷阱在抽屉件
@@ -511,7 +522,8 @@ export function mountAppShell(root, props) {
       for (const r of ROUTES) {
         const on = r.key === s.route;
         const screen = screens[r.key];
-        if (on && screen.hidden) {
+        if (!screen) { /* 屏挂载点缺席不拖垮壳 */ }
+        else if (on && screen.hidden) {
           screen.hidden = false;
           screen.classList.remove('m-screen-enter',
             'm-screen-enter--from-right', 'm-screen-enter--from-left');

@@ -31,7 +31,8 @@ import {
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
 import { lineGen, pickRecentHook, hookLedger } from '../modules/line-gen.js';
-import { maybeAutoUpgradeTietie } from '../modules/plugin-pack.js';
+import { maybeAutoUpgradeTietie, activePluginPack } from '../modules/plugin-pack.js';
+import { outfitPrompt } from '../modules/wardrobe.js';
 import { createPhoneControl } from '../modules/phone-control.js';
 import {
   createDefaultLocalLlm, readLocalLlmPref, routeChatWithLocalFallback,
@@ -48,6 +49,7 @@ const REGISTRY = {
   avatar: { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
   'user-avatar': { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
   moments: { file: 'components/moments.js', mounts: ['mountMoments'] },
+  touch: { file: 'components/touch-interact.js', mounts: ['mountTouchInteract'] },
 };
 
 export function createAssembly(ctx) {
@@ -1253,6 +1255,24 @@ export function createAssembly(ctx) {
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
     chatTool: handleChatTool, personaDraftAction, moments: momentsApi,
+    touch: {
+      tietieActive: () => { try { return activePluginPack(localStorage)?.id === 'tietie'; } catch { return false; } },
+      generateLine,
+      onTouchLine: ({ personaId, text }) => persistProactive({
+        personaId, id: `touch-${Date.now()}`, text, at: Date.now(), kind: 'touch',
+      }),
+      // 换装生图：双锚 edits 锁脸同姿势，约 ¥0.143/张，确认在组件层
+      generateOutfit: async ({ personaId, outfitId, sceneId, propId }) => {
+        const referenceImages = await anchorReferenceImages(personaId);
+        const r = await generateAvatarImages({
+          cfg: imageGenCfg(), count: 1, aspectRatio: '3:4', referenceImages,
+          prompt: outfitPrompt(personaId, outfitId, { hasReference: referenceImages.length > 0, sceneId, propId }),
+        });
+        const raw = r.images?.[0]?.dataUrl || '';
+        if (!raw) throw new Error('生图没返回图片');
+        return { dataUrl: await compressGenerated(raw).catch(() => raw) };
+      },
+    },
   });
 
   function refreshCounts() {
