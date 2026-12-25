@@ -73,10 +73,12 @@ test('覆盖缺说话规则：生效自动补尾巴，存的文本不改，状�
   assert.equal(getSystemPromptOverride(storage), '你是小桃，甜甜的。');
   assert.deepEqual(systemPromptOverrideStatus(storage),
     { hasOverride: true, missingStyleRule: true, frozenDefaultLike: false });
-  // 自带规则的覆盖不重复补
+  // 自带规则的覆盖不重复补尾巴，缺内置技能段时补技能段
   const s2 = fakeStorage();
   setSystemPromptOverride(`你是小桃。${STYLE_TAIL}`, s2);
-  assert.equal(effectiveSystemPrompt('人设', s2), `你是小桃。${STYLE_TAIL}`);
+  const eff2 = effectiveSystemPrompt('人设', s2);
+  assert.ok(eff2.startsWith(`你是小桃。${STYLE_TAIL}`));
+  assert.ok(eff2.includes('连接信号'));
   assert.equal(systemPromptOverrideStatus(s2).missingStyleRule, false);
 });
 

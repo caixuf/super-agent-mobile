@@ -21,6 +21,8 @@
 // （禁括号旁白）时，生效提示词末尾自动补 STYLE_TAIL——与记忆
 // 片段同口径，不进可编辑文本，设置页明示，不静默改用户文本。
 
+import { AGENT_SKILLS_PROMPT, hasAgentSkills } from './agent-skills.js';
+
 export const SYSTEM_PROMPT_KEY = 'sa_system_prompt_v1';
 export const SYSTEM_PROMPT_MAX = 8000;
 
@@ -80,7 +82,7 @@ export function defaultSystemPrompt(personaText) {
   const persona = String(personaText || '').trim()
     || '你是用户的个人助理小桃，甜美灵动、亲切自然，像贴心小秘书一样说话。';
   const tail = persona.includes('短句连发') ? STYLE_TAIL_CORE : STYLE_TAIL_CORE + HUMAN_CHAT_STYLE;
-  return `${persona}\n${MEMORY_AND_TOOLS}\n${tail}`;
+  return `${persona}\n${MEMORY_AND_TOOLS}\n${AGENT_SKILLS_PROMPT}\n${tail}`;
 }
 
 function defaultStorage() {
@@ -186,5 +188,7 @@ export function systemPromptOverrideStatus(storage = defaultStorage(), personaId
 export function effectiveSystemPrompt(personaText, storage = defaultStorage(), personaId = 'xiaotao') {
   const override = getSystemPromptOverride(storage, personaId);
   if (!override.trim()) return defaultSystemPrompt(personaText);
-  return hasStyleRule(override) ? override : `${override.trim()}\n${STYLE_TAIL}`;
+  let out = hasStyleRule(override) ? override : `${override.trim()}\n${STYLE_TAIL}`;
+  if (!hasAgentSkills(out)) out = `${out.trim()}\n${AGENT_SKILLS_PROMPT}`;
+  return out;
 }
