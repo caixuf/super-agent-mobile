@@ -80,6 +80,15 @@ test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未
   assert.match(tp.note, /未实测/);
   assert.ok(tp.fallbackModels.includes('qwen3.7-max'));
   assert.equal(tp.imageGen.supported, false);
+  // OpenDesign 中国站：真 key 清单实测 35 模型（2026-12-25），生图未适配明说
+  const od = providerById('opendesign-cn');
+  assert.equal(od.base, 'https://api.opendesign.cn/v1');
+  assert.equal(od.protocol, 'openai');
+  assert.equal(providerByBase(od.base, 'openai').id, 'opendesign-cn');
+  assert.equal(modelsUrl(od.base), `${od.base}/models`);
+  assert.ok(od.fallbackModels.includes('deepseek-v4.1-flash'));
+  assert.equal(od.imageGen.supported, false);
+  assert.match(od.note, /Seedream/);
   assert.ok(providerById('custom-openai'));
   assert.ok(providerById('custom-anthropic'));
   // 旧预设 id 别名认供应商

@@ -17,7 +17,7 @@
 
 ## 供应商 vision 能力
 
-目录 15 家全标 `vision`（`src/modules/providers.js`），
+目录 16 家全标 `vision`（`src/modules/providers.js`），
 `visionSupport(providerId, model)` 三档：
 
 | 档 | 含义 | 行为 |

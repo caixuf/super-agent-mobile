@@ -232,6 +232,15 @@ export const PROVIDERS = [
     vision: { supported: 'unknown', note: '取决于所选模型是否带视觉，可试发，未实测。' },
   },
   {
+    id: 'opendesign-cn', label: 'OpenDesign 中国站', vendor: 'OpenDesign',
+    protocol: 'openai', base: 'https://api.opendesign.cn/v1',
+    auth: 'api_key', source: 'official', verified: true,
+    fallbackModels: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k3', 'minimax-m4', 'qwen3.8-max'],
+    note: '填 OpenDesign 中国站订阅的 key（sk-amr- 开头），模型列表自动拉。2026-12-25 真 key 实测清单 35 个：聊天含 DeepSeek/GLM/Kimi/MiniMax/Qwen/MiMo 多模态系，另有 Seedream 生图与 Seedance/Wan 视频模型在清单内。',
+    imageGen: { supported: false, note: '清单里有 Seedream 生图模型，但小桃生图链路尚未适配这家接口；想生图暂换 MiniMax 国内的 key。' },
+    vision: { supported: 'unknown', note: '清单声明多款模型支持图片/视频输入，识图可试发，真机样本待验。' },
+  },
+  {
     id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
     protocol: 'openai', base: '',
     auth: 'api_key', source: 'custom', verified: false,
