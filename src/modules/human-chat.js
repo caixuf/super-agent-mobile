@@ -13,7 +13,7 @@
 /** 闲聊字数预算（提示词与拆分共用口径）。 */
 export const CASUAL_TOTAL_MAX = 90; // 闲聊总长软顶，超了仍拆但不截断内容
 export const BUBBLE_MAX = 30; // 单气泡软顶（字）
-export const BUBBLE_COUNT_MAX = 4;
+export const BUBBLE_COUNT_MAX = 5;
 
 /** 模板腔库存词：AB 量化与提示词禁单同源。命中越多越像模板。 */
 export const STOCK_PHRASES = Object.freeze([
@@ -69,7 +69,7 @@ function splitLongPiece(piece) {
 
 /**
  * 回复拆连发气泡：换行优先（模型按提示词一条一行），其次句读。
- * 认真内容（代码/列表/长文）原样一条；闲聊拆 1–4 条短气泡，
+ * 认真内容（代码/列表/长文）原样一条；闲聊拆 1–5 条短气泡，
  * 内容一字不丢（拼接去空白等于原文去空白）。
  */
 export function splitBubbles(text, { serious = false } = {}) {

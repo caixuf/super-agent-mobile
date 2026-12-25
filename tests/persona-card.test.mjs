@@ -155,3 +155,24 @@ test('sao冲9.5：续推进分类+招数库+糖糖拟人秘籍+动态避让', ()
   assert.match(d, /三步走完/);
   assert.match(d, /命令掌控/);
 });
+
+test('冲9 r3：逼答配额+小桃身体签名+未答禁复问+气泡方差', () => {
+  // direct 示例末行逼答问句 ≤2/8（只留掌控/逗人型）
+  const ends = Object.values(PERSONA_CARDS).map(c => c.examples.direct.split('\n').pop());
+  const interrog = ends.filter(l => /[？?]$/.test(l.trim()) || /说[，,]|是不是|想不想|归谁/.test(l));
+  assert.ok(interrog.length <= 2, `逼答末行 ${interrog.length}/8`);
+  // 小桃身体签名在、报数审计不在
+  const xt = PERSONA_CARDS.xiaotao.examples.direct + PERSONAS.xiaotao.systemPrompt('companion');
+  assert.match(xt, /勾住|踮脚|衣角|围裙系带/);
+  assert.ok(!/几点睡、睡前想谁|管我一辈子/.test(xt));
+  // 最近用过逼答 -> 本轮禁问句收尾
+  const g = personaTurnGuide('xiaotao', '然后呢', { mode: 'companion', recentTexts: ['想我了没？', '说，是不是只想我'] });
+  assert.match(g, /逼答配额已用/);
+  assert.match(g, /别再问第二遍/);
+  // 没用过逼答不触发配额
+  const g2 = personaTurnGuide('xiaotao', '想你了，今晚怎么陪我', { mode: 'companion', recentTexts: ['嗯，陪你', '就这样靠着'] });
+  assert.ok(!g2.includes('逼答配额已用'));
+  // 气泡方差提示
+  const g3 = personaTurnGuide('tangtang', '想你了', { mode: 'companion', recentTexts: ['一句\n两句', '一句\n两句\n三句'] });
+  assert.match(g3, /气泡方差/);
+});
