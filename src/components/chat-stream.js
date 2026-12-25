@@ -1176,6 +1176,7 @@ export function mountChatStream(el, props = {}) {
     const personaGuide = personaTurnGuide(state.presetId, userText, {
       mode: state.intimacyMode,
       shareLife: !priorAssistant || Date.now() - Number(priorAssistant.at || 0) > 6 * 3600e3,
+      recentTexts: messages.filter((m) => m.role === 'assistant' && m.text).slice(-4).map((m) => m.text),
     });
     const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId)
       + (personaGuide ? `\n${personaGuide}` : '') + ctxGuide

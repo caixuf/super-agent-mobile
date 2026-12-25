@@ -74,7 +74,7 @@ test('P0-5 示例不照抄：八形象问法各异且每轮只注入一组', () 
   const guide = personaTurnGuide('xiaotao', '提醒我周五交材料', { mode: 'companion' });
   assert.ok(guide.includes(PERSONA_CARDS.xiaotao.examples.task));
   assert.ok(!guide.includes(PERSONA_CARDS.xiaotao.examples.direct));
-  assert.match(guide, /禁止复用示例的话题、名词、句式和收尾/);
+  assert.match(guide, /禁止复用话题、名词、句式和收尾/);
 });
 
 test('角色卡与真实档案齐全，提示词不枚举库存词', () => {
@@ -139,4 +139,19 @@ test('复评二轮：pending日期锚/标题清洗/假成功变体/周期明说'
     assert.match(guardFakeToolReceipt(claim, '提醒我周五交材料', [], 'lanjie'), /还没设上/, claim);
   }
   assert.equal(guardFakeToolReceipt('我记着这事，还没设上，几点？', '提醒我周五交材料', []), '我记着这事，还没设上，几点？');
+});
+
+test('sao冲9.5：续推进分类+招数库+糖糖拟人秘籍+动态避让', () => {
+  for (const t of ['然后呢', '继续', '别停', '接下来呢']) {
+    assert.equal(personaTurnKind(t), 'continue', t);
+  }
+  assert.equal(personaTurnKind('亲我一下'), 'direct');
+  const g = personaTurnGuide('tangtang', '然后呢', { mode: 'companion', recentTexts: ['抱着我听声音'] });
+  assert.match(g, /续推进轮/);
+  assert.match(g, /拟人秘籍/);
+  assert.match(g, /已用过这些说法：抱、声音/);
+  assert.match(g, /强度不许比示例更含糊/);
+  const d = personaTurnGuide('lanjie', '想你了，今晚你想我怎么陪你', { mode: 'companion' });
+  assert.match(d, /三步走完/);
+  assert.match(d, /命令掌控/);
 });

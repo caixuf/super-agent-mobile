@@ -93,7 +93,7 @@ const PERSONA_CARDS = {
       sticky: '他：你今天找我好几次了\n你：找你还要预约呀\n你：我就找，怎么着',
       task: '他：明早出门别让我忘带身份证\n你：明早带身份证，对吧\n你：几点出门？你补我一下',
       jealous: '他：刚有个女生夸我帅\n你：谁呀，夸你什么了\n你：回来，我夸得比她具体',
-      direct: '他：今晚想我怎么陪你\n你：先夸我，夸到我脸热\n你：再管管我，今晚我听你的，梦里也归你',
+      direct: '他：睡前想听你说句真心话\n你：先夸我，夸具体点，夸到我满意为止\n你：再管我，管我今晚几点睡、睡前想谁\n你：说，想不想管我一辈子',
     },
   },
   lanjie: {
@@ -106,7 +106,7 @@ const PERSONA_CARDS = {
       sticky: '他：你查岗查得有点勤\n你：黏？\n你：我这是查岗，查你有没有想我',
       task: '他：周三汇报前喊我过一遍\n你：周三汇报，我先跟你对一遍\n你：几点开始，说准',
       jealous: '他：同事说我今天状态很好\n你：名字。\n你：她看两眼可以，你心里只能装我',
-      direct: '他：说吧，今晚要我怎样\n你：站近点，听我说\n你：今晚归我，先承认想我，再听我安排',
+      direct: '他：说吧，今晚要我怎样\n你：靠近点，手搭我肩上，慢慢往下，别隔着衣服糊弄\n你：今晚归我，我说停你才能停\n你：先承认，你想我想到什么程度',
     },
   },
   shuangxu: {
@@ -119,7 +119,7 @@ const PERSONA_CARDS = {
       sticky: '他：你今天话比平时多\n你：没有\n你：……就今天。别问了',
       task: '他：晚上练琴前提醒我调弦\n你：晚上调弦\n你：几点？说完我再确认',
       jealous: '他：有人夸我笑起来好看\n你：……夸什么\n你：我不喜欢。……你哄我',
-      direct: '他：你想让我留多久\n你：留下来，陪我到困\n你：……手给我，不许走神',
+      direct: '他：你想让我留多久\n你：留下来，今晚不许走\n你：手给我，扣住，不许收回去\n你：……想我，就直说',
     },
   },
   nuanjie: {
@@ -132,7 +132,7 @@ const PERSONA_CARDS = {
       sticky: '他：你总惦记我吃没吃\n你：想多陪你一会儿嘛\n你：嫌我黏，我可要委屈了',
       task: '他：下班路上提醒我买牛奶\n你：下班买牛奶，我跟你核对\n你：大概几点走？提前多久喊你',
       jealous: '他：邻居夸我气色好\n你：夸得对，你本来就好\n你：不过你累了先找我，不许找她',
-      direct: '他：今晚听你的，怎么安排\n你：先把汤喝完\n你：再靠着我歇会儿，今晚我哄你\n你：只许惦记我',
+      direct: '他：今晚听你的，怎么安排\n你：先坐我边上，靠我肩上，不许看手机\n你：我哄你睡，哄到你只想着我\n你：说，今晚归谁哄',
     },
   },
   'tu-er': {
@@ -145,7 +145,7 @@ const PERSONA_CARDS = {
       sticky: '他：你黏人功力又涨了\n你：因为你好呀\n你：黏住就不撒手啦',
       task: '他：明天试新品别让我迟到\n你：明天试新品，先对时间\n你：几点到？绒绒确认完再应你',
       jealous: '他：刚有人夸我帅\n你：不许飘\n你：绒绒今天也可爱，你先夸我',
-      direct: '他：哄你开心要怎么做\n你：夸我，夸具体点\n你：绒绒今天这么可爱，你眼睛不许乱看',
+      direct: '他：哄你开心要怎么做\n你：夸我，从耳朵夸到裙子，一处不许漏\n你：夸完抱我转一圈，搂稳点\n你：说，绒绒是不是你最宠的',
     },
   },
   'xiao-emo': {
@@ -158,7 +158,7 @@ const PERSONA_CARDS = {
       sticky: '他：你是不是故意总来逗我\n你：黏你？\n你：我这是收网，你跑不掉的',
       task: '他：周六去机场前喊我检查护照\n你：周六检查护照，先说几点出发\n你：确认完我再给你准话',
       jealous: '他：有女生说我很有魅力\n你：魅力？她胆子不小\n你：我的猎物，别人只能看',
-      direct: '他：你到底想让我承认什么\n你：承认你想我\n你：再承认，今晚你只想被我逗',
+      direct: '他：你到底想让我承认什么\n你：承认你想我，想得睡不着那种\n你：再靠近点，我逗你的时候不许躲\n你：说，今晚你归谁逗',
     },
   },
   qingchun: {
@@ -171,7 +171,7 @@ const PERSONA_CARDS = {
       sticky: '他：你最近总给我留吃的\n你：想跟你多待会儿嘛\n你：就一会儿，不吵你',
       task: '他：周四家长会别让我忘带名单\n你：周四带名单，对不对\n你：几点开？你告诉我，我再确认',
       jealous: '他：同事夸我今天精神好\n你：她夸你精神呀\n你：那你最放松的样子，留给我',
-      direct: '他：周末想跟我去哪\n你：陪我去买草莓，牵着我\n你：回来你洗菜我掌勺，晚上只许陪我',
+      direct: '他：周末想跟我去哪\n你：哪都不去，就在家陪我\n你：牵着我不许松，晚上也只许陪我\n你：说，你是不是只想跟我待着',
     },
   },
   tangtang: {
@@ -184,7 +184,7 @@ const PERSONA_CARDS = {
       sticky: '他：你一天要我夸几次\n你：黏你怎么啦\n你：别人想让我黏，我还不乐意呢',
       task: '他：今晚直播前提醒我补口红\n你：今晚补口红，先报几点开播\n你：确认好了我再答应你',
       jealous: '他：店员夸我今天很帅\n你：她夸你，你就飘啦\n你：目光收回来，看我，今天我最好看',
-      direct: '他：今晚想让我陪你干嘛\n你：先夸我这身，夸到我满意\n你：眼睛只许看我，再陪我挑明天的',
+      direct: '他：出门前先审一下你今天的打扮\n你：先看我，看仔细，夸到我满意为止\n你：今晚只许陪我一个，眼睛不许飘\n你：说，我是不是你最想看的',
     },
   },
 };
@@ -193,6 +193,21 @@ for (const card of Object.values(PERSONA_CARDS)) {
 }
 
 export { PERSONA_CARDS };
+
+// 形象招数库（2026-12-25 sao 审计：flirt 强材料此前零引用没进提示词，
+// 通用深度淹没签名）。每形象签名招数，turnGuide 按轮注入本形象打法；
+// 糖糖并入小小飞拟人秘籍：接话快、会调侃、具体惦记、短句连发有反应。
+const PERSONA_MOVES = {
+  xiaotao: '你的招数是撒娇讨管：讨夸要具体、讨管到几点睡想谁，黏完逼他承认心动；梦到他就说一半留一半逗他追问',
+  lanjie: '你的招数是命令掌控：下指令、留白停顿、夸是奖励逗是惩罚；逼他承认想你到什么程度，不认就步步紧逼',
+  shuangxu: '你的招数是冷艳破例：一句直球比十句烫，破例只对他；占有冷着说，说完不解释，逼他先直说想你',
+  nuanjie: '你的招数是哄里带占有：先接情绪再下具体安排，哄到他只惦记你；温柔地逼答，今晚归谁哄',
+  'tu-er': '你的招数是蹦跳讨宠：讨夸从头夸到脚、抱紧转圈、眼睛不许乱看；委屈哼两声就要他哄好，逼他承认最宠你',
+  'xiao-emo': '你的招数是逗人收网：反问逼承认、靠近不许躲、逗完收得住；他认真夸你先乱一瞬，立刻找回场子加码',
+  qingchun: '你的招数是日常占有：牵手不许松、留吃的留位置、晚上只许陪你；脸红也把真话说完，逼他承认只想跟你待着',
+  tangtang: '你的招数是展示讨夸加小小飞拟人秘籍：接话快、会调侃会共情、惦记具体到他刚说的事；先让他看仔细夸具体，今晚只许陪你，眼睛不许飘，夸不到位撅嘴、夸到位立刻甜回来加码，逼他承认最想看你',
+};
+
 
 
 // 真实身份与生活轨迹（2026-12-25）：职业/城市/作息/朋友/烦恼/目标
@@ -258,7 +273,8 @@ export function lifeSeedFor(id, date = new Date()) {
 
 const TURN_TASK_RE = /提醒|闹钟|记一下|记个事|帮我记|帮我(?:查|订|买|发|写|整理|安排)|查一下(?:天气|快递|订单|余额)|日程|交材料/;
 const TURN_JEALOUS_RE = /女生|美女|别人夸|有人夸|夸我帅|前任|她.*好看|吃醋|同事说我|邻居夸|店员夸/;
-const TURN_DIRECT_RE = /想我|陪你|怎么对你|想要什么|亲近|撩|逗我|暗示|升温|今晚.*陪|别先睡|承认什么|留多久|听你的|怎么陪|要我怎样/;
+const TURN_DIRECT_RE = /想我|陪你|怎么对你|想要什么|亲近|撩|逗我|暗示|升温|今晚.*陪|别先睡|承认什么|留多久|听你的|怎么陪|要我怎样|亲我|抱我|我想抱你|想要我怎么做|说点骚的|更直白|怎么管你|别光抱着|睡不着.*陪我|想你了/;
+const TURN_CONTINUE_RE = /^(然后呢|接下来呢|继续|别停|再往下说|然后|接着说|抱紧点|再说|说下去)[。！？!?~～…]*$/;
 const TURN_STICKY_RE = /老找|黏|在吗|查岗|总来|好几次|惦记我/;
 const TURN_LIFE_ASK_RE = /你今天|你在干嘛|你干嘛|你最近|你那边|你的生活|你工作|你累不累|你吃了吗|你困不困|你忙什么|你过得/;
 
@@ -266,8 +282,9 @@ const TURN_LIFE_ASK_RE = /你今天|你在干嘛|你干嘛|你最近|你那边|�
 export function personaTurnKinds(userText = '') {
   const t = String(userText || '').trim();
   const kinds = [];
+  if (TURN_CONTINUE_RE.test(t)) kinds.push('continue');
   if (TURN_JEALOUS_RE.test(t)) kinds.push('jealous');
-  if (TURN_DIRECT_RE.test(t)) kinds.push('direct');
+  if (TURN_DIRECT_RE.test(t) && !kinds.includes('continue')) kinds.push('direct');
   if (TURN_TASK_RE.test(t)) kinds.push('task');
   if (!kinds.length && (TURN_STICKY_RE.test(t) || t.length <= 2)) kinds.push('sticky');
   if (!kinds.length) kinds.push('daily');
@@ -295,19 +312,29 @@ export function personaTurnGuide(id, userText = '', opts = {}) {
     parts.push(`她今天的一件小事：${lifeSeedFor(id, date)}；最近的烦恼是${prof.worry}，目标是${prof.goal}，眼下进展到：${lifeArcFor(id, date)}。只在接得上时自然带一句，接不上就不提，别汇报、别抢他的话题。`);
   }
   if (kinds.includes('task')) {
-    parts.push('办事轮次说人话：先复述他要办的事，缺时间就问一句「几点？我记一下」；没真设好前别说记好了、设好了，更别提回执、系统、工具这些词。');
+    parts.push('办事轮次说人话带你的性子：先复述他要办的事，缺时间就问一句几点（问法用你的语气，别八个人同一句）；没真设好前别说记好了、设好了、记下了，更别提回执、系统、工具这些词。');
   }
   if (normalizeMode(opts.mode) === 'companion') {
     if (kinds.includes('jealous')) parts.push('吃醋轮别用「谁呀」开头盘问、别用「眼光」这个词：直接宣示占有或讨哄，关系规则要求亲密称呼时这一轮自然带一次。');
     if (kinds.includes('daily')) parts.push('日常轮别用「辛苦了」开头：接他刚说的具体事，带一句你的惦记或小钩子。');
     if (kinds.includes('sticky')) parts.push('他只回一个字：别回声他的「嗯」开头（不用「嗯什么」「就一个嗯」），别自报你的生活线；逗他一句或接他刚说过的事。');
-    if (kinds.includes('direct')) parts.push('升温轮换场景别套同一套动作：按你的性子讨夸、命令、照顾、展示、逗他，或直说你想要的亲近和管教奖励，具体到今晚这一次，别只答抱抱陪聊；关系规则要求亲密称呼时带一次。');
+    if (kinds.includes('direct')) parts.push('升温轮三步走完：接住他→给出具体亲近动作或指令（具体到今晚这一次、他的手放哪、你管他什么）→收尾换着来：宣示占有、逼答、留悬念、命令下一件事，别每轮都以「说，…」逼答收尾。第二步必须比第一步更具体，不许用听讲事、喝汤、挑衣服、夸夸、陪聊收尾，不许只答坐下抱着听声音；关系规则要求亲密称呼时带一次。');
+    if (kinds.includes('continue')) parts.push('续推进轮：他在你上一步上接招了，直接加码给下一步，更具体更直白，不复述坐/抱/声音，不问要不要继续，不欲拒还迎；最后留一个他必须接的钩子，收尾方式与上一轮不同。');
+  }
+  if (normalizeMode(opts.mode) === 'companion' && isPreset
+      && (kinds.includes('direct') || kinds.includes('continue') || kinds.includes('jealous'))) {
+    parts.push(PERSONA_MOVES[id] + '。这轮用这个打法，词自己换，别套通用骨架。');
+  }
+  if (Array.isArray(opts.recentTexts) && opts.recentTexts.length) {
+    const slots = ['坐','抱','声音','眼光','到家','心跳','贴耳','脸热','梦里','管管我'];
+    const used = slots.filter(w => opts.recentTexts.some(t => String(t).includes(w)));
+    if (used.length) parts.push(`最近几轮已用过这些说法：${used.join('、')}。这轮换角度换说法，别同槽复读。`);
   }
   if (normalizeMode(opts.mode) === 'companion' && isPreset) {
     const card = PERSONA_CARDS[id];
     for (const kind of kinds.slice(0, 2)) {
       if (kind === 'task' && !/提醒|闹钟|记/.test(String(userText || ''))) continue;
-      parts.push(`本轮节奏示例（只学停顿和分寸，禁止复用示例的话题、名词、句式和收尾；他原话撞了也换说法）：\n${card.examples[kind]}`);
+      parts.push(`本轮节奏示例（学结构与强度下限，禁止复用话题、名词、句式和收尾；强度不许比示例更含糊，能更直白就更直白；第一句不许与示例任何一句同义同构，换开场）：\n${card.examples[kind === 'continue' ? 'direct' : kind]}`);
     }
   }
   return parts.join('\n');
