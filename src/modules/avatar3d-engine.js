@@ -7,6 +7,9 @@ import {
   zoneColliders, zone3dById, clampOrbit, orbitPosition, shortestAzimuth,
   SCENES_3D, persona3d,
 } from './avatar3d-zones.js';
+// 53 骨真骨架（关节限位/姿态钳制）：3D 入口禁用期间先接线保可达，
+// 真资产接入时姿态一律过 clampPose，不许绕过限位。
+import { BONE_COUNT, clampPose } from './avatar3d-skeleton.js';
 
 let threePromise = null;
 function loadThree() {
@@ -346,6 +349,7 @@ export async function mountAvatar3d(container, {
     },
     get autoRotate() { return autoRotate; },
     stats: character.stats,
+    skeleton: { boneCount: BONE_COUNT, clampPose },
     destroy() {
       destroyed = true;
       cancelAnimationFrame(raf);

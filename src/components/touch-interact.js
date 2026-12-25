@@ -13,6 +13,8 @@ import {
   wardrobeImage, saveWardrobeImage, currentOutfit, setCurrentOutfit,
 } from '../modules/wardrobe.js';
 import { persona3d, VIEW_PRESETS, PROPS_3D } from '../modules/avatar3d-zones.js';
+import { mountAvatar25d } from './avatar25d.js';
+import { classifyTouchGesture, expressionForTouch } from '../modules/avatar25d.js';
 
 export function mountTouchInteract(root, props) {
   if (!root) throw new Error('mountTouchInteract: 挂载点不存在');
@@ -21,6 +23,7 @@ export function mountTouchInteract(root, props) {
   let state = createTouchState();
   let action = '摸';
   let lineToken = 0;
+  let mode3d = false;
   let persistTimer = null;
   let pendingPersist = null;
 
@@ -45,6 +48,9 @@ export function mountTouchInteract(root, props) {
   const img = el('img', 'touch__img');
   img.alt = '';
   img.draggable = false;
+  img.hidden = true; // 2.5D 引擎接管人物渲染，img 只作尺寸探针/回落
+  const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  const fpsDebug = () => { try { return localStorage.getItem('sa_touch_fps') === '1'; } catch { return false; } };
   const bubble = el('div', 'touch__bubble');
   bubble.setAttribute('aria-live', 'polite');
   const sourceTag = el('span', 'touch__source');
@@ -70,7 +76,14 @@ export function mountTouchInteract(root, props) {
   fpsTag.hidden = true;
   const viewBar = el('div', 'touch__views');
   viewBar.hidden = true;
-  stage.append(stage3d, img, bubble, sourceTag, meter, fpsTag, viewBar, handPointer);
+  stage.append(stage3d, img);
+  // 2.5D 活形象引擎：五层视差+形变+环绕+表情，只换人物渲染层
+  const engine25d = mountAvatar25d(stage, {
+    personaId: props?.assistant?.presetId || 'tangtang',
+    reducedMotion: reducedMotion(),
+    onFps: (fps, worst) => { if (!mode3d) fpsTag.textContent = `${fps} fps · 2.5D（最差 ${worst}）`; },
+  });
+  stage.append(bubble, sourceTag, meter, fpsTag, viewBar, handPointer);
 
   const tabBar = el('div', 'touch__bar touch__tabs');
   let wardrobeTab = 'outfit';
@@ -151,10 +164,8 @@ export function mountTouchInteract(root, props) {
   // 真人感 3D 资产未就绪前正式页禁用 3D（程序化人偶不许冒充糖糖）；
   // 引擎代码保留待真资产接入，翻开此开关前必须先过渲染截图目视。
   const AVATAR3D_ENABLED = false;
-  let mode3d = false;
   let engine3d = null;
   let enginePersona = null;
-  const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
   async function mount3d() {
     if (!persona3d(personaId())) { setMode3d(false, true); return; }
     try {
@@ -194,13 +205,14 @@ export function mountTouchInteract(root, props) {
   function setMode3d(on, silent = false) {
     mode3d = on && !!persona3d(personaId());
     stage3d.hidden = !mode3d;
-    img.hidden = mode3d;
+    img.hidden = true;
+    engine25d.setVisible(!mode3d);
     viewBar.hidden = !mode3d;
-    fpsTag.hidden = !mode3d;
+    fpsTag.hidden = !mode3d && !fpsDebug();
     zoneBtn.hidden = mode3d;
     modeBtn.textContent = mode3d ? '2D' : '3D';
     modeBtn.hidden = !AVATAR3D_ENABLED || !persona3d(personaId());
-    hint.textContent = mode3d ? '拖动转着看，点她' : (zonesCalibrated(personaId()) ? '滑手换动作，点她' : '滑手换动作，点她（部位通用版）');
+    hint.textContent = mode3d ? '拖动转着看，点她' : (zonesCalibrated(personaId()) ? '滑手换动作，点她，横拖环绕' : '滑手换动作，点她，横拖环绕（部位通用版）');
     if (!silent && mode3d) setBubble('3D 的我在这儿，转着看，点我。', 'model');
   }
   modeBtn.addEventListener('click', () => {
@@ -244,11 +256,19 @@ export function mountTouchInteract(root, props) {
       return d;
     }));
   }
+  // 底图统一入口：探针 img 保尺寸口径，2.5D 引擎拿同图分层渲染；
+  // 多视角/真表情资产只在默认装扮时对得上姿势，其余单图 2.5D 明说。
+  function setStageImage(src, multiView = false) {
+    img.src = src || '';
+    engine25d.setPersona(personaId());
+    engine25d.setBase(src || '', { multiView });
+  }
   function paintHead() {
     const name = p.assistant?.name || '她';
     title.textContent = `${name} · 互动`;
     const saved = wardrobeImage(localStorage, personaId(), comboKey());
-    img.src = saved || p.assistant?.heroSrc || p.assistant?.src || '';
+    setStageImage(saved || p.assistant?.heroSrc || p.assistant?.src || '',
+      !saved && comboKey() === 'daily|bedroom|none');
     paintOutfits();
     stage.setAttribute('aria-label', `和${name}互动，选动作后点她身上`);
     paintChips();
@@ -310,9 +330,9 @@ export function mountTouchInteract(root, props) {
     }
     const key = comboKey();
     const cached = wardrobeImage(localStorage, personaId(), key);
-    if (cached) { img.src = cached; paintOutfits(); setWardrobeOpen(false); return; }
+    if (cached) { setStageImage(cached); paintOutfits(); setWardrobeOpen(false); return; }
     if (key === 'daily|bedroom|none') {
-      img.src = p.assistant?.heroSrc || p.assistant?.src || '';
+      setStageImage(p.assistant?.heroSrc || p.assistant?.src || '', true);
       paintOutfits(); setWardrobeOpen(false); return;
     }
     if (typeof p.generateOutfit !== 'function') { setBubble('生图还没接上，换不了。', 'error'); paintOutfits(); return; }
@@ -327,7 +347,7 @@ export function mountTouchInteract(root, props) {
       const r = await p.generateOutfit({ personaId: personaId(), outfitId, sceneId, propId });
       if (!r?.dataUrl) throw new Error('没生成出来');
       const savedOk = saveWardrobeImage(localStorage, personaId(), key, r.dataUrl);
-      img.src = r.dataUrl;
+      setStageImage(r.dataUrl);
       setBubble(savedOk ? '换好啦，好看吗？夸我。' : '换好啦，不过这张没存上，下次要重新生成。', 'notice');
     } catch (e) {
       setBubble(`没换成：${e?.message || e}`, 'error');
@@ -424,7 +444,7 @@ export function mountTouchInteract(root, props) {
     }, 500);
   }
 
-  let downAt = 0; let downPos = null;
+  let downAt = 0; let downPos = null; let orbiting = false;
   let handFadeTimer = null;
   function moveHand(e, pressing = false) {
     const r = stage.getBoundingClientRect();
@@ -440,17 +460,33 @@ export function mountTouchInteract(root, props) {
   stage.addEventListener('pointerdown', (e) => {
     downAt = Date.now();
     downPos = { x: e.clientX, y: e.clientY };
+    orbiting = false;
+    engine25d.orbitBegin();
+    if (!mode3d && !state.stopped) engine25d.poke({ intensity: 0.45, expression: engine25d.stats().expression });
     moveHand(e, true);
+  });
+  stage.addEventListener('pointercancel', () => {
+    if (orbiting) engine25d.orbitEnd();
+    orbiting = false; downPos = null;
   });
   stage.addEventListener('pointerup', (e) => {
     moveHand(e, false);
+    const startPos = downPos; downPos = null;
     if (mode3d) return; // 部位命中走骨骼胶囊 raycast（引擎回调）
+    const dx = startPos ? e.clientX - startPos.x : 0;
+    const dy = startPos ? e.clientY - startPos.y : 0;
+    // 手势消歧：水平主导长拖=环绕转视角，不触发部位动作/台词；
+    // 点按/按住/短抚过口径不变（classifyTouchGesture 阈值 72px）。
+    if (orbiting || classifyTouchGesture({ dx, dy, durationMs: Date.now() - downAt }) === 'orbit') {
+      orbiting = false;
+      engine25d.orbitEnd();
+      return;
+    }
     const ir = imageRect();
     if (!ir.width || !ir.height) return;
     const px = (e.clientX - ir.stage.left - ir.left) / ir.width * 100;
     const py = (e.clientY - ir.stage.top - ir.top) / ir.height * 100;
-    const moved = downPos ? Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) : 0;
-    const gesture = moved > 36 ? 'stroke' : (Date.now() - downAt > 450 ? 'hold' : 'tap');
+    const gesture = classifyTouchGesture({ dx, dy, durationMs: Date.now() - downAt });
     state = decayHeart(state);
     const result = evaluateTouch(state, {
       personaId: personaId(), action, px, py, tier: tier(), gesture,
@@ -459,6 +495,12 @@ export function mountTouchInteract(root, props) {
       state = result.nextState;
       meterNum.textContent = String(state.heart);
       fx(px, py);
+      // 即时层同帧：形变回弹+脸红+表情（<100ms），台词仍走大模型
+      engine25d.poke({
+        xPct: px, intensity: gesture === 'hold' ? 1.2 : 1,
+        expression: expressionForTouch({ action, zoneTier: result.zone.tier, combo: result.combo }),
+        combo: result.combo, zoneTier: result.zone.tier,
+      });
       react(result);
     } else {
       lineToken += 1;
@@ -514,6 +556,7 @@ export function mountTouchInteract(root, props) {
         const move = IDLE_MOVES[Math.floor(Math.random() * IDLE_MOVES.length)];
         stage.dataset.idle = move;
         if (move === 'heart') fx(50, 30);
+        else engine25d.idle(move);
         setTimeout(() => { if (stage.dataset.idle === move) delete stage.dataset.idle; }, 1400);
       }
       scheduleIdle();
@@ -522,10 +565,20 @@ export function mountTouchInteract(root, props) {
   scheduleIdle();
   stage.addEventListener('pointermove', (e) => {
     moveHand(e, downPos !== null && e.buttons > 0);
-    if (reduced) return;
+    if (mode3d) return;
     const r = stage.getBoundingClientRect();
-    const dx = ((e.clientX - r.left) / r.width - 0.5) * 2;
-    img.style.setProperty('--gaze', `${(dx * 1.2).toFixed(2)}deg`);
+    // 视线跟随指针：五层视差+歪头+凑近（reduced-motion 引擎内静帧）
+    engine25d.setPointer(
+      ((e.clientX - r.left) / r.width - 0.5) * 2,
+      ((e.clientY - r.top) / r.height - 0.5) * 2,
+    );
+    if (downPos && e.buttons > 0) {
+      const dx = e.clientX - downPos.x; const dy = e.clientY - downPos.y;
+      if (orbiting || classifyTouchGesture({ dx, dy }) === 'orbit') {
+        orbiting = true;
+        engine25d.orbitDrag(dx); // 实时切换八视角+方位角胶囊
+      }
+    }
   });
   const decayTimer = setInterval(() => {
     state = decayHeart(state);
@@ -539,12 +592,15 @@ export function mountTouchInteract(root, props) {
       if (personaId() !== prevId) {
         state = createTouchState(); meterNum.textContent = '0';
         engine3d?.destroy(); engine3d = null; enginePersona = null; mode3d = false;
+        engine25d.setPersona(personaId()); engine25d.resetView();
       }
       paintHead();
       if (stage.classList.contains('show-zones')) paintZones();
     },
+    avatar25d: () => engine25d.stats(),
     destroy() {
       destroyed = true;
+      engine25d.destroy();
       engine3d?.destroy(); engine3d = null;
       clearInterval(decayTimer); clearTimeout(idleTimer); clearTimeout(reactTimer); clearTimeout(handFadeTimer);
       flushPersist();
