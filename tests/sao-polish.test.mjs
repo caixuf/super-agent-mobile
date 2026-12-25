@@ -61,7 +61,7 @@ test('调戏接得住不装傻、禁括号舞台指示（七人设两档全查�
     // 助理档：不主动调情，但小调戏要机灵接住，不冷场不上纲上线
     assert.match(a, /承认听懂了，机灵地回一句俏皮话接住/, id);
     // 暧昧档：调戏是邀请，接住回撩往前推；只回害羞/装不懂/转移话题算没接住
-    assert.match(c, /他主动升温.*立刻直答/, id);
+    assert.match(c, /他明确升温.*立刻直答/, id);
     assert.match(c, /别欲拒还迎/, id);
     // 罐头文案（问候/台词/示例/回执）无场景叙事、无括号旁白
     const p = PERSONAS[id];
@@ -82,5 +82,5 @@ test('调戏接得住不装傻、禁括号舞台指示（七人设两档全查�
   assert.match(store.personaPrompt(), /不写括号或星号里的动作/);
   assert.match(store.personaPrompt(), /机灵接住，别装傻/);
   store.setIntimacy('companion');
-  assert.match(store.personaPrompt(), /接住回撩顺势推一步，不装傻/);
+  assert.match(store.personaPrompt(), /至少同档回应.*往前推一步/);
 });

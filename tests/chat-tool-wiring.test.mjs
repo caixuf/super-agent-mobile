@@ -144,6 +144,12 @@ test('手机能力聊天意图：设提醒/记事/读剪贴板真执行', async 
   const r2 = await ex.execute(parse('记一下快递在驿站'));
   assert.equal(r2.ok, true);
   assert.equal(calls[1][1].text, '快递在驿站');
+  const rAsk = await ex.execute(parse('提醒我周五交材料'));
+  assert.equal(rAsk.ok, true);
+  assert.match(rAsk.receipt, /周五交材料/);
+  assert.match(rAsk.receipt, /几点/);
+  assert.match(rAsk.receipt, /还没设上/);
+  assert.equal(calls.filter(([k]) => k === 'reminder').length, 1, '缺时间不得假设提醒');
   const r3 = await ex.execute(parse('读一下剪贴板'));
   assert.match(r3.receipt, /取件码 1234/);
 });

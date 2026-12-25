@@ -69,6 +69,7 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'set_animation',       // 活形象动画开关 {enabled}
   'set_icon',            // 桌面图标 {icon: xiaotao|yujie|heart|plain}
   'set_reminder',        // 设提醒 {title, at}（手机能力，本地秘书）
+  'ask_reminder_time',   // 提醒缺具体时间 {title}（确定性追问，不假报已设）
   'capture_note',        // 记事 {text}
   'read_clipboard',      // 读剪贴板 {}（用户主动说才读）
   'post_moment',         // 发朋友圈动态 {kind, text?}（她的朋友圈）
@@ -237,12 +238,14 @@ export function parseChatIntent(text, { imageContext = false } = {}) {
   m = t.match(/(?:改我昵称叫|我的昵称改成|昵称改成|改名叫|改我名字叫|我的名字改成|名字改成|以后就?叫我|称呼我为|称呼我|叫我)\s*[「『"']?(.+?)[」』"']?$/u);
   if (m) {
     const name = m[1].replace(/[吧呀啊哦呢。！!，,\s]+$/u, '').trim();
-    // 「叫我起床/一下/一声…」是叫醒/招呼，不是改昵称
+    if (/^(起床|一下|一声|回来|过去|吃饭|开会|有事|干嘛|什么|谁)/u.test(name)) { /* 落到提醒解析 */ }
+    else {
     if (/^(起床|一下|一声|回来|过去|吃饭|开会|有事|干嘛|什么|谁)/u.test(name)) return null;
     if (name && name.length <= CHAT_TOOL_LIMITS.nameMax && !/[？?]/u.test(name)) {
-      return intent('set_user_name', { name }, 0.95);
+        return intent('set_user_name', { name }, 0.95);
+      }
+      return null;
     }
-    return null;
   }
 
   // ---- 她发照片（2026-12-23 真机缺陷：说「发一张照片」她回
@@ -378,20 +381,63 @@ export function parseChatIntent(text, { imageContext = false } = {}) {
   if (m && m[1].trim()) {
     return intent('capture_note', { text: m[1].trim().slice(0, 500) }, 0.9);
   }
-  if (/提醒我/u.test(t)) {
+  // 提醒多种说法：提醒我/提醒一下我/设个提醒/定个闹钟/到点喊我/
+  // 帮我记住。缺具体钟点一律确定性追问，不静默默认 9 点、不掉回
+  // 模型假报记好；有钟点才真设。
+  const reminderAsk = /(?:提醒(?:一下)?我|设[^，。]{0,12}(?:提醒|闹钟)|定[^，。]{0,12}(?:提醒|闹钟)|喊我|叫我起|叫醒我|帮我记住|记住要)/u.test(t)
+    && !/(?:提醒我了|提醒过我|没提醒我|别提醒我|不要提醒我|不用提醒)/u.test(t);
+  if (reminderAsk) {
     const parsed = parseCaptureIntent(t);
-    if (parsed.kind === 'reminder-candidate' && parsed.suggestion?.at) {
-      const title = t
-        .replace(/提醒我/u, '')
-        .replace(/^(请|麻烦)?(明天|后天|今天|今晚|今早|明早|明晚)?\s*(上午|下午|晚上)?\s*\d{1,2}[:：]\d{2}\s*/u, '')
-        .replace(/^(请|麻烦)?(明天|后天|今天|今晚|今早|明早|明晚)?\s*(上午|下午|晚上)?\s*\d{1,2}\s*点(半|一刻|三刻)?\s*/u, '')
-        .replace(/^(明天|后天|今天|今晚|今早|明早|明晚)\s*(上午|下午|晚上)?\s*/u, '')
-        .replace(/^(要|去|记得)\s*/u, '')
-        .trim() || '提醒';
+    let title = t
+      .replace(/^.*?(?:提醒一下我|提醒我|帮我记住|记住要)/u, '')
+      .replace(/^(?:帮我|请|麻烦)?(?:设|定)(?:个|一个)?/u, '')
+      .replace(/^(?:给我|帮我)?(?:设|定)(?:个|一个)?(?:提醒|闹钟)?\s*/u, '')
+      .replace(/^(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|小时)后\s*/u, '')
+      .replace(/^(?:周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|今天|今晚|今早|明早|明晚)?\s*(?:上午|下午|晚上)?\s*(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点(?:半|一刻|三刻)?|[一二两三四五六七八九十]{1,3}\s*点(?:半|一刻|三刻)?)?\s*/u, '')
+      .replace(/^(?:的)?(?:提醒|闹钟)\s*/u, '')
+      .replace(/(?:提醒|闹钟)$/u, '')
+      .replace(/^到(?:周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|今天)?\s*(?:上午|下午|晚上)?\s*(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点(?:半|一刻|三刻)?)?\s*(?:喊我|叫我)\s*/u, '')
+      .replace(/(?:喊我|叫我)\s*/u, '')
+      .replace(/^(?:一下|要|去|记得|，|,|：|:)\s*/u, '')
+      .replace(/^一下\s*/u, '')
+      .replace(/[。！!？?]+$/u, '')
+      .trim();
+    if (!title || title === '提醒' || /^(?:明天|后天|今天)?\s*(?:上午|下午|晚上)?\s*\d{1,2}(?:[:：]\d{2}|\s*点(?:半)?)?$/u.test(title)) title = /闹钟/u.test(t) ? '闹钟' : '提醒';
+    title = title.replace(/^(?:提醒|闹钟)\s*/u, '')
+      .replace(/(?:明天|后天|今天|明早|明晚|今早|今晚)?\s*(?:上午|下午|晚上)?\s*(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点(?:半|一刻|三刻)?|[一二两三四五六七八九十]{1,3}\s*点(?:半|一刻|三刻)?)/gu, '')
+      .replace(/^[，。：:、\s]+|[，。：:、\s]+$/gu, '').trim();
+    if (!title) title = /闹钟/u.test(t) ? '闹钟' : '提醒';
+    if (/^到点$/.test(title)) title = '提醒';
+    const dayWord = (t.match(/周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|今天/) || [])[0];
+    if (dayWord && !parsed.explicitTime && !title.includes(dayWord) && title !== '闹钟') title = `${dayWord}${title}`;
+    if (/每月|每\d+小时|每隔/.test(t)) {
+      return intent('ask_reminder_time', { title: title.slice(0, 120) || '提醒', note: 'periodic' }, 0.9);
+    }
+    if (/每天|每周/.test(t)) {
+      let cleanTitle = title.replace(/，?(?:每天|每周).*$/u, '').replace(/^(?:每天|每周[一二三四五六日天]?)/u, '').trim();
+      if (!cleanTitle || cleanTitle === '提醒') {
+        cleanTitle = t.replace(/每天|每周[一二三四五六日天]?|提醒我|叫我|喊我/gu, '')
+          .replace(/(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点(?:半|\d{1,2}分)?|[一二两三四五六七八九十]{1,3}\s*点(?:半)?)/gu, '')
+          .replace(/[，。：:、\s]+/gu, '').trim() || '提醒';
+      }
+      if (parsed.explicitTime && parsed.suggestion?.at) {
+        const d = new Date(parsed.suggestion.at);
+        const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const rule = /每周/.test(t)
+          ? { type: 'weekly', time, weekdays: [d.getDay()] }
+          : { type: 'daily', time };
+        return intent('set_reminder', { title: cleanTitle.slice(0, 120), at: parsed.suggestion.at, rule }, 0.9);
+      }
+      return intent('ask_reminder_time', { title: cleanTitle.slice(0, 120), note: /每周/.test(t) ? 'weekly' : 'daily' }, 0.9);
+    }
+    if (parsed.kind === 'reminder-candidate' && parsed.explicitTime && parsed.suggestion?.at) {
       return intent('set_reminder',
         { title: title.slice(0, 120), at: parsed.suggestion.at }, 0.9);
     }
-    return null; // 没解析出时间走正常聊天追问，不猜
+    if (/每天|每周|每月/.test(t)) {
+      return intent('ask_reminder_time', { title: title.slice(0, 120), note: 'periodic' }, 0.9);
+    }
+    return intent('ask_reminder_time', { title: title.slice(0, 120) }, 0.9);
   }
 
   // ---- 桌面图标（先于预设：「换图标成御姐」不是换形象）
@@ -468,7 +514,17 @@ function validateArgs(tool, args) {
     case 'set_reminder': {
       const title = typeof a.title === 'string' ? a.title.trim() : '';
       if (!title || title.length > 120 || !Number.isFinite(a.at) || a.at <= 0) return null;
-      return { title, at: Math.floor(a.at) };
+      const rule = a.rule && ['daily', 'weekly'].includes(a.rule.type)
+        && /^\d{2}:\d{2}$/.test(a.rule.time || '')
+        ? { type: a.rule.type, time: a.rule.time,
+            ...(a.rule.type === 'weekly' ? { weekdays: (a.rule.weekdays || []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) } : {}) }
+        : undefined;
+      if (rule?.type === 'weekly' && !rule.weekdays.length) return null;
+      return { title, at: Math.floor(a.at), ...(rule ? { rule } : {}) };
+    }
+    case 'ask_reminder_time': {
+      const title = typeof a.title === 'string' ? a.title.trim() : '';
+      return title && title.length <= 120 ? { title, ...(a.cancelled === true ? { cancelled: true } : {}), ...(['periodic','daily','weekly'].includes(a.note) ? { note: a.note } : {}) } : null;
     }
     case 'capture_note': {
       const text = typeof a.text === 'string' ? a.text.trim() : '';
@@ -620,6 +676,9 @@ export function createChatToolExecutor(deps = {}) {
     const raw = iterStore?.getItem?.('sa_image_iteration_v1');
     if (raw) imageState = JSON.parse(raw);
   } catch { imageState = null; }
+  // 追问闭环：ask_reminder_time 后记住待补时间的事项，下一句裸
+  // 时间（「周五9点」「9点」）直接真设，不掉回模型假报记好。
+  let pendingReminder = null;
   const saveImageState = () => {
     try {
       iterStore?.setItem?.('sa_image_iteration_v1', JSON.stringify(imageState));
@@ -1009,7 +1068,7 @@ export function createChatToolExecutor(deps = {}) {
             return fail('not-wired', receipt(deps, '提醒入口还没接好，这条没设上。'));
           }
           const r = await sec.createReminder({
-            title: args.title, rule: { type: 'once', at: args.at }, source: 'chat',
+            title: args.title, rule: args.rule || { type: 'once', at: args.at }, source: 'chat',
           });
           let alarmNote = '';
           if (typeof sec.syncNativeAlarms === 'function') {
@@ -1020,8 +1079,31 @@ export function createChatToolExecutor(deps = {}) {
           }
           const when = new Date(r.nextFire || args.at).toLocaleString('zh-CN',
             { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-          return { ok: true, receipt: receipt(deps, `记好了，${when} 提醒你「${args.title}」。${alarmNote}`) };
+          pendingReminder = null;
+          return { ok: true, receipt: receipt(deps, `记好了，${args.rule?.type === 'daily' ? `每天 ${args.rule.time}` : args.rule?.type === 'weekly' ? `每周 ${args.rule.time}` : when} 提醒你「${args.title}」。${alarmNote}`) };
         }
+        case 'ask_reminder_time':
+          if (args.cancelled) {
+            pendingReminder = null;
+            return { ok: true, receipt: receipt(deps, `好，「${args.title}」就不设了。`) };
+          }
+          if (args.note === 'periodic') {
+            return { ok: true, receipt: `「${args.title}」这种重复提醒我还设不了，没设上。你给我最近一次的时间，我设一次性的。` };
+          }
+          pendingReminder = { title: args.title, expires: Date.now() + 10 * 60 * 1000,
+            anchor: (args.title.match(/下周[一二三四五六日天]|周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|今天/) || [])[0] || '',
+            ruleType: args.note === 'daily' || args.note === 'weekly' ? args.note : '' };
+          const askLines = {
+            xiaotao: `几点呀？「${args.title}」还没设上，你补个时间我就设。`,
+            lanjie: `「${args.title}」几点。说准，还没设上。`,
+            shuangxu: `「${args.title}」……几点？还没设上。`,
+            nuanjie: `你慢慢说，「${args.title}」想让我几点喊你？还没设上呢。`,
+            'tu-er': `绒绒还没设上呢，「${args.title}」几点呀？你补个时间嘛。`,
+            'xiao-emo': `「${args.title}」几点？先说准，还没设上呢。`,
+            qingchun: `还没设上哦，「${args.title}」几点提醒你，你告诉我。`,
+            tangtang: `补个时间我就设，「${args.title}」几点呀？还没设上呢。`,
+          };
+          return { ok: true, receipt: askLines[currentPersona(deps).id] || askLines.xiaotao };
         case 'capture_note': {
           const sec = deps.secretary;
           if (typeof sec?.captureText !== 'function') {
@@ -1069,8 +1151,37 @@ export function createChatToolExecutor(deps = {}) {
     }
   }
 
+  function parse(text, opts = {}) {
+    const t = cleanText(text);
+    if (pendingReminder && pendingReminder.expires > Date.now()) {
+      if (/^(算了|不用了|取消|别设了|不设了|先不设了)/u.test(t)) {
+        return intent('ask_reminder_time', { title: pendingReminder.title, cancelled: true }, 0.95);
+      }
+      const dayOnly = /^(?:下周[一二三四五六日天]|周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|今天)$/.test(t);
+      if (dayOnly) {
+        return intent('ask_reminder_time', { title: `${t}${pendingReminder.title.replace(/^(?:下周[一二三四五六日天]|周[一二三四五六日天]|明天|后天|今天)/u, '')}`, ...(pendingReminder.ruleType ? { note: pendingReminder.ruleType } : {}) }, 0.9);
+      }
+      const anchored = pendingReminder.anchor && !/(?:周|星期|明天|后天|今天)/.test(t)
+        ? `${pendingReminder.anchor}${t}` : t;
+      const parsed = parseCaptureIntent(anchored);
+      const bareTime = t.length <= 24
+        && /(?:周[一二三四五六日天]|星期|明天|后天|今天|今晚|明早|上午|下午|晚上|\d{1,2}[:：]\d{2}|点|分钟后|小时后)/u.test(t);
+      if (bareTime && parsed.kind === 'reminder-candidate' && parsed.explicitTime) {
+        const d = new Date(parsed.suggestion.at);
+        const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const rule = pendingReminder.ruleType === 'daily' ? { type: 'daily', time }
+          : pendingReminder.ruleType === 'weekly' ? { type: 'weekly', time, weekdays: [d.getDay()] } : undefined;
+        return intent('set_reminder',
+          { title: pendingReminder.title, at: parsed.suggestion.at, ...(rule ? { rule } : {}) }, 0.95);
+      }
+      if (bareTime) return intent('ask_reminder_time', { title: pendingReminder.title }, 0.9);
+      if (t.length > 2) pendingReminder = null; // 转话题就放下，不劫持后面
+    } else pendingReminder = null;
+    return parseChatIntent(text, opts);
+  }
+
   return {
-    execute, tools: CHAT_TOOL_NAMES,
+    execute, parse, tools: CHAT_TOOL_NAMES,
     // 生图语境探针：发过照片后短指令「继续/换场景」才按预设走
     hasImageIterationContext: () => !!imageState,
   };

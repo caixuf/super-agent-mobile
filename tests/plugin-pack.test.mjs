@@ -45,7 +45,7 @@ test('贴贴包种子：满亲密度+主动全开+话题触发语音齐', () => 
   assert.ok(TIETIE_PACK.persona.depth.length > 200);
   assert.ok(TIETIE_PACK.persona.relationship.length >= 5);
   assert.ok(TIETIE_PACK.memorySeeds.length >= 20);
-  assert.equal(TIETIE_PACK.version, '2.2.0');
+  assert.equal(TIETIE_PACK.version, '2.2.5');
   assert.equal(TIETIE_PACK.persona.callNames.user, '主人');
   assert.match(TIETIE_PACK.persona.depth, /恋爱历史/);
   assert.match(TIETIE_PACK.persona.depth, /安全词/);
@@ -135,7 +135,7 @@ test('导出往返：导出文本可再导入且不含本机状态', async () =>
   const storage = memStorage();
   await installPluginPack(TIETIE_PACK, { storage, memory: fakeMemory() });
   const out = exportPluginPack(storage);
-  assert.match(out.filename, /^tietie-pack-v2\.2\.0\.json$/);
+  assert.match(out.filename, /^tietie-pack-v2\.2\.5\.json$/);
   assert.doesNotMatch(out.text, /seedMemoryIds|prevModes|installedAt/);
   const storage2 = memStorage();
   const r = await installPluginPack(out.text, { storage: storage2, memory: fakeMemory() });
@@ -186,7 +186,7 @@ test('升级直接记忆覆盖：旧种子（含被吸收残留）清掉不叠�
   assert.ok(!texts.includes('旧种子二：深夜是主场'));
   assert.ok(texts.includes('用户自己的记忆：喜欢喝冰美式'));
   assert.equal(r.seedsWritten, TIETIE_PACK.memorySeeds.length);
-  assert.equal(pluginPackStatus(storage).active.version, '2.2.0');
+  assert.equal(pluginPackStatus(storage).active.version, '2.2.5');
 });
 
 test('贴贴包旧版自动升级：装着旧版启动即覆盖，没装不自动装', async () => {

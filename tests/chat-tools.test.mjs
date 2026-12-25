@@ -98,7 +98,7 @@ test('误触发防护：疑问/否定/引用/假设/过去/闲聊都不执行', 
     '昨天换成了御姐', '我之前生成过红裙形象', '已经切到暗色了',
     '聊聊御姐这个人设', '换个话题，聊聊御姐', '我喜欢御姐',
     '御姐', '今天天气不错', '生成一篇文章', '生成一张图片',
-    '叫我起床', '叫我一下', '我叫老李', '你叫我什么',
+    '叫我一下', '我叫老李', '你叫我什么',
     '把我的头像换一下', // 无描述，交给聊天追问
     '暗色好看吗', '暧昧模式是什么', '她说别暧昧了',
     '', '   ', null, undefined, 42,
@@ -193,7 +193,7 @@ test('白名单越权拒绝：未知工具与非法参数一律不执行', async
   }
   assert.deepEqual(calls, []); // 一个 dep 都没被调用
   assert.deepEqual([...CHAT_TOOL_NAMES].sort(), [
-    'capture_note',
+    'ask_reminder_time', 'capture_note',
       'create_persona', 'generate_avatar', 'generate_user_avatar', 'post_moment', 'read_clipboard', 'send_photo',
     'set_animation', 'set_icon', 'set_intimacy_mode', 'set_persona',
     'set_preset', 'set_reminder', 'set_theme', 'set_user_name',

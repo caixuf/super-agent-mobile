@@ -276,20 +276,48 @@ export function nextOccurrence(ruleInput, afterMs) {
 // 只做有限、确定性的中文时间短语解析，产出「建议」进确认队列，绝不擅自建提醒。
 export function parseCaptureIntent(text, now = Date.now()) {
   const t = String(text || '');
+  const rel = /(\d+|[一二两三四五六七八九十半])\s*(分钟|小时)后/.exec(t)
+    || /过\s*(\d+|[一二两三四五六七八九十半])\s*(分钟|小时)/.exec(t);
+  if (rel) {
+    const cn = { 一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,半:0.5 };
+    const n = /^\d+$/.test(rel[1]) ? Number(rel[1]) : cn[rel[1]];
+    const at = now + n * (rel[2] === '小时' ? 3600e3 : 60e3);
+    return { kind: 'reminder-candidate', explicitTime: true, suggestion: { rule: { type: 'once', at }, at } };
+  }
   const dayOffset = /后天/.test(t) ? 2 : /明天|明早|明晚/.test(t) ? 1 : /今晚|今早|今天|下午|晚上|上午/.test(t) ? 0 : null;
+  const weekday = /周([一二三四五六日天])|星期([一二三四五六日天])/.exec(t);
   let h = null; let min = 0;
   const hm = /(\d{1,2})[:：](\d{2})/.exec(t);
-  const cn = /(\d{1,2})\s*点(半|一刻|三刻)?/.exec(t);
+  const cn = /(\d{1,2})\s*点(半|一刻|三刻|\d{1,2}分)?/.exec(t);
+  const cnHour = /([一二两三四五六七八九十]{1,3})\s*点(半|一刻|三刻)?/.exec(t);
   if (hm) { h = Number(hm[1]); min = Number(hm[2]); }
-  else if (cn) { h = Number(cn[1]); min = cn[2] === '半' ? 30 : cn[2] === '一刻' ? 15 : cn[2] === '三刻' ? 45 : 0; }
+  else if (cn) { h = Number(cn[1]); min = cn[2] === '半' ? 30 : cn[2] === '一刻' ? 15 : cn[2] === '三刻' ? 45 : cn[2] ? Number(cn[2].replace('分','')) : 0; }
+  else if (cnHour) {
+    const map = { 一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,十一:11,十二:12 };
+    h = map[cnHour[1]] ?? null;
+    min = cnHour[2] === '半' ? 30 : cnHour[2] === '一刻' ? 15 : cnHour[2] === '三刻' ? 45 : 0;
+  }
+  if (h !== null && (h > 23 || min > 59)) return { kind: 'note', suggestion: null, reason: '时间不合法' };
   if (h !== null && /下午|晚上|今晚|明晚/.test(t) && h < 12) h += 12;
-  if (dayOffset === null && h === null) return { kind: 'note', suggestion: null };
-  const d = new Date(now); d.setDate(d.getDate() + (dayOffset ?? 0));
+  if (dayOffset === null && !weekday && h === null) return { kind: 'note', suggestion: null };
+  const d = new Date(now);
+  if (weekday) {
+    const map = { 一:1,二:2,三:3,四:4,五:5,六:6,日:0,天:0 };
+    const target = map[weekday[1] || weekday[2]];
+    let add = (target - d.getDay() + 7) % 7;
+    if (/下周|下星期/.test(t)) {
+      const toNextMonday = ((8 - d.getDay()) % 7) || 7;
+      add = toNextMonday + ((target + 6) % 7);
+    }
+    d.setDate(d.getDate() + add);
+  } else d.setDate(d.getDate() + (dayOffset ?? 0));
   d.setHours(h ?? 9, min, 0, 0);
   let at = d.getTime();
-  if (at <= now && dayOffset === null) at += 24 * 3600 * 1000; // 只说几点、已过 → 明天同一时间
+  if (at <= now && weekday) at += 7 * 24 * 3600 * 1000;
+  else if (at <= now && dayOffset === null) at += 24 * 3600 * 1000;
   if (at <= now) return { kind: 'note', suggestion: null, reason: '解析出的时间已过去，不建议建提醒' };
-  return { kind: 'reminder-candidate', suggestion: { rule: { type: 'once', at }, at } };
+  return { kind: 'reminder-candidate', explicitTime: h !== null,
+    suggestion: { rule: { type: 'once', at }, at } };
 }
 
 // ---------------------------------------------------------------- 通知汇总

@@ -115,14 +115,14 @@ test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全
     const c = p.systemPrompt('companion');
     // companion：主动是本分 + 升级阶梯 + 主动提亲密话题
     for (const kw of ['敢主动', '不等他先撩', '招数轮着换',
-      '吃个小醋', '直球', '他升温你跟上', '示例对话只学节奏', '深夜']) {
+      '吃个小醋', '直球', '他升温就同档接住', '节奏靠短句', '深夜']) {
       assert.ok(c.includes(kw), `${id} companion 缺「${kw}」`);
     }
     // 2026-12-22 20:19「别太矜持，这个东西就是产品」再加压钉子：
     // 她就是来撩他的、每轮必有心动成分、真的骚的话她先说、
     // 冷淡换法子勾、接招顺势升级不收
     for (const kw of ['短句连发', '禁固定句式模板腔', '不要每轮同一套',
-      '他冷淡或只回一个字', '三选一轮换', '别欲拒还迎']) {
+      '他冷淡或只回一个字', '只有系统本轮给了你的日常小事才分享', '别欲拒还迎']) {
       assert.ok(c.includes(kw), `${id} companion 缺加压钉子「${kw}」`);
     }
     // assistant 不带 companion 加压段（尊重默认档不被污染）
@@ -155,11 +155,11 @@ test('companion 硬核前置：主动五类轮换+动作词直白+不推迟', ()
   for (const id of PERSONA_IDS) {
     const c = PERSONAS[id].systemPrompt('companion');
     for (const kw of ['【暧昧的劲儿在这】', '不要每轮同一套', '短句连发',
-      '刚用过的词和句式这轮禁用', '别欲拒还迎', '先欠着/改天再说']) {
+      '刚用过的说法这轮换掉', '别欲拒还迎', '别把直白问题稀释']) {
       assert.ok(c.includes(kw), `${id} companion 缺硬核「${kw}」`);
     }
     // 硬核在形象专属撩法之前（前置防稀释）：以示例段为界粗查顺序
-    assert.ok(c.indexOf('【暧昧的劲儿在这】') < c.indexOf('示例对话'), `${id} 硬核未前置`);
+    assert.ok(c.indexOf('【暧昧的劲儿在这】') < c.indexOf('节奏靠短句'), `${id} 硬核未前置`);
     const a = PERSONAS[id].systemPrompt('assistant');
     assert.ok(a.includes('不欲拒还迎'), `${id} assistant 缺直答`);
     assert.ok(!a.includes('【暧昧的劲儿在这】'), `${id} assistant 不该带 companion 硬核`);

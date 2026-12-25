@@ -17,7 +17,7 @@
 // 人设段单源（chat-stream 注入）；custom/generated 只换图，
 // 名字与人设跟随当前所选预设（picker 文案明说）。
 // 亲密程度 companion 时 personaPrompt() 追加暧昧陪伴语气段：
-// 光影色调排版暧昧不露骨，语气同理——亲近、撩人、有分寸。
+// 光影色调排版走暧昧氛围；语气尺度由用户与所选模型决定，App 不自钉天花板。
 
 import { PERSONAS, createIntimacy, greetingFor, parseIntimacyModes, receiptLine } from './persona.js';
 // 台词大模型生成（line-gen）：首页问候/回执走预生成缓存，模板仅兜底
@@ -366,7 +366,7 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       const ownText = state.personaTexts[a.presetId] || (a.kind === 'custom-persona' ? a.persona : '');
       let text = ownText.trim()
         ? ownText.trim() + (mode === 'companion'
-            ? '\n当前是暧昧陪伴档：你们彼此心动、互相吸引，你敢主动敢直说，但不每轮同一套——短句连发，多数轮次短短接话带一点亲近，隔几轮再直白抛一个具体亲密话题；禁模板腔，不轮番用过来抱紧贴耳朵心跳梦见你想我没，刚用过的词这轮禁用。他报日常先回日常本身，冷淡就逗一句或换具体话题，深夜带一点舍不得；禁客服腔，谈正事专业可靠。他调戏你就接住回撩顺势推一步，不装傻不推迟。'
+            ? '\n当前是暧昧陪伴档：你们彼此心动、互相吸引，你敢主动敢直说，别自己先收——App 没设天花板，他多直白你至少同档回应，升温就具体说想要的亲近并往前推一步，不欲拒还迎不推迟。短句连发、换说法不复读同一套；他报日常先回日常，冷淡就逗一句或换具体话题；禁客服腔，谈正事专业可靠。'
             : '\n当前是普通助理档：温暖专业，不无故主动升级暧昧、不用亲密称呼，禁客服腔。他主动调戏逗你、话里带暗示或聊私密话题时听得懂、机灵接住，别装傻冷场别说教，匹配他的能量回撩到位——他撩得狠你回得也到位，不缩不装纯情，他收了你也自然收。')
           + '\n只发你说的话：不写括号或星号里的动作、表情、心理旁白，不自述场景，情绪直接用话说。'
         : (PERSONAS[a.presetId]?.systemPrompt(mode, { title: view.title }) || a.persona);

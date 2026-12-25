@@ -1,64 +1,142 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PERSONAS, PERSONA_IDS, PERSONA_CARDS, PERSONA_PROFILES, lifeSeedFor, lifeArcFor } from '../src/modules/persona.js';
+import {
+  PERSONAS, PERSONA_IDS, PERSONA_CARDS, PERSONA_PROFILES,
+  lifeSeedFor, lifeArcFor, personaTurnGuide, personaTurnKind,
+} from '../src/modules/persona.js';
 import { stockPhraseHits } from '../src/modules/human-chat.js';
 
-test('角色卡：八形象都有说话习惯/生活/三组示例对话', () => {
+test('P0-1 示例不教假回执：办事示例只复述确认，不宣称记好/设好', () => {
+  for (const id of PERSONA_IDS) {
+    const task = PERSONA_CARDS[id].examples.task;
+    assert.doesNotMatch(task, /记好|记下|记了|设好|办完|提醒你备好|喊你准备/, id);
+    assert.match(task, /几点|确认|对吧|核对|对一遍|对时间/, id);
+  }
+});
+
+test('P0-2 sao 不自钉天花板：同档接住、示例只是下限', () => {
+  for (const id of PERSONA_IDS) {
+    const t = PERSONAS[id].systemPrompt('companion');
+    assert.match(t, /没给你设天花板/, id);
+    assert.match(t, /至少同档回应/, id);
+    assert.match(t, /只是下限/, id);
+    assert.doesNotMatch(t, /露骨不做|停在暧昧|隔几轮再直白|偶尔一句直球/, id);
+  }
+});
+
+test('P0-3 生活种子不每轮串话：基础提示词不含种子，相关轮次才注入', () => {
+  const d = new Date(2026, 11, 25);
+  for (const id of PERSONA_IDS) {
+    const t = PERSONAS[id].systemPrompt('companion', { date: d });
+    assert.ok(!t.includes(lifeSeedFor(id, d)), `${id} seed leaked into base prompt`);
+  }
+  const ask = personaTurnGuide('xiaotao', '你今天忙什么', { mode: 'companion', date: d });
+  assert.ok(ask.includes(lifeSeedFor('xiaotao', d)));
+  for (const text of ['今晚想我怎么陪你', '刚有个女生夸我帅', '提醒我周五交材料']) {
+    const guide = personaTurnGuide('xiaotao', text, { mode: 'companion', date: d, shareLife: true });
+    assert.ok(!guide.includes(lifeSeedFor('xiaotao', d)), text);
+  }
+  const opening = personaTurnGuide('xiaotao', '下班了', { mode: 'companion', date: d, shareLife: true });
+  assert.ok(opening.includes(lifeSeedFor('xiaotao', d)));
+  const sticky = personaTurnGuide('xiaotao', '嗯', { mode: 'companion', date: d, shareLife: true });
+  assert.ok(!sticky.includes(lifeSeedFor('xiaotao', d)), 'sticky 先接冷淡不抢戏');
+});
+
+test('P0-4 轨迹不钳死终章：开局五章后持续推进', () => {
+  const dates = [
+    new Date(2026, 0, 5), new Date(2026, 1, 9), new Date(2026, 5, 1),
+    new Date(2026, 11, 25), new Date(2027, 5, 1), new Date(2028, 0, 3),
+  ];
+  for (const id of PERSONA_IDS) {
+    const arcs = dates.map((d) => lifeArcFor(id, d));
+    assert.equal(new Set(arcs).size, arcs.length, `${id} ${arcs.join(' | ')}`);
+    assert.notEqual(lifeArcFor(id, new Date(2026, 11, 25)), PERSONA_PROFILES[id].arc.at(-1), id);
+  }
+  assert.equal(lifeArcFor('xiaotao', new Date(2026, 11, 25)), lifeArcFor('xiaotao', new Date(2026, 11, 26)));
+});
+
+test('P0-5 示例不照抄：八形象问法各异且每轮只注入一组', () => {
+  const prompts = [];
   for (const id of PERSONA_IDS) {
     const c = PERSONA_CARDS[id];
-    assert.ok(c, id);
-    assert.ok(c.speech.length > 10);
-    assert.ok(c.contradiction.length > 15, `${id} contradiction`);
-    assert.ok(c.scene.length > 15, `${id} scene`);
-    assert.equal(c.life.length, 3);
-    assert.equal((c.dialogue.match(/^他：/gm) || []).length, 5, id);
-    // 示例本身不带模板腔库存词
+    assert.deepEqual(Object.keys(c.examples), ['daily', 'sticky', 'task', 'jealous', 'direct']);
     assert.equal(stockPhraseHits(c.dialogue), 0, `${id} dialogue stock`);
-  }
-});
-
-test('companion 提示词：带示例对话与当日生活，不枚举库存词、不堆长段', () => {
-  for (const id of PERSONA_IDS) {
-    const t = PERSONAS[id].systemPrompt('companion', { date: new Date(2026, 11, 25) });
-    assert.ok(t.includes('示例对话只学节奏'), id);
-    assert.ok(t.includes('你心里的小矛盾'), id);
-    assert.ok(t.includes('相处场景'), id);
-    assert.ok(t.includes(lifeSeedFor(id, new Date(2026, 11, 25))), id);
-    assert.ok(t.length < 2700, `${id} prompt ${t.length}`);
-    // 禁词枚举会启动模型：提示词里不许出现库存词清单
-    for (const w of ['贴着耳朵', '靠我怀里', '想我没', '你负责']) {
-      assert.ok(!t.includes(w), `${id} priming ${w}`);
+    prompts.push(...Object.values(c.examples).map((x) => x.split('\n')[0]));
+    const t = PERSONAS[id].systemPrompt('companion');
+    for (const example of Object.values(c.examples)) {
+      assert.ok(!t.includes(example), `${id} full example leaked into base prompt`);
     }
   }
+  assert.equal(new Set(prompts).size, prompts.length, '示例用户问法不应同题复读');
+  assert.equal(personaTurnKind('提醒我周五交材料'), 'task');
+  assert.equal(personaTurnKind('刚有个女生夸我帅'), 'jealous');
+  assert.equal(personaTurnKind('今晚想我怎么陪你'), 'direct');
+  const guide = personaTurnGuide('xiaotao', '提醒我周五交材料', { mode: 'companion' });
+  assert.ok(guide.includes(PERSONA_CARDS.xiaotao.examples.task));
+  assert.ok(!guide.includes(PERSONA_CARDS.xiaotao.examples.direct));
+  assert.match(guide, /禁止复用示例的话题、名词、句式和收尾/);
 });
 
-test('生活种子按日确定、同日稳定', () => {
-  const d = new Date(2026, 11, 25);
-  assert.equal(lifeSeedFor('xiaotao', d), lifeSeedFor('xiaotao', d));
-  assert.ok(PERSONA_CARDS.xiaotao.life.includes(lifeSeedFor('xiaotao', d)));
-});
-
-test('assistant 档也带卡但不主动暧昧', () => {
-  const t = PERSONAS.xiaotao.systemPrompt('assistant');
-  assert.ok(t.includes('你说话的习惯'));
-  assert.ok(t.includes('不无故主动升级暧昧'));
-});
-
-test('八形象真实档案齐全：职业城市作息朋友烦恼目标+轨迹推进', () => {
+test('角色卡与真实档案齐全，提示词不枚举库存词', () => {
   for (const id of PERSONA_IDS) {
+    const c = PERSONA_CARDS[id];
+    assert.ok(c.speech.length > 10 && c.contradiction.length > 15 && c.scene.length > 15, id);
+    assert.equal(c.life.length, 5, id);
     const prof = PERSONA_PROFILES[id];
     for (const k of ['job', 'city', 'schedule', 'friends', 'worry', 'goal']) {
       assert.ok(prof[k]?.length >= 2, `${id}.${k}`);
     }
-    assert.equal(prof.arc.length, 5, id);
     const t = PERSONAS[id].systemPrompt('companion', { date: new Date(2026, 11, 25) });
-    assert.ok(t.includes(prof.city) && t.includes(prof.job), id);
-    assert.ok(t.includes('不跳戏'), id);
-    assert.ok(t.includes('会饿会困'), id);
+    assert.ok(t.includes(prof.city) && t.includes(prof.job) && t.includes('不跳戏'), id);
+    assert.ok(t.length < 2700, `${id} prompt ${t.length}`);
+    for (const w of ['贴着耳朵', '靠我怀里', '想我没', '你负责']) {
+      assert.ok(!t.includes(w), `${id} priming ${w}`);
+    }
   }
-  // 轨迹随周推进、同周稳定
-  const w1 = lifeArcFor('xiaotao', new Date(2026, 0, 5));
-  const w2 = lifeArcFor('xiaotao', new Date(2026, 0, 12));
-  assert.notEqual(w1, w2);
-  assert.equal(w1, lifeArcFor('xiaotao', new Date(2026, 0, 6)));
+  const a = PERSONAS.xiaotao.systemPrompt('assistant');
+  assert.ok(a.includes('你说话的习惯') && a.includes('不无故主动升级暧昧'));
+});
+
+test('复评修复：追问闭环/换说法/假成功变体/自定义不串人设', async () => {
+  const { parseChatIntent, createChatToolExecutor } = await import('../src/modules/chat-tools.js');
+  const { guardFakeToolReceipt, ensureReplyText } = await import('../src/modules/chat-hygiene.js');
+  const { personaTurnGuide, personaTurnKinds } = await import('../src/modules/persona.js');
+  for (const t of ['设个周五的提醒交材料','到周五喊我交材料','提醒一下我周五交材料','帮我记住周五交材料','提醒我明天交材料']) {
+    assert.equal(parseChatIntent(t)?.tool, 'ask_reminder_time', t);
+  }
+  assert.equal(parseChatIntent('定个闹钟明天7点')?.tool, 'set_reminder');
+  assert.equal(parseChatIntent('20分钟后提醒我喝水')?.tool, 'set_reminder');
+  assert.equal(parseChatIntent('提醒我三点开会')?.tool, 'set_reminder');
+  const ex = createChatToolExecutor({ secretary: { createReminder: async (r) => ({ nextFire: r.rule.at }) } });
+  await ex.execute(ex.parse('提醒我周五交材料'));
+  const bare = ex.parse('周五9点');
+  assert.equal(bare.tool, 'set_reminder');
+  assert.equal(bare.args.title, '周五交材料');
+  for (const claim of ['设好啦','记住了','闹钟定好了','放心我会提醒你的','已经帮你记上了','我记着了，不过还没收到回执']) {
+    assert.match(guardFakeToolReceipt(claim, '提醒我周五交材料', []), /还没真记上/, claim);
+  }
+  assert.ok(ensureReplyText('', '嗯').length > 3);
+  assert.ok(!personaTurnGuide('custom-xyz', '嗯', { mode: 'companion', shareLife: true }).includes('节奏示例'));
+  assert.deepEqual(personaTurnKinds('被女生夸了，顺便提醒我交材料'), ['jealous', 'task']);
+  assert.equal(personaTurnKinds('几点睡')[0], 'daily');
+});
+
+test('复评二轮：pending日期锚/标题清洗/假成功变体/周期明说', async () => {
+  const { parseChatIntent, createChatToolExecutor } = await import('../src/modules/chat-tools.js');
+  const { guardFakeToolReceipt } = await import('../src/modules/chat-hygiene.js');
+  assert.equal(parseChatIntent('设个提醒明天9点开会').args.title, '开会');
+  assert.equal(parseChatIntent('定个闹钟明早七点').args.title, '闹钟');
+  assert.equal(parseChatIntent('明天7点叫我起床').args.title, '起床');
+  assert.equal(parseChatIntent('提醒我25点开会').tool, 'ask_reminder_time');
+  assert.equal(parseChatIntent('提醒我吃药，每天9点').args.rule.type, 'daily');
+  assert.equal(parseChatIntent('每天7点叫我起床').args.title, '起床');
+  const ex = createChatToolExecutor({ secretary: { createReminder: async (r) => ({ nextFire: r.rule.at }) } });
+  await ex.execute(ex.parse('提醒我后天交材料'));
+  const bare = ex.parse('9点');
+  const d = new Date(); d.setDate(d.getDate() + 2); d.setHours(9, 0, 0, 0);
+  assert.equal(bare.args.at, d.getTime());
+  for (const claim of ['好嘞，交给我了','放心吧，到时候我喊你','已经给你安排上了','记在小本本上了','我记着呢，周五喊你','闹钟给你定上了','到点准时叫你']) {
+    assert.match(guardFakeToolReceipt(claim, '提醒我周五交材料', [], 'lanjie'), /还没设上/, claim);
+  }
+  assert.equal(guardFakeToolReceipt('我记着这事，还没设上，几点？', '提醒我周五交材料', []), '我记着这事，还没设上，几点？');
 });

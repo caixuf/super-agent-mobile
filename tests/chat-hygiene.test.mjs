@@ -142,4 +142,9 @@ test('假派单/假刷视频后闸：没真调工具不许说已派已刷，真�
     '已派给后台了，办好喊你');
   assert.equal(guardFakeToolReceipt('抖音打开了，刷了3条', '刷抖音', ['phone_open_link', 'phone_swipe']),
     '抖音打开了，刷了3条');
+  assert.match(guardFakeToolReceipt('记下了，到点我提醒你', '提醒我周五交材料', []), /还没真记上/);
+  assert.equal(guardFakeToolReceipt('记下了，到点我提醒你', '提醒我周五9点交材料', ['set_reminder']),
+    '记下了，到点我提醒你');
+  assert.equal(guardFakeToolReceipt('还没真记上，几点提醒你', '提醒我周五交材料', []),
+    '还没真记上，几点提醒你');
 });

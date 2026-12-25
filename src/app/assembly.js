@@ -1217,7 +1217,7 @@ export function createAssembly(ctx) {
   // 回执契约：纯文本回 string；带图（send_photo）回
   // {text, images:[dataUrl]}，聊天层落本地图片仓进气泡。
   const handleChatTool = async (text) => {
-    const intent = parseChatIntent(text, {
+    const intent = (chatToolExecutor.parse || parseChatIntent)(text, {
       imageContext: !!chatToolExecutor.hasImageIterationContext?.(),
     });
     if (!intent) return null;

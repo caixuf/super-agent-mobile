@@ -129,7 +129,7 @@ return String(text?? '')
 * 不许假成功上屏。正常聊天与报价讨论不动（判据窄：完成宣称+
 * 他的请求语境，或生图计费仿写格式本身）。
 */
-export function guardFakeToolReceipt(text, userText = '', executedTools = []) {
+export function guardFakeToolReceipt(text, userText = '', executedTools = [], personaId = '') {
 const s = String(text?? '');
 const u = String(userText?? '');
 if (!s) return s;
@@ -139,20 +139,30 @@ const photoClaim = /(?:照片|自拍).{0,10}(?:发你啦|发好了|发过去了|
 const askedMoments = /朋友圈|动态/.test(u);
 const momentsClaim = /朋友圈.{0,8}(?:发好|发了|发出去|发啦)/.test(s);
 if (askedMoments && momentsClaim && !billingImitation) {
-return '哎，这条朋友圈我没真发出去，刚才那句不算数。你再说一次「发个朋友圈」，我真发到她的朋友圈里。';
+return '哎，这条朋友圈我没真发出去。你再说一次「发个朋友圈」，我真发到她的朋友圈里。';
 }
 const tools = Array.isArray(executedTools) ? executedTools : [];
+const askedReminder = /提醒|闹钟|叫醒|记一下|记个事|帮我记|喊我|叫我起|帮我记住|记住要|定个|设个/.test(u)
+  || /^(?:周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|今天|今晚|明早|上午|下午|晚上)?\s*(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点|[一二两三四五六七八九十]{1,3}\s*点)/.test(u.trim());
+const honest = s.replace(/(?:还没|没真|没)(?:记上|设上|定上|记好|设好)/g, '');
+const honestSaid = /(?:还没|没真|没)(?:记上|设上|定上)/.test(s);
+const reminderClaim = !honestSaid && /(?:记好了|记下了|记着了|记住了|已经记|记上啦|记上了|已经帮你记|帮你记上|记着|记下|交给我了|安排上了|小本本|定上了|到点准时叫你|到时候我喊你|设好啦|记在心里了|到时候一定提醒你|记好啦|到点我会提醒你|已经安排了|记在心里啦|到时候我会喊你|闹钟已经定好啦|提醒已经建好了|到点叫你|安排好啦|提醒已创建|设上了|放心睡吧[^。\n]{0,8}叫你|一定提醒你|记好啦|到点我会提醒你|已经安排了|记在心里啦|到时候我会喊你|闹钟已经定好啦|提醒已经建好了|到点叫你|放心吧[^。\n]{0,10}(?:喊你|叫你|提醒)|设好了|设好啦|定好了|闹钟定好了|到点我提醒你|放心[^。\n]{0,8}提醒你|我给你盯着|我盯着)/.test(honest);
+if (askedReminder && reminderClaim
+  && !tools.some((t) => ['set_reminder', 'capture_note', 'ask_reminder_time'].includes(t))) {
+  const askByPersona = { lanjie: '等一下，还没设上。\n几点，说准。', shuangxu: '……还没设上。\n几点？', nuanjie: '等一下，我还没真记上。\n你补个时间，我设好了跟你说。', 'tu-er': '等一下嘛，绒绒还没设上。\n你补个时间呀。', 'xiao-emo': '等一下，还没设上呢。\n几点，先说准。', qingchun: '等一下，我还没记上。\n你补个时间告诉我。', tangtang: '等一下，还没设上呀。\n你补个时间我就设。' };
+  return askByPersona[personaId] || '等一下，我还没真记上。\n你补个具体时间，我设好了再跟你说。';
+}
 const dispatchClaim = /(?:已派|派给后台|派到后台|交给后台|后台(?:在办|处理中|已经|已)|派单(?:了|成功)|交给我了[^。\n]{0,12}(?:办好|喊你|通知你))/.test(s);
 if (dispatchClaim && !tools.includes('delegate_task')) {
-return '哎，这件我其实没派出去，刚才那句不算数，也没有后台在办。我现在办不了就明说：你再说一次，我能当场办的当场办，要派后台我真派了再告诉你。';
+return '哎，这件我其实没派出去，也没有后台在办。我现在办不了就明说：你再说一次，我能当场办的当场办，要派后台我真派了再告诉你。';
 }
 const phoneClaim = /(?:已打开|打开了|刷了|正在刷|刷好|滑了|点了|替你(?:刷|打开|点))[^。\n]{0,16}(?:抖音|快手|视频|屏幕)?|(?:抖音|视频)[^。\n]{0,10}(?:刷了|刷好|打开了)/.test(s)
   && /(?:抖音|快手|刷视频|滑动|屏幕|打开)/.test(u);
 if (phoneClaim && !tools.some((t) => String(t).startsWith('phone_'))) {
-return '哎，我刚才没真操作你的手机，那句不算数。无障碍没开或我没调通时我会明说，你再说一次，我当场打开真刷，刷不了就告诉你卡在哪。';
+return '哎，我刚才没真操作你的手机。无障碍没开或我没调通时我会明说，你再说一次，我当场打开真刷，刷不了就告诉你卡在哪。';
 }
 if (billingImitation || (askedPhoto && photoClaim)) {
-return '哎，这张我没真发出来，刚才那句不算数，也没扣费。你再说一次「再发一张」，我走真生图发你，确认卡会先弹出来。';
+return '哎，这张我没真发出来，也没扣费。你再说一次「再发一张」，我走真生图发你，确认卡会先弹出来。';
 }
 return s;
 }
@@ -204,4 +214,18 @@ lastAssistantNorm = cleaned;
 out.push({...m, content: cleaned});
 }
 return out;
+}
+
+/** 空回复兜底：模型偶发空文本不许上屏成空白气泡。 */
+export function ensureReplyText(text, userText = '', personaId = '') {
+  const s = String(text ?? '').trim();
+  if (s) return s;
+  if (/提醒|闹钟|记一下/.test(String(userText || ''))) {
+    const askByPersona = { lanjie: '等一下，还没设上。\n几点，说准。', shuangxu: '……还没设上。\n几点？', nuanjie: '等一下，我还没真记上。\n你补个时间，我设好了跟你说。', 'tu-er': '等一下嘛，绒绒还没设上。\n你补个时间呀。', 'xiao-emo': '等一下，还没设上呢。\n几点，先说准。', qingchun: '等一下，我还没记上。\n你补个时间告诉我。', tangtang: '等一下，还没设上呀。\n你补个时间我就设。' };
+  return askByPersona[personaId] || '等一下，我还没真记上。\n你补个具体时间，我设好了再跟你说。';
+  }
+  const byPersona = { lanjie: '嗯？刚才没听清。\n再说一遍。', shuangxu: '……刚才走神了。\n再说一遍。', nuanjie: '哎，刚才走神了。\n你再说一遍，我好好听。', 'tu-er': '诶？绒绒刚才走神啦。\n你再说一遍嘛。', 'xiao-emo': '嗯？刚才逗你逗走神了。\n再说一遍。', qingchun: '刚才没听清。\n你再说一遍，我听着呢。', tangtang: '嗯？刚才光顾着看你了。\n再说一遍呀。' };
+  const xiaotaoLines = ['嗯？刚才走神了。\n你再说一遍，我好好听。', '诶，刚才没听清。\n你再说一遍嘛。', '桃桃刚才愣了一下。\n你说，我听着呢。'];
+  if (personaId === 'xiaotao' || !personaId) return xiaotaoLines[String(userText).length % 3];
+  return byPersona[personaId] || xiaotaoLines[0];
 }
