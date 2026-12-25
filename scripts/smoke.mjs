@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { auditTapTargets } from './audit-tap-targets.mjs';
 import {
-  hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, unrenameRel,
+  hash8, VENDOR_ORT, VENDOR_FILES, VENDOR_ENTRIES, renamedRel, unrenameRel,
   extractSpecifiers, resolveSpecifier, unrewriteCode, graphHashOf,
   registryMountErrors, importsSpecifier,
 } from './import-graph.mjs';
@@ -197,7 +197,7 @@ if (!existsSync('dist/index.html')) fail('dist/index.html 缺失（build 未产�
   // vendor 三件：ort 入口改名带指纹，兄弟件固定名；内容哈希进整图
   const vendorHashes = [];
   for (const f of VENDOR_FILES) {
-    const rel = f === 'ort.wasm.min.mjs' ? renamedRel(VENDOR_ORT, graphHash) : `vendor/${f}`;
+    const rel = VENDOR_ENTRIES[f] ? renamedRel(VENDOR_ENTRIES[f], graphHash) : `vendor/${f}`;
     if (!existsSync(join('dist', rel))) fail(`dist 缺 vendor: ${rel}`);
     vendorHashes.push(hash8(readFileSync(join('dist', rel))));
     distChecked++;

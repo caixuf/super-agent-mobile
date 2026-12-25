@@ -65,7 +65,15 @@ export const VENDOR_ORT = 'vendor/ort.wasm.min.mjs';
  * 但三件内容哈希全进 graphHash，换 ort 版本必换全部 URL。 */
 export const VENDOR_FILES = [
   'ort.wasm.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm',
+  'three.module.min.js', 'three.core.min.js',
 ];
+/** vendor three 入口（3D 互动页懒加载，MIT，锁版 0.180.0 本地 vendor 无 CDN）。 */
+export const VENDOR_THREE = 'vendor/three.module.min.js';
+/** vendor 入口文件 -> dist 相对路径（入口改名带指纹，兄弟件固定名）。 */
+export const VENDOR_ENTRIES = Object.freeze({
+  'ort.wasm.min.mjs': VENDOR_ORT,
+  'three.module.min.js': VENDOR_THREE,
+});
 
 /** 路径样字符串：带 /、无空格/协议、以 .js/.mjs 结尾（registry 形态）。 */
 const PATH_LIKE_RE = /^(?:\.{1,2}\/)?[\w@][\w\-./@]*\.m?js$/;
@@ -306,7 +314,7 @@ export function extractSpecifiers(code, knownPaths = new Set(), importerRel = nu
       continue;
     }
     const target = importerRel ? resolveSpecifier(importerRel, s) : null;
-    if (target && (knownPaths.has(target) || target === VENDOR_ORT)) {
+    if (target && (knownPaths.has(target) || (target === VENDOR_ORT || target === VENDOR_THREE))) {
       found.push({ spec: s, start, end: start + s.length, kind: 'registry', target });
     } else {
       found.push({ spec: s, start, end: start + s.length, kind: 'bad-registry', target });
@@ -390,7 +398,7 @@ export function rewriteSpecifiers(code, importerRel, graphHash, knownPaths) {
       errors.push(`${importerRel}: 裸/绝对 specifier 无 importmap 兜底，不许进包: ${spec}`);
       continue;
     }
-    if (!knownPaths.has(target) && target !== VENDOR_ORT) {
+    if (!knownPaths.has(target) && target !== VENDOR_ORT && target !== VENDOR_THREE) {
       errors.push(`${importerRel}: import 目标不存在: ${spec}（解析为 ${target}）`);
       continue;
     }

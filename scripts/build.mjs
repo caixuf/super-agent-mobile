@@ -4,7 +4,7 @@ import {
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import {
-  hash8, VENDOR_ORT, VENDOR_FILES, renamedRel, rewriteSpecifiers, graphHashOf,
+  hash8, VENDOR_ORT, VENDOR_FILES, VENDOR_ENTRIES, renamedRel, rewriteSpecifiers, graphHashOf,
   registryMountErrors,
 } from './import-graph.mjs';
 const bytes = (s) => Buffer.byteLength(s, 'utf8');
@@ -148,9 +148,11 @@ let piBundleInfo = null;
 // vendor import 指向不存在文件，等于把坏 import 打进包。模型文件
 // 不进 git、hash fallback 是设计内降级，仍只 WARN（见文末）。
 const ortDist = 'node_modules/onnxruntime-web/dist';
+// three vendor 随仓（assets/vendor，MIT 锁版），ort 来自已声明 dependency
+const vendorSrc = (f) => f.startsWith('three.') ? join('assets/vendor', f) : join(ortDist, f);
 const vendorHashes = [];
 for (const f of VENDOR_FILES) {
-  const p = join(ortDist, f);
+  const p = vendorSrc(f);
   if (!existsSync(p)) {
     console.error(`build FAIL: vendor 缺失 ${p}（onnxruntime-web 已声明 dependency，先 npm install）`);
     process.exit(1);
@@ -213,6 +215,8 @@ rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 cpSync('src', 'dist', { recursive: true });
 cpSync('assets', 'dist/assets', { recursive: true });
+// three vendor 源在 assets/vendor（随仓），产物只留 dist/vendor 一份，不双份进包
+rmSync('dist/assets/vendor', { recursive: true, force: true });
 writeFileSync(join('dist', bundleName), cssMin);
 let distHtml = indexHtml.replace(/<link rel="stylesheet" href="[^"]+">\n?/g, '');
 distHtml = distHtml.replace('</head>', `<link rel="stylesheet" href="${bundleName}">\n</head>`);
@@ -276,9 +280,9 @@ console.log(`pi bundle: pi-agent-core ${piBundleInfo.version} -> ${PI_BUNDLE_REL
 // import 已改写指向它），wasm 兄弟件由 ort 按目录固定名加载不改名。
 mkdirSync('dist/vendor', { recursive: true });
 for (const f of VENDOR_FILES) {
-  const dest = f === 'ort.wasm.min.mjs'
-    ? join('dist', renamedRel(VENDOR_ORT, graphHash)) : join('dist/vendor', f);
-  copyFileSync(join(ortDist, f), dest);
+  const dest = VENDOR_ENTRIES[f]
+    ? join('dist', renamedRel(VENDOR_ENTRIES[f], graphHash)) : join('dist/vendor', f);
+  copyFileSync(vendorSrc(f), dest);
 }
 const model = 'models/bge-small-zh-v1.5/onnx/model_quantized.onnx';
 if (existsSync(model)) {

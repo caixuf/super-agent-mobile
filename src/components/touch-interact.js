@@ -12,6 +12,7 @@ import {
   outfitsForTier, scenesForTier, propsForTier,
   wardrobeImage, saveWardrobeImage, currentOutfit, setCurrentOutfit,
 } from '../modules/wardrobe.js';
+import { persona3d, VIEW_PRESETS, PROPS_3D } from '../modules/avatar3d-zones.js';
 
 export function mountTouchInteract(root, props) {
   if (!root) throw new Error('mountTouchInteract: 挂载点不存在');
@@ -32,10 +33,15 @@ export function mountTouchInteract(root, props) {
   const title = el('div', 'touch__title');
   const zoneBtn = el('button', 'touch__btn touch__zones-btn', '部位');
   zoneBtn.type = 'button';
-  head.append(backBtn, title, zoneBtn);
+  const modeBtn = el('button', 'touch__btn touch__mode-btn', '3D');
+  modeBtn.type = 'button';
+  modeBtn.setAttribute('aria-label', '切换 3D / 2D 形象');
+  head.append(backBtn, title, modeBtn, zoneBtn);
 
   const stage = el('div', 'touch__stage');
   stage.setAttribute('role', 'application');
+  const stage3d = el('div', 'touch__stage3d');
+  stage3d.hidden = true;
   const img = el('img', 'touch__img');
   img.alt = '';
   img.draggable = false;
@@ -60,7 +66,11 @@ export function mountTouchInteract(root, props) {
   handPointer.append(handImg('touch__hand-img'), handImg('touch__hand-img touch__hand-mirror'));
   const handBadge = el('span', 'touch__hand-badge', action);
   handPointer.append(handBadge);
-  stage.append(img, bubble, sourceTag, meter, handPointer);
+  const fpsTag = el('span', 'touch__fps');
+  fpsTag.hidden = true;
+  const viewBar = el('div', 'touch__views');
+  viewBar.hidden = true;
+  stage.append(stage3d, img, bubble, sourceTag, meter, fpsTag, viewBar, handPointer);
 
   const tabBar = el('div', 'touch__bar touch__tabs');
   let wardrobeTab = 'outfit';
@@ -137,6 +147,91 @@ export function mountTouchInteract(root, props) {
     custom: p.assistant?.kind === 'custom-persona',
   });
 
+  // ---- 3D 模式：预建模绑骨资产 + 骨骼胶囊命中；无资产形象 2D 保底 ----
+  // 真人感 3D 资产未就绪前正式页禁用 3D（程序化人偶不许冒充糖糖）；
+  // 引擎代码保留待真资产接入，翻开此开关前必须先过渲染截图目视。
+  const AVATAR3D_ENABLED = false;
+  let mode3d = false;
+  let engine3d = null;
+  let enginePersona = null;
+  const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  async function mount3d() {
+    if (!persona3d(personaId())) { setMode3d(false, true); return; }
+    try {
+      const { mountAvatar3d } = await import('../modules/avatar3d-engine.js');
+      engine3d?.destroy();
+      engine3d = await mountAvatar3d(stage3d, {
+        personaId: personaId(),
+        outfit: currentOutfit(localStorage, personaId()),
+        scene: localStorage.getItem(`sa_touch_scene_${personaId()}`) || 'bedroom',
+        prop: localStorage.getItem(`sa_touch_prop_${personaId()}`) || undefined,
+        reducedMotion: reducedMotion(),
+        onZoneTap: ({ zone, gesture, clientX, clientY }) => {
+          state = decayHeart(state);
+          const result = evaluateTouch(state, {
+            personaId: personaId(), action, tier: tier(), gesture, zone,
+          });
+          if (result.ok) {
+            state = result.nextState;
+            meterNum.textContent = String(state.heart);
+            fxClient(clientX, clientY);
+            react(result);
+          } else {
+            lineToken += 1;
+            setBubble(result.fallbackLine, 'notice');
+          }
+        },
+        onFps: (fps) => { fpsTag.textContent = `${fps} fps · 3D`; },
+      });
+      enginePersona = personaId();
+      setMode3d(true);
+    } catch (e) {
+      engine3d = null;
+      setMode3d(false, true);
+      setBubble('3D 没起来，先用 2D 陪你。', 'error');
+    }
+  }
+  function setMode3d(on, silent = false) {
+    mode3d = on && !!persona3d(personaId());
+    stage3d.hidden = !mode3d;
+    img.hidden = mode3d;
+    viewBar.hidden = !mode3d;
+    fpsTag.hidden = !mode3d;
+    zoneBtn.hidden = mode3d;
+    modeBtn.textContent = mode3d ? '2D' : '3D';
+    modeBtn.hidden = !AVATAR3D_ENABLED || !persona3d(personaId());
+    hint.textContent = mode3d ? '拖动转着看，点她' : (zonesCalibrated(personaId()) ? '滑手换动作，点她' : '滑手换动作，点她（部位通用版）');
+    if (!silent && mode3d) setBubble('3D 的我在这儿，转着看，点我。', 'model');
+  }
+  modeBtn.addEventListener('click', () => {
+    if (mode3d) setMode3d(false);
+    else if (engine3d && enginePersona === personaId()) setMode3d(true);
+    else void mount3d();
+  });
+  for (const v of VIEW_PRESETS) {
+    const b = el('button', 'touch__view-btn', v.label);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      const auto = engine3d?.setView(v.azimuth);
+      b.classList.toggle('is-on', !!auto);
+    });
+    viewBar.append(b);
+  }
+  function fxClient(clientX, clientY) {
+    const r = stage.getBoundingClientRect();
+    const sx = clientX - r.left; const sy = clientY - r.top;
+    const rip = el('span', 'touch__ripple');
+    rip.style.left = `${sx}px`; rip.style.top = `${sy}px`;
+    stage.append(rip);
+    setTimeout(() => rip.remove(), 750);
+    for (let i = 0; i < 3; i++) {
+      const h = el('span', 'touch__heart', '♥');
+      h.style.left = `${sx + (i - 1) * 22}px`; h.style.top = `${sy}px`;
+      stage.append(h);
+      setTimeout(() => h.remove(), 1150);
+    }
+  }
+
   function paintChips() {
     if (action === '抠' && tier() < 2) action = '摸';
     dialAction.textContent = action;
@@ -156,10 +251,9 @@ export function mountTouchInteract(root, props) {
     img.src = saved || p.assistant?.heroSrc || p.assistant?.src || '';
     paintOutfits();
     stage.setAttribute('aria-label', `和${name}互动，选动作后点她身上`);
-    hint.textContent = zonesCalibrated(personaId())
-      ? '滑手换动作，点她'
-      : '滑手换动作，点她（部位通用版）';
     paintChips();
+    if (AVATAR3D_ENABLED && persona3d(personaId()) && enginePersona !== personaId() && !engine3d) void mount3d();
+    else setMode3d(mode3d, true);
   }
   // contain 渲染矩形：部位坐标是图片百分比，必须按实际图矩形换算，
   // 不能按舞台百分比（cover 裁切/黑边都会让热区漂移）。
@@ -203,6 +297,17 @@ export function mountTouchInteract(root, props) {
     if (wardrobeTab === 'outfit') setCurrentOutfit(localStorage, personaId(), o.id);
     if (wardrobeTab === 'scene') localStorage.setItem(`sa_touch_scene_${personaId()}`, o.id);
     if (wardrobeTab === 'prop') localStorage.setItem(`sa_touch_prop_${personaId()}`, o.id);
+    if (mode3d && engine3d) {
+      if (wardrobeTab === 'outfit') engine3d.setOutfit(o.id);
+      if (wardrobeTab === 'scene') engine3d.setScene(o.id);
+      if (wardrobeTab === 'prop') {
+        if (PROPS_3D.includes(o.id)) engine3d.setProp(o.id);
+        else { setBubble('这个道具 3D 版还没做，先用别的嘛。', 'notice'); paintOutfits(); return; }
+      }
+      setBubble('换好啦，好看吗？夸我。', 'notice');
+      paintOutfits(); setWardrobeOpen(false);
+      return;
+    }
     const key = comboKey();
     const cached = wardrobeImage(localStorage, personaId(), key);
     if (cached) { img.src = cached; paintOutfits(); setWardrobeOpen(false); return; }
@@ -339,6 +444,7 @@ export function mountTouchInteract(root, props) {
   });
   stage.addEventListener('pointerup', (e) => {
     moveHand(e, false);
+    if (mode3d) return; // 部位命中走骨骼胶囊 raycast（引擎回调）
     const ir = imageRect();
     if (!ir.width || !ir.height) return;
     const px = (e.clientX - ir.stage.left - ir.left) / ir.width * 100;
@@ -430,12 +536,16 @@ export function mountTouchInteract(root, props) {
     update(next) {
       const prevId = personaId();
       p = next || p;
-      if (personaId() !== prevId) { state = createTouchState(); meterNum.textContent = '0'; }
+      if (personaId() !== prevId) {
+        state = createTouchState(); meterNum.textContent = '0';
+        engine3d?.destroy(); engine3d = null; enginePersona = null; mode3d = false;
+      }
       paintHead();
       if (stage.classList.contains('show-zones')) paintZones();
     },
     destroy() {
       destroyed = true;
+      engine3d?.destroy(); engine3d = null;
       clearInterval(decayTimer); clearTimeout(idleTimer); clearTimeout(reactTimer); clearTimeout(handFadeTimer);
       flushPersist();
       root.classList.remove('touch');

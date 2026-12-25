@@ -68,9 +68,11 @@ export function createTouchState() {
  * 返回 {ok, reason?, zone, action, gesture, combo, heart, gain, fallbackLine, event}
  * reason: stopped|background|locked|incompatible
  */
-export function evaluateTouch(state, { personaId, action, px, py, tier = 0, gesture = 'tap', now = Date.now() } = {}) {
+export function evaluateTouch(state, { personaId, action, px, py, tier = 0, gesture = 'tap', now = Date.now(), zone: zoneOverride = null } = {}) {
   const s = state || createTouchState();
-  const zone = hitZone(personaId, px, py);
+  // 3D 模式由骨骼胶囊 raycast 给出部位（zoneOverride），判定/档位/
+  // 兼容/心动值与 2D 热区共用同一套，不另起炉灶。
+  const zone = zoneOverride || hitZone(personaId, px, py);
   const base = { zone, action, gesture, heart: s.heart, combo: 0, gain: 0 };
   if (s.stopped) return { ...base, ok: false, reason: 'stopped', fallbackLine: '说好停的…抱抱我，缓一缓。' };
   if (!zone) return { ...base, ok: false, reason: 'background', fallbackLine: '你点到背景啦，我在这儿呢。' };
