@@ -31,6 +31,7 @@ import {
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
 import { lineGen, pickRecentHook, hookLedger } from '../modules/line-gen.js';
+import { maybeAutoUpgradeTietie } from '../modules/plugin-pack.js';
 import { createPhoneControl } from '../modules/phone-control.js';
 import {
   createDefaultLocalLlm, readLocalLlmPref, routeChatWithLocalFallback,
@@ -94,6 +95,10 @@ export function createAssembly(ctx) {
     },
   });
   const generateLine = (args) => lineGen.generate(args);
+  // 贴贴包旧版自动升级（人话口径随包更新，不等用户去设置点）
+  void maybeAutoUpgradeTietie({ memory }).catch((e) => {
+    console.warn('[assembly] 贴贴包自动升级失败（旧包继续生效）', e);
+  });
   // 微台词池后台预生成（胶囊/回执/首页问候同步取句不等模型）
   const refreshMicroLines = () => {
     try {

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import {
   TIETIE_PACK, validatePluginPack, previewPluginPack, installPluginPack,
   uninstallPluginPack, exportPluginPack, activePluginPack, pluginPackStatus,
-  pluginPackPrompt, pluginPackTriggerHint, PluginPackError,
+  pluginPackPrompt, pluginPackTriggerHint, PluginPackError, maybeAutoUpgradeTietie,
 } from '../src/modules/plugin-pack.js';
 import { createIntimacy, getIntimacyMode, setIntimacyMode, PERSONA_IDS } from '../src/modules/persona.js';
 
@@ -187,4 +187,18 @@ test('升级直接记忆覆盖：旧种子（含被吸收残留）清掉不叠�
   assert.ok(texts.includes('用户自己的记忆：喜欢喝冰美式'));
   assert.equal(r.seedsWritten, TIETIE_PACK.memorySeeds.length);
   assert.equal(pluginPackStatus(storage).active.version, '2.2.0');
+});
+
+test('贴贴包旧版自动升级：装着旧版启动即覆盖，没装不自动装', async () => {
+  const storage = memStorage(); const memory = fakeMemory();
+  assert.deepEqual(await maybeAutoUpgradeTietie({ storage, memory }),
+    { upgraded: false, reason: 'not-active' });
+  const old = JSON.parse(JSON.stringify(TIETIE_PACK));
+  old.version = '2.1.0';
+  await installPluginPack(old, { storage, memory });
+  const r = await maybeAutoUpgradeTietie({ storage, memory });
+  assert.equal(r.upgraded, true);
+  assert.equal(r.from, '2.1.0');
+  assert.equal(pluginPackStatus(storage).active.version, TIETIE_PACK.version);
+  assert.equal((await maybeAutoUpgradeTietie({ storage, memory })).reason, 'current');
 });

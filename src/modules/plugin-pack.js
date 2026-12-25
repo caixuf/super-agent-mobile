@@ -568,3 +568,17 @@ export const TIETIE_PACK = Object.freeze(validatePluginPack({
       + '停顿和改口都可以，亲密话放软放慢说、贴耳感，喊主人时带撒娇尾音，办事时利落清楚；不念长段、不列点、不客服腔。',
   },
 }));
+
+/**
+ * 内置贴贴包自动升级（2026-12-25 人话升级）：手机上装着旧版
+ * 贴贴包时，新版 App 启动即覆盖升级（旧种子清账不叠加），
+ * 不等用户去设置页点——旧包规则会把模板腔顶回来。没装过
+ * 不自动装（尊重用户没开），别的包生效时不抢。
+ */
+export async function maybeAutoUpgradeTietie({ storage, memory = null } = {}) {
+  const { active } = pluginPackStatus(storage);
+  if (!active || active.id !== TIETIE_PACK.id) return { upgraded: false, reason: 'not-active' };
+  if (active.version === TIETIE_PACK.version) return { upgraded: false, reason: 'current' };
+  const r = await installPluginPack(TIETIE_PACK, { storage, memory });
+  return { upgraded: true, from: active.version, to: TIETIE_PACK.version, receipt: r };
+}
