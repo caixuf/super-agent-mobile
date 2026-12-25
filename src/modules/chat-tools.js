@@ -1075,6 +1075,7 @@ export function createChatToolExecutor(deps = {}) {
             try {
               const s = await sec.syncNativeAlarms();
               if (s?.mode === 'in-app-only') alarmNote = '（系统闹钟未授权，打开 App 时会提醒你）';
+              else if (s?.mode === 'native-inexact') alarmNote = '（系统没给精确闹钟权限，可能迟到几分钟）';
             } catch { alarmNote = '（系统闹钟同步没成，打开 App 时会提醒你）'; }
           }
           const when = new Date(r.nextFire || args.at).toLocaleString('zh-CN',
