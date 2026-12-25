@@ -1,16 +1,14 @@
-/* 2.5D 活形象层：五层同图羽化蒙版分层视差（背景/身体/裙摆/头发/脸），
-   transform-only 合成；表情/视角交叉淡化 360ms；reduced-motion 静帧 */
+/* 2.5D 活形象层：背景+身体同图视差，视角连续角度双图插值，
+   表情整图淡化 160ms；蒙版层已撤（错位双影黑影+WebView合成黑屏真机实锤） */
 .touch__a25{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .touch__a25[hidden]{display:none!important}
-.touch__a25-inner{position:absolute;inset:0;transform-origin:50% 88%;will-change:transform}
+.touch__a25-inner{position:absolute;inset:0;transform-origin:50% 88%}
 .touch__a25-layer,.touch__a25-view,.touch__a25-expr{position:absolute;inset:0;width:100%;height:100%;
-  object-fit:cover;object-position:50% 18%;display:block;pointer-events:none;will-change:transform}
+  object-fit:cover;object-position:50% 18%;display:block;pointer-events:none}
 .touch__a25-layer--bg{filter:blur(10px) saturate(1.03)}
-/* 蒙版分层已撤：同图蒙版错位叠不同构图资产造成黑影/双影/粉斑（真机实锤） */
-.touch__a25-layer--skirt,.touch__a25-layer--hair,.touch__a25-view{opacity:0;transition:opacity 160ms ease}
-.touch__a25-expr{opacity:0;transition:opacity 160ms ease;
-  -webkit-mask-image:radial-gradient(ellipse 30% 13% at 50% 17%,#000 45%,transparent 72%);
-  mask-image:radial-gradient(ellipse 30% 13% at 50% 17%,#000 45%,transparent 72%)}
+.touch__a25-layer--skirt,.touch__a25-layer--hair,.touch__a25-layer--face{display:none}
+.touch__a25-view{opacity:0;transition:opacity 160ms ease}
+.touch__a25-expr{opacity:0;transition:opacity 160ms ease}
 .touch__a25-blush{position:absolute;inset:0;opacity:0;transition:opacity .18s ease;pointer-events:none;
   background:
     radial-gradient(ellipse 7% 3% at 42% 20%,rgba(255,120,160,.20),transparent 70%),
