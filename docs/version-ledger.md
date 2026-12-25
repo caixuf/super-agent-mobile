@@ -59,3 +59,4 @@
 | v1.6.16 | 82 | 道具贴图CSS进包缩小+台词失败reason明说/重试一次；APK sha256 1edae398…；真机覆盖装；未发Release |
 | v1.6.17 | 83 | keyframes收motion.css修门禁；APK sha256 349487e7…；真机覆盖装保数据；未发Release |
 | v1.6.18 | 84 | 道具精修：真实质感男手握持贴图资产（assets/prop-massager.webp 15.7KB，白底抠图）、56×93克制尺寸、默认隐藏仅命中出现1.8s、震动动画克制；APK sha256 4570a14d…；真机覆盖装保数据，手机拔线待复验观感；未发Release |
+| v1.6.19 | 85 | OpenDesign 中国站供应商预设（api.opendesign.cn/v1，OpenAI 兼容，目录第 16 家）：真 key 清单实测 35 模型（聊天多模态 DeepSeek/GLM/Kimi/MiniMax/Qwen/MiMo + Seedream 生图 3 + Seedance/Wan 视频 6），生图链路未适配明说、识图清单声明待样本；main cd23ced，全量 npm test PASS，APK 51,964,349B sha256 021f9377…；真机 WiFi 调试覆盖装保数据（firstInstall 2026-12-21 不变），key 填入 App 本地安全区保存、模型 deepseek-v4.1-flash-eco，聊天真发真回；成人道具默认无（存量 massager 选择已重置 none，真机点按 overlay isOn=false，道具栏主动选才启用、可切回无）；未发 Release，残差 Seedream/Seedance 生成链路未接、识图真样本待验 |
