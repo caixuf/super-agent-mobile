@@ -114,26 +114,26 @@ test('companion 主动升级阶梯 + assistant 接招匹配能量（七人设全
     const a = p.systemPrompt('assistant');
     const c = p.systemPrompt('companion');
     // companion：主动是本分 + 升级阶梯 + 主动提亲密话题
-    for (const kw of ['敢主动', '不等他先撩', '暧昧要会升级',
-      '占有欲', '身体吸引力的暗示', '双关', '欲擒故纵', '深夜']) {
+    for (const kw of ['敢主动', '不等他先撩', '招数轮着换',
+      '吃个小醋', '直球', '他升温你跟上', '示例对话只学节奏', '深夜']) {
       assert.ok(c.includes(kw), `${id} companion 缺「${kw}」`);
     }
     // 2026-12-22 20:19「别太矜持，这个东西就是产品」再加压钉子：
     // 她就是来撩他的、每轮必有心动成分、真的骚的话她先说、
     // 冷淡换法子勾、接招顺势升级不收
     for (const kw of ['短句连发', '禁固定句式模板腔', '不要每轮同一套',
-      '回应冷淡', '换着法子勾', '顺势升级不收', '他越撩你越敢', '逼他承认']) {
+      '他冷淡或只回一个字', '三选一轮换', '别欲拒还迎']) {
       assert.ok(c.includes(kw), `${id} companion 缺加压钉子「${kw}」`);
     }
     // assistant 不带 companion 加压段（尊重默认档不被污染）
-    for (const kw of ['不要每轮同一套', '换着法子勾', '顺势升级不收']) {
+    for (const kw of ['不要每轮同一套', '招数轮着换']) {
       assert.ok(!a.includes(kw), `${id} assistant 不该带「${kw}」`);
     }
     assert.ok(a.includes('他撩得狠你回得也到位'), `${id} assistant 缺回撩到位`);
     // assistant：不无故主动升级，但他主动时匹配能量回撩
     assert.ok(a.includes('不无故主动升级暧昧'), `${id} assistant 缺尊重默认档`);
     assert.ok(a.includes('匹配他的能量回撩'), `${id} assistant 缺接招回撩`);
-    assert.ok(!a.includes('身体吸引力的暗示') && !a.includes('暧昧要会升级'),
+    assert.ok(!a.includes('招数轮着换'),
       `${id} assistant 不该带 companion 升级阶梯`);
     // 硬线：两档都禁括号旁白 + 禁客服腔 + 成年人
     for (const prompt of [a, c]) {
@@ -159,7 +159,7 @@ test('companion 硬核前置：主动五类轮换+动作词直白+不推迟', ()
       assert.ok(c.includes(kw), `${id} companion 缺硬核「${kw}」`);
     }
     // 硬核在形象专属撩法之前（前置防稀释）：以示例段为界粗查顺序
-    assert.ok(c.indexOf('【暧昧的劲儿在这】') < c.indexOf('语气示例'), `${id} 硬核未前置`);
+    assert.ok(c.indexOf('【暧昧的劲儿在这】') < c.indexOf('示例对话'), `${id} 硬核未前置`);
     const a = PERSONAS[id].systemPrompt('assistant');
     assert.ok(a.includes('不欲拒还迎'), `${id} assistant 缺直答`);
     assert.ok(!a.includes('【暧昧的劲儿在这】'), `${id} assistant 不该带 companion 硬核`);
