@@ -4,7 +4,7 @@
 // （用户 BYOK 模型，模板仅离线兜底并明说来源）；定稿台词落聊天记录。
 import { el } from './primitives.js';
 import {
-  TOUCH_ACTIONS, zonesFor, zonesCalibrated, touchTier,
+  TOUCH_ACTIONS, zonesFor, zonesForAzimuth, zonesCalibrated, touchTier,
   createTouchState, evaluateTouch, stopTouch, resumeTouch, decayHeart, touchFacts,
 } from '../modules/touch-interact.js';
 import { readTtsMode } from '../modules/greeting.js';
@@ -356,7 +356,7 @@ export function mountTouchInteract(root, props) {
   function paintZones() {
     stage.querySelectorAll('.touch__zone').forEach(n => n.remove());
     const ir = imageRect();
-    for (const z of zonesFor(personaId())) {
+    for (const z of zonesForAzimuth(personaId(), engine25d.stats().azimuth)) {
       const d = el('div', 'touch__zone');
       d.style.left = `${ir.left + z.x / 100 * ir.width}px`;
       d.style.top = `${ir.top + z.y / 100 * ir.height}px`;
@@ -490,7 +490,7 @@ export function mountTouchInteract(root, props) {
     const gesture = classifyTouchGesture({ dx, dy, durationMs: Date.now() - downAt });
     state = decayHeart(state);
     const result = evaluateTouch(state, {
-      personaId: personaId(), action, px, py, tier: tier(), gesture,
+      personaId: personaId(), action, px, py, tier: tier(), gesture, azimuth: engine25d.stats().azimuth,
     });
     if (result.ok) {
       state = result.nextState;
@@ -581,7 +581,7 @@ export function mountTouchInteract(root, props) {
         const dt = Math.max(1, now - orbitLastT) / 1000;
         orbitVel = orbitVel * 0.6 + ((e.clientX - orbitLastX) / dt / 2.4) * 0.4; // px/s -> deg/s
         orbitLastX = e.clientX; orbitLastT = now;
-        engine25d.orbitDrag(dx); // 连续角度插值+方位角胶囊
+        engine25d.orbitDrag(dx); if (stage.classList.contains('show-zones')) paintZones();
       }
     }
   });

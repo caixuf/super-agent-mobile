@@ -68,11 +68,11 @@ export function createTouchState() {
  * 返回 {ok, reason?, zone, action, gesture, combo, heart, gain, fallbackLine, event}
  * reason: stopped|background|locked|incompatible
  */
-export function evaluateTouch(state, { personaId, action, px, py, tier = 0, gesture = 'tap', now = Date.now(), zone: zoneOverride = null } = {}) {
+export function evaluateTouch(state, { personaId, action, px, py, tier = 0, gesture = 'tap', now = Date.now(), zone: zoneOverride = null, azimuth = 0 } = {}) {
   const s = state || createTouchState();
   // 3D 模式由骨骼胶囊 raycast 给出部位（zoneOverride），判定/档位/
   // 兼容/心动值与 2D 热区共用同一套，不另起炉灶。
-  const zone = zoneOverride || hitZone(personaId, px, py);
+  const zone = zoneOverride || hitZoneAzimuth(personaId, px, py, azimuth);
   const base = { zone, action, gesture, heart: s.heart, combo: 0, gain: 0 };
   if (s.stopped) return { ...base, ok: false, reason: 'stopped', fallbackLine: '说好停的…抱抱我，缓一缓。' };
   if (!zone) return { ...base, ok: false, reason: 'background', fallbackLine: '你点到背景啦，我在这儿呢。' };
@@ -121,4 +121,34 @@ export function touchFacts(event) {
     + (event.gesture === 'hold' ? '，按住没松手' : event.gesture === 'stroke' ? '，手指滑过去' : '')
     + (event.combo >= 3 ? `，这是连着第${event.combo}次` : '')
     + '。你当场反应一句，短句，像真人被碰到时脱口而出，别复述动作清单。';
+}
+
+/** 八视角热区校准：按方位角压缩/镜像正面坐标，背面隐藏面部/正面部位。
+ *  侧面身体变窄：x 向中心 50 压缩（|cos| 下限 0.32），rx 同步收窄；
+ *  背面（135–225°）镜像 x 并隐藏嘴唇/脸颊/耳朵/胸前/私密处；
+ *  侧面（67.5–112.5 / 247.5–292.5）隐藏私密处与远侧手。 */
+const BACK_HIDDEN = new Set(['lips', 'cheek', 'ear', 'chest', 'private']);
+const SIDE_HIDDEN = new Set(['private']);
+export function zonesForAzimuth(personaId, azimuth = 0) {
+  const az = ((azimuth % 360) + 360) % 360;
+  const rad = az * Math.PI / 180;
+  const compress = Math.max(0.32, Math.abs(Math.cos(rad)));
+  const back = az > 112.5 && az < 247.5;
+  const side = (az >= 67.5 && az <= 112.5) || (az >= 247.5 && az <= 292.5);
+  return zonesFor(personaId)
+    .filter(z => !(back && BACK_HIDDEN.has(z.id)) && !(side && SIDE_HIDDEN.has(z.id)))
+    .map(z => {
+      let x = 50 + (z.x - 50) * compress;
+      if (back) x = 100 - x;
+      return { ...z, x, rx: Math.max(2.2, z.rx * compress) };
+    });
+}
+export function hitZoneAzimuth(personaId, px, py, azimuth = 0) {
+  let best = null; let bestScore = Infinity;
+  for (const z of zonesForAzimuth(personaId, azimuth)) {
+    const dx = (px - z.x) / z.rx; const dy = (py - z.y) / z.ry;
+    const sc = dx * dx + dy * dy;
+    if (sc <= 1 && sc < bestScore) { best = z; bestScore = sc; }
+  }
+  return best;
 }
