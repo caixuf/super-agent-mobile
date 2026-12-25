@@ -52,7 +52,10 @@ public final class SecretaryScheduler {
                 // 3 天，2026-12-25），闹钟语义走它才准时；状态栏
                 // 显示闹钟图标是提醒类 App 的正常代价。
                 try {
-                    am.setAlarmClock(new AlarmManager.AlarmClockInfo(fireAt, pi), pi);
+                    Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+                    PendingIntent show = launch == null ? pi : PendingIntent.getActivity(ctx, 0, launch,
+                            PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+                    am.setAlarmClock(new AlarmManager.AlarmClockInfo(fireAt, show), pi);
                 } catch (Exception e) {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi);
                 }
