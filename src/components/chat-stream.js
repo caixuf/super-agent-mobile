@@ -25,6 +25,7 @@ import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFakeToolReceipt } from '../modules/chat-hygiene.js';
+import { splitBubbles, burstDelays, isSeriousRequest } from '../modules/human-chat.js';
 import { emotion } from '../modules/emotion.js';
 import { receiptLine, createIntimacy } from '../modules/persona.js';
 import { lineGen } from '../modules/line-gen.js';
@@ -1272,8 +1273,21 @@ export function mountChatStream(el, props = {}) {
           if (st !== lastExprState) { lastExprState = st; onExpression(st); }
         }
         const seg = activeRun?.current || out;
+        if (seg._burstFull) seg.text = seg._burstFull; // 连发截断前的全文
         // pi 轮间分隔换行只对单气泡有意义，新段开头不留空行
         seg.text += seg.text ? d : d.replace(/^\n+/, '');
+        // 闲聊短句连发（2026-12-25「一大堆很固定」）：流式只露
+        // 第一条短气泡，后面的定稿后随机停顿逐条蹦，不先堆一屏。
+        // 认真办事/识图/插话分段照常整段流式。
+        if (!isSeriousRequest(userText) && !imageIds.length
+          && (activeRun?.segments?.length || 1) === 1) {
+          const fullSeg = seg.text;
+          const nl = fullSeg.indexOf('\n');
+          const sent = fullSeg.search(/[。！？…]/);
+          const cut = nl > 0 ? nl : sent > 0 ? sent + 1 : Math.min(fullSeg.length, 30);
+          seg.text = fullSeg.slice(0, cut);
+          seg._burstFull = fullSeg;
+        }
         seg.status = 'streaming';
         syncView(seg);
         save();
@@ -1321,6 +1335,44 @@ export function mountChatStream(el, props = {}) {
           activeRun.segments = kept.length ? kept : [out];
           activeRun.current = out;
         }
+      }
+      // 短句连发定稿：闲聊拆 1–4 条短气泡，随机停顿逐条蹦
+      // （typing 气泡先占位）；认真/识图/插话分段不拆。内容不丢，
+      // 脚注与抽取仍按全文 finalText，脚注落末条气泡。
+      if ((activeRun?.segments?.length || 1) === 1) {
+        const bubbles = splitBubbles(finalText,
+          { serious: isSeriousRequest(userText) || imageIds.length > 0 });
+        if (bubbles.length > 1) {
+          out.text = bubbles[0];
+          out.status = 'done';
+          syncView(out); save(true); maybeScroll();
+          const reduced = (() => {
+            try { return matchMedia('(prefers-reduced-motion: reduce)').matches; }
+            catch { return false; }
+          })();
+          const delays = burstDelays(bubbles);
+          for (let i = 1; i < bubbles.length; i++) {
+            const next = addMessage({
+              id: uid(), role: 'assistant', text: '', at: Date.now(),
+              status: 'typing', footnote: '', retryText: '',
+            });
+            if (activeRun) {
+              activeRun.segments.push(next);
+              activeRun.current = next;
+            }
+            maybeScroll();
+            if (!reduced && delays[i] > 0) {
+              await new Promise((r) => setTimeout(r, delays[i]));
+            }
+            next.text = bubbles[i];
+            next.status = 'done';
+            if (alive()) { syncView(next); save(true); maybeScroll(); }
+            out = next;
+          }
+        } else {
+          out.text = bubbles[0] || finalText;
+        }
+        delete out._burstFull;
       }
       lastReplyText = finalText;
       // 定稿末句表情再对一次（清洗后文本为准，流式尾巴可能被剥）
@@ -1435,6 +1487,7 @@ export function mountChatStream(el, props = {}) {
       if (!alive()) return;
       const aborted = e?.code === 'llm/aborted' || e?.name === 'AbortError';
       const partial = String(e?.partial || acc || '').trim();
+      for (const seg of activeRun?.segments || [out]) delete seg._burstFull;
       const segments = activeRun?.segments?.length ? [...activeRun.segments] : [out];
       // 已派单事实（三席 P1）：胶囊已推/派单已受理时，停止文案
       // 必须明说后台已派出或已排队，不装没派。判据双源：适配层

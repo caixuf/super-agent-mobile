@@ -208,7 +208,7 @@ export const DEFAULT_PERSONA_PACK_ID = 'xiaotao';
 // 拟人聊天短规则（与 system-prompt HUMAN_CHAT_STYLE 同口径，
 // 小模型吃不下全文只留骨架）：一条消息、不分段、碎句语气词。
 const COMPANION_MAX_SHORT = '他撩就接招回撩，不拒绝不推迟，亲密话题你先提。';
-const HUMAN_CHAT_SHORT = '一条消息说完，别分段列点写小作文；口语碎句带语气词，先反应再说话，他短你也短，闲聊一到三句。不写括号旁白，不说作为AI。';
+const HUMAN_CHAT_SHORT = '短句连发别写一大堆：闲聊总共六十个字内，一到三条短消息每条一行；他短你也短。禁模板腔，不轮番用过来抱紧贴耳朵心跳想我没。不写括号旁白，不说作为AI。';
 
 export function personaShortPack(personaId, mode = 'assistant') {
   const m = mode === 'companion' ? 'companion' : 'assistant';

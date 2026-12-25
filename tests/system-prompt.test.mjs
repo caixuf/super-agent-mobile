@@ -69,19 +69,19 @@ test('拟人聊天规则：八形象双档+默认+旧覆盖补尾巴（2026-12-2
   for (const [id, persona] of Object.entries(PERSONAS)) {
     for (const mode of ['assistant', 'companion']) {
       const text = persona.systemPrompt(mode);
-      assert.match(text, /一条消息说完/, `${id}/${mode} 缺一条消息`);
-      assert.match(text, /别分段/, `${id}/${mode} 缺别分段`);
+      assert.match(text, /短句连发/, `${id}/${mode} 缺短句连发`);
+      assert.match(text, /禁固定句式模板腔/, `${id}/${mode} 缺禁模板腔`);
       assert.match(text, /别列点/, `${id}/${mode} 缺别列点`);
       assert.match(text, /语气词/, `${id}/${mode} 缺语气词`);
     }
   }
-  assert.match(defaultSystemPrompt('你是小桃。'), /别分段/);
+  assert.match(defaultSystemPrompt('你是小桃。'), /短句连发/);
   // 旧覆盖只有括号规则：生效时自动补拟人尾巴，存的文本不改
   const storage = fakeStorage();
   setSystemPromptOverride('我的提示词。不写括号旁白，不演舞台剧。', storage);
   const eff = effectiveSystemPrompt('人设B', storage);
   assert.ok(eff.startsWith('我的提示词'));
-  assert.match(eff, /一条消息说完/);
+  assert.match(eff, /短句连发/);
   assert.equal(getSystemPromptOverride(storage), '我的提示词。不写括号旁白，不演舞台剧。');
 });
 

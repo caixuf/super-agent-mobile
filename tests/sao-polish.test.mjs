@@ -12,7 +12,7 @@ test('七形象提示词各异且暧昧档大胆、助理档得体', () => {
   assert.equal(new Set(prompts).size, 8);
   for (const id of PERSONA_IDS) {
     const c = PERSONAS[id].systemPrompt('companion');
-    assert.match(c, /主动撩|不要等他先撩/);
+    assert.match(c, /敢主动|不等他先撩/);
     assert.match(c, /禁客服腔/);
     assert.ok(PERSONAS[id].examples.length > 0);
     assert.doesNotMatch(PERSONAS[id].systemPrompt('assistant'), /暧昧陪伴档/);
@@ -82,5 +82,5 @@ test('调戏接得住不装傻、禁括号舞台指示（七人设两档全查�
   assert.match(store.personaPrompt(), /不写括号或星号里的动作/);
   assert.match(store.personaPrompt(), /机灵接住，别装傻/);
   store.setIntimacy('companion');
-  assert.match(store.personaPrompt(), /接住回撩，不装傻、不转移话题/);
+  assert.match(store.personaPrompt(), /接住回撩顺势推一步，不装傻/);
 });
