@@ -202,3 +202,13 @@ test('贴贴包旧版自动升级：装着旧版启动即覆盖，没装不自�
   assert.equal(pluginPackStatus(storage).active.version, TIETIE_PACK.version);
   assert.equal((await maybeAutoUpgradeTietie({ storage, memory })).reason, 'current');
 });
+
+test('贴贴包本地更新版不被内置降级（2026-12-25 真机实锤回归）', async () => {
+  const storage = memStorage(); const memory = fakeMemory();
+  const newer = JSON.parse(JSON.stringify(TIETIE_PACK));
+  newer.version = '9.9.9';
+  await installPluginPack(newer, { storage, memory });
+  const r = await maybeAutoUpgradeTietie({ storage, memory });
+  assert.deepEqual(r, { upgraded: false, reason: 'newer-local' });
+  assert.equal(pluginPackStatus(storage).active.version, '9.9.9');
+});

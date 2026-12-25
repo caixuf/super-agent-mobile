@@ -587,10 +587,24 @@ export const TIETIE_PACK = Object.freeze(validatePluginPack({
  * 不等用户去设置页点——旧包规则会把模板腔顶回来。没装过
  * 不自动装（尊重用户没开），别的包生效时不抢。
  */
+function comparePackVersion(a, b) {
+  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
 export async function maybeAutoUpgradeTietie({ storage, memory = null } = {}) {
   const { active } = pluginPackStatus(storage);
   if (!active || active.id !== TIETIE_PACK.id) return { upgraded: false, reason: 'not-active' };
-  if (active.version === TIETIE_PACK.version) return { upgraded: false, reason: 'current' };
+  const cmp = comparePackVersion(active.version, TIETIE_PACK.version);
+  if (cmp === 0) return { upgraded: false, reason: 'current' };
+  // 只升不降（2026-12-25 真机实锤）：本地导入的更新版贴贴包
+  // （如 v2.3.0 本地版）不能被内置旧版在启动时覆盖降级，
+  // 否则导入白做、种子还被清账。
+  if (cmp > 0) return { upgraded: false, reason: 'newer-local' };
   const r = await installPluginPack(TIETIE_PACK, { storage, memory });
   return { upgraded: true, from: active.version, to: TIETIE_PACK.version, receipt: r };
 }
