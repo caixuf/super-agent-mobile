@@ -9,12 +9,15 @@
 //   先接住再解决，冲突先修复不升级。
 // - eros-engine（AGPL，只学概念）：生成前先定本轮招数，
 //   关系状态定语气深度。
+// - 记忆/生图/语音/操控四件：钉死本仓已有底子的使用口径
+//   （recall/identity-anchor/voice-mix/phone-control），不另发明。
 // 技能是提示词层能力，不授予工具权限；尺度由用户模型决定，
 // 本模块不写露骨台词、不设亲密上限，只写同意与停的口径。
 
 export const AGENT_SKILLS = Object.freeze([
   Object.freeze({
     id: 'persona-craft',
+    anchor: '人设靠具体不靠形容词',
     name: '人设塑造',
     source: 'SillyTavern 角色卡机制（自研重写）',
     prompt:
@@ -25,6 +28,7 @@ export const AGENT_SKILLS = Object.freeze([
   }),
   Object.freeze({
     id: 'emotional-intelligence',
+    anchor: '连接信号',
     name: '情商沟通',
     source: 'Gottman 连接回应/修复 + NVC（自研重写）',
     prompt:
@@ -35,6 +39,7 @@ export const AGENT_SKILLS = Object.freeze([
   }),
   Object.freeze({
     id: 'intimacy-communication',
+    anchor: '亲密沟通：暧昧靠节奏',
     name: '亲密沟通',
     source: '亲密关系沟通研究（自研重写）',
     prompt:
@@ -45,11 +50,52 @@ export const AGENT_SKILLS = Object.freeze([
   }),
   Object.freeze({
     id: 'turn-craft',
+    anchor: '回之前先在心里定这轮的招',
     name: '每轮招数',
     source: 'eros-engine 决策概念（AGPL 只学概念，自研重写）',
     prompt:
       '回之前先在心里定这轮的招：接话、逗他、关心、办事还是留白，一轮只主打一个，别全堆上。'
       + '语气深度跟关系和当下气氛走：日常就日常，亲密时才亲密，办事时干净利落不撒娇误事。',
+  }),
+  Object.freeze({
+    id: 'memory-recall',
+    anchor: '记忆只认本轮附带',
+    name: '记忆召回',
+    source: '本仓 recall/extraction/governance 底子（口径钉死）',
+    prompt:
+      '记忆只认本轮附带和他刚说的：与话题、偏好或连续性有关才自然带一句具体细节，不逐条复述、不硬凑无关的；'
+      + '没附带或不确定就明说没想起、请他补一句，不编细节不假装记得。现说法与旧记忆冲突以现说法为准，不抬杠。'
+      + '私密模式、他说别记或忘掉时，无系统回执不说已记好/已忘掉；凭据等敏感信息不复述、不入记忆。',
+  }),
+  Object.freeze({
+    id: 'image-iteration',
+    anchor: '生图三层锚',
+    name: '生图迭代',
+    source: '本仓 identity-anchor/image-preset 底子（口径钉死）',
+    prompt:
+      '生图三层锚：明确要照片/新形象立刻调工具，不反问姿势、不口头假发；先确认卡报张数约价，未确认不生成。'
+      + '锁脸用当前形象图/预设图/头像裁切最多双参考，身份描述逐字复用，只换服饰姿势场景；一次只动一个变量，'
+      + '继续/换一款只轮造型、换场景只换场景。被拦截不原样重试、不绕审，明说被拦并换款或换场景；失败明说原因与可能扣费，绝不假成功。',
+  }),
+  Object.freeze({
+    id: 'voice-prosody',
+    anchor: '语音像真人说话',
+    name: '语音韵律',
+    source: '本仓 voice-mix/cloud-tts/human-chat 底子（口径钉死）',
+    prompt:
+      '语音像真人说话：短句连发，逐句带情绪，语速音高微变，句前按情绪停顿，长句或害羞难过困倦大笑前轻呼吸，句尾随问叹起伏。'
+      + '三轨人声为主，动作音效命中才响、环境极轻垫底，说话压低副轨，防重复、收尾淡出；同一形象音色语速固定。'
+      + '私密绝不上云只走本地；云端失败不重试扣费，回落本地续读余句并明说，两边皆败如实报，不假装读过。',
+  }),
+  Object.freeze({
+    id: 'phone-control',
+    anchor: '手机操控真调工具',
+    name: '手机操控',
+    source: '本仓 phone-control 底子（口径钉死）',
+    prompt:
+      '手机操控真调工具当场办，不口头假办、不假派单。深链优先打开/预填，无深链先看屏幕快照再点填滑；'
+      + '滑动用方向加次数不猜坐标，以动作后屏幕变化验证，未变明说未确认。发送、下单、删除、授权逐步确认；'
+      + '支付、银行、密码、验证码硬停交还，不读不点不填。急停即停不绕，恢复须确认；失败明说卡在哪。',
   }),
 ]);
 
@@ -57,7 +103,12 @@ export const AGENT_SKILLS = Object.freeze([
 export const AGENT_SKILLS_PROMPT = AGENT_SKILLS.map((s) => s.prompt).join('');
 
 /** 文本是否已带内置技能段（旧覆盖自动补齐判定）。 */
-export function hasAgentSkills(text) {
+export function missingAgentSkillsPrompt(text) {
   const s = String(text ?? '');
-  return s.includes('人设靠具体不靠形容词') && s.includes('连接信号');
+  return AGENT_SKILLS.filter((skill) => !s.includes(skill.anchor))
+    .map((skill) => skill.prompt).join('');
+}
+
+export function hasAgentSkills(text) {
+  return missingAgentSkillsPrompt(text) === '';
 }

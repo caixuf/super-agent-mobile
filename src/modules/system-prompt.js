@@ -21,7 +21,7 @@
 // （禁括号旁白）时，生效提示词末尾自动补 STYLE_TAIL——与记忆
 // 片段同口径，不进可编辑文本，设置页明示，不静默改用户文本。
 
-import { AGENT_SKILLS_PROMPT, hasAgentSkills } from './agent-skills.js';
+import { AGENT_SKILLS_PROMPT, missingAgentSkillsPrompt } from './agent-skills.js';
 
 export const SYSTEM_PROMPT_KEY = 'sa_system_prompt_v1';
 export const SYSTEM_PROMPT_MAX = 8000;
@@ -189,6 +189,7 @@ export function effectiveSystemPrompt(personaText, storage = defaultStorage(), p
   const override = getSystemPromptOverride(storage, personaId);
   if (!override.trim()) return defaultSystemPrompt(personaText);
   let out = hasStyleRule(override) ? override : `${override.trim()}\n${STYLE_TAIL}`;
-  if (!hasAgentSkills(out)) out = `${out.trim()}\n${AGENT_SKILLS_PROMPT}`;
+  const missingSkills = missingAgentSkillsPrompt(out);
+  if (missingSkills) out = `${out.trim()}\n${missingSkills}`;
   return out;
 }
