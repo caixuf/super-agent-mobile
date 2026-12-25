@@ -42,10 +42,12 @@ export function mountAvatar25d(host, opts = {}) {
   }
   const viewImg = el('img', 'touch__a25-view');
   viewImg.alt = ''; viewImg.draggable = false;
+  const viewImgB = el('img', 'touch__a25-view');
+  viewImgB.alt = ''; viewImgB.draggable = false;
   const exprImg = el('img', 'touch__a25-expr');
   exprImg.alt = ''; exprImg.draggable = false;
   const blush = el('div', 'touch__a25-blush');
-  inner.append(viewImg, exprImg, blush);
+  inner.append(viewImg, viewImgB, exprImg, blush);
   const tag = el('span', 'touch__a25-tag', '单图2.5D');
   const azimuthTag = el('span', 'touch__a25-azimuth');
   azimuthTag.hidden = true;
@@ -152,28 +154,37 @@ export function mountAvatar25d(host, opts = {}) {
     azimuthTimer = setTimeout(() => { azimuthTag.hidden = true; }, 1600);
   }
 
-  function switchView(view) {
-    if (view.id === currentViewId) return;
-    const path = avatar25dViewPath(personaId, view.id);
-    if (multiView && viewAssets.has(view.id)) {
-      currentViewId = view.id;
-      simTiltY = 0;
-      exprImg.style.opacity = '0'; // 表情图是正面脸，换视角先收起
-      if (reduced) { setLayerSrc(path); return; }
-      viewImg.src = path;
-      viewImg.style.opacity = '1'; // CSS transition 360ms 交叉淡化
-      setTimeout(() => {
-        if (destroyed || currentViewId !== view.id) return;
-        setLayerSrc(path);
-        viewImg.style.opacity = '0';
-      }, AVATAR25D_CROSSFADE_MS + 30);
-    } else {
-      // 无资产：不假装转过去了，只给小角度模拟 + 胶囊明说
-      currentViewId = view.id;
-      const rel = ((view.azimuth + 180) % 360) - 180;
-      simTiltY = reduced ? 0 : Math.max(-11, Math.min(11, rel * 0.09));
-      if (reduced) applyPose(nowS());
+  // 连续角度插值：相邻两视角按角度分数交叉淡化，无定时器堆叠、无长时间双影。
+  function renderViews() {
+    if (!multiView || viewAssets.size === 0) return;
+    const sorted = [...AVATAR25D_VIEWS].sort((a, b) => a.azimuth - b.azimuth);
+    const az = ((azimuth % 360) + 360) % 360;
+    let a = sorted[sorted.length - 1]; let b = sorted[0];
+    for (let i = 0; i < sorted.length; i++) {
+      const cur = sorted[i]; const nxt = sorted[(i + 1) % sorted.length];
+      const span = ((nxt.azimuth - cur.azimuth) + 360) % 360 || 360;
+      const off = ((az - cur.azimuth) + 360) % 360;
+      if (off <= span) { a = cur; b = nxt; var frac = span ? off / span : 0; break; }
     }
+    const smooth = frac * frac * (3 - 2 * frac); // smoothstep 曲线
+    currentViewId = (frac < 0.5 ? a : b).id;
+    const setImg = (im, view, op) => {
+      if (!viewAssets.has(view.id)) { im.style.opacity = '0'; return; }
+      const path = avatar25dViewPath(personaId, view.id);
+      if (!im.src.endsWith(path)) im.src = path;
+      im.style.transition = 'none';
+      im.style.opacity = String(op);
+    };
+    setImg(viewImg, a, 1);
+    setImg(viewImgB, b, a.id === b.id ? 0 : smooth);
+    exprImg.style.opacity = '0';
+  }
+  function switchView(view) {
+    if (multiView && viewAssets.has(view.id)) { simTiltY = 0; renderViews(); return; }
+    currentViewId = view.id;
+    const rel = ((view.azimuth + 180) % 360) - 180;
+    simTiltY = reduced ? 0 : Math.max(-11, Math.min(11, rel * 0.09));
+    if (reduced) applyPose(nowS());
   }
 
   const api = {
@@ -189,7 +200,7 @@ export function mountAvatar25d(host, opts = {}) {
       baseSrc = src || '';
       multiView = !!mv && hasAvatar25dAssets(personaId);
       azimuth = 0; currentViewId = 'front'; simTiltY = 0;
-      viewImg.style.opacity = '0';
+      viewImg.style.opacity = '0'; viewImgB.style.opacity = '0';
       exprImg.style.opacity = '0';
       expr = 'calm'; blush.style.opacity = '0';
       setLayerSrc(baseSrc);
@@ -234,16 +245,33 @@ export function mountAvatar25d(host, opts = {}) {
     orbitDrag(dxPx) {
       azimuth = dragToAzimuth(orbitStartAzimuth, dxPx);
       const view = nearestView(azimuth);
-      switchView(view);
+      switchView(view); renderViews();
       showAzimuth(view, !(multiView && viewAssets.has(view.id)));
       return { azimuth, view };
     },
     orbitBegin() { orbitStartAzimuth = azimuth; },
-    orbitEnd() {
+    orbitEnd(velocityDegPerSec = 0) {
+      // 惯性：松手带速度滑行衰减，再吸附最近视角；无速度直接吸附。
+      let vel = Math.max(-240, Math.min(240, velocityDegPerSec || 0));
+      if (reduced || Math.abs(vel) < 25) {
+        const view = nearestView(azimuth);
+        azimuth = view.azimuth; switchView(view); renderViews();
+        showAzimuth(view, !(multiView && viewAssets.has(view.id)));
+        return { azimuth, view };
+      }
+      let last = performance.now();
+      const glide = (now) => {
+        if (destroyed) return;
+        const dt = Math.min(0.05, (now - last) / 1000); last = now;
+        azimuth += vel * dt; vel *= Math.pow(0.12, dt); // 约 1 秒衰减到静止
+        renderViews();
+        if (Math.abs(vel) > 18) { requestAnimationFrame(glide); return; }
+        const view = nearestView(azimuth);
+        azimuth = view.azimuth; switchView(view); renderViews();
+        showAzimuth(view, !(multiView && viewAssets.has(view.id)));
+      };
+      requestAnimationFrame(glide);
       const view = nearestView(azimuth);
-      azimuth = view.azimuth; // 松手吸附到八视角整点
-      switchView(view);
-      showAzimuth(view, !(multiView && viewAssets.has(view.id)));
       return { azimuth, view };
     },
     resetView() {

@@ -45,12 +45,12 @@ test('方位角归一/八视角吸附/拖动换算', () => {
   assert.equal(nearestView(23).id, 'front-left45');
   assert.equal(nearestView(180).id, 'back');
   assert.equal(nearestView(359).id, 'front');
-  assert.ok(dragToAzimuth(0, 144) > 89 && dragToAzimuth(0, 144) < 91); // 144px≈90°
-  assert.equal(dragToAzimuth(350, 32), 10); // 跨 0° 回绕
+  assert.ok(dragToAzimuth(0, 216) > 89 && dragToAzimuth(0, 216) < 91); // 216px≈90° 克制灵敏度
+  assert.equal(dragToAzimuth(350, 48), 10); // 跨 0° 回绕
 });
 
 test('手势消歧：长横拖环绕，点按/按住/短抚过口径不变', () => {
-  assert.equal(AVATAR25D_ORBIT_THRESHOLD_PX, 72);
+  assert.equal(AVATAR25D_ORBIT_THRESHOLD_PX, 56);
   assert.equal(classifyTouchGesture({ dx: 120, dy: 10 }), 'orbit');
   assert.equal(classifyTouchGesture({ dx: -90, dy: 20 }), 'orbit');
   assert.equal(classifyTouchGesture({ dx: 50, dy: 5 }), 'stroke'); // 短抚过不被环绕吃掉
@@ -92,10 +92,10 @@ test('fps 计数钩子：500ms 窗口出帧率与最差值', () => {
   assert.match(comp, /sa_touch_fps/); // fps 胶囊开关
 });
 
-test('交叉淡化 360ms / reduced-motion 静帧 / 缺资产明说回落', () => {
-  assert.equal(AVATAR25D_CROSSFADE_MS, 360);
-  assert.match(css, /\.touch__a25-view\{[^}]*transition:opacity 360ms/);
-  assert.match(css, /\.touch__a25-expr\{[^}]*transition:opacity 360ms/);
+test('交叉淡化 160ms / reduced-motion 静帧 / 缺资产明说回落', () => {
+  assert.equal(AVATAR25D_CROSSFADE_MS, 160);
+  assert.match(css, /\.touch__a25-view\{[^}]*transition:opacity 160ms/);
+  assert.match(css, /\.touch__a25-expr\{[^}]*transition:opacity 160ms/);
   assert.match(css, /prefers-reduced-motion:reduce\)\{\s*\.touch__a25-view/);
   assert.match(engine, /is-reduced/);
   assert.match(engine, /多视角资产未到/);

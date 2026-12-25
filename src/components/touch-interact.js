@@ -445,6 +445,7 @@ export function mountTouchInteract(root, props) {
   }
 
   let downAt = 0; let downPos = null; let orbiting = false;
+  let orbitVel = 0; let orbitLastX = 0; let orbitLastT = 0;
   let handFadeTimer = null;
   function moveHand(e, pressing = false) {
     const r = stage.getBoundingClientRect();
@@ -460,13 +461,13 @@ export function mountTouchInteract(root, props) {
   stage.addEventListener('pointerdown', (e) => {
     downAt = Date.now();
     downPos = { x: e.clientX, y: e.clientY };
-    orbiting = false;
+    orbiting = false; orbitVel = 0; orbitLastX = e.clientX; orbitLastT = performance.now();
     engine25d.orbitBegin();
     if (!mode3d && !state.stopped) engine25d.poke({ intensity: 0.45, expression: engine25d.stats().expression });
     moveHand(e, true);
   });
   stage.addEventListener('pointercancel', () => {
-    if (orbiting) engine25d.orbitEnd();
+    if (orbiting) engine25d.orbitEnd(orbitVel);
     orbiting = false; downPos = null;
   });
   stage.addEventListener('pointerup', (e) => {
@@ -479,7 +480,7 @@ export function mountTouchInteract(root, props) {
     // 点按/按住/短抚过口径不变（classifyTouchGesture 阈值 72px）。
     if (orbiting || classifyTouchGesture({ dx, dy, durationMs: Date.now() - downAt }) === 'orbit') {
       orbiting = false;
-      engine25d.orbitEnd();
+      engine25d.orbitEnd(orbitVel);
       return;
     }
     const ir = imageRect();
@@ -576,7 +577,11 @@ export function mountTouchInteract(root, props) {
       const dx = e.clientX - downPos.x; const dy = e.clientY - downPos.y;
       if (orbiting || classifyTouchGesture({ dx, dy }) === 'orbit') {
         orbiting = true;
-        engine25d.orbitDrag(dx); // 实时切换八视角+方位角胶囊
+        const now = performance.now();
+        const dt = Math.max(1, now - orbitLastT) / 1000;
+        orbitVel = orbitVel * 0.6 + ((e.clientX - orbitLastX) / dt / 2.4) * 0.4; // px/s -> deg/s
+        orbitLastX = e.clientX; orbitLastT = now;
+        engine25d.orbitDrag(dx); // 连续角度插值+方位角胶囊
       }
     }
   });

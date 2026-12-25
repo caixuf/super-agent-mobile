@@ -28,11 +28,11 @@ export const AVATAR25D_LAYERS = Object.freeze([
 ]);
 
 /** 表情/视角交叉淡化时长（设计稿 360ms）。 */
-export const AVATAR25D_CROSSFADE_MS = 360;
+export const AVATAR25D_CROSSFADE_MS = 160;
 /** 环绕拖动消歧阈值：水平主导且超过此距离才算环绕，之下仍是抚过/点按。 */
-export const AVATAR25D_ORBIT_THRESHOLD_PX = 72;
+export const AVATAR25D_ORBIT_THRESHOLD_PX = 56;
 /** 环绕灵敏度：拖满一屏宽约转一圈的 2/3，手感克制不晕。 */
-export const AVATAR25D_PX_PER_DEGREE = 1.6;
+export const AVATAR25D_PX_PER_DEGREE = 2.4;
 /** 已生成多视角+表情资产的形象（资产契约登记表，其它形象走单图 2.5D 明说）。 */
 export const AVATAR25D_ASSET_PERSONAS = Object.freeze(['tangtang']);
 
@@ -123,7 +123,7 @@ export function expressionForTouch({ action = '', zoneTier = 0, combo = 1 } = {}
 /** 脸红浓度 0..1：表情基线 + combo 加深。 */
 export function blushLevel(expr, combo = 1) {
   const base = { calm: 0, smile: 0.35, shy: 0.75, love: 0.9 }[expr] ?? 0;
-  return clamp(base + Math.max(0, combo - 1) * 0.06, 0, 1);
+  return clamp((base + Math.max(0, combo - 1) * 0.06) * 0.55, 0, 0.55); // 腮红降强，真机反馈两团粉过重
 }
 
 /**
