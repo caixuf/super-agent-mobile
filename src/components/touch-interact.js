@@ -26,10 +26,11 @@ export function mountTouchInteract(root, props) {
   root.classList.add('touch');
   const wrap = el('section', 'touch__wrap');
   const head = el('div', 'touch__head');
-  const backBtn = el('button', 'touch__btn', '‹ 返回');
+  const backBtn = el('button', 'touch__btn touch__back', '‹');
+  backBtn.setAttribute('aria-label', '返回');
   backBtn.type = 'button';
   const title = el('div', 'touch__title');
-  const zoneBtn = el('button', 'touch__btn', '部位圈');
+  const zoneBtn = el('button', 'touch__btn touch__zones-btn', '部位');
   zoneBtn.type = 'button';
   head.append(backBtn, title, zoneBtn);
 
@@ -43,8 +44,23 @@ export function mountTouchInteract(root, props) {
   const sourceTag = el('span', 'touch__source');
   const meter = el('div', 'touch__meter');
   const meterNum = el('b', '', '0');
-  meter.append(el('span', '', '心动'), meterNum);
-  stage.append(img, bubble, sourceTag, meter);
+  meter.append(el('span', '', '♥'), meterNum);
+  // 精致手指针：替代动作按钮成为主交互光标——跟随手指/鼠标，
+  // 按下压下去、松开弹回，角标报当前动作；动作靠底部手势盘滑动切换。
+  // 男人的手素材（设计稿 v4 用户点头）：手背朝镜头抚摸姿态，
+  // 食指尖为触点（素材内 x=36.2% y=4.9%），宽 40px 小而精致。
+  function handImg(cls) {
+    const im = el('img', cls);
+    im.src = 'assets/hand-male-cursor.webp';
+    im.alt = '';
+    im.draggable = false;
+    return im;
+  }
+  const handPointer = el('div', 'touch__hand');
+  handPointer.append(handImg('touch__hand-img'), handImg('touch__hand-img touch__hand-mirror'));
+  const handBadge = el('span', 'touch__hand-badge', action);
+  handPointer.append(handBadge);
+  stage.append(img, bubble, sourceTag, meter, handPointer);
 
   const tabBar = el('div', 'touch__bar touch__tabs');
   let wardrobeTab = 'outfit';
@@ -56,22 +72,63 @@ export function mountTouchInteract(root, props) {
   }
   const outfitBar = el('div', 'touch__bar touch__outfits');
   outfitBar.setAttribute('aria-label', '换装');
-  const bar = el('div', 'touch__bar');
-  const chips = new Map();
-  for (const a of TOUCH_ACTIONS) {
-    const c = el('button', 'touch__chip', a);
-    c.type = 'button';
-    c.dataset.action = a;
-    c.addEventListener('click', () => { action = a; paintChips(); });
-    chips.set(a, c);
-    bar.append(c);
+  // 手势盘替代一排动作按钮：一只手 + 当前动作，左右滑/点按切换，
+  // 键盘左右键同效；不可用动作（抠未开档）自动跳过。
+  const bar = el('div', 'touch__hand-dial');
+  bar.setAttribute('role', 'slider');
+  bar.setAttribute('tabindex', '0');
+  bar.setAttribute('aria-label', '互动动作，左右滑动切换');
+  const dialHand = el('span', 'touch__dial-hand');
+  dialHand.append(handImg('touch__dial-img'));
+  const dialAction = el('b', 'touch__dial-action', action);
+  const dialDots = el('span', 'touch__dial-dots');
+  const dialHint = el('span', 'touch__dial-hint', '‹ 滑手换动作 ›');
+  bar.append(dialHand, dialAction, dialDots, dialHint);
+  function cycleAction(dir) {
+    let i = TOUCH_ACTIONS.indexOf(action);
+    for (let n = 0; n < TOUCH_ACTIONS.length; n++) {
+      i = (i + dir + TOUCH_ACTIONS.length) % TOUCH_ACTIONS.length;
+      if (!(TOUCH_ACTIONS[i] === '抠' && tier() < 2)) break;
+    }
+    action = TOUCH_ACTIONS[i];
+    paintChips();
   }
+  let dialX = null;
+  bar.addEventListener('pointerdown', (e) => { dialX = e.clientX; bar.setPointerCapture?.(e.pointerId); });
+  bar.addEventListener('pointermove', (e) => {
+    if (dialX === null) return;
+    const dx = e.clientX - dialX;
+    if (Math.abs(dx) >= 28) { cycleAction(dx > 0 ? 1 : -1); dialX = e.clientX; }
+  });
+  bar.addEventListener('pointerup', (e) => {
+    if (dialX !== null && Math.abs(e.clientX - dialX) < 8) cycleAction(1);
+    dialX = null;
+  });
+  bar.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault(); cycleAction(e.key === 'ArrowRight' ? 1 : -1);
+    }
+  });
+  const dock = el('div', 'touch__dock');
+  const wardrobe = el('div', 'touch__wardrobe');
+  wardrobe.hidden = true; // 默认收起：人物全屏，换装/场景/道具点开才占屏
+  wardrobe.append(tabBar, outfitBar);
   const foot = el('div', 'touch__foot');
   const stopBtn = el('button', 'touch__stop', '停');
   stopBtn.type = 'button';
-  const hint = el('span', 'touch__hint', '先选动作，再点她身上');
-  foot.append(stopBtn, hint);
-  wrap.append(head, stage, tabBar, outfitBar, bar, foot);
+  const wardrobeBtn = el('button', 'touch__tool', '换装');
+  wardrobeBtn.type = 'button';
+  wardrobeBtn.setAttribute('aria-expanded', 'false');
+  const collapseBtn = el('button', 'touch__tool', '收起');
+  collapseBtn.type = 'button';
+  const hint = el('span', 'touch__hint', '点她身上');
+  foot.append(stopBtn, wardrobeBtn, collapseBtn, hint);
+  dock.append(wardrobe, bar, foot);
+  const expandBtn = el('button', 'touch__expand', '控件');
+  expandBtn.type = 'button';
+  expandBtn.hidden = true;
+  expandBtn.setAttribute('aria-label', '展开互动控件');
+  wrap.append(stage, head, dock, expandBtn);
   root.replaceChildren(wrap);
 
   const personaId = () => p.assistant?.presetId || 'tangtang';
@@ -81,12 +138,16 @@ export function mountTouchInteract(root, props) {
   });
 
   function paintChips() {
-    for (const [a, c] of chips) {
-      c.classList.toggle('is-on', a === action);
-      // 「抠」只在贴贴包档可用，其余动作全档可见、部位层再判兼容/锁定
-      c.disabled = a === '抠' && tier() < 2;
-      c.title = c.disabled ? '贴贴包档才开' : '';
-    }
+    if (action === '抠' && tier() < 2) action = '摸';
+    dialAction.textContent = action;
+    handBadge.textContent = action;
+    handPointer.dataset.action = action;
+    bar.setAttribute('aria-valuetext', action);
+    dialDots.replaceChildren(...TOUCH_ACTIONS.map(a => {
+      const d = el('i', a === action ? 'is-on' : '');
+      if (a === '抠' && tier() < 2) d.classList.add('is-locked');
+      return d;
+    }));
   }
   function paintHead() {
     const name = p.assistant?.name || '她';
@@ -96,8 +157,8 @@ export function mountTouchInteract(root, props) {
     paintOutfits();
     stage.setAttribute('aria-label', `和${name}互动，选动作后点她身上`);
     hint.textContent = zonesCalibrated(personaId())
-      ? '先选动作，再点她身上'
-      : '先选动作，再点她身上（部位图通用版，待逐张校准）';
+      ? '滑手换动作，点她'
+      : '滑手换动作，点她（部位通用版）';
     paintChips();
   }
   // contain 渲染矩形：部位坐标是图片百分比，必须按实际图矩形换算，
@@ -107,7 +168,7 @@ export function mountTouchInteract(root, props) {
     const iw = img.naturalWidth || 720; const ih = img.naturalHeight || 1280;
     const scale = Math.max(r.width / iw, r.height / ih); // cover 满屏，坐标按裁切矩形换算
     const w = iw * scale; const h = ih * scale;
-    return { left: (r.width - w) / 2, top: (r.height - h) / 2, width: w, height: h, stage: r };
+    return { left: (r.width - w) * 0.5, top: (r.height - h) * 0.18, width: w, height: h, stage: r };
   }
   let outfitBusy = false;
   const comboKey = () => `${currentOutfit(localStorage, personaId())}|${localStorage.getItem(`sa_touch_scene_${personaId()}`) || 'bedroom'}|${localStorage.getItem(`sa_touch_prop_${personaId()}`) || 'none'}`;
@@ -129,6 +190,11 @@ export function mountTouchInteract(root, props) {
       outfitBar.append(c);
     }
   }
+  function setWardrobeOpen(open) {
+    wardrobe.hidden = !open;
+    wardrobeBtn.classList.toggle('is-on', open);
+    wardrobeBtn.setAttribute('aria-expanded', String(open));
+  }
   async function pickWardrobe(o) {
     if (o.locked) {
       setBubble(o.tier === 2 ? '这个是贴贴包专属，先把贴贴包安排上嘛。' : '这个要暧昧档才开哦。', 'notice');
@@ -139,10 +205,10 @@ export function mountTouchInteract(root, props) {
     if (wardrobeTab === 'prop') localStorage.setItem(`sa_touch_prop_${personaId()}`, o.id);
     const key = comboKey();
     const cached = wardrobeImage(localStorage, personaId(), key);
-    if (cached) { img.src = cached; paintOutfits(); return; }
+    if (cached) { img.src = cached; paintOutfits(); setWardrobeOpen(false); return; }
     if (key === 'daily|bedroom|none') {
       img.src = p.assistant?.heroSrc || p.assistant?.src || '';
-      paintOutfits(); return;
+      paintOutfits(); setWardrobeOpen(false); return;
     }
     if (typeof p.generateOutfit !== 'function') { setBubble('生图还没接上，换不了。', 'error'); paintOutfits(); return; }
     const ok = p.confirmDlg
@@ -160,7 +226,7 @@ export function mountTouchInteract(root, props) {
       setBubble(savedOk ? '换好啦，好看吗？夸我。' : '换好啦，不过这张没存上，下次要重新生成。', 'notice');
     } catch (e) {
       setBubble(`没换成：${e?.message || e}`, 'error');
-    } finally { outfitBusy = false; paintOutfits(); }
+    } finally { outfitBusy = false; paintOutfits(); setWardrobeOpen(false); }
   }
   function paintZones() {
     stage.querySelectorAll('.touch__zone').forEach(n => n.remove());
@@ -254,11 +320,25 @@ export function mountTouchInteract(root, props) {
   }
 
   let downAt = 0; let downPos = null;
+  let handFadeTimer = null;
+  function moveHand(e, pressing = false) {
+    const r = stage.getBoundingClientRect();
+    handPointer.style.left = `${e.clientX - r.left}px`;
+    handPointer.style.top = `${e.clientY - r.top}px`;
+    handPointer.classList.add('is-visible');
+    handPointer.classList.toggle('is-pressing', pressing);
+    clearTimeout(handFadeTimer);
+    if (e.pointerType !== 'mouse' && !pressing) {
+      handFadeTimer = setTimeout(() => handPointer.classList.remove('is-visible'), 900);
+    }
+  }
   stage.addEventListener('pointerdown', (e) => {
     downAt = Date.now();
     downPos = { x: e.clientX, y: e.clientY };
+    moveHand(e, true);
   });
   stage.addEventListener('pointerup', (e) => {
+    moveHand(e, false);
     const ir = imageRect();
     if (!ir.width || !ir.height) return;
     const px = (e.clientX - ir.stage.left - ir.left) / ir.width * 100;
@@ -300,6 +380,16 @@ export function mountTouchInteract(root, props) {
     zoneBtn.classList.toggle('is-on', on);
     if (on) paintZones();
   });
+  wardrobeBtn.addEventListener('click', () => setWardrobeOpen(wardrobe.hidden));
+  collapseBtn.addEventListener('click', () => {
+    setWardrobeOpen(false);
+    dock.hidden = true;
+    expandBtn.hidden = false;
+  });
+  expandBtn.addEventListener('click', () => {
+    dock.hidden = false;
+    expandBtn.hidden = true;
+  });
   backBtn.addEventListener('click', () => { flushPersist(); p.onBack?.(); });
 
   paintHead();
@@ -325,6 +415,7 @@ export function mountTouchInteract(root, props) {
   }
   scheduleIdle();
   stage.addEventListener('pointermove', (e) => {
+    moveHand(e, downPos !== null && e.buttons > 0);
     if (reduced) return;
     const r = stage.getBoundingClientRect();
     const dx = ((e.clientX - r.left) / r.width - 0.5) * 2;
@@ -345,7 +436,7 @@ export function mountTouchInteract(root, props) {
     },
     destroy() {
       destroyed = true;
-      clearInterval(decayTimer); clearTimeout(idleTimer); clearTimeout(reactTimer);
+      clearInterval(decayTimer); clearTimeout(idleTimer); clearTimeout(reactTimer); clearTimeout(handFadeTimer);
       flushPersist();
       root.classList.remove('touch');
       root.replaceChildren();

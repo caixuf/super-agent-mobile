@@ -512,6 +512,7 @@ export function mountAppShell(root, props) {
       // 首页 B 版：顶栏只留抽屉钮+主题钮（身份在 hero 与抽屉头部，
       // 不再重复）；其它屏保留头像/名字/在线态。路由切换关抽屉。
       topbar.classList.toggle('is-home', s.route === 'home');
+      root.classList.toggle('is-touch-immersive', s.route === 'touch'); // 互动页人物全屏：壳顶栏/底栏全收
       if (drawerOpen) setDrawer(false, { focus: false });
       // 转场方向感（C13）：按 tab 顺序判左右，往右的屏从右进、
       // 往左的从左进，手指方向与画面方向一致才灵动不晕。
