@@ -284,3 +284,48 @@ test('下载失败明说再扣费；空 data 明说可能已扣费', async () =>
     generateAvatarImages({ cfg: CFG, prompt: 'x', fetchImpl }),
     (e) => e.kind === 'bad-shape' && /可能已扣费/.test(e.message));
 });
+
+test('OpenDesign Seedream 便宜档：能力/费用/文生图+参考图请求形态', async () => {
+  const cfg = {
+    base: 'https://api.opendesign.cn/v1', key: 'test-od-key-24680',
+    protocol: 'openai', providerId: 'opendesign-cn',
+  };
+  const cap = imageGenCapability(cfg);
+  assert.equal(cap.supported, true);
+  assert.equal(cap.model, 'seedream-5.0-flash');
+  assert.equal(cap.costPerImageCny, 0.12);
+  assert.equal(estimateAvatarSetCost(4, cfg), 0.48);
+  assert.equal(estimateAvatarSetCost(4), 0.572); // MiniMax 默认不变
+  // host 兜底认得出
+  assert.equal(imageGenCapability({ base: 'https://api.opendesign.cn' }).supported, true);
+
+  const { calls, fetchImpl } = mockFetch();
+  const r = await generateAvatarImages({
+    cfg, prompt: '粉色裙子自拍', count: 1, aspectRatio: '3:4',
+    referenceImages: ['data:image/jpeg;base64,AAAA'], fetchImpl,
+  });
+  assert.equal(calls[0].url, 'https://api.opendesign.cn/v1/images/generations');
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.model, 'seedream-5.0-flash');
+  assert.equal(body.size, '1K');
+  assert.deepEqual(body.image, ['data:image/jpeg;base64,AAAA']);
+  assert.equal(body.area, undefined);
+  assert.equal(r.costCny, 0.12);
+  assert.ok(r.images[0].dataUrl.startsWith('data:image/jpeg;base64,'));
+  // 下载不带 key
+  assert.equal(calls[1].init.headers.Authorization, undefined);
+});
+
+test('OpenDesign 402 人话降级指向 OpenDesign 后台', async () => {
+  const cfg = {
+    base: 'https://api.opendesign.cn/v1', key: 'test-od-key-24680',
+    protocol: 'openai', providerId: 'opendesign-cn',
+  };
+  const { fetchImpl } = mockFetch({
+    postStatus: 402, postBody: { error: { message: 'insufficient balance' } },
+  });
+  await assert.rejects(
+    generateAvatarImages({ cfg, prompt: 'x', fetchImpl }),
+    (e) => e.kind === 'balance' && /OpenDesign/.test(e.message),
+  );
+});

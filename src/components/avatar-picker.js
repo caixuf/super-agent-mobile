@@ -184,7 +184,7 @@ export function mountAvatarPicker(root, props = {}) {
   function feeText() {
     const cap = capability();
     if (!cap.supported) return cap.reason || '当前供应商不支持生图，可改用上传。';
-    const cost = deps.estimate(genCount);
+    const cost = deps.estimate(genCount, imageGenCfg());
     const costTx = Number.isFinite(cost) ? `约 ¥${cost}` : '按供应商计费';
     return `用你已配置的供应商图像模型生成 ${genCount} 张，${costTx}（1K），图片只存手机本地。`;
   }
@@ -351,7 +351,7 @@ export function mountAvatarPicker(root, props = {}) {
     photoUploadBtn.textContent = !consented ? '先勾选上方同意确认'
       : photo ? '换一张照片' : '上传照片';
     const cap = capability();
-    const cost = deps.estimate(PHOTO_GEN_COUNT);
+    const cost = deps.estimate(PHOTO_GEN_COUNT, imageGenCfg());
     photoFee.textContent = !cap.supported
       ? (cap.reason || '当前供应商不支持生图，可改用上传。')
       : `用你已配置的供应商图像模型生成 ${PHOTO_GEN_COUNT} 张多状态图`
@@ -450,7 +450,7 @@ export function mountAvatarPicker(root, props = {}) {
           if (!src) throw new Error('生成的图片没处理成');
           srcs.push(src);
           totalCost += Number.isFinite(result?.costCny)
-            ? result.costCny : (deps.estimate(1) || 0);
+            ? result.costCny : (deps.estimate(1, imageGenCfg()) || 0);
         } catch (e) {
           failedState = state;
           failure = e;

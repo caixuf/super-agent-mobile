@@ -120,7 +120,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
     note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。同一把 key 还管生图和云端朗读（默认真人音色，按字走额度）。',
-    imageGen: { supported: true, model: 'MiniMax-H3-Image', note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
+    imageGen: { supported: true, model: 'MiniMax-H3-Image', adapter: 'minimax', costPerImageCny: 0.143, note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
     vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
   },
   {
@@ -237,7 +237,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'official', verified: true,
     fallbackModels: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k3', 'minimax-m4', 'qwen3.8-max'],
     note: '填 OpenDesign 中国站订阅的 key（sk-amr- 开头），模型列表自动拉。2026-12-25 真 key 实测清单 35 个：聊天含 DeepSeek/GLM/Kimi/MiniMax/Qwen/MiMo 多模态系，另有 Seedream 生图与 Seedance/Wan 视频模型在清单内。',
-    imageGen: { supported: false, note: '清单里有 Seedream 生图模型，但小桃生图链路尚未适配这家接口；想生图暂换 MiniMax 国内的 key。' },
+    imageGen: { supported: true, model: 'seedream-5.0-flash', adapter: 'seedream', costPerImageCny: 0.12, note: '同一把 key 可生图，走 Seedream 5.0-flash 便宜档（钉死不走 pro/旗舰），预估约 ¥0.12/张（1K，实际以 OpenDesign 账单为准），参考图锁脸同接口。' },
     vision: { supported: 'unknown', note: '清单声明多款模型支持图片/视频输入，识图可试发，真机样本待验。' },
   },
   {

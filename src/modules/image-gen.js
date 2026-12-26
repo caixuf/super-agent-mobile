@@ -66,9 +66,13 @@ export class ImageGenError extends Error {
 
 // 一套形象图费用估算（人民币）：count 张 × 1K 单价，四舍五入到分
 // 以下三位（0.143 本身三位小数，乘整数不产生浮点长尾）。
-export function estimateAvatarSetCost(count) {
+export function estimateAvatarSetCost(count, providerOrCfg) {
   const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-  return Math.round(n * IMAGE_GEN_COST_PER_IMAGE_CNY * 1000) / 1000;
+  const per = providerOrCfg
+    ? (imageGenCapability(providerOrCfg).costPerImageCny
+      || IMAGE_GEN_COST_PER_IMAGE_CNY)
+    : IMAGE_GEN_COST_PER_IMAGE_CNY;
+  return Math.round(n * per * 1000) / 1000;
 }
 
 function cfgBase(cfg) {
@@ -96,6 +100,7 @@ function resolveProvider(providerOrCfg) {
       const host = new URL(base).hostname;
       if (host === 'api.minimax.cn') return providerById('minimax-cn');
       if (host === 'api.minimax.io') return providerById('minimax-intl');
+      if (host === 'api.opendesign.cn') return providerById('opendesign-cn');
     } catch { /* 非 URL 形态认不出，返回 null 明说 */ }
   }
   return null;
@@ -124,9 +129,12 @@ export function imageGenCapability(providerOrCfg) {
   return {
     supported: !!mark.supported,
     providerId: provider.id,
+    providerLabel: provider.label || provider.id,
     model: mark.model || '',
+    adapter: mark.adapter || 'minimax',
     reason: mark.note || (mark.supported ? '可生图。' : '这家不能生图。'),
-    costPerImageCny: IMAGE_GEN_COST_PER_IMAGE_CNY,
+    costPerImageCny: Number.isFinite(mark.costPerImageCny)
+      ? mark.costPerImageCny : IMAGE_GEN_COST_PER_IMAGE_CNY,
   };
 }
 
@@ -157,15 +165,15 @@ function scrub(text, key) {
   return s.replace(/Bearer\s+[A-Za-z0-9._\-+/=]{8,}/gi, 'Bearer •••');
 }
 
-function classifyStatus(status, detail, key) {
+function classifyStatus(status, detail, key, providerLabel = 'MiniMax 国内') {
   const opts = { status, detail: detail ? scrub(detail, key) : undefined };
   if (status === 401 || status === 403) {
     return new ImageGenError('auth',
-      `key 被拒绝了（${status}）：检查有没有粘全、是不是 MiniMax 国内站的 key、是否已过期`, opts);
+      `key 被拒绝了（${status}）：检查有没有粘全、是不是 ${providerLabel} 的 key、是否已过期`, opts);
   }
   if (status === 402) {
     return new ImageGenError('balance',
-      '账户余额不足（402）：去 MiniMax 后台充值后再生成', opts);
+      `账户余额不足（402）：去 ${providerLabel} 后台充值后再生成`, opts);
   }
   if (status === 429) {
     return new ImageGenError('rate-limit',
@@ -173,7 +181,7 @@ function classifyStatus(status, detail, key) {
   }
   if (status === 404 || status === 405 || status === 501) {
     return new ImageGenError('not-supported',
-      `这家没有生图接口（${status}）：换 MiniMax 国内的 key 才能生图`, opts);
+      `这家没有生图接口（${status}）：换 MiniMax 国内或 OpenDesign 中国站的 key 才能生图`, opts);
   }
   if (status >= 500) {
     return new ImageGenError('server',
@@ -333,17 +341,31 @@ export async function generateAvatarImages({
   }
   const key = cfgKey(cfg);
   if (!key) {
-    throw new ImageGenError('no-key', '还没填 key：填上 MiniMax 国内站的 key 才能生图');
+    throw new ImageGenError('no-key', `还没填 key：填上 ${capability.providerLabel || '供应商'} 的 key 才能生图`);
   }
   const base = cfgBase(cfg) || 'https://api.minimax.cn';
-  const url = imageGenUrl(base, references.length ? 'edits' : 'generations');
+  const url = imageGenUrl(base,
+    references.length && capability.adapter !== 'seedream' ? 'edits' : 'generations');
   const check = validateEndpoint(url);
   if (!check.ok || check.scheme !== 'https') {
     throw new ImageGenError('insecure',
       `生图地址不安全，已拒绝带 key 出站：${check.warnings.join('；') || '请使用 https'}`);
   }
   const model = capability.model || IMAGE_GEN_MODEL;
-  const body = {
+  // Seedream（OpenDesign 中国站，OpenAI Images 形态）：便宜档
+  // seedream-5.0-flash 钉死在目录，size 钉 1K 控费；参考图走
+  // generations 的 image 数组（Seedream 原生口径，锁脸一致性）。
+  // MiniMax 口径不变（area/aspect_ratio/edits images[]）。
+  const body = capability.adapter === 'seedream' ? {
+    model,
+    prompt: text,
+    n,
+    size: '1K',
+    aspect_ratio: aspectRatio,
+    response_format: 'url',
+    ...(references.length
+      ? { image: references.map((r) => r.image_url) } : {}),
+  } : {
     model,
     prompt: text,
     n,
@@ -427,7 +449,7 @@ export async function generateAvatarImages({
         const abortErr = classifyAbort(e);
         if (abortErr) throw abortErr;
       }
-      throw classifyStatus(res.status, detail, key);
+      throw classifyStatus(res.status, detail, key, capability.providerLabel);
     }
     let payload;
     try {
@@ -466,7 +488,7 @@ export async function generateAvatarImages({
     }
     return {
       images,
-      costCny: estimateAvatarSetCost(images.length),
+      costCny: estimateAvatarSetCost(images.length, cfg),
       model,
       transport,
     };

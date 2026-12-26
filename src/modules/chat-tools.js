@@ -698,7 +698,7 @@ export function createChatToolExecutor(deps = {}) {
         return fail('not-supported', receipt(deps, `现在还生成不了${what}：${String(cap.reason || '当前供应商不支持生图').slice(0, 120)}`));
       }
     }
-    const costCny = estimate(args.count);
+    const costCny = estimate(args.count, cfg);
     // 确认闸：没确认绝不调生图（花钱动作）
     if (confirmed !== true) {
       const info = { tool, args, count: args.count, costCny };
@@ -765,7 +765,7 @@ export function createChatToolExecutor(deps = {}) {
           receipt(deps, `照片现在发不了：${String(cap.reason || '当前供应商不支持生图').slice(0, 140)}`));
       }
     }
-    const costCny = estimate(args.count);
+    const costCny = estimate(args.count, cfg);
     if (confirmed !== true) {
       const info = { tool: 'send_photo', args, count: args.count, costCny };
       if (typeof deps.confirm === 'function') {
