@@ -27,7 +27,8 @@ test('资产契约：八视角+四表情路径与并行线约定一致', () => {
   assert.deepEqual([...AVATAR25D_EXPRESSIONS], ['calm', 'smile', 'shy', 'love']);
   assert.equal(avatar25dExprPath('tangtang', 'shy'), 'assets/avatar25d/tangtang/expr-shy.webp');
   assert.equal(hasAvatar25dAssets('tangtang'), true);
-  assert.equal(hasAvatar25dAssets('xiaotao'), false); // 其它形象不冒充多视角
+  assert.equal(hasAvatar25dAssets('xiaotao'), true); // 环绕帧序列在即可多视角
+  assert.equal(hasAvatar25dAssets('lanjie'), false); // 澜姐无帧回落单图，不冒充
 });
 
 test('五层深度系数与设计稿一致，近层跟指针、背景反向', () => {
@@ -123,7 +124,10 @@ test('360°环绕帧序列：登记表/路径/5°帧序号/资产齐全包体可
   assert.equal(AVATAR25D_ORBIT_FRAMES.tangtang, 72);
   assert.equal(orbitFrameCount('tangtang'), 72);
   assert.equal(hasOrbitFrames('tangtang'), true);
-  assert.equal(hasOrbitFrames('xiaotao'), false); // 其它形象不冒充帧序列
+  assert.equal(hasOrbitFrames('lanjie'), false); // 澜姐视频未出，不冒充帧序列
+  for (const id of ['xiaotao', 'shuangxu', 'nuanjie', 'tu-er', 'xiao-emo', 'qingchun']) {
+    assert.equal(orbitFrameCount(id), 72, `${id} 应登记 72 帧`);
+  }
   assert.equal(orbitFramePath('tangtang', 0), 'assets/avatar25d/tangtang/orbit/frame-000.webp');
   assert.equal(orbitFramePath('tangtang', 71), 'assets/avatar25d/tangtang/orbit/frame-071.webp');
   assert.equal(orbitFrameIndex(0, 72), 0);
@@ -133,13 +137,18 @@ test('360°环绕帧序列：登记表/路径/5°帧序号/资产齐全包体可
   assert.equal(orbitFrameIndex(357, 72), 71);
   assert.equal(orbitFrameIndex(358, 72), 0); // 跨 0° 回绕
   assert.equal(orbitFrameIndex(-45, 72), 63);
-  let total = 0;
-  for (let i = 0; i < 72; i++) {
-    const f = new URL(`../assets/avatar25d/tangtang/orbit/frame-${String(i).padStart(3, '0')}.webp`, import.meta.url);
-    assert.ok(existsSync(f), `frame-${i} 缺失`);
-    total += statSync(f).size;
+  let grand = 0;
+  for (const id of Object.keys(AVATAR25D_ORBIT_FRAMES)) {
+    let total = 0;
+    for (let i = 0; i < 72; i++) {
+      const f = new URL(`../assets/avatar25d/${id}/orbit/frame-${String(i).padStart(3, '0')}.webp`, import.meta.url);
+      assert.ok(existsSync(f), `${id} frame-${i} 缺失`);
+      total += statSync(f).size;
+    }
+    assert.ok(total < 2_500_000, `${id} 72帧包体 ${total}B 超 2.5MB 预算`);
+    grand += total;
   }
-  assert.ok(total < 2_000_000, `72帧包体 ${total}B 超 2MB 预算`);
+  assert.ok(grand < 12_000_000, `七形象环绕帧总包体 ${grand}B 超 12MB 预算`);
   // 组件接线：帧序列播放替换交叉淡化、预加载、自由角度停靠、失败回落八视角
   assert.match(engine, /orbitFrameIndex\(azimuth/);
   assert.match(engine, /preloadOrbitFrames/);

@@ -5,7 +5,8 @@
 import { el } from './primitives.js';
 import {
   AVATAR25D_LAYERS, AVATAR25D_VIEWS, AVATAR25D_EXPRESSIONS,
-  AVATAR25D_CROSSFADE_MS, avatar25dViewPath, avatar25dExprPath,
+  AVATAR25D_CROSSFADE_MS, AVATAR25D_ASSET_PERSONAS,
+  avatar25dViewPath, avatar25dExprPath,
   hasAvatar25dAssets, hasOrbitFrames, orbitFrameCount, orbitFramePath,
   orbitFrameIndex, normalizeAzimuth, nearestView, dragToAzimuth, layerOffsets,
   gazePose, shyDodge, blushLevel, squashAt, breathAt, createFpsCounter,
@@ -18,7 +19,7 @@ export function mountAvatar25d(host, opts = {}) {
   let destroyed = false;
   let visible = true;
   let baseSrc = '';
-  let multiView = false; // 仅糖糖默认装扮时多视角/表情资产才对得上姿势
+  let multiView = false; // 仅默认装扮时环绕帧/多视角/表情资产才对得上姿势
   let viewSrcs = null; // 换装造型八视角缓存 {viewId:dataUrl}，生成一次按造型缓存
   const viewPath = (view) => viewSrcs?.[view.id] || avatar25dViewPath(personaId, view.id);
   let azimuth = 0;
@@ -106,7 +107,9 @@ export function mountAvatar25d(host, opts = {}) {
   function probeAssets() {
     if (!multiView || typeof Image === 'undefined') { paintTag(); return; }
     probing = true; probedOnce = true; paintTag();
-    let pending = AVATAR25D_EXPRESSIONS.length + 1;
+    const exprs = AVATAR25D_ASSET_PERSONAS.includes(personaId)
+      ? AVATAR25D_EXPRESSIONS : []; // 无真表情资产的形象不探，免 404
+    let pending = exprs.length + 1;
     const done = () => { pending -= 1; if (pending <= 0) { probing = false; paintTag(); } };
     const probe = (path, set, id) => {
       const im = new Image();
@@ -114,7 +117,7 @@ export function mountAvatar25d(host, opts = {}) {
       im.onerror = () => done(); // 缺失即回落，不报错不冒充
       im.src = path;
     };
-    for (const e of AVATAR25D_EXPRESSIONS) probe(avatar25dExprPath(personaId, e), exprAssets, e);
+    for (const e of exprs) probe(avatar25dExprPath(personaId, e), exprAssets, e);
     if (hasOrbitFrames(personaId) && !viewSrcs) {
       const im = new Image();
       im.onload = () => {
@@ -257,7 +260,7 @@ export function mountAvatar25d(host, opts = {}) {
       orbitReady = false; orbitLoaded = 0; orbitIndex = -1; orbitImgs.length = 0;
       azimuth = 0; currentViewId = 'front'; simTiltY = 0;
     },
-    /** 换底图：multiView=true 表示糖糖默认装扮，多视角/表情资产对得上。 */
+    /** 换底图：multiView=true 表示默认装扮，环绕帧/多视角/表情资产对得上。 */
     setBase(src, { multiView: mv = false, viewSrcs: vs = null } = {}) {
       baseSrc = src || '';
       viewSrcs = vs && Object.keys(vs).length >= 8 ? vs : null;

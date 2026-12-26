@@ -42,7 +42,11 @@ export const AVATAR25D_ASSET_PERSONAS = Object.freeze(['tangtang']);
  * 有帧序列时拖动环绕走帧序列播放，替换八视角交叉淡化（双影根除）；
  * 帧缺失/加载失败回落八视角，再缺回落单图模拟，逐级明说不冒充。
  */
-export const AVATAR25D_ORBIT_FRAMES = Object.freeze({ tangtang: 72 });
+export const AVATAR25D_ORBIT_FRAMES = Object.freeze({
+  tangtang: 72, xiaotao: 72, shuangxu: 72, nuanjie: 72,
+  'tu-er': 72, 'xiao-emo': 72, qingchun: 72,
+  // lanjie 真环绕视频未出（额度墙），不登记：回落单图 2.5D 模拟明说
+});
 
 export function avatar25dViewPath(personaId, viewId) {
   return `assets/avatar25d/${personaId}/view-${viewId}.webp`;
@@ -65,7 +69,9 @@ export function avatar25dExprPath(personaId, expr) {
   return `assets/avatar25d/${personaId}/expr-${expr}.webp`;
 }
 export function hasAvatar25dAssets(personaId) {
-  return AVATAR25D_ASSET_PERSONAS.includes(personaId);
+  // 多视角/表情资产或环绕帧序列任一在，默认装扮即可进多视角渲染；
+  // 两者皆无（澜姐/自定义）回落单图 2.5D。
+  return AVATAR25D_ASSET_PERSONAS.includes(personaId) || hasOrbitFrames(personaId);
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
