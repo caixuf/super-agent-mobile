@@ -186,3 +186,27 @@ test('DOCUMENTS 被拒走 CACHE 原子写+分享；分享取消明说还没导�
   assert.doesNotMatch(second.root.textContent, /备份已保存/);
   second.settings.destroy();
 });
+
+test('分享挂死不卡导出：进度立刻上屏，20秒超时后按已保存收口、按钮恢复', async () => {
+  const fs = fakeFs();
+  const { root, settings } = mountMe({
+    capacitor: { Plugins: { Filesystem: fs,
+      Share: { share: () => new Promise(() => {}) } } },
+    navigator: {},
+    download: () => { throw new Error('已落盘不许走下载'); },
+  });
+  const btn = btnByText(root, '导出备份');
+  const t0 = Date.now();
+  btn.click();
+  await tick(80);
+  assert.match(root.textContent, /正在导出备份/, '进度提示立刻上屏不静默');
+  assert.equal(btn.disabled, true, '导出中按钮禁用防连点');
+  // 分享永不返回：withTimeout 20s 必须自动收口
+  for (let i = 0; i < 60 && btn.disabled; i++) await tick(500);
+  const elapsed = Date.now() - t0;
+  assert.equal(btn.disabled, false, '超时后按钮恢复不卡死');
+  assert.ok(elapsed >= 19000 && elapsed < 30000, `超时收口耗时 ${elapsed}ms`);
+  assert.match(root.textContent, /备份已保存/, '文件已落盘回读，分享挂死不算导出失败');
+  assert.match(root.textContent, /已回读校验完整性/);
+  settings.destroy();
+});
