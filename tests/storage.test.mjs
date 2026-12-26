@@ -362,13 +362,13 @@ test('导出: 不含凭据字段与墓碑明文；导入 merge 往返', () => {
 
   const storeB = memStore();
   const r = importBackup(backup, { mode: 'merge', store: storeB, now: NOW });
-  assert.deepEqual(r, { added: 2, skipped: 0, tombstoned: 0, rejected: 0 });
+  assert.deepEqual(r, { added: 2, skipped: 0, tombstoned: 0, rejected: 0, soul: null });
   const dbB = loadDb({ store: storeB, now: NOW });
   assert.equal(dbB.items.length, 2);
   assert.equal(dbB.tombstones.length, 1);
   // 重复导入：同版本同 updated 全 skipped
   const r2 = importBackup(backup, { mode: 'merge', store: storeB, now: NOW });
-  assert.deepEqual(r2, { added: 0, skipped: 2, tombstoned: 0, rejected: 0 });
+  assert.deepEqual(r2, { added: 0, skipped: 2, tombstoned: 0, rejected: 0, soul: null });
 });
 
 test('导入 merge: 墓碑删本地条目且防复活；新版本胜出', () => {
@@ -1220,6 +1220,7 @@ test('对抗 R6 P2-3: previewBackup 与 import 计数一致（dry-run 清洗口�
   assert.deepEqual(preview.counts, {
     items: 5, tombstones: 1, edges: 1,
     active: 2, candidate: 1, expiredOrSuperseded: 2, invalid: 4, trimmed: 0,
+    soul: null, // 老备份无 soul 段明说
   });
 
   // replace 落地与 preview 逐项对账（空库时钟与 preview 同口径）

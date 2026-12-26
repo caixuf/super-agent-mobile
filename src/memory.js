@@ -43,6 +43,7 @@ import {
 import { extractByRules, extractByRulesDetailed, configureExtraction } from './modules/extraction.js';
 import { chatStream, isMemoryWritePaused, isMemoryAutoRemember } from './modules/llm.js';
 import { isSecretLike } from './modules/security.js';
+import { collectSoul, defaultSoulStorage } from './modules/soul-backup.js';
 import {
   enqueueOp, enqueueOps, syncNow as syncNowEngine, sync as syncEngine,
 } from './modules/sync.js';
@@ -445,14 +446,16 @@ export const memory = {
     })().finally(() => { syncInFlight = null; });
     return syncInFlight;
   },
-  exportBackup: () => exportBackup(ensureDb()),
+  // soul+记忆一并导出（形象/人设/覆盖/亲密度随备份，凭据/聊天/
+  // 贴贴包/照片原图不进，见 soul-backup 文件头边界）
+  exportBackup: () => exportBackup(ensureDb(), { soul: collectSoul() }),
   // 预览单源（R6）：带本机 lamport 基准，invalid 计数与实际 import 同口径；
   // cleared 态不 ensureDb（预览不许复活已清库），按空库口径。
   previewBackup: (text) => previewBackup(text,
     cleared ? {} : { localLamport: ensureDb().lamport || 0 }),
   importBackup(str, opts) {
     if (!cleared) ensureDb();
-    const r = importBackup(str, opts); // import 自行 load/save
+    const r = importBackup(str, { soulStorage: defaultSoulStorage(), ...opts }); // import 自行 load/save + soul 恢复
     generation += 1; // 在途 add/correct/recall 旧 store 作废（P1 代际校验）
     cleared = false; ephemeralDb = null;
     db = null; // 缓存失效，下次读重载

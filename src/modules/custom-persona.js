@@ -71,6 +71,8 @@ export function greetingForCustom(p, hour = new Date().getHours()) {
   return `${when}，我是${p.name}，刚来到你身边。今天想让我陪你做什么？`;
 }
 
+// soul-backup 入境/收集共用同一清洗判法（导出别名，不复制一份）
+export function sanitizeCustomPersona(p) { return sanitizePersona(p); }
 function sanitizePersona(p) {
   if (!p || !isCustomPersonaId(p.id)) return null;
   const v = validateProposal({ concept: p.concept, name: p.name, appearance: p.appearance, personality: p.personality, relationship: p.relationship, voice_style: p.voiceStyle });

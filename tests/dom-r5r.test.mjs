@@ -101,7 +101,7 @@ test('R5R 导出：真引擎备份经下载路保存，文件名带日期，文�
   btnByText(root, '导出备份').click();
   await tick(60);
   assert.equal(downloads.length, 1, '走下载保存');
-  assert.equal(downloads[0].filename, 'super-agent-memory-backup-20261221-1740.json');
+  assert.equal(downloads[0].filename, 'super-agent-memory-backup-20261221-174000.json'); // 带秒防同分钟覆盖
   assert.ok(!downloads[0].text.includes('sk-should-not-export'), '凭据不进备份');
   const out = root.querySelector('.settings__backup-out');
   assert.equal(out.hidden, false, '文本兜底区显示');
@@ -134,7 +134,7 @@ test('R5R 导出：原生 Filesystem+Share 在场走原生；分享取消不假�
   await tick(60);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].directory, 'DOCUMENTS');
-  assert.match(writes[0].path, /^super-agent-memory-backup-\d{8}-\d{4}\.json$/);
+  assert.match(writes[0].path, /^super-agent-memory-backup-\d{8}-\d{6}\.json$/);
   assert.match(root.textContent, /备份已保存/);
   settings.destroy();
 

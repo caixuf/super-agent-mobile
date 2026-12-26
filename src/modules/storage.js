@@ -19,6 +19,9 @@ import { SaError, ERR } from './errors.js';
 import {
   redact, isSecretLike, ABSOLUTE_RULE_RE, INJECTION_RE, STATE_FRAGMENT_RE,
 } from './security.js'; // M8 脱敏/secret/有害文本判据单一真相源（R3 判据收敛）
+import {
+  sanitizeSoul, trimSoulToBudget, soulCounts, applySoul, sliceChars,
+} from './soul-backup.js'; // soul 段（形象/人设/覆盖/亲密度）清洗裁剪单源
 
 export const STORAGE_LIMITS = Object.freeze({
   maxItems: 2000, // active + candidate（活条目名额）
@@ -714,7 +717,7 @@ function migrateItem(raw, deviceId, now) {
   if (!text0.trim()) return null;
   let text = text0;
   const truncated = text.length > STORAGE_LIMITS.maxTextChars;
-  if (truncated) text = text.slice(0, STORAGE_LIMITS.maxTextChars);
+  if (truncated) text = sliceChars(text, STORAGE_LIMITS.maxTextChars);
   const id = typeof raw.id === 'string' && raw.id && raw.id.length <= MAX_ID_CHARS
     ? raw.id : 'm' + cyrb53(text + (raw.created || now)).slice(0, 10);
   // 迁移套导入清洗口径（评审 E6）：flags 入境重算、不可信来源强制
@@ -1223,7 +1226,7 @@ function expStr(v, max, bad) {
     if (v !== undefined && v !== null) bad.n++;
     return undefined;
   }
-  if (v.length > max) { bad.n++; return v.slice(0, max); }
+  if (v.length > max) { bad.n++; return sliceChars(v, max); }
   return v;
 }
 function expStrOrNull(v, max, bad) {
@@ -1258,7 +1261,7 @@ function expStrArr(v, maxItems, maxChars, bad) {
   for (const x of v) {
     if (typeof x !== 'string') { bad.n++; continue; }
     if (out.length >= maxItems) { bad.n++; continue; }
-    out.push(x.length > maxChars ? (bad.n++, x.slice(0, maxChars)) : x);
+    out.push(x.length > maxChars ? (bad.n++, sliceChars(x, maxChars)) : x);
   }
   return out;
 }
@@ -1282,7 +1285,7 @@ function exportItemShape(it, now, bad) {
   let text = it.text;
   if (text.length > STORAGE_LIMITS.maxTextChars) {
     bad.n++;
-    text = text.slice(0, STORAGE_LIMITS.maxTextChars);
+    text = sliceChars(text, STORAGE_LIMITS.maxTextChars); // 不劈代理对
   }
   const out = { id, text };
   const put = (k, v) => { if (v !== undefined) out[k] = v; };
@@ -1319,7 +1322,7 @@ function exportItemShape(it, now, bad) {
       if (!isPlainObj(h) || typeof h.text !== 'string') { bad.n++; continue; }
       const entry = {
         text: h.text.length > STORAGE_LIMITS.maxTextChars
-          ? (bad.n++, h.text.slice(0, STORAGE_LIMITS.maxTextChars)) : h.text,
+          ? (bad.n++, sliceChars(h.text, STORAGE_LIMITS.maxTextChars)) : h.text,
       };
       const at = expTime(h.at, now, bad);
       if (at !== undefined) entry.at = at;
@@ -1601,13 +1604,63 @@ export function exportBackup(db, opts = {}) {
       '导出自检失败：备份仍超过入境上限（条数/字节），已拒绝产出不可恢复的备份；'
       + '请先在记忆库中清理条目后重试');
   }
-  return JSON.stringify({
+  const outer = {
     kind: 'sa-memory-backup',
     schema: 2,
     exported_at: now,
     checksum: cyrb53(payload),
     payload,
-  });
+  };
+  // soul 段（2026-12-26）：形象/人设/系统提示词覆盖/亲密度随备份
+  // 一并完整，独立字符串字段 + 独立 checksum，老版本忽略未知字段
+  // 只导记忆。记忆优先：soul 按外层入境帽剩余预算裁剪（计数随段
+  // 旅行明说）；裁到只剩文本仍超则抛错让用户先清理再导，绝不
+  // 静默产出缺 soul 的「完整备份」。
+  if (opts.soul) {
+    const { soul: cleanSoul, invalid } = sanitizeSoul(opts.soul);
+    if (cleanSoul) {
+      if (invalid > 0) {
+        const prev = cleanSoul.meta?.trimmed || {};
+        cleanSoul.meta = { trimmed: { generated_images: 0, user_images: 0,
+          custom_personas: 0, all: 0, ...prev,
+          invalid: (prev.invalid || 0) + invalid } };
+      }
+      const baseBytes = utf8Len(JSON.stringify(outer));
+      // soul 字符串进外层 JSON 转义膨胀（文本引号/反斜杠翻倍，
+      // base64 几乎无转义），预算按 0.9 系数留余量，终检再验。
+      const budget = Math.floor(
+        (BACKUP_MAX_OUTER_BYTES - baseBytes - 4096) * 0.9);
+      const { soul: fitted } = trimSoulToBudget(cleanSoul, Math.max(0, budget));
+      if (!fitted) {
+        throw new SaError(ERR.STORAGE_QUOTA,
+          '导出没成：记忆本身已接近备份上限，形象人设（soul）放不进同一份备份；'
+          + '现有数据没动。先清理一些旧记忆或旧生成图，再重新导出',
+          { retryable: true });
+      }
+      const soulStr = JSON.stringify(fitted);
+      outer.soul = soulStr;
+      outer.soul_checksum = cyrb53(soulStr);
+    }
+  }
+  const text = JSON.stringify(outer);
+  // 导出完整性自检（checksum 回读）：产出当场按入境同一管线解析
+  // 校验，条数/soul 对不上就抛可重试错误，绝不把坏备份交到用户
+  // 手里让他卸载后才发现。UI 另做文件落盘回读（settings-backup）。
+  try {
+    const check = parseBackupFull(text);
+    if (check.db.items.length !== clean.items.length
+        || check.db.tombstones.length !== clean.tombstones.length
+        || check.db.edges.length !== clean.edges.length
+        || (outer.soul && !check.soul)) {
+      throw new Error('export self-check count mismatch');
+    }
+  } catch (e) {
+    throw new SaError(ERR.STORAGE_UNAVAILABLE,
+      '导出自检没通过（备份完整性校验失败），没有产出备份文件；'
+      + '现有记忆没动，重启 App 后重新导出再试',
+      { retryable: true, cause: e });
+  }
+  return text;
 }
 
 const CONF_CAP = {
@@ -1727,7 +1780,7 @@ function sanitizeImportedItem(raw, now, versionCap = LAMPORT_ABSOLUTE_MAX) {
     history: Array.isArray(raw.history)
       ? raw.history.filter((h) => h && typeof h.text === 'string')
         .slice(-STORAGE_LIMITS.historyCap)
-        .map((h) => ({ text: h.text.slice(0, STORAGE_LIMITS.maxTextChars), at: clampFuture(num(h.at, now), now), by: String(h.by ?? 'import') }))
+        .map((h) => ({ text: sliceChars(h.text, STORAGE_LIMITS.maxTextChars), at: clampFuture(num(h.at, now), now), by: String(h.by ?? 'import') }))
       : [],
     version,
     origin: typeof raw.origin === 'string' && raw.origin ? raw.origin.slice(0, 64) : 'import',
@@ -1863,11 +1916,31 @@ function parseBackupFull(str) {
         + '（合法备份 ≤2000 条），拒绝导入（本地未改动）');
     }
   }
+  // soul 段入境校验：有段必验 checksum + 白名单清洗，坏段整包
+  // 拒绝（本地未动），不许记忆导了 soul 静默丢。老备份无段=null。
+  let soul = null;
+  let soulInvalid = 0;
+  if (outer.soul !== undefined) {
+    if (typeof outer.soul !== 'string' || typeof outer.soul_checksum !== 'string'
+        || cyrb53(outer.soul) !== outer.soul_checksum) {
+      throw new SaError(ERR.IMPORT_INVALID,
+        '备份文件 soul 段 checksum 不匹配（已损坏或被篡改），拒绝导入（本地未改动）');
+    }
+    let rawSoul;
+    try { rawSoul = JSON.parse(outer.soul); } catch (e) {
+      throw new SaError(ERR.IMPORT_INVALID, '备份 soul 段解析失败', { cause: e });
+    }
+    const cleaned = sanitizeSoul(rawSoul);
+    soul = cleaned.soul;
+    soulInvalid = cleaned.invalid;
+  }
   return {
     kind: outer.kind,
     schema: outer.schema,
     exported_at: Number.isFinite(outer.exported_at) ? outer.exported_at : null,
     checksumOk: true, // 不匹配已在上方抛错，返回即校验通过
+    soul,
+    soulInvalid,
     // 导出裁剪计数（R7 P1-2）：备份 meta 自报，入境只验形状计数
     // 明说（preview/import audit），不作任何裁决依据。
     exportTrimmed: sanitizeExportTrimmed(db.meta),
@@ -1989,7 +2062,8 @@ export function previewBackup(text, opts = {}) {
   const localLamport = Number.isFinite(opts.localLamport)
     ? opts.localLamport
     : (opts.store ? peekLocalLamport(opts.store, now) : 0);
-  const { kind, schema, exported_at, checksumOk, exportTrimmed, db } = parseBackupFull(text);
+  const { kind, schema, exported_at, checksumOk, exportTrimmed, db, soul, soulInvalid } =
+    parseBackupFull(text);
   const clean = cleanIncomingBackup(db, now, lamportEntryCap(localLamport));
   let active = 0, candidate = 0, expiredOrSuperseded = 0;
   for (const i of clean.landingItems) {
@@ -2011,6 +2085,8 @@ export function previewBackup(text, opts = {}) {
       invalid: clean.invalid,
       trimmed: exportTrimmed
         ? exportTrimmed.items + exportTrimmed.tombstones + exportTrimmed.edges : 0,
+      // soul 计数（老备份无段=null，UI 明说不含形象人设）
+      soul: soul ? { ...soulCounts(soul), invalid: soulInvalid } : null,
     },
     exportTrimmed,
     checksumOk,
@@ -2042,7 +2118,7 @@ export function importBackup(str, opts = {}) {
   if (mode !== 'merge' && mode !== 'replace') {
     throw new SaError(ERR.IMPORT_INVALID, `未知导入模式：${mode}`);
   }
-  const { db: incoming, exportTrimmed } = parseBackupFull(str); // 入境上限在此整包拒绝，本地未动
+  const { db: incoming, exportTrimmed, soul } = parseBackupFull(str); // 入境上限在此整包拒绝，本地未动
   // 入境 version 上限与 sync 同口径：以本地时钟为基准的相对窗 + 绝对上限
   // （评审 P0-2 变体：导入 version=999,999,999 不得把 db.lamport 拖入毒化区）。
   // 先 load 本地再清洗；load 损坏未隔离时 saveDb 写闸会显式拒绝，不覆盖本体。
@@ -2067,7 +2143,9 @@ export function importBackup(str, opts = {}) {
       + exportTrimmedDetail(exportTrimmed),
       now);
     saveDb(db, { store, now });
-    return { added: items.length, skipped, tombstoned: clean.tombstones.length, rejected };
+    return withSoulResult(
+      { added: items.length, skipped, tombstoned: clean.tombstones.length, rejected },
+      soul, opts, mode);
   }
 
   // merge
@@ -2151,5 +2229,18 @@ export function importBackup(str, opts = {}) {
     + `rejected_over_cap=${rejected} dup_dropped=${clean.dupDropped}`
     + exportTrimmedDetail(exportTrimmed), now);
   saveDb(db, { store, now });
-  return { added, skipped, tombstoned, rejected };
+  return withSoulResult({ added, skipped, tombstoned, rejected }, soul, opts, mode);
+}
+
+// 记忆已落盘后恢复 soul：soul 写失败不推翻记忆导入（回滚 soul
+// 快照，soul_error 人话明说可重新导入重试）；无 soulStorage 时
+// 明说跳过，不假报完整恢复。
+function withSoulResult(result, soul, opts, mode) {
+  if (!soul) return { ...result, soul: null };
+  if (!opts.soulStorage) return { ...result, soul: null, soul_skipped: 'no-storage' };
+  try {
+    return { ...result, soul: applySoul(opts.soulStorage, soul, mode) };
+  } catch (e) {
+    return { ...result, soul: null, soul_error: String(e?.message || e) };
+  }
 }

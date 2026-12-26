@@ -20,8 +20,10 @@ export function mountBackupSection(deps) {
   );
   const backupDesc = el('p', 'settings__hint',
     '备份是明文记忆：拿到备份文件的人就能读到全部记忆内容，请妥善保管、别发给不信任的人。'
-    + '备份只含记忆库（已记住、待确认、已忘掉记录），不含 API Key / 连接密码等凭据字段'
-    + '（但你自己记进记忆原文里的 key / 口令会原样在备份里）、聊天记录、秘书与日程数据。导入也不会改这些。'
+    + '备份含记忆库（已记住、待确认、已忘掉记录）和形象人设 soul（自定义形象含图、人设文本、'
+    + '系统提示词覆盖、相处模式与亲密度），不含 API Key / 连接密码等凭据字段'
+    + '（但你自己记进记忆原文里的 key / 口令会原样在备份里）、聊天记录、贴贴包、秘书与日程数据、'
+    + '照片生成原图。导入也不会改这些。'
     + '导出/导入是你当场点的操作，私密模式开着也能做；私密暂停的是自动记新记忆，导入仍会按你确认的写入。');
   const backupBtnRow = el('div', 'settings__btn-row');
   const exportBtn = el('button', 'settings__btn settings__btn--primary');
@@ -196,6 +198,7 @@ export function mountBackupSection(deps) {
       sources,
       sourcesSum: sources.reduce((s, [, n]) => s + n, 0),
       exportedAt: Number.isFinite(preview.exported_at) ? preview.exported_at : null,
+      soul: counts.soul && typeof counts.soul === 'object' ? counts.soul : null,
     };
   }
   // 条数构成单源句（R7 体验 P2-4）：导出句与导入预览同账——
@@ -253,10 +256,40 @@ export function mountBackupSection(deps) {
       + `），已忘掉记录 ${preview.tombstones} 条。`
       + invalidTx + trimmedSentence(preview, mode);
   }
+  // soul 计数句（导出/预览/导入结果共用）：老备份无 soul 段明说
+  // 不含形象人设、导入不会动本机现有形象；裁剪计数明说不静默。
+  function soulSentence(preview) {
+    const soul = preview?.soul;
+    if (!soul) {
+      return '这份备份不含形象人设 soul（旧版导出），导入不会改本机现有形象和人设。';
+    }
+    const parts = [
+      soul.custom_personas ? `自定义形象 ${soul.custom_personas} 个` : '',
+      soul.persona_texts ? `人设文本 ${soul.persona_texts} 份` : '',
+      soul.prompt_overrides ? `系统提示词覆盖 ${soul.prompt_overrides} 份` : '',
+      soul.images ? `形象图片 ${soul.images} 张` : '',
+      soul.intimacy_personas ? `亲密度 ${soul.intimacy_personas} 位` : '',
+    ].filter(Boolean).join('、');
+    let tx = `含形象人设 soul${parts ? `（${parts}）` : ''}。`;
+    const t = soul.trimmed || {};
+    const cut = [
+      t.generated_images ? `生成图 ${t.generated_images} 张` : '',
+      t.user_images ? `头像图 ${t.user_images} 张` : '',
+      t.custom_personas ? `自定义形象 ${t.custom_personas} 个` : '',
+      t.invalid ? `异常条目 ${t.invalid} 个` : '',
+    ].filter(Boolean).join('、');
+    if (cut) {
+      tx += `注意：导出时因备份大小上限，soul 裁掉了${cut}，被裁的不在备份里，`
+        + '卸载/换机后找不回来；记忆条目没因此少。';
+    }
+    if (soul.invalid) tx += `另有 ${soul.invalid} 个 soul 异常条目导入时会被跳过。`;
+    return tx;
+  }
   function backupFilename(now = new Date()) {
     const pad = (n) => String(n).padStart(2, '0');
+    // 带秒：同分钟连导两份不再同名互相覆盖（旧名只到分钟）
     return `super-agent-memory-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`
-      + `-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+      + `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.json`;
   }
 
   let exportBusy = false;
@@ -277,11 +310,59 @@ export function mountBackupSection(deps) {
       exportFold.hidden = true;
       exportFoldBtn.setAttribute('aria-expanded', 'false');
       exportFoldBtn.textContent = '查看备份文本（明文）';
-      exportOutHint.textContent = `备份文件 ${filename}，${countsSentence(preview, 'export')}`
+      exportOutHint.textContent = `备份文件 ${filename}（${(text.length / 1024).toFixed(0)}KB），`
+        + `${countsSentence(preview, 'export')}${soulSentence(preview)}`
         + '这是明文备份，拿到文件就能读全部记忆，妥善保管；文件没存好时点「查看备份文本」展开复制保存。';
       exportOut.hidden = false;
       const env = backupEnv();
       const cap = env.capacitor ?? globalThis.Capacitor;
+      // 原子写 + 回读校验：先写同目录临时文件，读回逐字比对
+      // （checksum 同义）通过才改名成正式文件；写一半/截断的
+      // 坏文件永远不会以正式名出现，分享也不会读到半成品。
+      // 插件缺 rename/readFile 时降级直写并明说未回读。
+      let writeVerified = false;
+      const writeVerifiedFile = async (fsPlugin, path, directory) => {
+        const canAtomic = typeof fsPlugin.rename === 'function'
+          && typeof fsPlugin.readFile === 'function';
+        if (!canAtomic) {
+          return fsPlugin.writeFile({
+            path, data: text, directory, encoding: 'utf8', recursive: true,
+          });
+        }
+        const tmpPath = `${path}.tmp-${Date.now().toString(36)}`;
+        try {
+          const written = await fsPlugin.writeFile({
+            path: tmpPath, data: text, directory, encoding: 'utf8', recursive: true,
+          });
+          const back = await fsPlugin.readFile({
+            path: tmpPath, directory, encoding: 'utf8',
+          });
+          if (String(back?.data ?? '') !== text) {
+            throw new Error('backup-readback-mismatch');
+          }
+          await fsPlugin.rename({
+            from: tmpPath, to: path, directory, toDirectory: directory,
+          });
+          writeVerified = true;
+          let uri = written?.uri || '';
+          if (typeof fsPlugin.getUri === 'function') {
+            try {
+              uri = (await fsPlugin.getUri({ path, directory }))?.uri || uri;
+            } catch { /* 用临时文件 uri 推导 */ }
+          }
+          if (uri && uri.includes(tmpPath.split('/').pop())) {
+            uri = uri.replace(tmpPath.split('/').pop(), path.split('/').pop());
+          }
+          return { uri };
+        } catch (e) {
+          if (typeof fsPlugin.deleteFile === 'function') {
+            try {
+              await fsPlugin.deleteFile({ path: tmpPath, directory });
+            } catch { /* 临时文件清理失败不掩盖原错误 */ }
+          }
+          throw e;
+        }
+      };
       const fs = cap?.Plugins?.Filesystem;
       const share = cap?.Plugins?.Share;
       const nav = env.navigator ?? globalThis.navigator;
@@ -289,9 +370,7 @@ export function mountBackupSection(deps) {
       let shareCancelled = false;
       if (fs && typeof fs.writeFile === 'function') {
         try {
-          const written = await fs.writeFile({
-            path: filename, data: text, directory: 'DOCUMENTS', encoding: 'utf8',
-          });
+          const written = await writeVerifiedFile(fs, filename, 'DOCUMENTS');
           savedHow = 'native';
           if (share && typeof share.share === 'function' && written?.uri) {
             try {
@@ -308,10 +387,8 @@ export function mountBackupSection(deps) {
         // 才算导出；缓存随卸载清，分享没成绝不报「已保存」。
         if (!savedHow && share && typeof share.share === 'function') {
           try {
-            const written = await fs.writeFile({
-              path: `memory-backup/${filename}`, data: text,
-              directory: 'CACHE', encoding: 'utf8', recursive: true,
-            });
+            const written = await writeVerifiedFile(
+              fs, `memory-backup/${filename}`, 'CACHE');
             if (!written?.uri) throw new Error('no-uri');
             await share.share({ title: '记忆备份', url: written.uri });
             savedHow = 'native-cache-share';
@@ -365,13 +442,21 @@ export function mountBackupSection(deps) {
           '点「查看备份文本」展开，再点「复制备份文本」粘贴保存到文件/备忘录，确认存好再卸载旧版。这是明文备份，妥善保管。']);
       setStatus(backupStatus, {
         kind: exportOutcome[0], title: exportOutcome[1],
-        detail: exportOutcome[2] + trimmedSentence(preview, 'export'),
+        detail: exportOutcome[2]
+          + (writeVerified ? '文件已回读校验完整性，内容完整。' : '')
+          + soulSentence(preview) + trimmedSentence(preview, 'export'),
       });
     } catch (e) {
+      const msg = String(e?.message || '');
       setStatus(backupStatus, {
         kind: 'error', title: '导出没成功',
-        detail: '现有记忆没动。可以重启 App 再试；一直失败先别卸载旧版。',
-        techDetail: e?.message && e.message !== 'empty-backup' ? String(e.message) : '',
+        detail: /readback|完整性|自检/.test(msg)
+          ? '备份写出后回读校验没通过，已拦下没让你拿走坏文件；现有记忆和形象都没动。'
+            + '检查手机存储空间后点「导出备份」重试，一直失败先别卸载旧版。'
+          : /上限|放不进|清理/.test(msg)
+            ? `${msg}。`
+            : '现有记忆没动。可以重启 App 再点「导出备份」重试；一直失败先别卸载旧版。',
+        techDetail: msg && msg !== 'empty-backup' ? msg : '',
       });
     } finally {
       exportBusy = false;
@@ -393,8 +478,13 @@ export function mountBackupSection(deps) {
         if (!document.execCommand?.('copy')) throw new Error('copy-failed');
       }
       setStatus(backupStatus, {
-        kind: 'ok', title: '备份文本已复制',
-        detail: '粘贴保存到文件或备忘录里，确认存好再卸载旧版。导入时选「粘贴文本导入」粘回来即可。',
+        kind: text.length > 512_000 ? 'warn' : 'ok',
+        title: '备份文本已复制',
+        detail: '粘贴保存到文件或备忘录里，确认存好再卸载旧版。导入时选「粘贴文本导入」粘回来即可。'
+          + (text.length > 512_000
+            ? `注意这份备份有 ${(text.length / 1024 / 1024).toFixed(1)}MB，手机剪贴板可能截断大文本，`
+              + '粘贴后先导入预览验一下条数；更稳的是用文件分享保存。'
+            : ''),
       });
     } catch {
       exportFold.hidden = false;
@@ -422,7 +512,7 @@ export function mountBackupSection(deps) {
           ? '（按备份原文统计，含不会导入的无效条目，所以和上面条数对不上）' : '')
       : (preview.total ? '未统计' : '无条目');
     previewSummary.textContent = `这份备份${countsSentence(preview, mode)}`
-      + `来源：${sourceTx}。`
+      + `${soulSentence(preview)}来源：${sourceTx}。`
       + (preview.exportedAt ? `导出于 ${fmtCacheTime(preview.exportedAt)}。` : '');
     previewSemantics.textContent = (mode === 'merge'
       ? '合并导入：备份里的记忆并进现有记忆库，同条以较新的为准；和你已经忘掉内容相同的不会被带回来，'
@@ -430,7 +520,13 @@ export function mountBackupSection(deps) {
       : '替换导入：现有记忆库会被这份备份整库替换，备份里没有的现有记忆会被删掉且不可恢复；'
         + '本机现有的已忘掉记录（墓碑）也会被抹掉，你在这台手机上忘掉、但备份里还留着的内容可能重新回来。'
         + '建议先导出一份当前备份再替换。')
-      + '备份不含 API Key / 连接密码等凭据字段（记进记忆原文的 key 除外）、聊天记录、秘书与日程数据，导入不会改这些。';
+      + (preview.soul
+        ? (mode === 'merge'
+          ? '形象人设 soul 合并恢复：本机已有的不顶掉，只补缺和新增自定义形象，亲密度取较大值。'
+          : '形象人设 soul 随替换整段恢复：本机现有自定义形象/人设/覆盖会被备份里的取代'
+            + '（未入库草稿和照片原图不碰）。')
+        : '')
+      + '备份不含 API Key / 连接密码等凭据字段（记进记忆原文的 key 除外）、聊天记录、贴贴包、秘书与日程数据，导入不会改这些。';
     importConfirmBtn.textContent = mode === 'merge'
       ? '确认合并导入'
       : pendingImport.replaceArmed ? '再点一次确认替换（现有记忆将被删）' : '确认替换导入';
@@ -627,6 +723,16 @@ export function mountBackupSection(deps) {
       const nearMarked = r?.govern?.near_dup_marked ?? 0;
       // 导入结果明说裁剪（R8 arch P2）：引擎结果若带 trimmed/
       // exportTrimmed 以它为准，否则用确认绑定的预览计数（同一份备份）。
+      const soulTx = r?.soul
+        ? `形象人设 soul 已恢复（自定义形象 ${r.soul.custom_personas} 个`
+          + `${r.soul.added_personas ? `，新增 ${r.soul.added_personas} 个` : ''}`
+          + `、人设文本 ${r.soul.persona_texts} 份、图片 ${r.soul.images} 张）。`
+        : r?.soul_error
+          ? `但形象人设 soul 没恢复成：${r.soul_error} 记忆已导入不用重导，`
+            + '处理好存储空间后重新导入这份备份补 soul 即可。'
+          : r?.soul_skipped
+            ? '这份备份含 soul 但本机存储不可用，形象人设没恢复；重启 App 后重新导入补上。'
+            : '';
       const resultTrimmed = trimmedSentence({
         trimmed: typeof r?.trimmed === 'number' ? r.trimmed : target.preview.trimmed,
         exportTrimmed: r?.exportTrimmed || target.preview.exportTrimmed,
@@ -637,11 +743,13 @@ export function mountBackupSection(deps) {
         pasteText.value = '';
       }
       setStatus(backupStatus, {
-        kind: 'ok',
-        title: mode === 'merge' ? '合并导入完成' : '替换导入完成',
+        kind: r?.soul_error || r?.soul_skipped ? 'warn' : 'ok',
+        title: r?.soul_error || r?.soul_skipped
+          ? '记忆已导入，形象人设没恢复'
+          : mode === 'merge' ? '合并导入完成' : '替换导入完成',
         detail: mode === 'merge'
-          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。${nearMarked ? `另有 ${nearMarked} 条和已记住的太像，已放成待你确认。` : ''}去记忆页能看到导入的记忆。${resultTrimmed}`
-          : `记忆库已替换为备份内容：共 ${added} 条，已忘掉记录 ${tombstoned} 条，跳过 ${skipped} 条无效，拒绝 ${rejected} 条异常条目。原有记忆已被替换。${resultTrimmed}`,
+          ? `新增/更新 ${added} 条，跳过 ${skipped} 条（重复、已被忘掉或无效），已忘掉记录 ${tombstoned} 条生效，拒绝 ${rejected} 条异常条目。${nearMarked ? `另有 ${nearMarked} 条和已记住的太像，已放成待你确认。` : ''}去记忆页能看到导入的记忆。${soulTx}${resultTrimmed}`
+          : `记忆库已替换为备份内容：共 ${added} 条，已忘掉记录 ${tombstoned} 条，跳过 ${skipped} 条无效，拒绝 ${rejected} 条异常条目。原有记忆已被替换。${soulTx}${resultTrimmed}`,
       });
       if (typeof getProps().onBackupImported === 'function') getProps().onBackupImported();
       onImported?.();
