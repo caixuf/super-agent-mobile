@@ -761,7 +761,7 @@ export function parseIntimacyModes(raw) {
       const modes = {};
       if (parsed && typeof parsed.modes === 'object' && parsed.modes) {
         for (const [id, m] of Object.entries(parsed.modes)) {
-          if (PERSONAS[id]) modes[id] = normalizeMode(m);
+          if (PERSONAS[id] || /^custom_[A-Za-z0-9_-]+$/.test(id)) modes[id] = normalizeMode(m);
         }
       }
       return { modes, legacy: null };
@@ -771,10 +771,12 @@ export function parseIntimacyModes(raw) {
   return { modes: legacy ? { xiaotao: legacy } : {}, legacy };
 }
 
+const modePidOf = (id) => (/^custom_/.test(String(id || '')) ? String(id) : resolvePersona(id).id);
+
 export function getIntimacyMode(storage, personaId = 'xiaotao') {
   try {
     const { modes } = parseIntimacyModes(adaptStorage(storage).get(MODE_KEY));
-    return modes[resolvePersona(personaId).id] || DEFAULT_MODE;
+    return modes[modePidOf(personaId)] || DEFAULT_MODE;
   } catch { return DEFAULT_MODE; }
 }
 
@@ -783,7 +785,7 @@ export function setIntimacyMode(storage, mode, personaId = 'xiaotao') {
   const next = normalizeMode(mode);
   const kv = adaptStorage(storage);
   const { modes } = parseIntimacyModes(kv.get(MODE_KEY));
-  modes[resolvePersona(personaId).id] = next;
+  modes[modePidOf(personaId)] = next;
   kv.set(MODE_KEY, JSON.stringify({ v: 2, modes }));
   return next;
 }
