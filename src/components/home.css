@@ -183,6 +183,13 @@
   color: var(--muted);
   white-space: pre-line;
 }
+.home-hero__life {
+  margin: var(--space-2, .5rem) 0 0;
+  font-size: var(--fs-xs, .75rem);
+  line-height: 1.5;
+  color: var(--muted);
+  opacity: .85;
+}
 .home-hero__summary {
   margin: var(--space-5, 1.25rem) 0 0;
   font-size: 1.12rem;

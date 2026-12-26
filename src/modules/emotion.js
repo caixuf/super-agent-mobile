@@ -18,6 +18,8 @@
 //   - 情绪可查可重置（设置页「她的心情」），清痕一键删键。
 // 本模块零依赖、纯函数+注入 storage/now，可在 Node 直接测。
 
+import { dailyMoodFor } from './alive.js';
+
 export const EMOTION_KEY = 'sa_emotion_v1';
 export const BASELINE = Object.freeze({ pleasure: 0.15, arousal: 0.10, dominance: 0.20 });
 export const PAD_HALF_LIFE_MS = 30 * 60 * 1000;
@@ -102,11 +104,19 @@ export function moodOf(pad, hour) {
   return { id: 'calm', label: '平静', avatarState: 'idle' };
 }
 
-function decayPad(entry, now) {
+function decayPad(entry, now, personaId) {
   if (!entry.updatedAt || now <= entry.updatedAt) return;
   const f = Math.pow(0.5, (now - entry.updatedAt) / PAD_HALF_LIFE_MS);
+  // 向当日心情基线衰减（alive 每日心情）：今天蔫就蔫着、今天
+  // 有劲就有劲，不永远回到同一个平静点；支配维无日波动。
+  const daily = dailyMoodFor(personaId, new Date(now));
+  const base = {
+    pleasure: BASELINE.pleasure + daily.pleasure,
+    arousal: BASELINE.arousal + daily.arousal,
+    dominance: BASELINE.dominance,
+  };
   for (const k of ['pleasure', 'arousal', 'dominance']) {
-    entry[k] = clampVal(BASELINE[k] + (entry[k] - BASELINE[k]) * f);
+    entry[k] = clampVal(base[k] + (entry[k] - base[k]) * f);
   }
   entry.updatedAt = now; // 推进时间戳：重复 snapshot 幂等，不越看越凉
 }
@@ -195,7 +205,7 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
   }
   function decayed(id, at) {
     const { key, e } = entry(id);
-    decayPad(e, at);
+    decayPad(e, at, key);
     decayAffinity(e, at);
     return { key, e };
   }
@@ -210,6 +220,7 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
       affinity: Math.round(e.affinity * 10) / 10,
       tier: tier.id, tierName: tier.name,
       mood: mood.id, moodLabel: mood.label, avatarState: mood.avatarState,
+      dailyMood: dailyMoodFor(key, new Date(at)),
       lastTone: e.lastTone,
       consecutiveFrustrated: e.consecutiveFrustrated,
     };
@@ -326,6 +337,17 @@ export function createEmotionEngine({ storage, now = () => Date.now() } = {}) {
         directives.push('你现在心情很好，语气里带出来。');
       } else if (v.mood === 'low') {
         directives.push('你现在情绪有点低：可以轻轻表露一点点，但别把负能量压给他，更别索取安慰。');
+      }
+      // 今日心情底色（alive 每日心情）：能量档决定话密度，
+      // 不永远亢奋——蔫的日子就短句慢回，有劲的日子才亮。
+      const daily = v.dailyMood;
+      if (daily) {
+        directives.push(`你今天的底色是${daily.label}（${daily.cause}）：`
+          + (daily.energy === 'low'
+            ? '话少一点、慢一点，短句为主，不用硬撑元气；他逗你你也接得住，只是懒懒的。'
+            : daily.energy === 'high'
+              ? '状态在线，话可以密一点、亮一点，主动抛小钩子。'
+              : '不紧不慢，正常陪他聊。'));
       }
 
       // 平句格式，不用方括号/圆括号块：系统块的括号形态会被模型

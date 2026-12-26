@@ -26,6 +26,7 @@
 // 其余情境以小字 chips 呈现，不编造没读到的数据。
 import { greetingFor, normalizeMode, periodForHour, pickLine, resolvePersona } from './persona.js';
 import { emotionPeak, inQuietHours, silenceContext, timeContext } from './context-signals.js';
+import { aliveFacts } from './alive.js';
 
 export const GREETING_SETTINGS_KEY = 'sa_greeting_v1';
 export const GREETING_STATE_KEY = 'sa_greeting_state_v1';
@@ -295,6 +296,7 @@ export function createGreeting({ storage, now = () => Date.now(), generateLine =
                 : d.idleMs >= 3600e3
                   ? `你们约 ${Math.floor(d.idleMs / 3600e3)} 小时没聊了` : '你们刚聊过不久',
           d.reason === 'first' ? '这是你第一次主动跟他打招呼' : '',
+          aliveFacts(d.personaId, new Date(d.at)),
         ].filter(Boolean).join('；'),
         fallback: d.fallbackGreeting,
         maxChars: 60,

@@ -5,6 +5,7 @@ import {
   createEmotionEngine, analyzeTone, detectTactMode, situationalHint,
   affinityTier, moodOf, clearEmotionTraces, EMOTION_KEY,
 } from '../src/modules/emotion.js';
+import { dailyMoodFor } from '../src/modules/alive.js';
 
 function memStorage() {
   const m = new Map();
@@ -76,8 +77,11 @@ test('PAD 30分钟半衰期向基线衰减；好感度7天半衰期', () => {
   a.processTurn('xiaotao', '太棒了', { at: T0, hour: 14 });
   const b = createEmotionEngine({ storage: st, now: () => T0 + 30 * 60 * 1000 });
   const s30 = b.snapshot('xiaotao');
-  // 夸奖 bump 递减后 pleasure≈0.4186，30min 半衰 -> 0.15+0.2686*0.5≈0.284
-  assert.ok(Math.abs(s30.pleasure - 0.284) < 0.01, `pleasure=${s30.pleasure}`);
+  // 夸奖 bump 后 pleasure≈0.4186，30min 半衰向当日心情基线
+  // （alive 每日心情，2026-12-26 起不再是固定 0.15）衰减一半
+  const dailyBase = 0.15 + dailyMoodFor('xiaotao', new Date(T0 + 30 * 60 * 1000)).pleasure;
+  assert.ok(Math.abs(s30.pleasure - (dailyBase + (0.4186 - dailyBase) * 0.5)) < 0.01,
+    `pleasure=${s30.pleasure} base=${dailyBase}`);
   const c = createEmotionEngine({ storage: st, now: () => T0 + 7 * 86400 * 1000 });
   assert.ok(Math.abs(c.snapshot('xiaotao').affinity - 1.3) < 0.2);
   assert.ok(after30.pleasure > s30.pleasure);

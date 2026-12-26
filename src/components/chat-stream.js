@@ -28,6 +28,7 @@ import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFa
 import { splitBubbles, burstDelays, isSeriousRequest } from '../modules/human-chat.js';
 import { emotion } from '../modules/emotion.js';
 import { touchSummary } from '../modules/touch-memory.js';
+import { openThreadGuidance } from '../modules/alive.js';
 import { receiptLine, createIntimacy, personaTurnGuide } from '../modules/persona.js';
 import { lineGen } from '../modules/line-gen.js';
 // 记住回执：大模型预生成微台词优先，模板池仅离线兜底
@@ -1179,8 +1180,13 @@ export function mountChatStream(el, props = {}) {
       shareLife: !priorAssistant || Date.now() - Number(priorAssistant.at || 0) > 6 * 3600e3,
       recentTexts: messages.filter((m) => m.role === 'assistant' && m.text).slice(-4).map((m) => m.text),
     });
+    // 记得昨天（alive 未完话题）：跨天/久别才回扣，私密不注入。
+    const openGuide = state.privateMode ? '' : openThreadGuidance(messages, {
+      lastChatAt: priorAssistant ? Number(priorAssistant.at || 0) : 0,
+    });
     const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId)
       + (personaGuide ? `\n${personaGuide}` : '') + ctxGuide
+      + (openGuide ? `\n${openGuide}` : '')
       + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
       + (!state.privateMode && touchSummary(localStorage, state.presetId)
         ? `\n${touchSummary(localStorage, state.presetId)}` : '')

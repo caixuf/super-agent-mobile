@@ -32,6 +32,7 @@ import {
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
 import { lineGen, pickRecentHook, hookLedger } from '../modules/line-gen.js';
+import { aliveHook } from '../modules/alive.js';
 import { maybeAutoUpgradeTietie, activePluginPack } from '../modules/plugin-pack.js';
 import { outfitPrompt } from '../modules/wardrobe.js';
 import { createPhoneControl } from '../modules/phone-control.js';
@@ -146,6 +147,10 @@ export function createAssembly(ctx) {
     let memories = [];
     try { memories = memory.list?.() || []; } catch { /* 记忆读不到不编 */ }
     const last = hookLedger.last(personaId);
+    // 未完话题优先（alive 记得昨天）：承诺/没做完/情绪挂账
+    // 比普通记忆更像活人惦记；同一条不连带两次。
+    const ah = aliveHook(thread, { lastKey: last.key });
+    if (ah) return ah;
     const th = touchHook(localStorage, personaId);
     if (th && last.key !== th.key) return th; // 互动记忆进主动/朋友圈钩子轮换
     return pickRecentHook({

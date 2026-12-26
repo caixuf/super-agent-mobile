@@ -15,6 +15,7 @@ import {
   SCENE_IDS, resolveScene, nextSceneOverride, sceneLabel,
   readSceneOverride, writeSceneOverride,
 } from '../modules/expression.js';
+import { lifeNowFor, dailyMoodFor } from '../modules/alive.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -265,6 +266,14 @@ export function mountHome(root, props) {
     text.append(h);
     text.append(el('p', 'home-hero__sub',
       p.intimacyMode === 'companion' && p.personaGreeting ? p.personaGreeting : p.copy.sub));
+    // 生活动态一行（alive）：进 App 见她在干嘛+今日心情底色，
+    // 按她作息确定性给出，不占面板不堆数。
+    if (p.assistantId) {
+      const life = lifeNowFor(p.assistantId);
+      const mood = dailyMoodFor(p.assistantId);
+      text.append(el('p', 'home-hero__life',
+        `${life.statusLine} · 今天${mood.label}`));
+    }
     const summary = el('p', 'home-hero__summary');
     for (const tok of summaryParts(p)) {
       if (typeof tok === 'string') summary.append(document.createTextNode(tok));

@@ -29,6 +29,7 @@ import {
   emotionPeak, inQuietHours, nextTimeContextWindow, timeContext,
 } from './context-signals.js';
 import { humanTime, pushOutOfQuiet, hookParts } from './greeting.js';
+import { aliveFacts } from './alive.js';
 
 export { inQuietHours }; // 静默判定单源在 context-signals，此处转出兼容旧引用
 
@@ -557,7 +558,9 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const { facts, mustInclude } = factsFor(pick.signal, copyCtx);
         const gen = await generateLine({
           personaId: botId, mode: input.mode,
-          scene: `proactive-${pick.signal}`, facts,
+          scene: `proactive-${pick.signal}`,
+          facts: ['idle', 'late-night', 'emotion', 'time-context'].includes(pick.signal)
+            ? `${facts}；${aliveFacts(botId, new Date(at))}` : facts,
           hook: hookParts(input.hook).text, hookMeta: hookParts(input.hook).meta,
           intimacyLevel: input.intimacyLevel,
           emotion: input.emotion?.moodLabel || input.emotionMood || pick.peak?.label || '',
@@ -808,7 +811,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       });
       const gen = await generateLine({
         personaId: wakePersona, mode: wake.mode || input.mode,
-        scene: `proactive-${wake.signal}`, facts,
+        scene: `proactive-${wake.signal}`,
+        facts: `${facts}；${aliveFacts(wakePersona, new Date(wake.fireAt))}`,
         hook: hookParts(wake.hook ?? input.hook).text,
         hookMeta: hookParts(wake.hook ?? input.hook).meta,
         intimacyLevel: wake.intimacyLevel ?? input.intimacyLevel,
