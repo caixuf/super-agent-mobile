@@ -43,11 +43,17 @@
 - 新增 `tests/export-stability.test.mjs`（11）+ `tests/dom-export-stability.test.mjs`（3）：
   soul 往返/merge/replace/老备份/篡改截断拒绝/超预算裁剪/特殊字符/2000 条大库/
   写失败回滚/旧格式兼容 + UI 原子写顺序/回读不一致拦坏文件/CACHE 兜底/分享取消。
-- 全量 npm test：见下（打包后补记）。
+- 全量 npm test PASS（单测+smoke+e2e-gate 17 步+verify-apk，exit 0，约 199s）。
 - 模拟器：本机无 emulator 包/AVD 且无 /dev/kvm，模拟器实测不可行，明说不冒充；
   以真引擎 DOM 测试（Filesystem/Share 内存同形状模拟）+ 代码测试验证。
   真机回读/分享待真验线空闲后覆盖装补验。
 
 ## 版本账
 
-（打包后补记：versionCode/versionName/APK 字节/sha256/提交）
+- 提交 c73d429（main，基线 4e7387c），已推送。
+- v1.6.25 / versionCode 91 备包不装机：`super-agent-mobile-v1.6.25.apk`
+  61,653,770B，sha256 bac04a3e6df0643bb6a0f8564fd8d2ac1d834e635c026424dd1e076f2ecd4215，
+  aapt2 badging versionCode=91/versionName=1.6.25，verify-apk PASS（证书 1089c560…），
+  orbit 帧 504，包内含 modules/soul-backup.*.js 实证。
+- 未验：真机 DOCUMENTS/CACHE 原子写回读、原生分享大文件、导入 soul 真机恢复
+  ——待真验线空闲覆盖装补验（用户在玩手机，本线未碰真机）。
