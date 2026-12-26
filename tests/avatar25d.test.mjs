@@ -2,11 +2,13 @@
 // 表情映射 / 形变回弹 / fps 钩子 / 3D 入口保持禁用 / 台词禁模板不回退。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import {
   AVATAR25D_VIEWS, AVATAR25D_EXPRESSIONS, AVATAR25D_LAYERS,
   AVATAR25D_CROSSFADE_MS, AVATAR25D_ORBIT_THRESHOLD_PX,
   avatar25dViewPath, avatar25dExprPath, hasAvatar25dAssets,
+  AVATAR25D_ORBIT_FRAMES, orbitFrameCount, hasOrbitFrames,
+  orbitFramePath, orbitFrameIndex,
   normalizeAzimuth, nearestView, dragToAzimuth, classifyTouchGesture,
   layerOffsets, gazePose, shyDodge, expressionForTouch, blushLevel,
   squashAt, breathAt, createFpsCounter,
@@ -115,4 +117,34 @@ test('衔接不破坏：3D 入口禁用、台词走大模型禁模板、热区/�
   assert.match(comp, /engine25d\.poke\(/); // 点按即时形变同帧
   assert.match(comp, /engine25d\.orbitDrag\(dx\)/);
   assert.match(comp, /classifyTouchGesture/);
+});
+
+test('360°环绕帧序列：登记表/路径/5°帧序号/资产齐全包体可控', () => {
+  assert.equal(AVATAR25D_ORBIT_FRAMES.tangtang, 72);
+  assert.equal(orbitFrameCount('tangtang'), 72);
+  assert.equal(hasOrbitFrames('tangtang'), true);
+  assert.equal(hasOrbitFrames('xiaotao'), false); // 其它形象不冒充帧序列
+  assert.equal(orbitFramePath('tangtang', 0), 'assets/avatar25d/tangtang/orbit/frame-000.webp');
+  assert.equal(orbitFramePath('tangtang', 71), 'assets/avatar25d/tangtang/orbit/frame-071.webp');
+  assert.equal(orbitFrameIndex(0, 72), 0);
+  assert.equal(orbitFrameIndex(90, 72), 18); // 左侧面
+  assert.equal(orbitFrameIndex(180, 72), 36); // 背面
+  assert.equal(orbitFrameIndex(270, 72), 54); // 右侧面
+  assert.equal(orbitFrameIndex(357, 72), 71);
+  assert.equal(orbitFrameIndex(358, 72), 0); // 跨 0° 回绕
+  assert.equal(orbitFrameIndex(-45, 72), 63);
+  let total = 0;
+  for (let i = 0; i < 72; i++) {
+    const f = new URL(`../assets/avatar25d/tangtang/orbit/frame-${String(i).padStart(3, '0')}.webp`, import.meta.url);
+    assert.ok(existsSync(f), `frame-${i} 缺失`);
+    total += statSync(f).size;
+  }
+  assert.ok(total < 2_000_000, `72帧包体 ${total}B 超 2MB 预算`);
+  // 组件接线：帧序列播放替换交叉淡化、预加载、自由角度停靠、失败回落八视角
+  assert.match(engine, /orbitFrameIndex\(azimuth/);
+  assert.match(engine, /preloadOrbitFrames/);
+  assert.match(engine, /360°环绕/);
+  assert.match(engine, /帧序列未到回落八视角/);
+  assert.match(engine, /自由角度停靠/);
+  assert.match(engine, /mode: orbitActive\(\) \? 'orbit-frames'/);
 });

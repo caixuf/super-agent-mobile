@@ -35,9 +35,31 @@ export const AVATAR25D_ORBIT_THRESHOLD_PX = 56;
 export const AVATAR25D_PX_PER_DEGREE = 2.4;
 /** 已生成多视角+表情资产的形象（资产契约登记表，其它形象走单图 2.5D 明说）。 */
 export const AVATAR25D_ASSET_PERSONAS = Object.freeze(['tangtang']);
+/**
+ * 360° 环绕帧序列登记表：persona -> 帧数。帧由环绕视频抽帧入包
+ * （scripts/avatar25d-orbit-frames.py），画布对齐 880x1184 热区坐标系，
+ * frame-000=0°正面、按方位角递增编号（72 帧=5°/帧）。
+ * 有帧序列时拖动环绕走帧序列播放，替换八视角交叉淡化（双影根除）；
+ * 帧缺失/加载失败回落八视角，再缺回落单图模拟，逐级明说不冒充。
+ */
+export const AVATAR25D_ORBIT_FRAMES = Object.freeze({ tangtang: 72 });
 
 export function avatar25dViewPath(personaId, viewId) {
   return `assets/avatar25d/${personaId}/view-${viewId}.webp`;
+}
+export function orbitFrameCount(personaId) {
+  return AVATAR25D_ORBIT_FRAMES[personaId] || 0;
+}
+export function hasOrbitFrames(personaId) {
+  return orbitFrameCount(personaId) > 0;
+}
+export function orbitFramePath(personaId, index) {
+  return `assets/avatar25d/${personaId}/orbit/frame-${String(index).padStart(3, '0')}.webp`;
+}
+/** 方位角 -> 最近帧序号（5° 网格四舍五入，跨 0° 回绕）。 */
+export function orbitFrameIndex(azimuth, count) {
+  if (!count) return 0;
+  return Math.round(normalizeAzimuth(azimuth) / 360 * count) % count;
 }
 export function avatar25dExprPath(personaId, expr) {
   return `assets/avatar25d/${personaId}/expr-${expr}.webp`;

@@ -6,7 +6,8 @@ import { el } from './primitives.js';
 import {
   AVATAR25D_LAYERS, AVATAR25D_VIEWS, AVATAR25D_EXPRESSIONS,
   AVATAR25D_CROSSFADE_MS, avatar25dViewPath, avatar25dExprPath,
-  hasAvatar25dAssets, nearestView, dragToAzimuth, layerOffsets,
+  hasAvatar25dAssets, hasOrbitFrames, orbitFrameCount, orbitFramePath,
+  orbitFrameIndex, normalizeAzimuth, nearestView, dragToAzimuth, layerOffsets,
   gazePose, shyDodge, blushLevel, squashAt, breathAt, createFpsCounter,
 } from '../modules/avatar25d.js';
 
@@ -28,6 +29,13 @@ export function mountAvatar25d(host, opts = {}) {
   let azimuthTimer = null;
   const viewAssets = new Set();
   const exprAssets = new Set();
+  // 环绕帧序列（默认装扮专属，换装造型八视角缓存优先）：frame0 探活成功
+  // 才启用，其余帧后台预加载进浏览器缓存，拖动只换 src 不等网络/解码。
+  let orbitReady = false;
+  let orbitLoaded = 0;
+  let orbitIndex = -1;
+  const orbitImgs = [];
+  const orbitActive = () => multiView && !viewSrcs && orbitReady;
   let probing = false;
   let probedOnce = false; // 缺资产只探一次，避免每次 paintHead 刷 12 个 404
 
@@ -75,15 +83,30 @@ export function mountAvatar25d(host, opts = {}) {
       return;
     }
     if (probing) { tag.textContent = '2.5D 活形象 · 视角资产确认中'; return; }
+    if (orbitActive()) {
+      tag.textContent = `2.5D 活形象 · 360°环绕${orbitFrameCount(personaId)}帧`
+        + (exprAssets.size ? ` · 真表情${exprAssets.size}/4` : ' · 表情模拟');
+      return;
+    }
     if (viewAssets.size === 0) { tag.textContent = '单图2.5D · 多视角资产未到'; return; }
     tag.textContent = `2.5D 活形象 · ${viewAssets.size}/8 视角`
       + (exprAssets.size ? ` · 真表情${exprAssets.size}/4` : ' · 表情模拟');
   }
 
+  function preloadOrbitFrames() {
+    const count = orbitFrameCount(personaId);
+    orbitLoaded = 0;
+    for (let i = 0; i < count; i++) {
+      const im = new Image();
+      im.onload = () => { orbitLoaded += 1; };
+      im.src = orbitFramePath(personaId, i);
+      orbitImgs.push(im); // 持引用防解码缓存被回收，拖动换帧不闪
+    }
+  }
   function probeAssets() {
     if (!multiView || typeof Image === 'undefined') { paintTag(); return; }
     probing = true; probedOnce = true; paintTag();
-    let pending = AVATAR25D_VIEWS.length + AVATAR25D_EXPRESSIONS.length;
+    let pending = AVATAR25D_EXPRESSIONS.length + 1;
     const done = () => { pending -= 1; if (pending <= 0) { probing = false; paintTag(); } };
     const probe = (path, set, id) => {
       const im = new Image();
@@ -91,8 +114,28 @@ export function mountAvatar25d(host, opts = {}) {
       im.onerror = () => done(); // 缺失即回落，不报错不冒充
       im.src = path;
     };
-    for (const v of AVATAR25D_VIEWS) probe(avatar25dViewPath(personaId, v.id), viewAssets, v.id);
     for (const e of AVATAR25D_EXPRESSIONS) probe(avatar25dExprPath(personaId, e), exprAssets, e);
+    if (hasOrbitFrames(personaId) && !viewSrcs) {
+      const im = new Image();
+      im.onload = () => {
+        if (!destroyed) {
+          orbitReady = true; preloadOrbitFrames(); renderViews(); paintTag();
+        }
+        done();
+      };
+      im.onerror = () => { probeViews(done); }; // 帧序列未到回落八视角
+      im.src = orbitFramePath(personaId, 0);
+    } else probeViews(done);
+  }
+  function probeViews(done) {
+    let pending = AVATAR25D_VIEWS.length;
+    const one = () => { pending -= 1; if (pending <= 0) done(); };
+    for (const v of AVATAR25D_VIEWS) {
+      const im = new Image();
+      im.onload = () => { if (!destroyed) { viewAssets.add(v.id); paintTag(); } one(); };
+      im.onerror = () => one();
+      im.src = avatar25dViewPath(personaId, v.id);
+    }
   }
 
   function setLayerSrc(src) {
@@ -158,6 +201,20 @@ export function mountAvatar25d(host, opts = {}) {
 
   // 连续角度插值：相邻两视角按角度分数交叉淡化，无定时器堆叠、无长时间双影。
   function renderViews() {
+    if (orbitActive()) {
+      // 帧序列播放：5°一帧直接换图，无交叉淡化双影；同帧不重复设 src。
+      const idx = orbitFrameIndex(azimuth, orbitFrameCount(personaId));
+      currentViewId = nearestView(azimuth).id;
+      if (idx !== orbitIndex) {
+        orbitIndex = idx;
+        viewImg.style.transition = 'none';
+        viewImg.src = orbitFramePath(personaId, idx);
+      }
+      viewImg.style.opacity = '1';
+      viewImgB.style.opacity = '0';
+      exprImg.style.opacity = '0';
+      return;
+    }
     if (!multiView || viewAssets.size === 0) return;
     const sorted = [...AVATAR25D_VIEWS].sort((a, b) => a.azimuth - b.azimuth);
     const az = ((azimuth % 360) + 360) % 360;
@@ -182,7 +239,9 @@ export function mountAvatar25d(host, opts = {}) {
     exprImg.style.opacity = '0';
   }
   function switchView(view) {
-    if (multiView && viewAssets.has(view.id)) { simTiltY = 0; renderViews(); return; }
+    if (orbitActive() || (multiView && viewAssets.has(view.id))) {
+      simTiltY = 0; renderViews(); return;
+    }
     currentViewId = view.id;
     const rel = ((view.azimuth + 180) % 360) - 180;
     simTiltY = reduced ? 0 : Math.max(-11, Math.min(11, rel * 0.09));
@@ -195,6 +254,7 @@ export function mountAvatar25d(host, opts = {}) {
       if (id === personaId) return;
       personaId = id;
       viewAssets.clear(); exprAssets.clear(); probedOnce = false;
+      orbitReady = false; orbitLoaded = 0; orbitIndex = -1; orbitImgs.length = 0;
       azimuth = 0; currentViewId = 'front'; simTiltY = 0;
     },
     /** 换底图：multiView=true 表示糖糖默认装扮，多视角/表情资产对得上。 */
@@ -203,13 +263,16 @@ export function mountAvatar25d(host, opts = {}) {
       viewSrcs = vs && Object.keys(vs).length >= 8 ? vs : null;
       multiView = viewSrcs ? true : (!!mv && hasAvatar25dAssets(personaId));
       if (viewSrcs) { viewAssets.clear(); for (const id of Object.keys(viewSrcs)) viewAssets.add(id); }
-      azimuth = 0; currentViewId = 'front'; simTiltY = 0;
+      azimuth = 0; currentViewId = 'front'; simTiltY = 0; orbitIndex = -1;
       viewImg.style.opacity = '0'; viewImgB.style.opacity = '0';
       exprImg.style.opacity = '0';
       expr = 'calm'; blush.style.opacity = '0';
       // 多视角时底图必须用视角资产本身，禁止 hero 卧室图与 A-pose 视角/表情图
       // 不同构图叠加（旧图未撤冲突=双影黑影，用户亲动作复现确诊）。
-      setLayerSrc(multiView ? viewPath(AVATAR25D_VIEWS[0]) : baseSrc);
+      setLayerSrc(multiView
+        ? (hasOrbitFrames(personaId) && !viewSrcs
+          ? orbitFramePath(personaId, 0) : viewPath(AVATAR25D_VIEWS[0]))
+        : baseSrc);
       if (multiView && !viewSrcs && !probedOnce) probeAssets(); else paintTag();
       if (multiView) renderViews();
       else paintTag();
@@ -236,7 +299,9 @@ export function mountAvatar25d(host, opts = {}) {
       expr = AVATAR25D_EXPRESSIONS.includes(next) ? next : 'calm';
       const backFacing = [135, 180, 225].includes(nearestView(azimuth).azimuth);
       blush.style.opacity = backFacing ? '0' : String(blushLevel(expr, combo));
-      const realFace = multiView && currentViewId === 'front' && exprAssets.has(expr) && expr !== 'calm';
+      const nearFront = orbitActive()
+        ? Math.min(azimuth, 360 - azimuth) <= 12 : currentViewId === 'front';
+      const realFace = multiView && nearFront && exprAssets.has(expr) && expr !== 'calm';
       if (realFace) {
         exprToken += 1; exprImg.src = avatar25dExprPath(personaId, expr);
         exprImg.style.opacity = '1'; // 360ms 交叉淡化真换脸
@@ -255,7 +320,7 @@ export function mountAvatar25d(host, opts = {}) {
       azimuth = dragToAzimuth(orbitStartAzimuth, dxPx);
       const view = nearestView(azimuth);
       switchView(view); renderViews();
-      showAzimuth(view, !(multiView && viewAssets.has(view.id)));
+      showAzimuth(view, !(orbitActive() || (multiView && viewAssets.has(view.id))));
       return { azimuth, view };
     },
     orbitBegin() { orbitStartAzimuth = azimuth; },
@@ -264,20 +329,22 @@ export function mountAvatar25d(host, opts = {}) {
       let vel = Math.max(-240, Math.min(240, velocityDegPerSec || 0));
       if (reduced || Math.abs(vel) < 25) {
         const view = nearestView(azimuth);
-        azimuth = view.azimuth; switchView(view); renderViews();
-        showAzimuth(view, !(multiView && viewAssets.has(view.id)));
+        if (!orbitActive()) azimuth = view.azimuth; // 帧序列自由角度停靠，不吸附八视角
+        switchView(view); renderViews();
+        showAzimuth(view, !(orbitActive() || (multiView && viewAssets.has(view.id))));
         return { azimuth, view };
       }
       let last = performance.now();
       const glide = (now) => {
         if (destroyed) return;
         const dt = Math.min(0.05, (now - last) / 1000); last = now;
-        azimuth += vel * dt; vel *= Math.pow(0.12, dt); // 约 1 秒衰减到静止
+        azimuth = normalizeAzimuth(azimuth + vel * dt); vel *= Math.pow(0.12, dt); // 约 1 秒衰减到静止
         renderViews();
         if (Math.abs(vel) > 18) { requestAnimationFrame(glide); return; }
         const view = nearestView(azimuth);
-        azimuth = view.azimuth; switchView(view); renderViews();
-        showAzimuth(view, !(multiView && viewAssets.has(view.id)));
+        if (!orbitActive()) azimuth = view.azimuth;
+        switchView(view); renderViews();
+        showAzimuth(view, !(orbitActive() || (multiView && viewAssets.has(view.id))));
       };
       requestAnimationFrame(glide);
       const view = nearestView(azimuth);
@@ -300,8 +367,11 @@ export function mountAvatar25d(host, opts = {}) {
       return {
         fps: fpsCounter.fps, worstFps: fpsCounter.worstFps,
         azimuth, view: currentViewId, expression: expr, reducedMotion: reduced,
-        mode: multiView && viewAssets.size ? 'multi-view' : 'single-image-2.5d', multiView,
+        mode: orbitActive() ? 'orbit-frames'
+          : multiView && viewAssets.size ? 'multi-view' : 'single-image-2.5d', multiView,
         assets: { views: viewAssets.size, expressions: exprAssets.size },
+        orbit: { frames: orbitFrameCount(personaId), ready: orbitReady,
+          loaded: orbitLoaded, index: orbitIndex },
       };
     },
     destroy() {
