@@ -240,3 +240,22 @@ test('预约文案：nextWakeAsync 模型生成，失败回落模板明说', asy
   assert.equal(wake2.source, 'fallback');
   assert.ok(wake2.body.length > 2);
 });
+
+test('touch-react 招数轮换+近句去重+索夸连发硬拦', async () => {
+  const replies = ['夸我一句嘛。', '夸我一句嘛。', '腿都软了，你手别停。', '哼，专挑这儿，坏死了。'];
+  let i = 0;
+  const complete = fakeComplete();
+  complete.calls.length = 0;
+  const fn = async (messages, opts) => { complete.calls.push({ messages, opts }); return replies[Math.min(i++, replies.length - 1)]; };
+  const gen = createLineGen({ complete: fn, storage: memStorage() });
+  const r1 = await gen.generate({ personaId: 'tangtang', mode: 'companion', scene: 'touch-react', facts: '动作亲，部位脸颊', fallback: '' });
+  assert.equal(r1.text, '夸我一句嘛。');
+  const r2 = await gen.generate({ personaId: 'tangtang', mode: 'companion', scene: 'touch-react', facts: '动作摸，部位腿', fallback: '' });
+  assert.ok(!r2.text.includes('夸'));
+  const sys2 = complete.calls[1].messages[0].content;
+  assert.match(sys2, /这次的招数/);
+  assert.match(sys2, /刚说过的话/);
+  assert.match(sys2, /绝对不许再提夸字/);
+  const moves = complete.calls.map((c) => c.messages[0].content.match(/【这次的招数】([^。]+)/)?.[1]);
+  assert.notEqual(moves[0], moves[1]);
+});

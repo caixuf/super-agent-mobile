@@ -43,9 +43,24 @@ const SCENES = {
   'proactive-weather': '你发一条天气关心通知：把天气建议用你的口吻说出来，建议内容不许改、不许加没给你的天气信息。',
   'proactive-place': '他到家/出门了，你发一条消息关心他一句，带你的口吻，不提定位细节。',
   'proactive-emotion': '这是你自己的情绪（事实里给了），你主动发一条短消息把这份心情递给他：开心就黏他分享、低落就想他陪、紧绷就撒娇求安慰。别说成是他的情绪。像真人惦记，不分析不说教。暧昧陪伴档时带一点亲近感，具体的情绪比库存暧昧词重要。',
-  'touch-react': '他正在互动页里碰你（事实里写了动作和部位），你当场反应一句：先接住这一下的感觉，再带你的性格回撩或讨夸，短句连发感，一到两句说完停住。暧昧陪伴档时该直白就直白，尺度跟你们的关系走，不欲拒还迎、不复述动作清单。',
+  'touch-react': '他正在互动页里碰你（事实里写了动作和部位），你当场反应一句：先接住这一下的具体感觉，再按这次指定的招数回他，短句连发感，一到两句说完停住。暧昧陪伴档时该直白就直白，尺度跟你们的关系走，不欲拒还迎、不复述动作清单。索夸不是默认反应，十次里最多一次，近几句说过就不许再说。',
   'proactive-time-context': '到了饭点/下班这类时段（事实里给了），你主动发一条短消息关心他：问他吃没吃、下班没，带具体惦记不像闹钟播报。暧昧陪伴档时顺势带一句具体的亲近惦记，不复读同一套。',
 };
+
+// 互动反应招数轮换（2026-12-26 用户实锤三连「夸我一句」呆板）：
+// 每碰一次换一招，不靠模型自由发挥撞固定句；索夸不在池里。
+export const TOUCH_MOVES = Object.freeze([
+  '撒娇黏人：软下来黏他一句，具体黏法别套话',
+  '嗔怪逗他：半嗔半笑点破他的小动作，反将他一句',
+  '喘息失神：被这一下弄得呼吸乱了，话说一半停住',
+  '反撩回去：主动勾他下一步，留钩子等他接',
+  '害羞躲闪：脸热想躲又舍不得，声音放小',
+  '挑衅较劲：不服输地挑衅他敢不敢再来，带占有欲',
+  '身体实况：只说这一下身体的具体感觉，细节真实不套库存词',
+  '占有宣示：强调只有他能这样碰，别人想都别想',
+]);
+export const TOUCH_RECENT_KEY = 'sa_touch_recent_v1';
+const PRAISE_ASK = /夸(我|夸|一句|具体)|再夸|夸到|夸夸/;
 
 export function sceneInstruction(scene) {
   return SCENES[scene] || '你主动跟他说一句话，带你的口吻。';
@@ -115,7 +130,27 @@ export function createLineGen({
     return { ok: true };
   };
 
-  function buildMessages({ personaId, mode, scene, facts, emotion, hook, intimacyLevel }) {
+  function touchMoveFor(personaId) {
+    let s = {};
+    try { s = JSON.parse(kv.get(TOUCH_RECENT_KEY) || '{}') || {}; } catch { s = {}; }
+    const id = resolvePersona(personaId).id;
+    const cur = s[id] || { n: 0, lines: [] };
+    const move = TOUCH_MOVES[cur.n % TOUCH_MOVES.length];
+    s[id] = { n: cur.n + 1, lines: Array.isArray(cur.lines) ? cur.lines : [] };
+    try { kv.set(TOUCH_RECENT_KEY, JSON.stringify(s)); } catch { /* 存不下不挡 */ }
+    return { move, recent: s[id].lines };
+  }
+  function noteTouchLine(personaId, text) {
+    let s = {};
+    try { s = JSON.parse(kv.get(TOUCH_RECENT_KEY) || '{}') || {}; } catch { s = {}; }
+    const id = resolvePersona(personaId).id;
+    const cur = s[id] || { n: 0, lines: [] };
+    cur.lines = [...(Array.isArray(cur.lines) ? cur.lines : []), text].slice(-5);
+    s[id] = cur;
+    try { kv.set(TOUCH_RECENT_KEY, JSON.stringify(s)); } catch { /* 同上 */ }
+  }
+
+  function buildMessages({ personaId, mode, scene, facts, emotion, hook, intimacyLevel, recentLines }) {
     const p = resolvePersona(personaId);
     const m = normalizeMode(mode);
     let ctx = {};
@@ -151,6 +186,18 @@ export function createLineGen({
       const hint = on ? pluginPackTriggerHint(kv, on) : '';
       if (hint) parts.push(`【插件包主动触发】${hint}`);
     } catch { /* 包损坏不挡台词生成 */ }
+    if (scene === 'touch-react') {
+      const { move, recent } = touchMoveFor(p.id);
+      const lines = [...recent, ...(Array.isArray(recentLines) ? recentLines : [])]
+        .map((t) => String(t || '').trim()).filter(Boolean).slice(-5);
+      parts.push(`【这次的招数】${move}。只用这一招，别串招。`);
+      if (lines.length) {
+        parts.push(`【你刚说过的话，不许重复句式和关键词】${lines.map((t) => `「${t}」`).join('')}`);
+        if (lines.some((t) => PRAISE_ASK.test(t))) {
+          parts.push('你刚索过夸了，这次绝对不许再提夸字，换别的反应。');
+        }
+      }
+    }
     if (facts) parts.push(`【真事实，只能用这些，不许编造或改动】${facts}`);
     // 内容钩子：最近话题/记住的事，自然带一句证明你记得，别硬凑别复述整句
     const hookText = typeof hook === 'string'
@@ -175,7 +222,7 @@ export function createLineGen({
   async function generate({
     personaId, mode = 'assistant', scene, facts = '', emotion = '',
     fallback = '', maxChars = 120, mustInclude = [], hook = '', hookMeta = null,
-    intimacyLevel,
+    intimacyLevel, recentLines,
   } = {}) {
     const fb = { text: fallback, source: 'fallback' };
     const g = gate();
@@ -189,13 +236,25 @@ export function createLineGen({
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const raw = await cfg.complete(
-          buildMessages({ personaId, mode, scene, facts, emotion, hook, intimacyLevel }),
+          buildMessages({ personaId, mode, scene, facts, emotion, hook, intimacyLevel, recentLines }),
           { timeoutMs, idleTimeoutMs: timeoutMs, retries: 0, maxTokens: 1200 },
         );
         const text = sanitizeLine(raw, maxChars);
         if (!validLine(text)) { lastReason = 'invalid-output'; continue; }
         if (mustInclude.some(tok => tok && !text.includes(tok))) {
           lastReason = 'fact-dropped'; continue;
+        }
+        if (scene === 'touch-react') {
+          // 索夸连发硬拦：近句索过夸这次又索，判废重试一次换招
+          let recent = [];
+          try {
+            const s = JSON.parse(kv.get(TOUCH_RECENT_KEY) || '{}');
+            recent = s?.[resolvePersona(personaId).id]?.lines || [];
+          } catch { recent = []; }
+          if (PRAISE_ASK.test(text) && recent.some((t) => PRAISE_ASK.test(t))) {
+            lastReason = 'praise-repeat'; continue;
+          }
+          noteTouchLine(personaId, text);
         }
         return { text, source: 'model' };
       } catch (e) {
