@@ -292,12 +292,20 @@ export function mountBackupSection(deps) {
       + `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.json`;
   }
 
+  const withTimeout = (p, ms, label) => Promise.race([
+    Promise.resolve(p),
+    new Promise((_, rej) => setTimeout(() => rej(new Error(`export-timeout:${label}`)), ms)),
+  ]);
   let exportBusy = false;
   exportBtn.addEventListener('click', async () => {
     if (exportBusy) return;
     exportBusy = true;
     exportBtn.disabled = true;
     exportBtn.setAttribute('aria-busy', 'true');
+    setStatus(backupStatus, {
+      kind: 'warn', title: '正在导出备份…',
+      detail: '正在整理记忆和 soul 并写文件，一般几秒；超过 20 秒会自动停下并给出复制兜底，不会一直卡住。',
+    });
     try {
       const memory = await backupMemory();
       const text = memory.exportBackup();
@@ -325,24 +333,24 @@ export function mountBackupSection(deps) {
         const canAtomic = typeof fsPlugin.rename === 'function'
           && typeof fsPlugin.readFile === 'function';
         if (!canAtomic) {
-          return fsPlugin.writeFile({
+          return withTimeout(fsPlugin.writeFile({
             path, data: text, directory, encoding: 'utf8', recursive: true,
-          });
+          }), 20000, 'write');
         }
         const tmpPath = `${path}.tmp-${Date.now().toString(36)}`;
         try {
-          const written = await fsPlugin.writeFile({
+          const written = await withTimeout(fsPlugin.writeFile({
             path: tmpPath, data: text, directory, encoding: 'utf8', recursive: true,
-          });
-          const back = await fsPlugin.readFile({
+          }), 20000, 'write');
+          const back = await withTimeout(fsPlugin.readFile({
             path: tmpPath, directory, encoding: 'utf8',
-          });
+          }), 20000, 'readback');
           if (String(back?.data ?? '') !== text) {
             throw new Error('backup-readback-mismatch');
           }
-          await fsPlugin.rename({
+          await withTimeout(fsPlugin.rename({
             from: tmpPath, to: path, directory, toDirectory: directory,
-          });
+          }), 10000, 'rename');
           writeVerified = true;
           let uri = written?.uri || '';
           if (typeof fsPlugin.getUri === 'function') {
@@ -374,7 +382,7 @@ export function mountBackupSection(deps) {
           savedHow = 'native';
           if (share && typeof share.share === 'function' && written?.uri) {
             try {
-              await share.share({ title: '记忆备份', url: written.uri });
+              await withTimeout(share.share({ title: '记忆备份', url: written.uri }), 20000, 'share');
               savedHow = 'native-share';
             } catch { /* 已落盘，分享取消不算导出失败 */ }
           }
@@ -390,7 +398,7 @@ export function mountBackupSection(deps) {
             const written = await writeVerifiedFile(
               fs, `memory-backup/${filename}`, 'CACHE');
             if (!written?.uri) throw new Error('no-uri');
-            await share.share({ title: '记忆备份', url: written.uri });
+            await withTimeout(share.share({ title: '记忆备份', url: written.uri }), 20000, 'share');
             savedHow = 'native-cache-share';
           } catch (e) {
             if (/cancel/i.test(String(e?.message || e))) shareCancelled = true;
