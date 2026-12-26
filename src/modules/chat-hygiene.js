@@ -207,6 +207,8 @@ if (!m || typeof m.content!== 'string') { out.push(m); continue;}
 if (m.role!== 'assistant') { out.push(m); continue;}
 const cleaned = cleanAssistantText(m.content);
 if (!cleaned) continue;
+// 模板拒绝不进历史：罐头句回喂会让模型连环学拒绝（2026-12-27 绒绒）
+if (isTemplateRefusal(cleaned)) continue;
 const norm = normalizeForDup(cleaned);
 if (norm.length >= 20 && lastAssistantNorm
 && textSimilarity(cleaned, lastAssistantNorm) >= 0.85) continue;
@@ -228,4 +230,41 @@ export function ensureReplyText(text, userText = '', personaId = '') {
   const xiaotaoLines = ['嗯？刚才走神了。\n你再说一遍，我好好听。', '诶，刚才没听清。\n你再说一遍嘛。', '桃桃刚才愣了一下。\n你说，我听着呢。'];
   if (personaId === 'xiaotao' || !personaId) return xiaotaoLines[String(userText).length % 3];
   return byPersona[personaId] || xiaotaoLines[0];
+}
+
+/**
+ * 模板拒绝检测（2026-12-27 真机：绒绒「来嘛/你是谁啊/在吗」
+ * 全回「抱歉，没有找到相关的结果」）。这类罐头句不在本仓代码
+ * 里，是模型/供应商审查层回的；一旦落盘进历史，下一轮模型
+ * 照着学、连环拒绝。判据窄：整条短文本且命中罐头形态，
+ * 正常聊天里带「抱歉」的长回复不动。
+ */
+const TEMPLATE_REFUSAL_RE = [
+  /^(?:你好[，,、]?\s*)?(?:抱歉|对不起)?[，,、]?\s*我?无法(?:给到|提供|回答|满足|处理|生成)[^。\n]{0,20}(?:内容|结果|请求|信息)?[。！]?$/,
+  /^(?:抱歉|对不起)[，,、]?\s*(?:没有|未|没)找到[^。\n]{0,16}(?:结果|内容|信息)[。！]?$/,
+  /^(?:抱歉|对不起)[，,、]?\s*我(?:无法|不能|没办法)(?:回答|提供|满足|帮你|处理)[^。\n]{0,24}[。！]?$/,
+  /^作为(?:一个)?AI[^。\n]{0,30}(?:无法|不能)[^。\n]{0,24}[。！]?$/,
+  /^(?:该|此)?(?:内容|请求)(?:触发|涉及)[^。\n]{0,16}(?:审核|安全|敏感)[^。\n]{0,16}[。！]?$/,
+];
+export function isTemplateRefusal(text) {
+  const s = String(text ?? '').trim();
+  if (!s || [...s].length > 60) return false;
+  return TEMPLATE_REFUSAL_RE.some((re) => re.test(s));
+}
+
+/** 模板拒绝/空回复重试仍失败时的人话兜底（按形象，禁罐头腔）。 */
+export function refusalFallbackText(personaId = '', userText = '') {
+  const byPersona = {
+    lanjie: '嗯？刚才那句不算。\n我在，你说。',
+    shuangxu: '……刚才走神了。\n我在听。',
+    nuanjie: '哎，刚才那句说岔了，不算。\n我在呢，你继续说。',
+    'tu-er': '诶，刚才那句不算啦。\n绒绒在呢，蹦蹦跳跳陪你，你说嘛。',
+    'xiao-emo': '嗯？刚才那句不算。\n我在呢，别走。',
+    qingchun: '刚才那句不算，我说岔了。\n我在听，你继续。',
+    tangtang: '哎呀刚才那句不算。\n我在呢，你再跟我说嘛。',
+  };
+  if (byPersona[personaId]) return byPersona[personaId];
+  const lines = ['哎，刚才那句说岔了，不算。\n我在呢，你继续说。',
+    '嗯？刚才走神了。\n我在听，你说嘛。'];
+  return lines[String(userText).length % lines.length];
 }

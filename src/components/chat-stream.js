@@ -24,7 +24,7 @@ import { visionStore, parseDataUrl, visionCandidateText, currentVisionSupport } 
 import { mountMessageBubble } from './message-bubble.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
-import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFakeToolReceipt, ensureReplyText } from '../modules/chat-hygiene.js';
+import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFakeToolReceipt, ensureReplyText, isTemplateRefusal, refusalFallbackText } from '../modules/chat-hygiene.js';
 import { splitBubbles, burstDelays, isSeriousRequest } from '../modules/human-chat.js';
 import { emotion } from '../modules/emotion.js';
 import { touchSummary } from '../modules/touch-memory.js';
@@ -1321,7 +1321,35 @@ export function mountChatStream(el, props = {}) {
           : await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta);
       }
       if (!alive()) return;
-      const rawFinal = String(full || acc || '').trim();
+      let rawFinal = String(full || acc || '').trim();
+      // 模板拒绝/空回复重试换招（2026-12-27 绒绒连环罐头拒绝）：
+      // 罐头句不落盘，重试时明说上一句作废、按人设自然接话；
+      // 历史已由 cleanHistoryForModel 去毒。只重试一次，仍罐头
+      // 走人话兜底，禁模板拒绝上屏。
+      if (!rawFinal || isTemplateRefusal(rawFinal)) {
+        try {
+          acc = '';
+          for (const seg of activeRun?.segments || [out]) { seg.text = ''; delete seg._burstFull; }
+          syncView(out);
+          const retrySys = `${sys}\n上一句回复作废，不要道歉、不要说无法提供或没有找到结果，就按你的人设自然接住用户这句话，短句真人腔。`;
+          let retryFull;
+          if (deps.toolLayer && deps.chatWithTools) {
+            const r = await runToolLoop(retrySys, history, onDelta);
+            retryFull = r.text; executedTools = r.executedTools || executedTools;
+          } else {
+            retryFull = abortSupported
+              ? await deps.chatStream([{ role: 'system', content: retrySys }, ...history], onDelta, { signal: abortCtl.signal })
+              : await deps.chatStream([{ role: 'system', content: retrySys }, ...history], onDelta);
+          }
+          if (!alive()) return;
+          const retryText = String(retryFull || acc || '').trim();
+          rawFinal = (!retryText || isTemplateRefusal(retryText))
+            ? refusalFallbackText(state.presetId, userText) : retryText;
+        } catch {
+          if (!alive()) return;
+          rawFinal = refusalFallbackText(state.presetId, userText);
+        }
+      }
       // 定稿卫生：括号舞台指示与段内复读不落盘、不进下一轮历史
       // （流式过程已上屏，定稿替换为干净版）。剥到只剩旁白时
       // 给一句人话，不把舞台指示端给用户。假成功后闸先行：模型
