@@ -6,8 +6,10 @@
 //
 // 设计口径：
 //   - 本地规则解析，不依赖模型 tool-call：BYOK 任意模型都能用，
-//     模型/文本都不能越权——工具是固定白名单枚举，没有任意代码/
-//     文件/网络工具，参数逐项校验，未知工具与非法参数一律拒绝。
+//     模型/文本都不能越权——工具是固定白名单枚举，没有文件/网络
+//     工具，参数逐项校验，未知工具与非法参数一律拒绝。唯一代码
+//     入口 draw_with_code 走 code-executor Worker 沙箱（无 DOM/
+//     网络/存储，超时终止），不给任意代码碰 App 本体。
 //   - 误触发防护优先于召回：疑问句（「你觉得御姐好看吗」）、否定
 //     （「不要换成御姐」）、引用他人话（「他说换成御姐」）、假设
 //     （「如果换成御姐」）、过去叙述（「昨天换成了御姐」）都不执行，
@@ -50,6 +52,7 @@
 import { PERSONAS, PERSONA_IDS, normalizeMode, setIntimacyMode } from './persona.js';
 import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
 import { parseCaptureIntent } from './secretary.js';
+import { runCode as defaultRunCode, HEART_CODE, CODE_LIMITS } from './code-executor.js';
 // 回执开场/收尾走大模型预生成微台词，FLAVOR 仅离线兜底（line-gen）
 import { lineGen } from './line-gen.js';
 import {
@@ -75,6 +78,7 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'post_moment',         // 发朋友圈动态 {kind, text?}（她的朋友圈）
   'send_photo',          // 她发照片 {scene?, count}（确认闸，生图真发聊天）
   'create_persona',      // 聊天内生成新形象 {concept,name_hint,...}（费用确认→草稿预览→按钮入库）
+  'draw_with_code',      // 本地沙箱跑代码画图 {code,title?}（离线免费，无确认闸）
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
 const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar', 'send_photo', 'create_persona']);
@@ -186,6 +190,13 @@ function intent(tool, args, confidence) {
  * 否则 null（正常聊天）。纯函数，不执行任何动作。
  */
 export function parseChatIntent(text, { imageContext = false } = {}) {
+  // 显式跑代码：运行代码：```js ...```（围栏形态即明确指令，
+  // 不受下方 120 字上限约束，代码长度由执行器上限把关）
+  const fence = String(text ?? '').trim().match(
+    /^(?:运行|跑|执行)(?:一下)?(?:这段)?代码[：:]?\s*```(?:js|javascript)?\n([\s\S]+?)```$/u);
+  if (fence && fence[1].trim()) {
+    return intent('draw_with_code', { code: fence[1].trim() }, 0.95);
+  }
   let t = cleanText(text);
   if (!t || t.length > 120) return null; // 超长多半是聊天里带关键词，不猜
   // 礼貌请求形句尾的「吗」剥掉再匹配（能不能/可以+动作+吗=请求；
@@ -217,6 +228,15 @@ export function parseChatIntent(text, { imageContext = false } = {}) {
   }
 
   let m;
+
+  // ---- 本地沙箱画爱心（离线免费真出图，不走生图确认闸）：
+  // 画个爱心 / 用代码画一颗爱心给我 / 给我画个爱心看看。
+  // 「爱心图标」是换图标、「极简爱心」同理，不在此列（图标解析在后，
+  // 这里先排除带图标的说法）。
+  if (!/图标/u.test(t)
+    && /^(?:你)?(?:能不能|可不可以|可以|能|麻烦|请|帮我|给我)?\s*(?:用代码|写代码|写段代码)?\s*(?:画|来)(?:个|一个|一颗|颗)?爱心(?:给我|给我看看|看看|看一下)?(?:吧|呀|呗)?$/u.test(t)) {
+    return intent('draw_with_code', { code: HEART_CODE, title: '爱心' }, 0.95);
+  }
 
   // ---- 用户头像生成（先于助理形象生成与预设，避免「我的头像换成…」误判）
   m = t.match(/(?:把)?我的?头像.{0,4}?(?:换成|生成|画成|改成|变成|做成)[：:，,]?\s*(.+)$/u)
@@ -588,6 +608,12 @@ function validateArgs(tool, args) {
       if (!Number.isInteger(count)
         || count < CHAT_TOOL_LIMITS.countMin || count > CHAT_TOOL_LIMITS.countMax) return null;
       return { description, count };
+    }
+    case 'draw_with_code': {
+      const code = typeof a.code === 'string' ? a.code.trim() : '';
+      if (!code || code.length > CODE_LIMITS.codeMax) return null;
+      const title = typeof a.title === 'string' ? a.title.trim().slice(0, 80) : '';
+      return { code, ...(title ? { title } : {}) };
     }
     default:
       return null;
@@ -1143,6 +1169,28 @@ export function createChatToolExecutor(deps = {}) {
           return executeSendPhoto(args, intent.confirmed);
         case 'create_persona':
           return executeCreatePersona(args, intent.confirmed);
+        case 'draw_with_code': {
+          // 本地 Worker 沙箱（code-executor）：离线免费、无确认闸；
+          // deps.runCode 可注入（测试/装配覆盖），缺省真沙箱。
+          const run = deps.runCode || defaultRunCode;
+          const r = await run(args.code);
+          if (!r.ok) {
+            return fail(r.error || 'run-code-failed',
+              receipt(deps, r.human || '代码没跑成。'));
+          }
+          const logNote = r.logs?.length && !r.imageDataUrl
+            ? `输出：${r.logs.join('；')}` : '';
+          const retNote = r.resultText && !r.imageDataUrl
+            ? `结果是 ${r.resultText}。` : '';
+          return {
+            ok: true,
+            receipt: receipt(deps, r.imageDataUrl
+              ? `${args.title ? `「${args.title}」` : '图'}画好啦，我用代码在你手机本地画的，没花钱也没联网，好看吗？`
+              : `代码在你手机本地跑完啦。${logNote}${retNote}`),
+            ...(r.imageDataUrl ? { images: [r.imageDataUrl] } : {}),
+            durationMs: r.durationMs,
+          };
+        }
         default:
           return fail('unknown-tool', receipt(deps, '这个操作我做不了。'));
       }

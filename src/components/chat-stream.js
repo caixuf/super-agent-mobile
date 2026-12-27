@@ -850,13 +850,24 @@ export function mountChatStream(el, props = {}) {
       try { return llmModule.effectiveCfg || {}; } catch { return {}; }
     })();
     const protocol = cfg.protocol || 'openai';
+    const toolImages = []; // run_code 等本地工具出的图（dataUrl）
     const loop = createPiToolLoop({
       chatWithTools: deps.chatWithTools,
       chatStream: deps.chatStream,
       protocol,
       protocolTools: toolsForProtocol(protocol),
       tools: availableToolSchemas(),
-      executeTool: (call) => deps.toolLayer.execute(call),
+      executeTool: async (call) => {
+        const r = await deps.toolLayer.execute(call);
+        // 工具图只进气泡不进模型上下文（forModel 已是人话结论）
+        if (Array.isArray(r?.images)) {
+          for (const d of r.images) {
+            if (typeof d === 'string' && d.startsWith('data:image/')
+              && toolImages.length < 4) toolImages.push(d);
+          }
+        }
+        return r;
+      },
       parseJsonIntent,
       modelName: cfg.model || 'byok',
       // 不支持原生 tools 的缓存键：供应商配置身份，绝不含 key
@@ -890,7 +901,7 @@ export function mountChatStream(el, props = {}) {
       const res = await loop.run({
         systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
       });
-      return { text: res.text, executedTools: res.executedTools || [] };
+      return { text: res.text, executedTools: res.executedTools || [], images: toolImages };
     } finally {
       if (activePiLoop === loop) activePiLoop = null;
     }
@@ -1312,9 +1323,11 @@ export function mountChatStream(el, props = {}) {
       };
       let full;
       let executedTools = [];
+      let toolImages = [];
       if (deps.toolLayer && deps.chatWithTools) {
         const loopRes = await runToolLoop(sys, history, onDelta);
         full = loopRes.text; executedTools = loopRes.executedTools || [];
+        toolImages = loopRes.images || [];
       } else {
         full = abortSupported
           ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1336,6 +1349,7 @@ export function mountChatStream(el, props = {}) {
           if (deps.toolLayer && deps.chatWithTools) {
             const r = await runToolLoop(retrySys, history, onDelta);
             retryFull = r.text; executedTools = r.executedTools || executedTools;
+            toolImages = [...toolImages, ...(r.images || [])].slice(0, 4);
           } else {
             retryFull = abortSupported
               ? await deps.chatStream([{ role: 'system', content: retrySys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1417,6 +1431,18 @@ export function mountChatStream(el, props = {}) {
           out.text = bubbles[0] || finalText;
         }
         delete out._burstFull;
+      }
+      if (toolImages.length) {
+        const ids = [];
+        let saveFailed = false;
+        for (const d of toolImages.slice(0, 4)) {
+          try { ids.push(deps.visionStore.put(d).id); }
+          catch { saveFailed = true; }
+        }
+        if (ids.length) out.imageIds = [...(out.imageIds || []), ...ids];
+        if (saveFailed && !ids.length) {
+          out.text = `${out.text}（图画好了但没存进手机本地存储，删点旧图再让我画一次。）`;
+        }
       }
       lastReplyText = finalText;
       // 定稿末句表情再对一次（清洗后文本为准，流式尾巴可能被剥）

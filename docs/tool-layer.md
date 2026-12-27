@@ -206,3 +206,15 @@ auth-failed 不派单引导重新配对。
   400 分类收窄（须明说 tools 不支持/未知才降级缓存，普通 400
   文案含 tool 不误降级）。验收 `tests/pi-residual.test.mjs` +
   `tests/dom-steering.test.mjs` 双插话例。
+
+## 本地代码沙箱 run_code（2026-12-27）
+
+选型与落地报告：`report/code-executor-20261227/REPORT.md`（Worker
+零体积胜 QuickJS/Pyodide/Chaquopy 的量化对比在报告里）。
+要点：模型工具 `run_code` + 本地指令 `draw_with_code`（画个爱心/
+运行代码围栏）共用 `src/modules/code-executor.js`——Worker 沙箱
+（无 DOM/网络/存储、全局去能、参数遮蔽、2s 超时 terminate）、
+记录式 canvas 命令回宿主真 canvas 回放出 PNG 进气泡，dataUrl
+不进模型上下文，私密暂停不拦本地沙箱。测试
+`tests/code-executor.test.mjs`（Node worker 真跑同一份源码）。
+真机 Blob Worker 表现待装机验（报告残差明说）。

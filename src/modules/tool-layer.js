@@ -11,6 +11,7 @@
 // 登记为不可调用，模型看不到、校验明说未实现，不假成功。
 
 import { PHONE_TOOLS } from './phone-control.js';
+import { runCode as defaultRunCode, CODE_LIMITS } from './code-executor.js';
 // 胶囊台词大模型预生成缓存优先，本地句池仅离线兜底（line-gen）
 import { lineGen } from './line-gen.js';
 
@@ -66,6 +67,20 @@ available: true,
 params: Object.freeze({
 query: { type: 'string', required: true, max: 500, desc: '查询词'},
 limit: { type: 'integer', required: false, min: 1, max: 20, desc: '条数，默认 5'},
+}),
+}),
+Object.freeze({
+name: 'run_code',
+label: '手机本地跑代码画图',
+description: '在手机本地 Worker 沙箱里执行 JavaScript 并可画图进聊天（离线、免费、不用派后台）。注入面只有 canvas/ctx（720x720，矢量绘图子集：beginPath/moveTo/lineTo/bezierCurveTo/arc/ellipse/rect/fill/stroke/fillRect/fillText/createLinearGradient 等，fillStyle/lineWidth/font 等属性）、console.log/print、sleep(ms)，支持顶层 await 与 return 值；没有 DOM、网络、存储、fetch，超时 2 秒自动终止。用户让你画爱心/画图/写代码算个数/演示算法时用它：写完整可运行代码（画图先铺背景再画主体），图会真发进聊天，不要只贴代码文本、不要派 delegate_task。代码出错就改代码重试一次，还不行明说。',
+permission: 'read',
+endpoint: 'local://worker-sandbox',
+available: true,
+params: Object.freeze({
+code: { type: 'string', required: true, max: CODE_LIMITS.codeMax, desc: '要执行的 JavaScript 代码（canvas/ctx/console/print/sleep 已注入）'},
+title: { type: 'string', required: false, max: 80, desc: '短标题，如「画个爱心」'},
+width: { type: 'integer', required: false, min: 64, max: 1024, desc: '画布宽，默认 720'},
+height: { type: 'integer', required: false, min: 64, max: 1024, desc: '画布高，默认 720'},
 }),
 }),
 // 提案端点：登记明说，不下发给模型、不可调用（四缺口落地一项接入一项）。
@@ -171,7 +186,7 @@ export function availableToolSchemas() {
 return availableTools().map((t) => ({
 name: t.name, label: t.label, description: t.description,
 parameters: jsonSchemaOf(t), permission: t.permission,
-executionMode: (t.name === 'delegate_task' || t.name.startsWith('phone_'))? 'sequential': 'parallel',
+executionMode: (t.name === 'delegate_task' || t.name === 'run_code' || t.name.startsWith('phone_'))? 'sequential': 'parallel',
 }));
 }
 
@@ -1097,6 +1112,25 @@ async function execute(call) {
 const v = validateToolCall(call?.name, call?.args);
 if (!v.ok) return { ok: false, error: v.error, forModel: `工具调用被拒绝：${v.error}`};
 const { tool, args} = v;
+if (tool.name === 'run_code') {
+  // 本地 Worker 沙箱：不连主机、不读存储，私密暂停（停主机工具）
+  // 不拦它。图随结果 images 回聊天层进气泡，forModel 只给人话
+  // 结论+日志/返回值，绝不把 dataUrl 塞进模型上下文。
+  const run = deps.runCode || defaultRunCode;
+  const r = await run(args.code, { width: args.width, height: args.height });
+  const logText = r.logs?.length ? `\n输出：${r.logs.join('\n')}` : '';
+  const retText = r.resultText ? `\n返回值：${r.resultText}` : '';
+  return {
+    ok: !!r.ok,
+    ...(r.imageDataUrl ? { images: [r.imageDataUrl] } : {}),
+    durationMs: r.durationMs,
+    error: r.ok ? undefined : (r.error || 'run-code-failed'),
+    forModel: r.ok
+      ? `代码已在手机本地沙箱真跑完（${r.durationMs}ms）${r.imageDataUrl ? '，图已发进聊天' : ''}。${logText}${retText}\n如实转述，别说派了后台。`
+      : `代码没跑成：${r.human}${logText}\n可以改代码重试一次，还不行就明说卡在哪。`,
+    human: r.human,
+  };
+}
 if (privatePaused()) { // 私密暂停全部主机工具，与文案口径一致
 const msg = '私密模式开着，后台工具已暂停（派单和主机召回都不走），关掉私密模式再让我办';
 return { ok: false, error: msg, forModel: msg};
