@@ -1,7 +1,7 @@
 # 小桃局域网借能力链路真调试（2026-12-27 13:51–14:07 CST，阶段报告）
 
 结论：**链路层已打通到 tailnet，借能力只读三件真回执齐，delegate 真派单
-回执未等到（后端聊天慢/挂，见下）；真机 App 内闭环顺延明说**——手机
+已受理并回进度、终态卡在后端模型 429 限额（见下）；真机 App 内闭环顺延明说**——手机
 Tailscale 节点离线 15 天、LAN 服务层未暴露，且不抢屏。未碰
 guanguan/emily，未重启任何网关，未看聊天记录。
 
@@ -27,7 +27,7 @@ guanguan/emily，未重启任何网关，未看聊天记录。
 | `needs_you` | ok，count 0 |
 | `task_status` | ok，count 10 |
 | `host_recall('super-agent')` | ok，count 37 |
-| `delegate_task` 轻探针（只回复一句） | 第一轮被验证脚本假 storage 桩拦下（queue-storage，见修复）；修后走 tailnet 地址重跑，**>4 分钟未等到 done/failed 回执**，主机任务列表无此单（chat/stream 未落任务账或后端模型慢挂；同期家里有 Flo 探针任务连片 failed）。阶段先报未通，不冒充 |
+| `delegate_task` 轻探针（只回复一句） | 第一轮被验证脚本假 storage 桩拦下（queue-storage，见修复）；修后走 tailnet 地址重跑：**accepted=true，accepted→progress×6 回执真到**，终态 unknown——后端模型 HTTP 429 `GoUsageLimitError`（OpenCode Go 月限额，3d9h 后重置），重试 3 次仍限流。App 正确落 unknown 不重复派（防双派纪律实证）。链路通、派单通，差后端模型额度 |
 | `pair_device` / `memory_sync` | 注册表 available=false，模型不可见、调用明说提案未实现（与主机 404 一致） |
 
 A 方案口径核对：工具注册表六件（delegate_task/task_status/needs_you/
@@ -56,9 +56,9 @@ host_recall 可用 + memory_sync/pair_device 提案不可用），后端只回
    + 防火墙放行，或 WSL 改 mirrored 网络（需重启 WSL，扰动大，不推荐）。
    注意 LAN 暴露的是 admin token 服务面，同网段可嗅探明文 token，
    tailnet 路更稳，LAN 只作备选。
-3. delegate 回执慢/挂是后端聊天面问题（家里内测实例），与 mobile
-   链路无关；复测时若仍 >2 分钟无首帧，查家里 bot1 模型配置/日志，
-   不要在 App 侧加重试（非幂等，防双派，现有纪律正确）。
+3. delegate 终态卡后端模型额度：家里 bot1 当前模型 OpenCode Go 月限额
+   已满（429，约 3.4 天后重置）。换模型/等重置后复测终态即可，
+   mobile 链路与派单受理已证通；不要在 App 侧加重试（非幂等防双派）。
 4. 配对/记忆同步端点仍是后端通用缺口提案，未落地前手动 token 兜底。
 
 ## 复现
