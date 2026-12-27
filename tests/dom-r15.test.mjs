@@ -32,22 +32,26 @@ test('R15 粗体词边界：幂运算不吃星，中文粗体不误伤', () => {
   assert.equal(renderInlineMd('算式 3*4*5'), '算式 3*4*5');
 });
 
-test('R15 代码围栏内不解析，围栏外照常', () => {
-  // 体验席探针丙原案：围栏内 ** 不成粗体、代码不改义
-  assert.equal(
-    renderInlineMd('```js\nconst x = "**notbold**";\n```'),
-    '```js\nconst x = &quot;**notbold**&quot;;\n```');
+test('R15 代码围栏内不解析，围栏外照常（2026-12-27 升级真代码块）', () => {
+  // 体验席探针丙原案：围栏内 ** 不成粗体、代码不改义；
+  // 围栏本身渲染独立容器+语言标签+复制钮（细则见 codeblock.test）
+  const js = renderInlineMd('```js\nconst x = "**notbold**";\n```');
+  assert.match(js, /class="md-codeblock"/);
+  assert.match(js, /md-codeblock__lang">js</);
+  assert.match(js, /data-code-copy/);
+  assert.ok(js.includes('<code>const x = &quot;**notbold**&quot;;</code>'), js);
+  assert.ok(!js.includes('<strong>'), js);
   // Python 幂运算跨行不配对
-  assert.equal(
-    renderInlineMd('```python\na = x**2\nb = y**3\n```'),
-    '```python\na = x**2\nb = y**3\n```');
-  // 围栏前后粗体照常成形
-  assert.equal(
-    renderInlineMd('前 **粗**\n```\n**代码** *斜*\n```\n后 **粗2**'),
-    '前 <strong>粗</strong>\n```\n**代码** *斜*\n```\n后 <strong>粗2</strong>');
-  // 未闭合围栏（流式半截）隔离到文末，不吃星
-  assert.equal(renderInlineMd('```js\n流式半截 **未闭合'),
-    '```js\n流式半截 **未闭合');
+  const py = renderInlineMd('```python\na = x**2\nb = y**3\n```');
+  assert.ok(py.includes('<code>a = x**2\nb = y**3</code>'), py);
+  // 围栏前后粗体照常成形，紧邻换行不叠空行
+  const mixed = renderInlineMd('前 **粗**\n```\n**代码** *斜*\n```\n后 **粗2**');
+  assert.ok(mixed.startsWith('前 <strong>粗</strong><div class="md-codeblock">'), mixed);
+  assert.ok(mixed.endsWith('</div>后 <strong>粗2</strong>'), mixed);
+  assert.ok(mixed.includes('<code>**代码** *斜*</code>'), mixed);
+  // 未闭合围栏（流式半截）也成块、内容到文末，不吃星
+  const half = renderInlineMd('```js\n流式半截 **未闭合');
+  assert.ok(half.includes('<code>流式半截 **未闭合</code>'), half);
   // 句中提及围栏标记又无闭合：不当围栏，后文粗体照常
   assert.equal(renderInlineMd('说 ``` 是围栏标记，**粗体**照常'),
     '说 ``` 是围栏标记，<strong>粗体</strong>照常');

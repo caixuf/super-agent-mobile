@@ -1,0 +1,2675 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><style>/* ============================================================================
+ * C01 主题系统与 design token —— 全 App 唯一颜色/间距/圆角/字号来源
+ * 契约：docs/frontend-components-contract.md §2.5 / §3 C01
+ * 设计稿锚点：小桃 #FF6B9D/#FFB3C6/#FFD6E0/#FFF5F7/#3D2C35（默认）
+ *             澜姐（nova 槽位，v1.1 御姐重做）酒红 #8E1F3F / 墨黑
+ *             #160710 / 鎏金 #C9A15A（原型 report/avatar-ab B 版）
+ *
+ * 组件使用纪律（评审 grep 审计：components/*.css 出现 hex 即打回）：
+ * 1. 组件 CSS 禁止硬编码颜色、禁止 body[data-theme=...] 分支；
+ *    双主题差异全部收敛在本文件，图片/文案差异由 props 传入。
+ * 2. --brand* 是设计稿原色，只做大面积装饰填充（hero 渐变、头像环、
+ *    选中洗色）。原粉 #FF6B9D 配白字对比度仅 2.68:1，禁止在其上放小字。
+ * 3. --accent 是「填充色」：作按钮/徽标底色，配 --on-accent 文字（≥4.5:1）。
+ *    --accent-text 是「文字/图标色」：在 --bg/--surface 上 ≥4.5:1。
+ *    两者不可混用——澜姐酒红 #A4133C 作填充配白字 7.67:1，
+ *    文字/图标走鎏金 #E8C37C（压墨黑底 11.69:1），酒红只做面不做字。
+ * 4. 小字（≤13px）一律用 --text/--muted/--accent-text/语义色，
+ *    全部实测 ≥4.5:1（比值见文件末尾对照表，tests/c01-c13.test.mjs 守门）。
+ *    --border 只做装饰分隔；输入框等需被识别的边界用 --border-strong（≥3:1）。
+ * 5. 主题切换由 C02 写 body[data-theme] 与 <meta name=theme-color>
+ *    （小桃 #FFF5F7 / 澜姐 #160710，即各自 --bg）。
+ * ========================================================================== */
+
+/* ---- 共享尺度（与主题无关）：4pt 间距网格 / 圆角阶梯 / rem 字号 ---------- */
+:root {
+  /* 字体：系统栈零依赖；中文优先苹方/思源，数字用 tabular 防跳动（.tnum） */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-num: "SF Mono", ui-monospace, "Roboto Mono", monospace;
+
+  /* 字号 rem 跟随系统大字体；阶梯对齐设计稿：辅助 12 / 正文 14-15 / 标题 17-20 / hero 26 */
+  --fs-xs: 0.75rem;    /* 12px 辅助说明、角标、tab 标签 */
+  --fs-s: 0.8125rem;   /* 13px 次要正文、chip */
+  --fs-m: 0.9375rem;   /* 15px 正文、气泡、卡片标题 */
+  --fs-l: 1.0625rem;   /* 17px 对话标题、顶栏名字 */
+  --fs-xl: 1.25rem;    /* 20px 页面标题 */
+  --fs-2xl: 1.625rem;  /* 26px hero 问候 */
+  --lh-tight: 1.3;
+  --lh-normal: 1.55;
+  --lh-loose: 1.7;
+  --fw-normal: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* 间距 4pt 网格 */
+  --space-1: 0.25rem;  /* 4 */
+  --space-2: 0.5rem;   /* 8 */
+  --space-3: 0.75rem;  /* 12 */
+  --space-4: 1rem;     /* 16 页面左右边距 */
+  --space-5: 1.25rem;  /* 20 */
+  --space-6: 1.5rem;   /* 24 区块间距 */
+  --page-pad: var(--space-4);
+
+  /* 圆角阶梯与设计稿一致：小控件 12 / 卡片 20-24 / 气泡 18 / pill 99 */
+  --radius-s: 0.75rem;   /* 12 输入框、小卡 */
+  --radius-m: 1rem;      /* 16 列表行 */
+  --radius-l: 1.25rem;   /* 20 功能卡 */
+  --radius-xl: 1.5rem;   /* 24 hero、弹层 */
+  --radius-bubble: 1.125rem; /* 18 气泡（不对称角由组件拼） */
+  --radius-pill: 99rem;
+  --radius-round: 50%;
+
+  /* 触控与安全区 */
+  --tap: 44px;           /* 最小触控目标，视觉可小、热区须够 */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --app-h: 100dvh;       /* C02 用 visualViewport 覆写处理键盘顶起 */
+
+  /* 动效尺度（C13 统一引用）：时长 160-320ms，缓动带一点回弹但不塑料 */
+  --dur-1: 160ms;  /* 按压反馈、颜色切换 */
+  --dur-2: 220ms;  /* 气泡入场、tab 指示 */
+  --dur-3: 320ms;  /* 页面转场、弹层、主题切换 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);        /* 利落收尾 */
+  --ease-spring: cubic-bezier(0.34, 1.35, 0.64, 1);  /* 轻回弹：气泡/徽标/中央钮 */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* 层级：内容 < 顶栏/tabbar < 弹层菜单 < toast < dialog */
+  --z-header: 20;
+  --z-tabbar: 20;
+  --z-pop: 40;
+  --z-toast: 60;
+  --z-dialog: 80;
+}
+
+/* ---- 小桃粉白（默认主题，:root 兜底保证无 data-theme 时也可读） ---------- */
+:root,
+body[data-theme="xiaotao"] {
+  color-scheme: light;
+
+  --bg: #fff5f7;            /* 设计稿底色 */
+  --bg-2: #ffeef3;          /* 页面渐变下端 / 外层底 */
+  --bg-outer: #f7e3eb;      /* 宽屏时手机壳外侧 */
+  /* 背景装饰：两团柔粉光晕，克制不抢内容；Nova 换星点 */
+  --bg-image:
+    radial-gradient(420px 300px at 88% -4%, rgb(255 179 198 / 0.35), transparent 65%),
+    radial-gradient(360px 280px at -12% 32%, rgb(255 214 224 / 0.45), transparent 65%),
+    linear-gradient(180deg, var(--bg), var(--bg-2));
+
+  --surface: #ffffff;       /* 卡片、气泡（对方）、输入框 */
+  --surface-2: #fff0f4;     /* 次级面：chip、选中洗色、模式条 */
+  --surface-3: #ffe0ea;     /* 按压/强选中面 */
+  --surface-glass: rgb(255 255 255 / 0.82); /* tabbar/composer 毛玻璃 */
+
+  --text: #3d2c35;          /* 设计稿墨色，on bg 12.21:1 */
+  --muted: #7c4a5e;         /* 小字灰粉，on bg 6.56 / on surface 7.00 / on surface-2 6.34 */
+  --placeholder: #7c4a5e;   /* 占位符也是文字，同 muted 达线 */
+
+  --brand: #ff6b9d;         /* 设计稿原粉，仅装饰填充 */
+  --brand-2: #ffb3c6;
+  --brand-3: #ffd6e0;
+  --on-brand: #3d0a1e;      /* 压原粉的深梅字，6.22:1 */
+
+  --accent: #d81b60;        /* 填充粉：配白字 4.95:1（原粉 2.68 不合格故加深） */
+  --accent-2: #c2185b;      /* 渐变深端 */
+  --on-accent: #ffffff;
+  --accent-text: #c2185b;   /* 文字/图标粉：on surface 5.87 / on bg 5.50 */
+  --accent-soft: #ffe6ee;   /* 徽标/chip 浅底 */
+  --on-accent-soft: #b0124f;/* on accent-soft 5.85:1 */
+  --grad-accent: linear-gradient(120deg, #d6336c, var(--accent-2)); /* 两端配白字 ≥4.62 */
+  --grad-brand: linear-gradient(120deg, var(--brand-2), var(--brand)); /* 仅大面积装饰 */
+  --grad-hero: linear-gradient(120deg, var(--brand-3), var(--brand-2));
+  --hero-text: #a4134f;     /* on brand-3 5.73:1（hero 大标题） */
+  --hero-muted: #7a3b55;    /* on brand-3 6.17:1（hero 小字） */
+
+  --border: #ffe0ea;        /* 装饰分隔（不承担识别功能） */
+  --border-strong: #b57a92; /* 输入框边界，on surface 3.41:1 */
+  --focus: #d81b60;         /* 焦点环，on bg 4.63:1 */
+
+  --danger: #b3261e;        /* on surface 6.54:1 */
+  --danger-soft: #fdecea;
+  --on-danger-soft: #8c1d18;/* 7.97:1 */
+  --on-danger: #ffffff;     /* danger 作填充时 */
+  --ok: #1b7a43;            /* on surface 5.37 / on bg 5.03，在线点与成功字 */
+  --ok-soft: #e6f4ea;
+  --on-ok-soft: #146c2e;    /* 5.75:1 */
+  --on-ok: #ffffff;
+  --warn: #8a5a00;          /* on surface 5.93:1 */
+  --warn-soft: #fff4d6;
+  --on-warn-soft: #7a4d00;  /* 6.63:1 */
+  --on-warn: #ffffff;
+
+  --bubble-me-bg: var(--grad-accent);
+  --bubble-me-text: #ffffff;
+  --bubble-other-bg: var(--surface);
+  --bubble-other-border: var(--border);
+
+  --tabbar-bg: var(--surface-glass);
+  --tab-inactive: var(--muted);
+  --tab-active: var(--accent-text);
+  --input-bg: var(--surface);
+  --input-border: var(--border-strong);
+  --badge-bg: var(--accent);
+  --badge-text: var(--on-accent);
+  --overlay: rgb(61 28 43 / 0.44);       /* dialog 遮罩 */
+  --skeleton: #f6dde6;
+  --skeleton-shine: rgb(255 255 255 / 0.65);
+  --selection-bg: var(--brand-3);
+  --selection-text: var(--text);
+
+  --shadow: 0 6px 18px rgb(255 107 157 / 0.10);
+  --shadow-s: 0 2px 8px rgb(194 24 91 / 0.08);
+  --shadow-m: 0 6px 18px rgb(255 107 157 / 0.12);
+  --shadow-l: 0 12px 32px rgb(194 24 91 / 0.18);
+  --glow: 0 8px 22px rgb(255 107 157 / 0.38); /* 中央钮/主 CTA 光晕 */
+}
+
+/* ---- 澜姐御姐（nova 槽位：酒红 + 墨黑 + 鎏金，v1.1 重做） ----------------
+ * 气质：深夜酒廊的暧昧光影——墨黑底、酒红面、鎏金字与描边；
+ * 暧昧靠光晕与色温，不靠露骨元素。霜序/暖姐预设共用此暗色槽位，
+ * 形象图与人设随预设换（modules/avatar.js），token 不分叉。 */
+body[data-theme="nova"] {
+  color-scheme: dark;
+
+  --bg: #160710;            /* 墨黑带酒红底色 */
+  --bg-2: #200a16;
+  --bg-outer: #0d040a;
+  /* 酒红光晕 + 鎏金微光：只做背景氛围，星点换成金粉微粒 */
+  --bg-image:
+    radial-gradient(560px 400px at 82% -6%, rgb(142 31 63 / 0.42), transparent 65%),
+    radial-gradient(440px 340px at -14% 30%, rgb(201 161 90 / 0.16), transparent 65%),
+    radial-gradient(1.5px 1.5px at 18% 12%, rgb(232 195 124 / 0.7), transparent 100%),
+    radial-gradient(1px 1px at 72% 22%, rgb(232 195 124 / 0.55), transparent 100%),
+    radial-gradient(1.5px 1.5px at 44% 6%, rgb(247 233 238 / 0.5), transparent 100%),
+    radial-gradient(1px 1px at 88% 44%, rgb(232 195 124 / 0.45), transparent 100%),
+    radial-gradient(1px 1px at 8% 58%, rgb(247 233 238 / 0.4), transparent 100%),
+    linear-gradient(180deg, var(--bg), var(--bg-2));
+
+  --surface: #2a121e;       /* 酒红墨面：卡片/气泡 */
+  --surface-2: #381828;     /* 次级面/选中洗色 */
+  --surface-3: #472036;     /* 按压/强选中 */
+  --surface-glass: rgb(22 7 16 / 0.82);
+
+  --text: #f7e9ee;          /* 暖白，on bg 16.65 / on surface 14.82 */
+  --muted: #d8b7c2;         /* 灰玫瑰，on bg 10.70 / on surface 9.53 / on surface-2 8.63 */
+  --placeholder: #d8b7c2;
+
+  --brand: #8e1f3f;         /* 酒红原色，仅装饰填充 */
+  --brand-2: #c9a15a;       /* 鎏金 */
+  --brand-3: #4a1024;       /* 酒红深端 */
+  --on-brand: #ffffff;      /* on 酒红 8.69:1 */
+
+  --accent: #a4133c;        /* 填充酒红：配白字 7.67:1 */
+  --accent-2: #7c1d3f;      /* 渐变深端：配白字 9.98:1 */
+  --on-accent: #ffffff;
+  --accent-text: #e8c37c;   /* 鎏金文字/图标：on bg 11.69 / on surface 10.41 */
+  --accent-soft: #3d1626;
+  --on-accent-soft: #f3d9a4;/* 11.39:1 */
+  --grad-accent: linear-gradient(120deg, var(--accent), var(--accent-2));
+  --grad-brand: linear-gradient(120deg, var(--brand-2), var(--brand));
+  --grad-hero: linear-gradient(120deg, var(--surface-2), var(--brand-3));
+  --hero-text: #ffffff;     /* on brand-3 15.10:1 */
+  --hero-muted: #e6c9d2;    /* on brand-3 9.81:1 */
+
+  --border: #4a2436;
+  --border-strong: #a06a7d; /* on surface 4.03 / on bg 4.53 */
+  --focus: #e8c37c;         /* 鎏金焦点环，on bg 11.69:1 */
+
+  --danger: #ff9d9d;        /* on bg 9.85:1 */
+  --danger-soft: #3d1420;
+  --on-danger-soft: #ffb4ab;/* 9.37:1 */
+  --on-danger: #330d0b;     /* danger 作填充时配深字 8.78:1 */
+  --ok: #7ee2a8;            /* on bg 12.44 / on surface 11.07 */
+  --ok-soft: #0e2a1a;
+  --on-ok-soft: #7ee2a8;    /* 9.77:1 */
+  --on-ok: #0b2417;
+  --warn: #ffc46b;          /* on bg 12.46:1 */
+  --warn-soft: #33230a;
+  --on-warn-soft: #ffc46b;  /* 9.64:1 */
+  --on-warn: #2e2107;
+
+  --bubble-me-bg: var(--grad-accent);
+  --bubble-me-text: #ffffff;
+  --bubble-other-bg: var(--surface);
+  --bubble-other-border: var(--border);
+
+  --tabbar-bg: var(--surface-glass);
+  --tab-inactive: var(--muted);
+  --tab-active: #e8c37c;    /* 选中 tab 鎏金，on bg 11.69:1 */
+  --input-bg: #1d0a14;      /* 输入面再沉一档，on 其上 muted 10.37:1 */
+  --input-border: var(--border-strong);
+  --badge-bg: var(--accent);
+  --badge-text: var(--on-accent);
+  --overlay: rgb(10 2 6 / 0.62);
+  --skeleton: #331726;
+  --skeleton-shine: rgb(232 195 124 / 0.16);
+  --selection-bg: #4a2436;
+  --selection-text: var(--text);
+
+  --shadow: 0 6px 18px rgb(0 0 0 / 0.4);
+  --shadow-s: 0 2px 8px rgb(0 0 0 / 0.35);
+  --shadow-m: 0 8px 22px rgb(0 0 0 / 0.42);
+  --shadow-l: 0 14px 36px rgb(0 0 0 / 0.52);
+  --glow: 0 8px 24px rgb(142 31 63 / 0.5); /* 酒红光晕：中央钮/主 CTA */
+}
+
+/* ============================================================================
+ * 双主题 token 对照 + 对比度实测（WCAG 2.x 相对亮度公式，脚本复算守门）
+ *
+ * token            小桃            澜姐(nova)      用途
+ * --bg             #FFF5F7         #160710        页面底 / theme-color
+ * --surface        #FFFFFF         #2A121E        卡片、对方气泡
+ * --surface-2      #FFF0F4         #381828        chip、选中洗色
+ * --text           #3D2C35         #F7E9EE        正文
+ * --muted          #7C4A5E         #D8B7C2        小字（旧 #B08A98 仅 2.6:1 已废弃）
+ * --accent(填充)   #D81B60         #A4133C        主按钮/徽标底，配 --on-accent
+ * --accent-text    #C2185B         #E8C37C        链接/图标/强调小字（澜姐鎏金）
+ * --brand(装饰)    #FF6B9D         #8E1F3F        hero 渐变、头像环，不放小字
+ *
+ * 文字对比度（前景 on 背景，两主题均 ≥4.5:1）：
+ *   text   on bg/surface      小桃 12.21/13.04   澜姐 16.65/14.82
+ *   muted  on bg/surface/-2   小桃 6.56/7.00/6.34 澜姐 10.70/9.53/8.63
+ *   accent-text on bg/surface 小桃 5.50/5.87     澜姐 11.69/10.41
+ *   on-accent on accent       小桃 4.95          澜姐 7.67
+ *   白字 on grad-accent 两端  小桃 ≥4.62         澜姐 ≥7.67
+ *   hero-muted on grad-hero   小桃 6.17          澜姐 9.81
+ *   danger/ok/warn on bg      小桃 6.54/5.03/5.93(对 surface) 澜姐 9.85/12.44/12.46
+ *   on-*-soft on *-soft       小桃 ≥5.75         澜姐 ≥9.37
+ * 非文字 ≥3:1：border-strong on surface 小桃 3.41 / 澜姐 4.03；focus on bg 4.63 / 11.69
+ * ========================================================================== */
+
+/* ============================================================================
+ * C01 基础层：reset / 排版基线 / 无障碍基线 / 工具类
+ * 纪律：本文件零硬编码颜色（全部 var(--token)）；不写任何组件选择器，
+ *       组件布局归各组件 css，共享控件样式归 C14 primitives。
+ * 加载顺序（C02 在 style.css 汇总）：tokens → base → motion → components。
+ * ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-height: var(--app-h);
+  font-family: var(--font-sans);
+  font-size: var(--fs-m);
+  line-height: var(--lh-normal);
+  color: var(--text);
+  background: var(--bg-outer);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-wrap: break-word;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 标题只定字号阶梯与行高，间距归组件，避免全局 margin 互相打架 */
+h1, h2, h3, h4, p, figure, blockquote, dl, dd {
+  margin: 0;
+}
+h1 { font-size: var(--fs-2xl); line-height: var(--lh-tight); font-weight: var(--fw-bold); }
+h2 { font-size: var(--fs-xl); line-height: var(--lh-tight); font-weight: var(--fw-bold); }
+h3 { font-size: var(--fs-l); line-height: var(--lh-tight); font-weight: var(--fw-semibold); }
+h4 { font-size: var(--fs-m); line-height: var(--lh-tight); font-weight: var(--fw-semibold); }
+small { font-size: var(--fs-xs); }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+
+a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+/* 媒体：块级防基线缝隙；尺寸预留（width/height 属性）由组件写，防 CLS */
+img, svg, video, canvas {
+  display: block;
+  max-width: 100%;
+}
+img {
+  height: auto;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+svg { flex: none; }
+
+/* 表单控件继承字体；输入字号保底 16px，防 iOS 聚焦自动放大页面 */
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+}
+input, textarea, select {
+  font-size: max(1rem, var(--fs-m));
+}
+::placeholder {
+  color: var(--placeholder);
+  opacity: 1; /* Firefox 默认半透明会把对比度打回不合格 */
+}
+button {
+  cursor: pointer;
+  touch-action: manipulation; /* 去双击缩放延迟，按压反馈才跟手 */
+  background: none;
+  border: 0;
+  padding: 0;
+}
+button:disabled,
+input:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+textarea { resize: none; }
+
+/* 焦点可见：键盘/开关控制用户必须看得见落点；鼠标点击不打扰。
+ * .focus-visible 工具类与 :focus-visible 同款，供组件手动管理焦点时复用。 */
+:focus { outline: none; }
+:focus-visible,
+.focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
+}
+@media (forced-colors: active) {
+  :focus-visible, .focus-visible { outline-color: Highlight; }
+}
+
+::selection {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+
+/* 滚动条隐藏（契约 C01，R16 用户拍板：成熟 App 不露滑动条）：
+ * 三引擎全覆盖——scrollbar-width（Firefox/新 Chromium）、
+ * -ms-overflow-style（旧 Edge/IE 内核 WebView）、::-webkit-scrollbar
+ * （Chromium/WebKit）。html/body 单列：* 不一定罩得住视口滚动条，
+ * 用户在首页实见过滑动条，宁可冗余。width/height 0 是 display:none
+ * 被个别 WebView 忽略时的第二道闸。滚动手势/惯性不受影响，
+ * 「还能滚」的提示改走下方边缘渐隐（bindScrollFade）。 */
+html,
+body,
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 边缘渐隐滚动提示（R16）：滚动条藏了，靠渐隐告诉用户还能滚。
+ * bindScrollFade（primitives）按滚动位置写 data-fade：
+ * end=尾部还有（右/下渐隐）、start=已离头（左/上渐隐）、
+ * both=两头都有、空=滚不动或已到头，不渐隐免得末项像被裁。
+ * mask 里的 black 只取 alpha 通道，不是主题色。 */
+[data-scroll-fade="x"][data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+[data-scroll-fade="x"][data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 28px);
+  mask-image: linear-gradient(to right, transparent, black 28px);
+}
+[data-scroll-fade="x"][data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+}
+[data-scroll-fade="y"][data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
+}
+[data-scroll-fade="y"][data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 28px);
+  mask-image: linear-gradient(to bottom, transparent, black 28px);
+}
+[data-scroll-fade="y"][data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 28px, black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, black 28px, black calc(100% - 28px), transparent);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---- 工具类（组件可直接拼 class，不必各写一份） -------------------------- */
+
+/* 视觉隐藏但读屏可达；.sr 为过渡期 index.html 既有类名的别名 */
+.sr-only,
+.sr {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 最小触控热区：视觉元素可小于 44px，套上它热区达标 */
+.tap {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clamp-2,
+.clamp-3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.clamp-2 { -webkit-line-clamp: 2; }
+.clamp-3 { -webkit-line-clamp: 3; }
+
+/* 数字等宽：计数/时间/进度变化时不左右抖 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 横向滚动条（chips 行）：隐藏滚动条 + 惯性滚动 + 两端不串到页面 */
+.scroll-x {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scroll-x::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* ---- reduced-motion 全局基线 ---------------------------------------------
+ * 用户在系统里关了动画，就全关：包括各组件 css 自写的 transition/animation。
+ * motion.css 的 .m-* 类另有显式静态终态（打字点/骨架/光标不消失、不闪烁）。 */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================================
+ * C13 动画转场与微交互 —— 组件只引用类名，不自写 keyframes
+ * 契约：docs/frontend-components-contract.md §3 C13
+ *
+ * 硬约束（tests/c01-c13.test.mjs 守门）：
+ * - 只动 transform / opacity，不触发布局（零 CLS）；骨架 shimmer 也用
+ *   ::after 位移实现，不动 background-position。
+ * - 转场时长 160-320ms（--dur-1/2/3）；循环动画仅限：中央钮呼吸（≤2px）、
+ *   打字三点、骨架 shimmer、流式光标、loading 旋转、在线点微脉冲。
+ * - prefers-reduced-motion 下全部静止且停在可读终态（base.css 另有全局兜底）。
+ * - 本文件零硬编码颜色，颜色全部走 token。
+ *
+ * 组件接法速查：
+ *   切页        目标屏加 .m-screen-enter（方向感用 --from-right/--from-left）
+ *   气泡入场    .m-bubble-in（自己发的加 .m-bubble-in--me，缩放原点靠右下）
+ *   卡片列表    容器 .m-stagger，子项自动错峰；或单卡 .m-card-in + style="--i:n"
+ *   可点元素    .m-press（卡片用 .m-press-soft，图标钮用 .m-press-icon）
+ *   徽标/弹层   .m-pop / .m-rise-in；toast 用 .m-rise-in，关闭加 .m-fade-out
+ *   tab         选中图标 .m-tab-pop；滑动指示块 .m-indicator（组件设 transform）
+ *   中央钮      .m-center-breathe；其光晕层单独 .m-glow-pulse（opacity 脉冲）
+ *   骨架        占位块加 .m-shimmer（形状/尺寸归组件）
+ *   打字中      .m-typing 内放三个 <i>；流式光标给文本容器加 .m-caret
+ *   表单报错    输入框加 .m-shake（动画结束移除类名以便再次触发）
+ *   主题切换    C02 切 data-theme 时给 body 加 .m-theme-switching，320ms 后移除
+ * 入场类须在元素显示的同一帧加上（先加类再取消 hidden），避免先闪后动。
+ * ========================================================================== */
+
+/* ---- 页面转场：淡入 + 轻位移，方向与 tab 顺序一致才不晕 ------------------- */
+@keyframes m-screen-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes m-screen-in-right {
+  from { opacity: 0; transform: translateX(18px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes m-screen-in-left {
+  from { opacity: 0; transform: translateX(-18px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes m-screen-out {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(-6px); }
+}
+.m-screen-enter {
+  animation: m-screen-in var(--dur-3) var(--ease-out) both;
+  /* 合成层提示：转场只走 transform/opacity 不重绘整屏；
+     C02 动画结束摘类，will-change 不常驻占显存。 */
+  will-change: transform, opacity;
+}
+.m-screen-enter--from-right {
+  animation-name: m-screen-in-right;
+}
+.m-screen-enter--from-left {
+  animation-name: m-screen-in-left;
+}
+.m-screen-exit {
+  animation: m-screen-out var(--dur-1) var(--ease-standard) both;
+  pointer-events: none;
+}
+
+/* ---- 气泡入场：从发送侧下方轻轻长出来，带一点回弹才灵动 ------------------- */
+@keyframes m-bubble-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.m-bubble-in {
+  transform-origin: 12% 100%;
+  animation: m-bubble-in var(--dur-2) var(--ease-spring) both;
+  will-change: transform, opacity;
+}
+.m-bubble-in--me {
+  transform-origin: 88% 100%;
+}
+
+/* ---- 卡片/列表错峰入场：间隔 36ms，总时长封顶不拖沓 ----------------------- */
+@keyframes m-card-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.m-card-in {
+  animation: m-card-in var(--dur-3) var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 36ms);
+}
+.m-stagger > * {
+  animation: m-card-in var(--dur-3) var(--ease-out) both;
+}
+.m-stagger > :nth-child(2) { animation-delay: 36ms; }
+.m-stagger > :nth-child(3) { animation-delay: 72ms; }
+.m-stagger > :nth-child(4) { animation-delay: 108ms; }
+.m-stagger > :nth-child(5) { animation-delay: 144ms; }
+.m-stagger > :nth-child(6) { animation-delay: 180ms; }
+.m-stagger > :nth-child(7) { animation-delay: 216ms; }
+.m-stagger > :nth-child(8) { animation-delay: 252ms; }
+.m-stagger > :nth-child(n + 9) { animation-delay: 288ms; }
+
+/* ---- 通用淡入 / 上浮 / 弹出 ----------------------------------------------- */
+@keyframes m-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes m-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+@keyframes m-rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes m-pop {
+  from { opacity: 0; transform: scale(0.9); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.m-fade-in  { animation: m-fade-in var(--dur-2) var(--ease-out) both; }
+.m-fade-out { animation: m-fade-out var(--dur-1) var(--ease-standard) both; pointer-events: none; }
+.m-rise-in  { animation: m-rise-in var(--dur-3) var(--ease-spring) both; }
+.m-pop      { animation: m-pop var(--dur-2) var(--ease-spring) both; }
+
+/* ---- 按压反馈：缩一点点立刻回，幅度小才不塑料 -----------------------------
+   接线（R16 体验 P3-2）：prim-btn/prim-chip（primitives 构建器）、
+   壳 iconbtn/tab/抽屉 chip/modeBar 段、首页今天行真挂此类。
+   motion.css 在级联里排组件 CSS 之前，同特异性会被组件
+   transition（ease-out）盖掉、弹簧到不了手上——故选择器带
+   button 提一档特异性；transition 列表补齐 border-color/opacity，
+   不吞组件原有颜色/透明度过渡。:active 缩放幅度仍以组件规则
+   为准（prim-chip .96/tab .94 等既有手感不改），本类只管
+   松手弹簧回弹 + 按下快切。 */
+button.m-press,
+button.m-press-soft,
+button.m-press-icon {
+  /* 松手走弹簧曲线回弹（灵动感来源），按下时下方 :active
+     把时长/曲线切回快速 ease-out，跟手不拖。 */
+  transition:
+    transform var(--dur-2) var(--ease-spring),
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+button.m-press:active,
+button.m-press-soft:active,
+button.m-press-icon:active {
+  transition-duration: var(--dur-1), var(--dur-1), var(--dur-1), var(--dur-1), var(--dur-1);
+  transition-timing-function: var(--ease-out), var(--ease-out), var(--ease-out), var(--ease-out), var(--ease-out);
+}
+.m-press:active       { transform: scale(0.97); }
+.m-press-soft:active  { transform: scale(0.985); }
+.m-press-icon:active  { transform: scale(0.92); }
+.m-press:disabled,
+.m-press-soft:disabled,
+.m-press-icon:disabled { transform: none; }
+
+/* 桌面 hover 轻抬（触屏不触发，避免粘滞 hover） */
+@media (hover: hover) and (pointer: fine) {
+  .m-hover-lift {
+    transition: transform var(--dur-2) var(--ease-out);
+  }
+  .m-hover-lift:hover {
+    transform: translateY(-2px);
+  }
+}
+
+/* ---- tab：选中图标小跳一下；滑动指示块只过渡 transform --------------------- */
+@keyframes m-tab-pop {
+  0%   { transform: scale(1); }
+  45%  { transform: scale(1.14) translateY(-1px); }
+  100% { transform: scale(1); }
+}
+.m-tab-pop > svg,
+.m-tab-pop > .m-tab-ic {
+  animation: m-tab-pop var(--dur-3) var(--ease-spring) both;
+}
+.m-indicator {
+  transition: transform var(--dur-2) var(--ease-spring);
+  will-change: transform;
+}
+
+/* ---- 中央钮呼吸：幅度 ≤2px 的慢浮动，克制不抢注意力 ----------------------- */
+@keyframes m-breathe {
+  from { transform: translateY(0); }
+  to   { transform: translateY(-2px); }
+}
+.m-center-breathe {
+  animation: m-breathe 2.8s var(--ease-in-out) infinite alternate;
+}
+@keyframes m-glow-pulse {
+  from { opacity: 0.55; }
+  to   { opacity: 1; }
+}
+.m-glow-pulse {
+  animation: m-glow-pulse 2.8s var(--ease-in-out) infinite alternate;
+}
+
+/* ---- 骨架 shimmer：高光层横移，形状由组件给（圆角/尺寸） ------------------ */
+@keyframes m-shimmer-slide {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+.m-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: var(--skeleton);
+}
+.m-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    var(--skeleton-shine) 50%,
+    transparent 80%
+  );
+  animation: m-shimmer-slide 1.4s var(--ease-in-out) infinite;
+}
+
+/* ---- 打字三点：依次起跳，静止时也可见（reduced-motion 终态） -------------- */
+@keyframes m-typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30%           { transform: translateY(-4px); opacity: 1; }
+}
+.m-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.m-typing > i {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-round);
+  background: var(--muted);
+  opacity: 0.4;
+  animation: m-typing-bounce 1.2s var(--ease-in-out) infinite;
+}
+.m-typing > i:nth-child(2) { animation-delay: 0.15s; }
+.m-typing > i:nth-child(3) { animation-delay: 0.3s; }
+
+/* ---- 流式光标：文本末尾的呼吸竖线 ----------------------------------------- */
+@keyframes m-caret-blink {
+  0%, 45%  { opacity: 1; }
+  55%, 100% { opacity: 0; }
+}
+.m-caret::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 1px;
+  background: var(--accent-text);
+  animation: m-caret-blink 1s step-end infinite;
+}
+
+/* ---- loading 旋转与在线点微脉冲 ------------------------------------------- */
+@keyframes m-spin {
+  to { transform: rotate(360deg); }
+}
+.m-spin {
+  animation: m-spin 0.8s linear infinite;
+}
+@keyframes m-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.25); opacity: 0.75; }
+}
+.m-pulse-dot {
+  animation: m-dot-pulse 2.4s var(--ease-in-out) infinite;
+}
+
+/* ---- 表单报错抖动：小幅度、一次过 ------------------------------------------ */
+@keyframes m-shake {
+  10%, 90%      { transform: translateX(-1px); }
+  20%, 80%      { transform: translateX(2px); }
+  30%, 50%, 70% { transform: translateX(-3px); }
+  40%, 60%      { transform: translateX(3px); }
+}
+.m-shake {
+  animation: m-shake var(--dur-3) var(--ease-standard) both;
+}
+
+/* ---- 主题切换过渡：只过渡颜色类属性，C02 临时给 body 加类 ------------------
+ * 不做全时 * transition：平时每个 hover/状态变化都会被拖慢且费电。 */
+.m-theme-switching,
+.m-theme-switching *,
+.m-theme-switching *::before,
+.m-theme-switching *::after {
+  transition:
+    background-color var(--dur-3) var(--ease-standard),
+    border-color var(--dur-3) var(--ease-standard),
+    color var(--dur-3) var(--ease-standard),
+    fill var(--dur-3) var(--ease-standard),
+    stroke var(--dur-3) var(--ease-standard) !important;
+}
+
+
+/* ---- 组件收敛入场/骨架/脉冲（R3：home/sec/tasks/prim/connect/bubble 私有
+   keyframes 全部收此单份，组件 CSS 只引用名字） -------------------------- */
+@keyframes m-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes m-shimmer-x {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+@keyframes m-pulse-opacity {
+  50% { opacity: 0.3; }
+}
+@keyframes m-pop-rise {
+  from { opacity: 0; transform: translateY(0.9rem) scale(0.96); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes m-pulse-ring {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.5); opacity: 0.55; }
+}
+@keyframes m-pop-up {
+  from { opacity: 0; transform: translateY(8px) scale(0.9); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes m-flow-dot {
+  0%, 100% { transform: translateY(0) scale(1); opacity: 0.4; }
+  50%      { transform: translateY(-0.2rem) scale(1.35); opacity: 1; }
+}
+
+/* ---- reduced-motion：全部静止，停在可读终态 -------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .m-screen-enter,
+  .m-screen-exit,
+  .m-bubble-in,
+  .m-card-in,
+  .m-stagger > *,
+  .m-fade-in,
+  .m-fade-out,
+  .m-rise-in,
+  .m-pop,
+  .m-tab-pop > svg,
+  .m-tab-pop > .m-tab-ic,
+  .m-center-breathe,
+  .m-glow-pulse,
+  .m-spin,
+  .m-pop-up,
+  .m-pulse-dot,
+  .m-shake {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  /* R3 收敛入场类（组件以 animation: m-rise 等名字引用，
+     无对应工具类）：名字级停动画靠 base 全局兜底，这里把
+     工具类面补全并关主题切换过渡。 */
+  .m-theme-switching,
+  .m-theme-switching *,
+  .m-theme-switching *::before,
+  .m-theme-switching *::after {
+    transition: none !important;
+  }
+  .m-shimmer::after {
+    animation: none;
+    opacity: 0;
+  }
+  .m-typing > i {
+    animation: none;
+    opacity: 0.65;
+    transform: none;
+  }
+  .m-caret::after {
+    animation: none;
+    opacity: 1;
+  }
+  /* 带 button 与上方接线规则同特异性，否则 reduced 关不掉弹簧过渡 */
+  button.m-press,
+  button.m-press-soft,
+  button.m-press-icon,
+  .m-indicator,
+  .m-hover-lift {
+    transition: none;
+  }
+  button.m-press:active,
+  button.m-press-soft:active,
+  button.m-press-icon:active {
+    transform: none;
+  }
+}
+
+/* avatar-stage 活形象 keyframes（活化波：幅度肉眼可见，周期互质防机械感） */
+@keyframes avatar-halo {
+  from { opacity: 0.6; transform: scale(0.94); }
+  to   { opacity: 0.95; transform: scale(1); }
+}
+@keyframes avatar-wave {
+  0%   { opacity: 0.85; transform: scale(0.84); }
+  100% { opacity: 0; transform: scale(1); }
+}
+/* 呼吸：肩线起伏感，scale+位移双通道，4.2s 一息 */
+@keyframes avatar-breathe {
+  from { transform: scale(1.045) translateY(0.55%); }
+  to   { transform: scale(1.085) translateY(-0.85%); }
+}
+/* 眨眼：5.6s 周期内双眨（真人常连眨），其余透明 */
+@keyframes avatar-blink {
+  0%, 88%, 100% { opacity: 0; transform: translateY(-18%) scaleY(0.25); }
+  90.5% { opacity: 0.8; transform: translateY(6%) scaleY(1); }
+  92.5% { opacity: 0; transform: translateY(-6%) scaleY(0.4); }
+  94.5% { opacity: 0.7; transform: translateY(6%) scaleY(1); }
+  96.5% { opacity: 0; transform: translateY(-6%) scaleY(0.4); }
+}
+@keyframes avatar-sheen {
+  from { transform: translateX(-8%); opacity: 0.5; }
+  to   { transform: translateX(8%); opacity: 1; }
+}
+@keyframes avatar-vignette {
+  from { opacity: 0.6; transform: scale(1.03); }
+  to   { opacity: 1; transform: scale(1); }
+}
+/* idle 微生活：目光/头颈缓慢漂移，长停顿+小动作，11s 不重复感 */
+@keyframes avatar-idle {
+  0%, 100% { transform: rotate(0deg) translate(0, 0); }
+  18% { transform: rotate(-1.6deg) translate(-0.9%, 0.2%); }
+  34% { transform: rotate(-1.6deg) translate(-0.9%, 0.2%); }
+  52% { transform: rotate(1.3deg) translate(0.8%, -0.3%); }
+  68% { transform: rotate(1.3deg) translate(0.8%, -0.3%); }
+  84% { transform: rotate(-0.5deg) translate(-0.3%, 0.45%); }
+}
+@keyframes avatar-think {
+  from { transform: rotate(-3.2deg) translateX(-1.1%); }
+  to   { transform: rotate(1.8deg) translateX(0.8%) translateY(-0.7%); }
+}
+/* 说话：点头律动幅度翻倍，不规则防节拍器 */
+@keyframes avatar-talk {
+  0%, 100% { transform: translateY(0) scale(1) rotate(0deg); }
+  16% { transform: translateY(-2%) scale(1.02) rotate(-0.7deg); }
+  34% { transform: translateY(0.5%) scale(0.996) rotate(0.4deg); }
+  52% { transform: translateY(-2.6%) scale(1.028) rotate(0.9deg); }
+  70% { transform: translateY(-0.4%) scale(1.006) rotate(-0.6deg); }
+  86% { transform: translateY(-1.6%) scale(1.016) rotate(0.3deg); }
+}
+@keyframes avatar-happy {
+  0%, 100% { transform: translateY(0) scale(1) rotate(0deg); }
+  28% { transform: translateY(-3.6%) scale(1.032) rotate(-1.4deg); }
+  52% { transform: translateY(0.6%) scale(0.992) rotate(0.8deg); }
+  74% { transform: translateY(-2%) scale(1.02) rotate(1.2deg); }
+}
+/* 害羞：低头侧脸+左右小晃，像躲眼神 */
+@keyframes avatar-shy {
+  0%, 100% { transform: rotate(-2.6deg) translate(-0.6%, 1.1%) scale(0.995); }
+  50% { transform: rotate(2.2deg) translate(0.7%, 1.4%) scale(0.995); }
+}
+/* 吃醋：鼓腮小摇+别过脸，节奏短促 */
+@keyframes avatar-jealous {
+  0%, 100% { transform: rotate(2.8deg) translateX(1%); }
+  25% { transform: rotate(1.6deg) translateX(0.4%) translateY(0.4%); }
+  50% { transform: rotate(3.4deg) translateX(1.3%); }
+  75% { transform: rotate(2deg) translateX(0.6%) translateY(0.3%); }
+}
+/* 心动：心跳双搏 scale */
+@keyframes avatar-love {
+  0%, 100% { transform: scale(1); }
+  14% { transform: scale(1.035); }
+  28% { transform: scale(1.008); }
+  42% { transform: scale(1.028); }
+  60% { transform: scale(1); }
+}
+@keyframes avatar-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-6px); opacity: 1; }
+}
+@keyframes avatar-sparkle {
+  0% { opacity: 0; transform: translateY(6px) scale(0.6); }
+  22% { opacity: 0.95; }
+  100% { opacity: 0; transform: translateY(-72px) scale(1.08); }
+}
+@keyframes avatar-sparkle-heart {
+  0% { opacity: 0; transform: translateY(6px) rotate(45deg) scale(0.6); }
+  22% { opacity: 0.95; }
+  100% { opacity: 0; transform: translateY(-72px) rotate(45deg) scale(1.08); }
+}
+/* 形象状态联动（工具层） */
+@keyframes avatar-breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes avatar-attention { 0%,100% { transform: translateY(0); } 30% { transform: translateY(-3px); } 60% { transform: translateY(1px); } }
+@keyframes avatar-happy { 0% { transform: scale(1); } 40% { transform: scale(1.14) rotate(-3deg); } 100% { transform: scale(1); } }
+
+@keyframes home-heartbeat{0%,100%{transform:scale(1)}18%{transform:scale(1.28)}36%{transform:scale(1.05)}54%{transform:scale(1.2)}}
+@keyframes home-float-heart{0%{transform:translateY(0) scale(.7);opacity:0}18%{opacity:.85}100%{transform:translateY(-9rem) scale(1.05) rotate(10deg);opacity:0}}
+
+/* 逐句情绪小表情 keyframes（只动 transform/opacity） */
+@keyframes avatar-laugh {
+  0%, 100% { transform: translateY(0) rotate(-1deg) scale(1); }
+  30% { transform: translateY(-2.8%) rotate(1.2deg) scale(1.02); }
+  55% { transform: translateY(0.4%) rotate(-0.6deg) scale(0.998); }
+  80% { transform: translateY(-2%) rotate(0.8deg) scale(1.014); }
+}
+@keyframes avatar-surprised {
+  0%, 100% { transform: translateY(0) scale(1); }
+  18% { transform: translateY(-3.2%) scale(1.045); }
+  40% { transform: translateY(-0.6%) scale(1.012); }
+  65% { transform: translateY(-1.6%) scale(1.025); }
+}
+@keyframes avatar-sad {
+  from { transform: rotate(-1.8deg) translateY(1.2%) scale(0.992); }
+  to { transform: rotate(1.2deg) translateY(1.8%) scale(0.99); }
+}
+@keyframes avatar-angry {
+  0%, 100% { transform: rotate(1.6deg) translateX(0.5%); }
+  25% { transform: rotate(2.4deg) translateX(0.9%) translateY(0.3%); }
+  50% { transform: rotate(1.2deg) translateX(0.2%); }
+  75% { transform: rotate(2.2deg) translateX(0.8%) translateY(-0.2%); }
+}
+@keyframes avatar-troubled {
+  from { transform: rotate(-2.8deg) translate(-0.8%, 0.4%); }
+  to { transform: rotate(2.4deg) translate(0.8%, 0.6%); }
+}
+@keyframes avatar-sleepy {
+  0%, 100% { transform: rotate(-1deg) translateY(0.6%) scale(0.996); }
+  45% { transform: rotate(2.6deg) translate(0.6%, 1.6%) scale(0.994); }
+  70% { transform: rotate(0.4deg) translateY(0.2%) scale(0.998); }
+}
+/* 形象互动页动效（keyframes 单份收口） */
+@keyframes touch-sway{25%{transform:rotate(-1.1deg) scale(1.012)}60%{transform:rotate(.9deg)}}
+@keyframes touch-rip{to{width:86px;height:86px;opacity:0}}
+@keyframes touch-float{to{transform:translate(-50%,-190%) scale(1.35);opacity:0}}
+@keyframes touch-breathe{0%,100%{scale:1}50%{scale:1.018}}
+@keyframes touch-dial-sway{50%{transform:rotate(7deg) translateY(-2px)}}
+@keyframes prop-buzz{0%,100%{transform:translateX(0)}25%{transform:translateX(-1.5px) rotate(-1.5deg)}50%{transform:translateX(1.5px) rotate(1.5deg)}75%{transform:translateX(-1px)}}
+
+/* C14 基础件样式 — 只引用 C01 token 变量，零硬编码色值（grep hex 应为空）。
+   颜色纪律（与 C01 tokens.css 头注释一致）：--accent 只做填充配 --on-accent，
+   文字/图标用 --accent-text，浅底徽标用 --accent-soft + --on-accent-soft，
+   语义色同理（--danger 文字 / --danger-soft 底 + --on-danger-soft 字）。
+   设计稿原粉在 --brand，只做装饰、本文件不拿它放字。
+   注意派生变量必须声明在 body 而非 :root：自定义属性在声明元素处求值，
+   主题 token 定义在 body[data-theme] 上，挂 :root 会冻结成默认主题色。 */
+
+body {
+  /* 优先用 C01 语义 token（accent-text/accent-soft/on-*-soft 已实测达标），
+     fallback 派生公式保证 C01 未注入时也不挂对比度。 */
+  --prim-accent-text: var(--accent-text, color-mix(in srgb, var(--accent) 58%, var(--text)));
+  --prim-accent-strong: var(--on-accent-soft, color-mix(in srgb, var(--accent) 50%, var(--text)));
+  --prim-accent-tint: var(--accent-soft, color-mix(in srgb, var(--accent) 13%, var(--surface)));
+  --prim-accent-line: color-mix(in srgb, var(--prim-accent-text) 38%, var(--border));
+  --prim-danger-text: var(--danger);
+  --prim-danger-on-tint: var(--on-danger-soft, color-mix(in srgb, var(--danger) 78%, var(--text)));
+  --prim-danger-tint: var(--danger-soft, color-mix(in srgb, var(--danger) 12%, var(--surface)));
+  --prim-ok-text: var(--ok);
+  --prim-ok-on-tint: var(--on-ok-soft, color-mix(in srgb, var(--ok) 78%, var(--text)));
+  --prim-ok-tint: var(--ok-soft, color-mix(in srgb, var(--ok) 13%, var(--surface)));
+  --prim-warn-text: var(--warn);
+  --prim-warn-on-tint: var(--on-warn-soft, color-mix(in srgb, var(--warn) 78%, var(--text)));
+  --prim-warn-tint: var(--warn-soft, color-mix(in srgb, var(--warn) 14%, var(--surface)));
+  --prim-field-line: var(--border-strong, color-mix(in srgb, var(--border) 45%, var(--muted)));
+  --prim-focus: var(--focus, var(--prim-accent-text));
+  --prim-ring: color-mix(in srgb, var(--prim-focus) 30%, transparent);
+  --prim-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)); /* 回退值=token 真值，单源口径 */
+}
+
+.prim-icon { flex: none; display: inline-block; vertical-align: middle; }
+
+/* ------------------------------------------------------------ 按钮 */
+.prim-btn {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 0.5rem);
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  padding: 0.55rem 1.15rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: inherit;
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 160ms var(--prim-ease),
+    background-color 160ms var(--prim-ease), border-color 160ms var(--prim-ease),
+    color 160ms var(--prim-ease), opacity 160ms var(--prim-ease);
+}
+.prim-btn--block { display: flex; width: 100%; }
+.prim-btn:active:not(:disabled) { transform: scale(0.97); }
+.prim-btn:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--prim-ring);
+}
+.prim-btn:disabled { cursor: not-allowed; opacity: 0.48; box-shadow: none; }
+.prim-btn.is-busy { cursor: progress; opacity: 0.85; }
+
+.prim-btn--primary {
+  color: var(--on-accent);
+  background: var(--grad-accent,
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 74%, black),
+      color-mix(in srgb, var(--accent) 63%, black)));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 28%, transparent),
+    var(--glow, 0 8px 20px color-mix(in srgb, var(--accent) 38%, transparent));
+}
+.prim-btn--primary:active:not(:disabled) {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 20%, transparent),
+    0 4px 12px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.prim-btn--danger {
+  color: var(--on-danger, var(--on-accent));
+  background: var(--danger);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 24%, transparent),
+    0 8px 20px color-mix(in srgb, var(--danger) 32%, transparent);
+}
+.prim-btn--soft {
+  color: var(--prim-accent-strong);
+  background: var(--prim-accent-tint);
+  border-color: var(--prim-accent-line);
+}
+.prim-btn--ghost {
+  color: var(--prim-accent-text);
+  background: var(--surface);
+  border-color: var(--prim-accent-line);
+  box-shadow: var(--shadow);
+}
+.prim-btn--pill {
+  color: var(--on-accent);
+  background: var(--grad-accent,
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 74%, black),
+      color-mix(in srgb, var(--accent) 63%, black)));
+  padding-inline: 1.05rem;
+  font-size: var(--fs-s, 0.8125rem);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.prim-btn--danger-soft {
+  color: var(--prim-danger-on-tint);
+  background: var(--prim-danger-tint);
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
+}
+.prim-btn--text {
+  color: var(--prim-accent-text);
+  background: transparent;
+  padding-inline: 0.6rem;
+}
+.prim-btn--icon {
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  padding: 0;
+  color: var(--prim-accent-text);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--shadow);
+}
+.prim-btn--icon-plain {
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+}
+
+/* spinner：描边圆环旋转，只动 transform；reduced-motion 下静止但仍可见 */
+.prim-spinner {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: m-spin 720ms linear infinite;
+}
+/* 共享 keyframes 单份在 styles/motion.css（R3 收敛）：组件 CSS 只引用
+   m-spin/m-pulse-opacity/m-shimmer-x/m-pop-rise，不再私造同义动画。 */
+
+/* ------------------------------------------------------------ 徽标 */
+.prim-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.36rem;
+  border-radius: 999px;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.prim-badge--accent { color: var(--prim-accent-strong); background: var(--prim-accent-tint); }
+.prim-badge--ok { color: var(--prim-ok-on-tint); background: var(--prim-ok-tint); }
+.prim-badge--warn { color: var(--prim-warn-on-tint); background: var(--prim-warn-tint); }
+.prim-badge--danger { color: var(--prim-danger-on-tint); background: var(--prim-danger-tint); }
+.prim-badge--solid { color: var(--badge-text, var(--on-accent)); background: var(--badge-bg, var(--accent)); }
+.prim-badge--danger-solid { color: var(--on-danger, var(--on-accent)); background: var(--danger); }
+.prim-badge--neutral { color: var(--muted); background: var(--surface-2); }
+.prim-badge--dot { min-width: 0.55rem; width: 0.55rem; height: 0.55rem; padding: 0; }
+.prim-badge__dot {
+  width: 0.45rem; height: 0.45rem; border-radius: 50%;
+  background: currentColor;
+}
+
+/* ------------------------------------------------------------ 芯片 */
+.prim-chip {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: var(--tap, 44px);
+  padding: 0.45rem 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 550;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 150ms var(--prim-ease), background-color 150ms var(--prim-ease),
+    border-color 150ms var(--prim-ease), color 150ms var(--prim-ease);
+}
+.prim-chip:active:not(:disabled) { transform: scale(0.96); }
+.prim-chip:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--prim-ring);
+}
+.prim-chip.is-selected {
+  color: var(--prim-accent-strong);
+  background: var(--prim-accent-tint);
+  border-color: var(--prim-accent-line);
+  font-weight: 650;
+}
+.prim-chip:disabled { cursor: not-allowed; opacity: 0.48; }
+.prim-chip__count {
+  font-style: normal;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.prim-chip.is-selected .prim-chip__count { color: inherit; }
+
+/* ------------------------------------------------------------ 卡片 */
+.prim-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l, 1.25rem);
+  box-shadow: var(--shadow);
+  padding: var(--space-4, 1rem);
+  color: var(--text);
+}
+.prim-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  margin-bottom: var(--space-3, 0.75rem);
+}
+.prim-card__ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-m, 0.875rem);
+}
+.prim-card__ic--accent { color: var(--prim-accent-strong); background: var(--prim-accent-tint); }
+.prim-card__ic--ok { color: var(--prim-ok-on-tint); background: var(--prim-ok-tint); }
+.prim-card__ic--warn { color: var(--prim-warn-on-tint); background: var(--prim-warn-tint); }
+.prim-card__ic--danger { color: var(--prim-danger-on-tint); background: var(--prim-danger-tint); }
+.prim-card__ic--neutral { color: var(--muted); background: var(--surface-2); }
+.prim-card__titles { min-width: 0; display: grid; gap: 0.1rem; }
+.prim-card__titles b {
+  font-size: var(--fs-m, 0.9375rem);
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.prim-card__titles small {
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ 输入字段 */
+.prim-field { display: grid; gap: 0.4rem; }
+.prim-field__label {
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 620;
+  color: var(--text);
+  line-height: 1.4;
+}
+.prim-field__req { color: var(--prim-danger-text); margin-left: 0.15rem; }
+.prim-field__box {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.25rem;
+  padding: 0 0.35rem 0 0.95rem;
+  background: var(--surface);
+  border: 1.5px solid var(--prim-field-line);
+  border-radius: var(--radius-m, 0.875rem);
+  transition: border-color 150ms var(--prim-ease);
+}
+.prim-field__box:focus-within {
+  border-color: var(--prim-accent-text);
+  box-shadow: 0 0 0 4px var(--prim-ring);
+}
+.prim-field.is-error .prim-field__box {
+  border-color: var(--prim-danger-text);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+.prim-field__ic { flex: none; display: grid; place-items: center; color: var(--muted); margin-right: 0.35rem; }
+.prim-field__input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap, 44px);
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  /* ≥16px 防 iOS 聚焦自动缩放；用 max() 跟随大字体又不低于 16px */
+  font-size: max(1rem, var(--fs-m, 0.9375rem));
+  line-height: 1.4;
+}
+.prim-field__input::placeholder { color: var(--placeholder, var(--muted)); opacity: 0.92; }
+.prim-field__input:disabled { color: var(--muted); cursor: not-allowed; }
+.prim-field__clear {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  margin-right: -0.2rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 140ms var(--prim-ease), color 140ms var(--prim-ease),
+    background-color 140ms var(--prim-ease);
+}
+.prim-field__clear:hover { color: var(--prim-accent-text); background: var(--prim-accent-tint); }
+.prim-field__clear:active { transform: scale(0.9); }
+.prim-field__clear:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: -2px;
+}
+.prim-field__hint {
+  color: var(--muted);
+  font-size: var(--fs-s, 0.8125rem);
+  line-height: 1.5;
+}
+.prim-field__err {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: var(--prim-danger-text);
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 580;
+  line-height: 1.5;
+}
+.prim-field__err .prim-icon { margin-top: 0.12rem; }
+.prim-field__hint[hidden], .prim-field__err[hidden], .prim-field__clear[hidden] { display: none; }
+.prim-field__input--secret {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  letter-spacing: 0.04em;
+}
+.prim-field__eye {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tap, 44px);
+  height: var(--tap, 44px);
+  margin-right: -0.2rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.prim-field__eye[aria-pressed="true"] { color: var(--prim-accent-text); }
+.prim-field__eye:disabled { opacity: 0.35; cursor: not-allowed; }
+.prim-field__eye:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: -2px;
+}
+
+/* ------------------------------------------------------------ 分段选择 */
+.prim-seg {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.prim-seg__item {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: var(--tap, 44px);
+  min-width: 0;
+  padding: 0.45rem 0.7rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: transform 150ms var(--prim-ease), background-color 150ms var(--prim-ease),
+    color 150ms var(--prim-ease); /* box-shadow 不进 transition：逐帧重绘 */
+}
+.prim-seg__item:active:not(:disabled) { transform: scale(0.97); }
+.prim-seg__item.is-on {
+  color: var(--prim-accent-text);
+  background: var(--surface);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--prim-accent-line);
+  font-weight: 700;
+}
+.prim-seg__item:focus-visible {
+  outline: 2px solid var(--prim-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--prim-ring);
+}
+.prim-seg__item:disabled { cursor: not-allowed; opacity: 0.48; }
+.prim-seg__label { overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------ 动效降级 */
+@media (prefers-reduced-motion: reduce) {
+  .prim-btn, .prim-chip, .prim-seg__item, .prim-field__box, .prim-field__clear {
+    transition: none;
+  }
+  .prim-btn:active:not(:disabled), .prim-chip:active:not(:disabled),
+  .prim-seg__item:active:not(:disabled), .prim-field__clear:active { transform: none; }
+  .prim-spinner { animation: none; border-top-color: color-mix(in srgb, currentColor 55%, transparent); }
+}
+
+/* C05 消息气泡 — 只引用 C01 token（契约 §2.5），禁止硬编码颜色；
+   双主题差异全部来自 token 重定义，本文件无 data-theme 分支。 */
+
+.message-bubble {
+  display: flex;
+  gap: var(--space-2, 8px);
+  align-items: flex-start;
+  /* 入场动画本地定义（C13 motion.css 落地后迁入，只动 transform/opacity） */
+  animation: m-bubble-in var(--dur-2, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.message-bubble--user {
+  flex-direction: row-reverse;
+}
+
+
+.message-bubble__avatar {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin-top: 2px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid var(--border);
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+}
+.message-bubble__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.message-bubble__avatar--user {
+  background: var(--grad-accent, var(--accent));
+  color: var(--on-accent);
+  border-color: transparent;
+  box-shadow: var(--shadow-s);
+}
+.message-bubble__avatar--user svg { width: 18px; height: 18px; }
+.message-bubble__avatar-fallback {
+  font-size: var(--fs-s, 0.8125rem);
+  font-weight: 700;
+  color: var(--accent-text, var(--accent));
+}
+
+.message-bubble__col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 84%;
+}
+.message-bubble--user .message-bubble__col {
+  align-items: flex-end;
+}
+
+.message-bubble__body {
+  /* 代码块横滚不撑破气泡：flex 列子项允许收缩到容器宽 */
+  min-width: 0;
+  max-width: 100%;
+  padding: 11px 14px;
+  font-size: var(--fs-m, 0.9375rem);
+  line-height: 1.62;
+  letter-spacing: 0.01em;
+  /* 长英文词 / URL 不溢出（C05 验收项） */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.message-bubble--assistant .message-bubble__body {
+  background: var(--bubble-other-bg, var(--surface));
+  color: var(--text);
+  border: 1px solid var(--bubble-other-border, var(--border));
+  /* 设计稿不对称圆角：靠头像一侧收小 */
+  border-radius: 6px var(--radius-bubble, 18px) var(--radius-bubble, 18px) var(--radius-bubble, 18px);
+  box-shadow: var(--shadow);
+}
+.message-bubble--user .message-bubble__body {
+  /* C01 --bubble-me-bg/--grad-accent 已按白字 ≥4.5:1 加深（设计稿原粉白字 2.68:1，
+     AB 差距表登记此取舍）；兜底公式同口径。 */
+  background: var(--bubble-me-bg, linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 82%, black),
+    color-mix(in srgb, var(--accent) 94%, black)
+  ));
+  color: var(--bubble-me-text, var(--on-accent));
+  border-radius: var(--radius-bubble, 18px) 6px var(--radius-bubble, 18px) var(--radius-bubble, 18px);
+  box-shadow: var(--shadow);
+}
+.message-bubble__body.is-error {
+  background: var(--danger-soft, color-mix(in srgb, var(--danger) 7%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--border));
+  color: var(--text);
+}
+
+.message-bubble__text {
+  white-space: pre-wrap;
+}
+/* 行内富文本（renderInlineMd 单源产出 strong/em/code，R13 收口） */
+.message-bubble__text strong { font-weight: 700; }
+.message-bubble__text code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  padding: 0.08em 0.32em;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+/* 代码块（renderInlineMd 围栏产出，2026-12-27）：独立容器 +
+   语言标签 + 复制钮 + pre 横向滚动。长行只在块内滚，
+   绝不撑破气泡：容器 max-width/min-width 双钳，pre 覆盖
+   气泡的 overflow-wrap:anywhere 硬折。 */
+.md-codeblock {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  overflow: hidden;
+  /* 代码不继承气泡字距/预格式化，pre 自己管空白 */
+  letter-spacing: normal;
+  white-space: normal;
+}
+.md-codeblock__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.md-codeblock__lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 600;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-codeblock__copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--tap, 44px);
+  min-height: var(--tap, 44px);
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.md-codeblock__copy:active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text, var(--accent));
+}
+.md-codeblock__copy.is-done { color: var(--ok); }
+.md-codeblock__copy:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: -2px;
+}
+.md-codeblock__pre {
+  margin: 0;
+  padding: 10px 12px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* 滚动条三引擎隐藏本地三件套（R16 口径），还能滚靠
+     bindScrollFade 边缘渐隐提示，不靠滚动条 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.md-codeblock__pre::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.md-codeblock__pre:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: -2px;
+}
+.message-bubble__text .md-codeblock__pre code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  line-height: 1.55;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+/* 流式光标 */
+.message-bubble__cursor {
+  display: inline-block;
+  width: 3px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  border-radius: 2px;
+  background: var(--accent-text, var(--accent));
+  animation: m-caret-blink 900ms steps(2, start) infinite;
+}
+
+/* 打字三点 */
+.message-bubble__typing {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 1.62em;
+  padding: 0 2px;
+}
+.message-bubble__typing i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: m-typing-bounce 1.2s ease-in-out infinite;
+}
+.message-bubble__typing i:nth-child(2) { animation-delay: 0.15s; }
+.message-bubble__typing i:nth-child(3) { animation-delay: 0.3s; }
+
+.message-bubble__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--space-1, 4px);
+  padding: 0 2px;
+  margin-top: -6px;
+}
+/* 复制+时间默认收起（R2 P2 减 clutter）：悬停/键盘聚焦/长按显现。
+   显现时热区实高仍 44px；重试/脚注不在 ops 内，恒可见。 */
+.message-bubble__ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px var(--space-1, 4px);
+  max-height: 0;
+  opacity: 0; /* 不用 visibility:hidden：键盘 Tab 到复制钮靠 focus-within 显现 */
+  transform: translateY(-3px);
+  overflow: hidden;
+  pointer-events: none;
+  transition: max-height var(--dur-2, 220ms) var(--ease-out, ease),
+    opacity var(--dur-1, 160ms) ease, transform var(--dur-2, 220ms) var(--ease-out, ease);
+}
+.message-bubble:hover .message-bubble__ops,
+.message-bubble:focus-within .message-bubble__ops,
+.message-bubble.is-meta-open .message-bubble__ops {
+  max-height: var(--tap, 44px);
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-bubble__ops { transition: none; }
+}
+.message-bubble--user .message-bubble__meta {
+  flex-direction: row-reverse;
+}
+.message-bubble__time {
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 操作钮：热区实高 ≥44px（契约 C14 约束，R1 量测口径按元素盒） */
+.message-bubble__op {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  padding: 3px 8px;
+  border-radius: 99px;
+  font: inherit;
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.message-bubble__op svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.message-bubble__op:active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text, var(--accent));
+}
+.message-bubble__op.is-done {
+  color: var(--ok);
+}
+.message-bubble__op--retry {
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: var(--surface);
+  padding: 4px 12px;
+  font-weight: 600;
+}
+.message-bubble__op--retry:active {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--danger);
+}
+.message-bubble__op:focus-visible,
+.message-bubble__footnote:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+/* 记忆脚注 chip：新学到候选 / 已记住 / 已召回，明示可跳记忆面板 */
+.message-bubble__footnote {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap, 44px);
+  gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  color: var(--text);
+  padding: 4px 12px;
+  border-radius: 99px;
+  font: inherit;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.message-bubble__footnote svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--accent-text, var(--accent));
+}
+.message-bubble__footnote:active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+.message-bubble__footnote.is-static {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-bubble { animation: none; }
+  .message-bubble__cursor { animation: none; }
+  .message-bubble__typing i { animation: none; opacity: 0.7; }
+}
+
+/* 任务胶囊视觉身份（工具层）：四态可扫读，去面板化只给气泡皮肤 */
+.message-bubble--capsule .message-bubble__body {
+  border: 1px solid var(--border, rgba(0,0,0,.08));
+  border-left: 3px solid var(--accent, #ff8fab);
+}
+.message-bubble--capsule[data-capsule-phase="running"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="queued"] .message-bubble__body {
+  border-left-color: var(--accent, #ff8fab);
+}
+.message-bubble--capsule[data-capsule-phase="needs-you"] .message-bubble__body {
+  border-left-color: #f5a623;
+  box-shadow: 0 0 0 2px rgba(245,166,35,.25);
+}
+.message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
+  border-left-color: #34c759;
+}
+.message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
+  border-left-color: #ff5a5a;
+}
+/* 胶囊底色与闲聊气泡拉开（评审：扫一眼分清系统状态 vs 小桃说话） */
+.message-bubble--capsule .message-bubble__body {
+  background: color-mix(in srgb, var(--accent, #ff8fab) 7%, var(--surface, #fff));
+  border-left-width: 4px;
+}
+.message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
+  background: color-mix(in srgb, #34c759 8%, var(--surface, #fff));
+}
+.message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
+.message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
+  background: color-mix(in srgb, #ff5a5a 8%, var(--surface, #fff));
+}
+/* 多模态识图（P0-②） */
+.message-bubble__images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.message-bubble__images[hidden] { display: none; }
+.message-bubble__image { position: relative; display: inline-block; }
+.message-bubble__image img {
+  max-width: 220px; max-height: 220px; border-radius: 14px; display: block; object-fit: cover;
+}
+.message-bubble__image.is-gone {
+  font-size: 12px; opacity: .65; padding: 10px 12px; border: 1px dashed currentColor; border-radius: 12px;
+}
+.message-bubble__image-del {
+  position: absolute; right: 6px; bottom: 6px; border: 0; border-radius: 999px;
+  background: rgba(0,0,0,.55); color: #fff; font-size: 12px; padding: 3px 10px; cursor: pointer;
+  min-width: 44px; min-height: 44px;
+}
+
+.message-bubble__lightbox {
+  position: fixed; inset: 0; z-index: 999; background: rgba(0,0,0,.88);
+  display: grid; place-items: center; cursor: zoom-out;
+}
+.message-bubble__lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; }
+.message-bubble__image img { cursor: zoom-in; }
+
+/* 聊天低密度：气泡收窄、内边距呼吸、头像收小 */
+.message-bubble{gap:10px}
+.message-bubble__avatar{width:32px;height:32px}
+.message-bubble__col{max-width:76%}
+.message-bubble__body{padding:12px 15px;line-height:1.68}
+body{margin:0;padding:16px;background:var(--bg);font-family:var(--font-sans)}#chat{display:flex;flex-direction:column;gap:14px}#metrics{font-size:11px;white-space:pre-wrap;word-break:break-all;color:var(--muted)}*{animation:none!important;transition:none!important}</style></head><body data-theme=xiaotao><div id=chat></div><pre id=metrics></pre><script>(() => {
+  // src/components/primitives.js
+  function esc(value) {
+    return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  }
+  var FENCE_OPEN = /(```+|~~~+)/;
+  var fenceLang = (info) => {
+    const tok = String(info || "").trim().split(/\s+/)[0] || "";
+    return /^[A-Za-z0-9+#._-]{1,24}$/.test(tok) ? tok : "";
+  };
+  function renderCodeBlock(lang, code) {
+    const label = lang || "code";
+    return `<div class="md-codeblock"><div class="md-codeblock__head"><span class="md-codeblock__lang">${esc(label)}</span><button type="button" class="md-codeblock__copy" data-code-copy aria-label="\u590D\u5236\u4EE3\u7801">${icon("copy", { size: 13 })}<span>\u590D\u5236</span></button></div><pre class="md-codeblock__pre" tabindex="0" aria-label="${esc(label)} \u4EE3\u7801"><code>${esc(code)}</code></pre></div>`;
+  }
+  function renderInlineMd(text) {
+    const src = String(text ?? "").replace(/[\u0000-\u0002]/g, "");
+    const segments = [];
+    let rest = src;
+    for (; ; ) {
+      const open = FENCE_OPEN.exec(rest);
+      if (!open) {
+        segments.push({ kind: "text", text: rest });
+        break;
+      }
+      const marker = open[0][0];
+      const afterOpen = rest.slice(open.index + open[0].length);
+      const lineStart = /(^|\n)[ \t]*$/.test(rest.slice(0, open.index));
+      if (!lineStart) {
+        const close = new RegExp(marker === "`" ? "```+" : "~~~+").exec(afterOpen);
+        if (!close) {
+          segments.push({ kind: "text", text: rest.slice(0, open.index + open[0].length) });
+          rest = afterOpen;
+          continue;
+        }
+        if (open.index > 0) segments.push({ kind: "text", text: rest.slice(0, open.index) });
+        const end = open.index + open[0].length + close.index + close[0].length;
+        segments.push({ kind: "literal", text: rest.slice(open.index, end) });
+        rest = rest.slice(end);
+        if (!rest) break;
+        continue;
+      }
+      if (open.index > 0) segments.push({ kind: "text", text: rest.slice(0, open.index) });
+      const lines = afterOpen.split("\n");
+      let lang = "";
+      let code;
+      let consumed;
+      if (lines.length === 1) {
+        const sameLine = /^(.*?)(\s*)(```+|~~~+)[ \t]*$/.exec(lines[0]);
+        if (sameLine && sameLine[3][0] === marker && sameLine[1].trim()) {
+          code = sameLine[1].trim();
+        } else {
+          lang = fenceLang(lines[0]);
+          code = "";
+        }
+        consumed = rest.length;
+      } else {
+        lang = fenceLang(lines[0]);
+        const closeRe = marker === "`" ? /^[ \t]*```+[ \t]*$/ : /^[ \t]*~~~+[ \t]*$/;
+        const closeIdx = lines.findIndex((l, i) => i >= 1 && closeRe.test(l));
+        if (closeIdx === -1) {
+          code = lines.slice(1).join("\n");
+          consumed = rest.length;
+        } else {
+          code = lines.slice(1, closeIdx).join("\n");
+          consumed = open.index + open[0].length + lines.slice(0, closeIdx + 1).join("\n").length;
+        }
+      }
+      segments.push({ kind: "code", lang, code });
+      rest = rest.slice(consumed);
+      if (!rest) break;
+    }
+    segments.forEach((seg, i) => {
+      if (seg.kind !== "code") return;
+      const prev = segments[i - 1];
+      const next = segments[i + 1];
+      if (prev?.kind === "text") prev.text = prev.text.replace(/[ \t]*\n[ \t\n]*$/, "");
+      if (next?.kind === "text") next.text = next.text.replace(/^[ \t]*\n[ \t\n]*/, "");
+    });
+    return segments.map((seg) => {
+      if (seg.kind === "code") return renderCodeBlock(seg.lang, seg.code);
+      if (seg.kind === "literal") return esc(seg.text);
+      return seg.text.split(/(`[^`\n]+`)/g).map((part) => {
+        if (part.length > 1 && part.startsWith("`") && part.endsWith("`")) {
+          return `<code>${esc(part.slice(1, -1))}</code>`;
+        }
+        return renderEmphasis(esc(part));
+      }).join("");
+    }).join("");
+  }
+  function renderEmphasis(escaped, stash = null) {
+    const top = stash === null;
+    if (top) stash = [];
+    const keep = (html) => {
+      stash.push(html);
+      return `${stash.length - 1}`;
+    };
+    const trimmed = (inner) => inner.trim() && inner === inner.trim();
+    let out = escaped.replace(
+      /(?<![A-Za-z0-9*])\*\*\*((?:[^*]|\*(?!\*\*))+?)\*\*\*(?![A-Za-z0-9*])/g,
+      (m, inner) => trimmed(inner) ? keep(`<strong><em>${renderEmphasis(inner, stash)}</em></strong>`) : m
+    ).replace(
+      /(?<![A-Za-z0-9*])\*\*((?:[^*]|\*(?!\*))+?)\*\*(?![A-Za-z0-9*])/g,
+      (m, inner) => trimmed(inner) ? keep(`<strong>${renderEmphasis(inner, stash)}</strong>`) : m
+    ).replace(
+      /(?<![*\w])\*([^\s*，。；：、！？,.;:!?=<>\n](?:[^*，。；：、！？,.;:!?=<>\n\r]*[^\s*，。；：、！？,.;:!?=<>\n])?)\*(?![*\w])/g,
+      (m, inner) => keep(`<em>${inner}</em>`)
+    );
+    if (!top) return out;
+    while (/\u0001\d+\u0002/.test(out)) {
+      out = out.replace(/\u0001(\d+)\u0002/g, (_m, i) => stash[Number(i)]);
+    }
+    return out;
+  }
+  var PATHS = {
+    home: '<path d="m3 10.5 9-7.5 9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
+    chat: '<path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/>',
+    brain: '<path d="M12 5a3 3 0 0 0-3-2.5A3.5 3.5 0 0 0 5.6 6 3.8 3.8 0 0 0 4 10.2c0 1.1.4 2 1 2.7V17a3 3 0 0 0 3 3h4Z"/><path d="M12 5a3 3 0 0 1 3-2.5A3.5 3.5 0 0 1 18.4 6 3.8 3.8 0 0 1 20 10.2c0 1.1-.4 2-1 2.7V17a3 3 0 0 1-3 3h-4Z"/>',
+    calendar: '<rect x="3" y="4.5" width="18" height="17" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+    heart: '<path d="M12 20.5S4 15.6 4 9.9A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.9c0 5.7-8 10.6-8 10.6Z"/>',
+    "heart-fill": '<path fill="currentColor" stroke="none" d="M12 20.5S4 15.6 4 9.9A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.9c0 5.7-8 10.6-8 10.6Z"/>',
+    send: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    minus: '<path d="M5 12h14"/>',
+    moon: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/>',
+    "search-x": '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6M8.5 8.5l5 5M13.5 8.5l-5 5"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21.5a2.2 2.2 0 0 0 4 0"/>',
+    sparkles: '<path d="M11 4l1.7 4.8L17.5 10.5l-4.8 1.7L11 17l-1.7-4.8L4.5 10.5l4.8-1.7Z"/><path d="M19 3v3M17.5 4.5h3M19.5 15.5v3M18 17h3"/>',
+    "sparkle-fill": '<path fill="currentColor" stroke="none" d="M12 3l1.9 5.6 5.6 1.9-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9Z"/>',
+    check: '<path d="m4.5 12.5 5 5L19.5 7"/>',
+    "check-circle": '<circle cx="12" cy="12" r="9.5"/><path d="m8.5 12.2 2.4 2.4 4.6-4.9"/>',
+    x: '<path d="m6 6 12 12M18 6 6 18"/>',
+    "x-circle": '<circle cx="12" cy="12" r="9.5"/><path d="m9 9 6 6M15 9l-6 6"/>',
+    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+    "eye-off": '<path d="M4 4l16 16"/><path d="M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-3.2 3.7M6.6 7.6A16.9 16.9 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    "chevron-right": '<path d="m9 5 7 7-7 7"/>',
+    "chevron-down": '<path d="m5 9 7 7 7-7"/>',
+    "arrow-down": '<path d="M12 4v15"/><path d="m5 13 7 7 7-7"/>',
+    "arrow-left": '<path d="M20 12H5"/><path d="m11 5-7 7 7 7"/>',
+    "alert-triangle": '<path d="M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4.5"/><path d="M12 17.2h.01"/>',
+    info: '<circle cx="12" cy="12" r="9.5"/><path d="M12 11v5.5"/><path d="M12 7.8h.01"/>',
+    wifi: '<path d="M2.5 9a15 15 0 0 1 19 0"/><path d="M5.5 12.8a10.5 10.5 0 0 1 13 0"/><path d="M8.6 16.4a6 6 0 0 1 6.8 0"/><path d="M12 19.8h.01"/>',
+    "wifi-off": '<path d="m2.5 2.5 19 19"/><path d="M8.6 16.4a6 6 0 0 1 6.8 0"/><path d="M5.5 12.8a10.5 10.5 0 0 1 3.2-2.2M13.2 10.2a10.5 10.5 0 0 1 5.3 2.6"/><path d="M2.5 9a15 15 0 0 1 5-3.2M10.7 5.1A15 15 0 0 1 21.5 9"/><path d="M12 19.8h.01"/>',
+    inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.8 1.1Z"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    trash: '<path d="M3.5 6h17"/><path d="M8.5 6V4a1.5 1.5 0 0 1 1.5-1.5h4A1.5 1.5 0 0 1 15.5 4v2"/><path d="M19 6l-1 13.5a2 2 0 0 1-2 1.5H8a2 2 0 0 1-2-1.5L5 6"/><path d="M10 11v6M14 11v6"/>',
+    pencil: '<path d="M16.9 3.6a2.7 2.7 0 1 1 3.8 3.8L8 20.1 3 21.5l1.4-5Z"/><path d="m14.5 6 3.5 3.5"/>',
+    clock: '<circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l3.8 2.2"/>',
+    star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z"/>',
+    sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
+    copy: '<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    shield: '<path d="M12 21.5s8-3.4 8-9.8V5.2L12 2.5 4 5.2v6.5c0 6.4 8 9.8 8 9.8Z"/><path d="m9 11.8 2.2 2.2 4-4.2"/>',
+    lock: '<rect x="4.5" y="11" width="15" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/><path d="M12 15.5v2"/>',
+    database: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    activity: '<path d="M3 12h4l2.5-6 4 12L16 12h5"/>',
+    more: '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
+    // 首页 B 版抽屉钮（C14 注册表新增）：三线不等长，与设计稿汉堡一致。
+    menu: '<path d="M3.5 6.5h17"/><path d="M3.5 12h11"/><path d="M3.5 17.5h14"/>',
+    smile: '<circle cx="12" cy="12" r="9.5"/><path d="M8.2 14.2a4.8 4.8 0 0 0 7.6 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-4.8-4.8L7 20.5"/>',
+    "file-text": '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8.5 13h7M8.5 17h5"/>',
+    // R2 M4 收编：原 connect EXTRA_ICONS + settings 私造集的缺口图标，
+    // 收进注册表后调用方删本地表即可（connect 侧删除归其所有者线）。
+    key: '<circle cx="8" cy="15.5" r="4.5"/><path d="m11.2 12.3 8.3-8.3M16.5 7.5l3 3M13.8 10.2l2.2 2.2"/>',
+    qr: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="7.5" y="7.5" width="3.5" height="3.5" rx="0.8"/><rect x="13.5" y="7.5" width="3.5" height="3.5" rx="0.8"/><rect x="7.5" y="13.5" width="3.5" height="3.5" rx="0.8"/><path d="M13.5 13.5h3.5v3.5h-3.5z"/>',
+    server: '<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+    cloud: '<path d="M7 18.5h10.5a4 4 0 0 0.8-7.9A5.5 5.5 0 0 0 7.6 8.7 4.2 4.2 0 0 0 7 18.5Z"/>',
+    smartphone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    link: '<path d="M10.5 13.5a4.2 4.2 0 0 0 6 0l3-3a4.24 4.24 0 1 0-6-6l-1.7 1.7"/><path d="M13.5 10.5a4.2 4.2 0 0 0-6 0l-3 3a4.24 4.24 0 1 0 6 6l1.7-1.7"/>',
+    zap: '<path d="M13 2.5 4.5 13.5H11L9.5 21.5 18 10.5h-6.5Z"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M9 20.5h6M12 16.5v4"/>',
+    palette: '<circle cx="12" cy="12" r="8.5"/><circle cx="8.5" cy="10" r="1.1"/><circle cx="12" cy="7.5" r="1.1"/><circle cx="15.5" cy="10" r="1.1"/><path d="M12 20.5c4 0 8.5-2.6 8.5-6"/>',
+    sync: '<path d="M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.7-5.6"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/>',
+    hand: '<path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11m0-6.5v-1a1.5 1.5 0 0 1 3 0V11m0-6a1.5 1.5 0 0 1 3 0v7m0-4a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1.6A7 7 0 0 1 5 13.6V9.8a1.6 1.6 0 0 1 3-.6Z"/>',
+    mic: '<rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5"/>',
+    camera: '<path d="M4 8h3l2-2.5h6L17 8h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 8Z"/><circle cx="12" cy="13.5" r="3.5"/>',
+    pin: '<path d="M12 21.5S5 15.8 5 10a7 7 0 0 1 14 0c0 5.8-7 11.5-7 11.5Z"/><circle cx="12" cy="10" r="2.8"/>',
+    gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>'
+  };
+  var ICON_NAMES = Object.freeze(Object.keys(PATHS));
+  var ICON_ALIASES = {
+    cal: "calendar",
+    chev: "chevron-right",
+    spark: "sparkles",
+    alert: "alert-triangle",
+    eyeOff: "eye-off",
+    storage: "database",
+    db: "database",
+    down: "arrow-down"
+  };
+  var CLASS_TOKEN = /^[a-zA-Z_][\w-]*$/;
+  function safeClass(className) {
+    return String(className || "").split(/\s+/).filter((t) => CLASS_TOKEN.test(t)).join(" ");
+  }
+  var clampNum = (v, lo, hi, dflt) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  function icon(name, { size = 20, className = "", label = "", strokeWidth = 2 } = {}) {
+    name = String(name || "").replace(/^i-/, "");
+    name = ICON_ALIASES[name] || name;
+    const body = PATHS[name];
+    if (!body) return "";
+    const px = clampNum(size, 8, 64, 20);
+    const sw = clampNum(strokeWidth, 1, 3, 2);
+    const extra = safeClass(className);
+    const cls = `prim-icon${extra ? ` ${extra}` : ""}`;
+    const a11y = label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true" focusable="false"';
+    return `<svg class="${cls}" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" ${a11y}>${body}</svg>`;
+  }
+  var scrollFadeUpdaters = /* @__PURE__ */ new WeakMap();
+  function bindScrollFade(node, axis = "x") {
+    if (!node || !node.dataset) return node;
+    const wantAxis = axis === "y" ? "y" : "x";
+    const existing = scrollFadeUpdaters.get(node);
+    if (existing) {
+      existing.rebind(wantAxis);
+      return node;
+    }
+    node.dataset.scrollFade = wantAxis;
+    let frame = null;
+    let wasConnected = false;
+    let observing = false;
+    let mo = null;
+    let ro = null;
+    const entry = { axis: wantAxis, queue: null, rebind: null };
+    const update = () => {
+      frame = null;
+      if (node.isConnected) wasConnected = true;
+      else if (wasConnected) {
+        mo?.disconnect();
+        ro?.disconnect();
+        observing = false;
+        return;
+      }
+      const max = entry.axis === "x" ? node.scrollWidth - node.clientWidth : node.scrollHeight - node.clientHeight;
+      const pos = entry.axis === "x" ? node.scrollLeft : node.scrollTop;
+      const fade = max <= 4 ? "" : pos <= 4 ? "end" : pos >= max - 4 ? "start" : "both";
+      if (node.dataset.fade !== fade) node.dataset.fade = fade;
+    };
+    const queue = () => {
+      if (frame !== null) return;
+      frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(update) : setTimeout(update, 0);
+    };
+    const observe = () => {
+      if (observing) return;
+      observing = true;
+      if (ro) ro.observe(node);
+      if (mo) mo.observe(node, { childList: true, subtree: true });
+    };
+    entry.queue = queue;
+    entry.rebind = (nextAxis) => {
+      if (entry.axis !== nextAxis) {
+        entry.axis = nextAxis;
+        node.dataset.scrollFade = nextAxis;
+      }
+      if (!observing) {
+        wasConnected = !!node.isConnected;
+        observe();
+      }
+      queue();
+    };
+    scrollFadeUpdaters.set(node, entry);
+    node.addEventListener?.("scroll", queue, { passive: true });
+    if (typeof ResizeObserver === "function") ro = new ResizeObserver(queue);
+    if (typeof MutationObserver === "function") mo = new MutationObserver(queue);
+    observe();
+    queue();
+    return node;
+  }
+  var pad2 = (n) => String(n).padStart(2, "0");
+  var hmOf = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  var sameDayOf = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  function fmtTime(at, now = /* @__PURE__ */ new Date()) {
+    if (!at) return "";
+    const d = new Date(at);
+    if (Number.isNaN(d.getTime())) return "";
+    return sameDayOf(d, now) ? hmOf(d) : `${d.getMonth() + 1}\u6708${d.getDate()}\u65E5 ${hmOf(d)}`;
+  }
+
+  // src/components/message-bubble.js
+  var activeBubbleSpeaker = null;
+  var bubbleSeq = 0;
+  var SPEAK_HINT_KEY = "sa_bubble_speak_hint_v1";
+  var speakHintSeen = null;
+  var speakHintBubbles = /* @__PURE__ */ new Map();
+  function hintSeen() {
+    if (speakHintSeen === null) {
+      try {
+        speakHintSeen = globalThis.localStorage?.getItem(SPEAK_HINT_KEY) === "seen";
+      } catch {
+        speakHintSeen = false;
+      }
+    }
+    return speakHintSeen;
+  }
+  function refreshSpeakHint() {
+    const seen = hintSeen();
+    let lastEligible = null;
+    for (const [id, b] of speakHintBubbles) if (b.eligible) lastEligible = id;
+    for (const [id, b] of speakHintBubbles) {
+      b.show(!seen && id === lastEligible);
+    }
+  }
+  function markSpeakHintSeen() {
+    if (hintSeen()) return;
+    speakHintSeen = true;
+    try {
+      globalThis.localStorage?.setItem(SPEAK_HINT_KEY, "seen");
+    } catch {
+    }
+    refreshSpeakHint();
+  }
+  var ICON_COPY = icon("copy", { size: 14 });
+  var ICON_RETRY = icon("refresh", { size: 14 });
+  var ICON_BRAIN = icon("brain", { size: 14 });
+  var ICON_USER = icon("user", { size: 18 });
+  function mountMessageBubble(el3, props = {}) {
+    const state = {
+      role: props.role === "user" ? "user" : "assistant",
+      text: props.text || "",
+      at: props.at || Date.now(),
+      status: props.status || "done",
+      footnote: props.footnote || "",
+      capsulePhase: props.capsulePhase || "",
+      avatarSrc: props.avatarSrc || "",
+      avatarAlt: props.avatarAlt || "",
+      images: Array.isArray(props.images) ? props.images : []
+    };
+    let { onRetry, onCopy, onFootnote, onDeleteImage, onSpeak } = props;
+    let copyTimer = 0;
+    let speakTimer = 0;
+    let speakSeq = 0;
+    let speaking = false;
+    let destroyed = false;
+    const bubbleId = ++bubbleSeq;
+    el3.classList.add("message-bubble", `message-bubble--${state.role}`);
+    if (state.capsulePhase) {
+      el3.classList.add("message-bubble--capsule");
+      el3.dataset.capsulePhase = state.capsulePhase;
+    }
+    el3.setAttribute("role", "article");
+    el3.setAttribute("aria-label", state.role === "user" ? "\u6211\u53D1\u9001\u7684\u6D88\u606F" : "\u52A9\u7406\u56DE\u590D");
+    let avatarWrap = null;
+    let avatarImg = null;
+    let avatarFallback = null;
+    if (state.role === "user") {
+      avatarWrap = document.createElement("span");
+      avatarWrap.className = "message-bubble__avatar message-bubble__avatar--user";
+      avatarWrap.setAttribute("aria-hidden", "true");
+      avatarImg = document.createElement("img");
+      avatarImg.width = 34;
+      avatarImg.height = 34;
+      avatarImg.alt = "";
+      avatarImg.decoding = "async";
+      avatarFallback = document.createElement("span");
+      avatarFallback.className = "message-bubble__avatar-fallback";
+      avatarFallback.innerHTML = ICON_USER;
+      avatarImg.addEventListener("error", () => {
+        avatarImg.hidden = true;
+        avatarFallback.hidden = false;
+      });
+      avatarWrap.append(avatarImg, avatarFallback);
+      el3.append(avatarWrap);
+    }
+    if (state.role === "assistant") {
+      avatarWrap = document.createElement("span");
+      avatarWrap.className = "message-bubble__avatar";
+      avatarImg = document.createElement("img");
+      avatarImg.width = 34;
+      avatarImg.height = 34;
+      avatarImg.alt = "";
+      avatarImg.decoding = "async";
+      avatarFallback = document.createElement("span");
+      avatarFallback.className = "message-bubble__avatar-fallback";
+      avatarFallback.textContent = "\u6843";
+      avatarFallback.hidden = true;
+      avatarImg.addEventListener("error", () => {
+        avatarImg.hidden = true;
+        avatarFallback.hidden = false;
+      });
+      avatarWrap.append(avatarImg, avatarFallback);
+      el3.append(avatarWrap);
+    }
+    const col = document.createElement("div");
+    col.className = "message-bubble__col";
+    const bubble = document.createElement("div");
+    bubble.className = "message-bubble__body";
+    const textSpan = document.createElement("span");
+    textSpan.className = "message-bubble__text";
+    let renderedKey = null;
+    const cursor = document.createElement("span");
+    cursor.className = "message-bubble__cursor";
+    cursor.setAttribute("aria-hidden", "true");
+    const typing = document.createElement("span");
+    typing.className = "message-bubble__typing";
+    typing.setAttribute("role", "status");
+    typing.setAttribute("aria-label", "\u52A9\u7406\u6B63\u5728\u601D\u8003");
+    typing.innerHTML = "<i></i><i></i><i></i>";
+    const imagesEl = document.createElement("div");
+    imagesEl.className = "message-bubble__images";
+    bubble.append(imagesEl, textSpan, cursor, typing);
+    const meta = document.createElement("div");
+    meta.className = "message-bubble__meta";
+    const timeEl = document.createElement("time");
+    timeEl.className = "message-bubble__time";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "message-bubble__op";
+    copyBtn.innerHTML = `${ICON_COPY}<span>\u590D\u5236</span>`;
+    copyBtn.setAttribute("aria-label", "\u590D\u5236\u8FD9\u6761\u6D88\u606F");
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {
+      }
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.append(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+    copyBtn.addEventListener("click", async () => {
+      if (onCopy) {
+        onCopy(state.text);
+        return;
+      }
+      const ok = await copyText(state.text);
+      if (destroyed) return;
+      const label = copyBtn.querySelector("span");
+      label.textContent = ok ? "\u5DF2\u590D\u5236" : "\u590D\u5236\u5931\u8D25";
+      copyBtn.classList.toggle("is-done", ok);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        label.textContent = "\u590D\u5236";
+        copyBtn.classList.remove("is-done");
+      }, 1600);
+    });
+    const speakBtn = document.createElement("button");
+    speakBtn.type = "button";
+    speakBtn.className = "message-bubble__op message-bubble__speak";
+    speakBtn.innerHTML = "<span>\u6717\u8BFB</span>";
+    speakBtn.setAttribute("aria-label", "\u6717\u8BFB\u8FD9\u6761\u56DE\u590D\uFF08\u4F1A\u4ECE\u626C\u58F0\u5668\u6216\u8033\u673A\u51FA\u58F0\uFF09");
+    speakBtn.setAttribute("aria-pressed", "false");
+    function resetSpeaking(stopAudio) {
+      speakSeq += 1;
+      const wasSpeaking = speaking;
+      speaking = false;
+      clearTimeout(speakTimer);
+      const label = speakBtn.querySelector("span");
+      if (label) label.textContent = "\u6717\u8BFB";
+      speakBtn.setAttribute("aria-pressed", "false");
+      if (activeBubbleSpeaker?.id === bubbleId) activeBubbleSpeaker = null;
+      if (stopAudio && wasSpeaking) {
+        try {
+          if (onSpeak?.stop) onSpeak.stop();
+          else globalThis.__saVoiceUi?.stopSpeaking?.();
+        } catch {
+        }
+      }
+    }
+    speakBtn.addEventListener("click", async () => {
+      const label = speakBtn.querySelector("span");
+      if (speaking) {
+        resetSpeaking(true);
+        return;
+      }
+      const speak = typeof onSpeak === "function" ? onSpeak : globalThis.__saVoiceUi?.speakReply?.bind(globalThis.__saVoiceUi);
+      if (!speak) {
+        label.textContent = "\u8BED\u97F3\u8FD8\u6CA1\u51C6\u5907\u597D";
+        clearTimeout(speakTimer);
+        speakTimer = setTimeout(() => {
+          label.textContent = "\u6717\u8BFB";
+        }, 1600);
+        return;
+      }
+      if (activeBubbleSpeaker && activeBubbleSpeaker.id !== bubbleId) {
+        activeBubbleSpeaker.reset(true);
+      }
+      const seq = ++speakSeq;
+      activeBubbleSpeaker = { id: bubbleId, reset: resetSpeaking };
+      speaking = true;
+      label.textContent = "\u505C\u6B62";
+      speakBtn.setAttribute("aria-pressed", "true");
+      let ok = false;
+      try {
+        const r = await speak(state.text);
+        ok = r?.ok !== false;
+      } catch {
+        ok = false;
+      }
+      if (destroyed || seq !== speakSeq) return;
+      speaking = false;
+      if (activeBubbleSpeaker?.id === bubbleId) activeBubbleSpeaker = null;
+      speakBtn.setAttribute("aria-pressed", "false");
+      label.textContent = ok ? "\u6717\u8BFB" : "\u6CA1\u8BFB\u51FA\u6765";
+      if (!ok) {
+        clearTimeout(speakTimer);
+        speakTimer = setTimeout(() => {
+          if (seq === speakSeq) label.textContent = "\u6717\u8BFB";
+        }, 1600);
+      }
+    });
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "message-bubble__op message-bubble__op--retry";
+    retryBtn.innerHTML = `${ICON_RETRY}<span>\u91CD\u8BD5</span>`;
+    retryBtn.setAttribute("aria-label", "\u91CD\u65B0\u53D1\u9001\u4E0A\u4E00\u6761");
+    retryBtn.addEventListener("click", () => {
+      if (onRetry) onRetry();
+    });
+    const footnoteEl = document.createElement("button");
+    footnoteEl.type = "button";
+    footnoteEl.className = "message-bubble__footnote";
+    footnoteEl.addEventListener("click", () => {
+      if (onFootnote) onFootnote();
+    });
+    const speakHintEl = document.createElement("span");
+    speakHintEl.className = "message-bubble__time message-bubble__speak-hint";
+    speakHintEl.textContent = "\u957F\u6309\u6D88\u606F\u53EF\u590D\u5236 / \u6717\u8BFB";
+    speakHintEl.hidden = true;
+    const ops = document.createElement("span");
+    ops.className = "message-bubble__ops";
+    ops.append(timeEl, copyBtn, speakBtn);
+    meta.append(ops, speakHintEl, retryBtn, footnoteEl);
+    speakHintBubbles.set(bubbleId, {
+      eligible: false,
+      show(on) {
+        speakHintEl.hidden = !on;
+        if (on) meta.hidden = false;
+      }
+    });
+    col.append(bubble, meta);
+    el3.append(col);
+    function render() {
+      const rich = state.role === "assistant" && state.status !== "error";
+      const key = `${rich ? "md" : "raw"}\0${state.text}`;
+      if (key !== renderedKey) {
+        renderedKey = key;
+        if (rich) {
+          textSpan.innerHTML = renderInlineMd(state.text);
+          textSpan.querySelectorAll(".md-codeblock__pre").forEach((pre) => bindScrollFade(pre, "x"));
+        } else textSpan.textContent = state.text;
+      }
+      const imgKey = state.images.map((i) => `${i.id}:${i.src ? 1 : 0}`).join(",");
+      if (imgKey !== render._imgKey) {
+        render._imgKey = imgKey;
+        imagesEl.replaceChildren();
+        imagesEl.hidden = state.images.length === 0;
+        for (const im of state.images) {
+          const wrap = document.createElement("span");
+          wrap.className = "message-bubble__image";
+          if (im.src) {
+            const img = document.createElement("img");
+            img.src = im.src;
+            img.alt = "\u6211\u53D1\u9001\u7684\u56FE\u7247";
+            img.loading = "lazy";
+            img.title = "\u70B9\u5F00\u770B\u5927\u56FE";
+            img.addEventListener("click", () => {
+              const overlay = document.createElement("div");
+              overlay.className = "message-bubble__lightbox";
+              const big = document.createElement("img");
+              big.src = im.src;
+              big.alt = "\u56FE\u7247\u5927\u56FE\uFF0C\u70B9\u4EFB\u610F\u5904\u5173\u95ED";
+              overlay.append(big);
+              overlay.addEventListener("click", () => overlay.remove());
+              document.body.append(overlay);
+            });
+            wrap.append(img);
+            if (onDeleteImage) {
+              const del = document.createElement("button");
+              del.type = "button";
+              del.className = "message-bubble__image-del";
+              del.textContent = "\u5220\u9664";
+              del.setAttribute("aria-label", "\u5220\u9664\u8FD9\u5F20\u672C\u5730\u56FE\u7247");
+              del.addEventListener("click", () => onDeleteImage(im.id));
+              wrap.append(del);
+            }
+          } else {
+            wrap.classList.add("is-gone");
+            wrap.textContent = "\u56FE\u7247\u5DF2\u6E05\u7406\uFF08\u5DF2\u5220\u9664\u6216\u81EA\u52A8\u6DD8\u6C70\uFF09";
+          }
+          imagesEl.append(wrap);
+        }
+      }
+      el3.dataset.status = state.status;
+      bubble.classList.toggle("is-error", state.status === "error");
+      cursor.hidden = state.status !== "streaming";
+      typing.hidden = state.status !== "typing";
+      textSpan.hidden = state.status === "typing";
+      if (state.status === "error") bubble.setAttribute("role", "alert");
+      else bubble.removeAttribute("role");
+      timeEl.textContent = fmtTime(state.at);
+      if (state.at) timeEl.dateTime = new Date(state.at).toISOString();
+      timeEl.hidden = state.status === "typing" || state.status === "streaming";
+      const hasText = !!state.text.trim();
+      copyBtn.hidden = !hasText || state.status === "typing" || state.status === "streaming";
+      speakBtn.hidden = !(state.role === "assistant" && hasText && state.status === "done");
+      retryBtn.hidden = !(state.status === "error" && onRetry);
+      if (state.footnote) {
+        footnoteEl.hidden = false;
+        footnoteEl.innerHTML = ICON_BRAIN;
+        const s = document.createElement("span");
+        s.textContent = state.footnote;
+        footnoteEl.append(s);
+        footnoteEl.disabled = !onFootnote;
+        footnoteEl.classList.toggle("is-static", !onFootnote);
+        footnoteEl.setAttribute("aria-label", onFootnote ? `${state.footnote}\uFF0C\u70B9\u6309\u67E5\u770B` : state.footnote);
+      } else {
+        footnoteEl.hidden = true;
+      }
+      if (avatarImg) {
+        if (state.avatarSrc) {
+          if (avatarImg.getAttribute("src") !== state.avatarSrc) {
+            avatarImg.hidden = false;
+            avatarFallback.hidden = true;
+            avatarImg.src = state.avatarSrc;
+          }
+        } else {
+          avatarImg.hidden = true;
+          avatarFallback.hidden = false;
+        }
+        if (state.role === "assistant") avatarFallback.textContent = state.avatarAlt || "\u6843";
+      }
+      const hintEntry = speakHintBubbles.get(bubbleId);
+      if (hintEntry) {
+        const eligible = !speakBtn.hidden;
+        if (hintEntry.eligible !== eligible) {
+          hintEntry.eligible = eligible;
+          refreshSpeakHint();
+        }
+      }
+      meta.hidden = timeEl.hidden && copyBtn.hidden && speakBtn.hidden && retryBtn.hidden && footnoteEl.hidden && speakHintEl.hidden;
+    }
+    textSpan.addEventListener("click", async (e) => {
+      const btn = e.target?.closest?.("[data-code-copy]");
+      if (!btn || !textSpan.contains(btn)) return;
+      const code = btn.closest(".md-codeblock")?.querySelector("code")?.textContent ?? "";
+      const ok = await copyText(code);
+      if (destroyed || !btn.isConnected) return;
+      const label = btn.querySelector("span");
+      if (label) label.textContent = ok ? "\u5DF2\u590D\u5236" : "\u590D\u5236\u5931\u8D25";
+      btn.classList.toggle("is-done", ok);
+      clearTimeout(btn._codeCopyTimer);
+      btn._codeCopyTimer = setTimeout(() => {
+        if (label) label.textContent = "\u590D\u5236";
+        btn.classList.remove("is-done");
+      }, 1600);
+    });
+    let pressTimer = 0;
+    const clearPress = () => {
+      clearTimeout(pressTimer);
+      pressTimer = 0;
+    };
+    bubble.addEventListener("pointerdown", (e) => {
+      if (e.target?.closest?.(".md-codeblock")) return;
+      clearPress();
+      pressTimer = setTimeout(() => {
+        el3.classList.toggle("is-meta-open");
+        markSpeakHintSeen();
+        pressTimer = 0;
+      }, 450);
+    });
+    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) {
+      bubble.addEventListener(ev, clearPress);
+    }
+    render();
+    return {
+      update(next = {}) {
+        if (destroyed) return;
+        if (next.text !== void 0) state.text = next.text;
+        if (next.status !== void 0) state.status = next.status;
+        if (next.footnote !== void 0) state.footnote = next.footnote || "";
+        if (next.capsulePhase !== void 0) {
+          state.capsulePhase = next.capsulePhase || "";
+          el3.classList.toggle("message-bubble--capsule", !!state.capsulePhase);
+          if (state.capsulePhase) el3.dataset.capsulePhase = state.capsulePhase;
+          else delete el3.dataset.capsulePhase;
+        }
+        if (next.avatarSrc !== void 0) state.avatarSrc = next.avatarSrc || "";
+        if (next.avatarAlt !== void 0) state.avatarAlt = next.avatarAlt || "";
+        if (next.at !== void 0) state.at = next.at;
+        if (next.onRetry !== void 0) onRetry = next.onRetry;
+        if (next.onCopy !== void 0) onCopy = next.onCopy;
+        if (next.onFootnote !== void 0) onFootnote = next.onFootnote;
+        if (next.onSpeak !== void 0) onSpeak = next.onSpeak;
+        if (next.images !== void 0) state.images = Array.isArray(next.images) ? next.images : [];
+        if (next.onDeleteImage !== void 0) onDeleteImage = next.onDeleteImage;
+        if (speaking && state.status !== "done") resetSpeaking(true);
+        render();
+      },
+      destroy() {
+        resetSpeaking(true);
+        destroyed = true;
+        speakHintBubbles.delete(bubbleId);
+        refreshSpeakHint();
+        clearTimeout(copyTimer);
+        clearTimeout(speakTimer);
+        clearTimeout(pressTimer);
+        el3.replaceChildren();
+        el3.classList.remove("message-bubble", `message-bubble--${state.role}`);
+        el3.removeAttribute("role");
+        el3.removeAttribute("aria-label");
+        delete el3.dataset.status;
+      }
+    };
+  }
+
+  // ../../../../../tmp/codeblock-probe-entry.js
+  var copied = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (t) => {
+      copied.push(t);
+    } }
+  });
+  var long = "auto result = framework::dispatch(request, options.withTimeout(std::chrono::milliseconds(30000)), callback); // \u8D85\u957F\u884C\u6A2A\u6EDA\u9A8C\u8BC1";
+  var el = document.createElement("div");
+  document.getElementById("chat").append(el);
+  mountMessageBubble(el, {
+    role: "assistant",
+    status: "done",
+    at: Date.now(),
+    text: "\u7ED9\u4F60\u4E00\u6BB5 **C++** \u793A\u4F8B\uFF0C\u957F\u884C\u5728\u5757\u91CC\u6A2A\u6EDA\uFF1A\n```cpp\n" + long + "\nint main() { return 0; }\n```\n\u590D\u5236\u94AE\u70B9\u4E00\u4E0B\u8BD5\u8BD5\uFF0C`inline code` \u7167\u5E38\u3002"
+  });
+  var el2 = document.createElement("div");
+  document.getElementById("chat").append(el2);
+  mountMessageBubble(el2, {
+    role: "assistant",
+    status: "done",
+    at: Date.now(),
+    text: "\u65E0\u8BED\u8A00\u6807\u7B7E\u65F6\uFF1A\n```\nnpm test -- --grep codeblock\n```"
+  });
+  requestAnimationFrame(async () => {
+    const pre = el.querySelector(".md-codeblock__pre");
+    const bubble = el.querySelector(".message-bubble__body");
+    const btn = el.querySelector("[data-code-copy]");
+    const code = el.querySelector(".md-codeblock__pre code");
+    btn.click();
+    await new Promise((r) => setTimeout(r, 50));
+    const m = {
+      viewport: innerWidth,
+      bubbleRight: Math.round(bubble.getBoundingClientRect().right),
+      bubbleWidth: Math.round(bubble.getBoundingClientRect().width),
+      preClientWidth: pre.clientWidth,
+      preScrollWidth: pre.scrollWidth,
+      preOverflowX: getComputedStyle(pre).overflowX,
+      codeFont: getComputedStyle(code).fontFamily,
+      codeWhiteSpace: getComputedStyle(code).whiteSpace,
+      lang: el.querySelector(".md-codeblock__lang").textContent,
+      langFallback: el2.querySelector(".md-codeblock__lang").textContent,
+      copyBtnH: Math.round(btn.getBoundingClientRect().height),
+      copyBtnW: Math.round(btn.getBoundingClientRect().width),
+      copiedOk: copied.length === 1 && copied[0].includes(long),
+      copyLabel: btn.querySelector("span").textContent,
+      docScrollWidth: document.documentElement.scrollWidth
+    };
+    document.getElementById("metrics").textContent = "METRICS " + JSON.stringify(m);
+  });
+})();
+</script></body></html>

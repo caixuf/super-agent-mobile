@@ -56,6 +56,9 @@
 }
 
 .message-bubble__body {
+  /* 代码块横滚不撑破气泡：flex 列子项允许收缩到容器宽 */
+  min-width: 0;
+  max-width: 100%;
   padding: 11px 14px;
   font-size: var(--fs-m, 0.9375rem);
   line-height: 1.62;
@@ -98,12 +101,108 @@
 /* 行内富文本（renderInlineMd 单源产出 strong/em/code，R13 收口） */
 .message-bubble__text strong { font-weight: 700; }
 .message-bubble__text code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.92em;
   padding: 0.08em 0.32em;
   border-radius: 5px;
   background: var(--surface-2);
   border: 1px solid var(--border);
+}
+
+/* 代码块（renderInlineMd 围栏产出，2026-12-27）：独立容器 +
+   语言标签 + 复制钮 + pre 横向滚动。长行只在块内滚，
+   绝不撑破气泡：容器 max-width/min-width 双钳，pre 覆盖
+   气泡的 overflow-wrap:anywhere 硬折。 */
+.md-codeblock {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  overflow: hidden;
+  /* 代码不继承气泡字距/预格式化，pre 自己管空白 */
+  letter-spacing: normal;
+  white-space: normal;
+}
+.md-codeblock__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.md-codeblock__lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-xs, 0.75rem);
+  font-weight: 600;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-codeblock__copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--tap, 44px);
+  min-height: var(--tap, 44px);
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-xs, 0.75rem);
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.md-codeblock__copy:active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text, var(--accent));
+}
+.md-codeblock__copy.is-done { color: var(--ok); }
+.md-codeblock__copy:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: -2px;
+}
+.md-codeblock__pre {
+  margin: 0;
+  padding: 10px 12px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* 滚动条三引擎隐藏本地三件套（R16 口径），还能滚靠
+     bindScrollFade 边缘渐隐提示，不靠滚动条 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.md-codeblock__pre::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.md-codeblock__pre:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: -2px;
+}
+.message-bubble__text .md-codeblock__pre code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  line-height: 1.55;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 /* 流式光标 */

@@ -11,7 +11,7 @@
 // 错误态文案是系统话、原样 textContent 不解析标记。
 
 // M4 收敛：图标走 C14 primitives 单份。
-import { icon as primIcon, fmtTime, renderInlineMd } from './primitives.js';
+import { icon as primIcon, fmtTime, renderInlineMd, bindScrollFade } from './primitives.js';
 
 // 气泡朗读全局互斥（评审 P2 串扰）：同一时刻只许一条在读。
 // A 读时点 B，A 的按钮状态同步复位（不再假装还在读/停止
@@ -158,28 +158,30 @@ export function mountMessageBubble(el, props = {}) {
   copyBtn.className = 'message-bubble__op';
   copyBtn.innerHTML = `${ICON_COPY}<span>复制</span>`;
   copyBtn.setAttribute('aria-label', '复制这条消息');
-  copyBtn.addEventListener('click', async () => {
-    if (onCopy) { onCopy(state.text); return; }
-    let ok = false;
+  // 剪贴板单份：整条复制与代码块复制共用；WebView API 不可用
+  // 降级 execCommand，失败返回 false 明说，不假成功。
+  async function copyText(text) {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(state.text);
-        ok = true;
+        await navigator.clipboard.writeText(text);
+        return true;
       }
-    } catch { ok = false; }
-    if (!ok) {
-      // WebView 剪贴板 API 不可用时降级；失败明说，不假成功。
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = state.text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.append(ta);
-        ta.select();
-        ok = document.execCommand('copy');
-        ta.remove();
-      } catch { ok = false; }
-    }
+    } catch { /* 落降级 */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+  copyBtn.addEventListener('click', async () => {
+    if (onCopy) { onCopy(state.text); return; }
+    const ok = await copyText(state.text);
     if (destroyed) return;
     const label = copyBtn.querySelector('span');
     label.textContent = ok ? '已复制' : '复制失败';
@@ -298,8 +300,12 @@ export function mountMessageBubble(el, props = {}) {
     const key = `${rich ? 'md' : 'raw'}\0${state.text}`;
     if (key !== renderedKey) {
       renderedKey = key;
-      if (rich) textSpan.innerHTML = renderInlineMd(state.text);
-      else textSpan.textContent = state.text;
+      if (rich) {
+        textSpan.innerHTML = renderInlineMd(state.text);
+        // 代码块横滚边缘渐隐（滚动条隐藏后的还能滚提示，R16）
+        textSpan.querySelectorAll('.md-codeblock__pre')
+          .forEach((pre) => bindScrollFade(pre, 'x'));
+      } else textSpan.textContent = state.text;
     }
     // 多模态识图（P0-②）：用户发的图在气泡内展示，本地存储可删；
     // 已删/淘汰的图明说，不留破图。
@@ -403,11 +409,32 @@ export function mountMessageBubble(el, props = {}) {
       && retryBtn.hidden && footnoteEl.hidden && speakHintEl.hidden;
   }
 
+  // 代码块复制钮（renderInlineMd 产出 .md-codeblock，流式重渲染
+  // 换节点）：事件委托在 textSpan 上，只复制该块代码原文
+  // （textContent 还原转义），不走 onCopy 的整条语义。
+  textSpan.addEventListener('click', async (e) => {
+    const btn = e.target?.closest?.('[data-code-copy]');
+    if (!btn || !textSpan.contains(btn)) return;
+    const code = btn.closest('.md-codeblock')?.querySelector('code')?.textContent ?? '';
+    const ok = await copyText(code);
+    if (destroyed || !btn.isConnected) return;
+    const label = btn.querySelector('span');
+    if (label) label.textContent = ok ? '已复制' : '复制失败';
+    btn.classList.toggle('is-done', ok);
+    clearTimeout(btn._codeCopyTimer);
+    btn._codeCopyTimer = setTimeout(() => {
+      if (label) label.textContent = '复制';
+      btn.classList.remove('is-done');
+    }, 1600);
+  });
+
   // 复制+时间默认收起减 clutter（R2 P2）：悬停/聚焦由 CSS 显现，
   // 触屏长按气泡切换显现；重试/脚注是真状态，恒可见不藏。
   let pressTimer = 0;
   const clearPress = () => { clearTimeout(pressTimer); pressTimer = 0; };
-  bubble.addEventListener('pointerdown', () => {
+  bubble.addEventListener('pointerdown', (e) => {
+    // 代码区横滚/选字/点复制不触发长按显现 meta
+    if (e.target?.closest?.('.md-codeblock')) return;
     clearPress();
     pressTimer = setTimeout(() => {
       el.classList.toggle('is-meta-open');

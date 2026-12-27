@@ -42,48 +42,109 @@ export function esc(value) {
  * 字母数字不配对——幂运算 2**3**4、x**2**y 原样不吃星；
  * 中文贴粗体 价格**5**元、你喜欢喝**冰美式** 照常渲染。
  * 代价明说：英文词内粗体 word**bold**word 不渲染、原样留字。
- * 代码围栏（R15 体验 P3-2）：``` 围栏段整体隔离不解析
- * （围栏字面原样留字、不冒充代码块样式），围栏内 ** 不成
- * 粗体、代码内容不改义；未闭合围栏（流式半截）隔离到文末。
+ * 代码围栏（R15 体验 P3-2 隔离不解析；2026-12-27 升级真代码块）：
+ * 行首 ``` / ~~~ 围栏渲染独立容器（语言标签 + 复制钮 +
+ * pre 横向滚动，样式在 message-bubble.css .md-codeblock，
+ * 复制接线在 message-bubble 事件委托）；围栏内 ** 不成粗体、
+ * 代码内容 esc 后原样进 <code> 不改义。未闭合围栏（流式
+ * 半截）也成块、内容到文末，闭合后下一帧补齐。句中提及
+ * 围栏标记不当代码块：无闭合时后文粗斜照常解析，有闭合时
+ * 整段字面留字（不把散文里的 ```x``` 撑成块）。
  * 三重星（R15 体验 P3-3）：***粗斜*** 渲染粗+斜不残星；
  * 斜内嵌粗 *斜 **粗** 斜* 外层斜体照常成形。
  */
+const FENCE_OPEN = /(```+|~~~+)/;
+// 语言标签只认安全 token（c++/c#/objective-c 等），其余回落
+// 'code'；info 串其余部分（文件名等）不进 DOM，防属性注入。
+const fenceLang = (info) => {
+  const tok = String(info || '').trim().split(/\s+/)[0] || '';
+  return /^[A-Za-z0-9+#._-]{1,24}$/.test(tok) ? tok : '';
+};
+function renderCodeBlock(lang, code) {
+  const label = lang || 'code';
+  return '<div class="md-codeblock">'
+    + `<div class="md-codeblock__head"><span class="md-codeblock__lang">${esc(label)}</span>`
+    + `<button type="button" class="md-codeblock__copy" data-code-copy aria-label="复制代码">${icon('copy', { size: 13 })}<span>复制</span></button></div>`
+    + `<pre class="md-codeblock__pre" tabindex="0" aria-label="${esc(label)} 代码"><code>${esc(code)}</code></pre>`
+    + '</div>';
+}
 export function renderInlineMd(text) {
   const src = String(text ?? '').replace(/[\u0000-\u0002]/g, '');
-  // 先切代码围栏段：``` 起、下一个 ``` 止（整段隔离）；无闭合
-  // 且围栏在行首（流式半截）隔离到文末；句中提及 ``` 又无
-  // 闭合不当围栏，后文粗斜照常解析。
   const segments = [];
   let rest = src;
   for (;;) {
-    const open = /```+/.exec(rest);
-    if (!open) { segments.push({ fence: false, text: rest }); break; }
+    const open = FENCE_OPEN.exec(rest);
+    if (!open) { segments.push({ kind: 'text', text: rest }); break; }
+    const marker = open[0][0];
     const afterOpen = rest.slice(open.index + open[0].length);
-    const close = /```+/.exec(afterOpen);
     const lineStart = /(^|\n)[ \t]*$/.test(rest.slice(0, open.index));
-    if (!close && !lineStart) {
-      segments.push({ fence: false, text: rest.slice(0, open.index + open[0].length) });
-      rest = afterOpen;
+    if (!lineStart) {
+      // 句中提及：有同标记闭合整段字面隔离，无闭合只隔离标记本身
+      const close = new RegExp(marker === '`' ? '```+' : '~~~+').exec(afterOpen);
+      if (!close) {
+        segments.push({ kind: 'text', text: rest.slice(0, open.index + open[0].length) });
+        rest = afterOpen;
+        continue;
+      }
+      if (open.index > 0) segments.push({ kind: 'text', text: rest.slice(0, open.index) });
+      const end = open.index + open[0].length + close.index + close[0].length;
+      segments.push({ kind: 'literal', text: rest.slice(open.index, end) });
+      rest = rest.slice(end);
+      if (!rest) break;
       continue;
     }
-    if (open.index > 0) {
-      segments.push({ fence: false, text: rest.slice(0, open.index) });
+    if (open.index > 0) segments.push({ kind: 'text', text: rest.slice(0, open.index) });
+    // 行首围栏：首行 info 串取语言，其后到闭合围栏行（同标记、
+    // 独占一行）为止是代码；无闭合（流式半截）代码到文末。
+    const lines = afterOpen.split('\n');
+    let lang = '';
+    let code;
+    let consumed;
+    if (lines.length === 1) {
+      // 单行：```js（流式刚开）或 ```code```（同行闭合）
+      const sameLine = /^(.*?)(\s*)(```+|~~~+)[ \t]*$/.exec(lines[0]);
+      if (sameLine && sameLine[3][0] === marker && sameLine[1].trim()) {
+        code = sameLine[1].trim();
+      } else {
+        lang = fenceLang(lines[0]);
+        code = '';
+      }
+      consumed = rest.length;
+    } else {
+      lang = fenceLang(lines[0]);
+      const closeRe = marker === '`' ? /^[ \t]*```+[ \t]*$/ : /^[ \t]*~~~+[ \t]*$/;
+      const closeIdx = lines.findIndex((l, i) => i >= 1 && closeRe.test(l));
+      if (closeIdx === -1) {
+        code = lines.slice(1).join('\n');
+        consumed = rest.length;
+      } else {
+        code = lines.slice(1, closeIdx).join('\n');
+        consumed = open.index + open[0].length
+          + lines.slice(0, closeIdx + 1).join('\n').length;
+      }
     }
-    const fenceEnd = close
-      ? open.index + open[0].length + close.index + close[0].length
-      : rest.length;
-    segments.push({ fence: true, text: rest.slice(open.index, fenceEnd) });
-    rest = rest.slice(fenceEnd);
+    segments.push({ kind: 'code', lang, code });
+    rest = rest.slice(consumed);
     if (!rest) break;
   }
-  return segments.map((seg) => (seg.fence
-    ? esc(seg.text)
-    : seg.text.split(/(`[^`\n]+`)/g).map((part) => {
+  // 代码块自带上下边距：吃掉紧邻的换行，免得 pre-wrap 再叠空行
+  segments.forEach((seg, i) => {
+    if (seg.kind !== 'code') return;
+    const prev = segments[i - 1];
+    const next = segments[i + 1];
+    if (prev?.kind === 'text') prev.text = prev.text.replace(/[ \t]*\n[ \t\n]*$/, '');
+    if (next?.kind === 'text') next.text = next.text.replace(/^[ \t]*\n[ \t\n]*/, '');
+  });
+  return segments.map((seg) => {
+    if (seg.kind === 'code') return renderCodeBlock(seg.lang, seg.code);
+    if (seg.kind === 'literal') return esc(seg.text);
+    return seg.text.split(/(`[^`\n]+`)/g).map((part) => {
       if (part.length > 1 && part.startsWith('`') && part.endsWith('`')) {
         return `<code>${esc(part.slice(1, -1))}</code>`;
       }
       return renderEmphasis(esc(part));
-    }).join(''))).join('');
+    }).join('');
+  }).join('');
 }
 
 // 粗/斜/粗斜三式（入参已 esc）：生成标签先占位 stash 再还原，
