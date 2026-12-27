@@ -24,9 +24,15 @@ const connect = createConnect({
   autoProbe: false, autoReconnect: false,
 });
 const receipts = [];
+// 账本存储必须真存真读：派单前落盘 sending 并回读校验，假桩（get 恒 null）
+// 会让 delegate 以 queue-storage 拒绝派单（2026-12-27 真主机联调实证）。
+const ledger = new Map();
 const layer = createToolLayer({
   connect,
-  storage: { get: () => null, set: () => {} },
+  storage: {
+    get: (k) => ledger.get(k) ?? null,
+    set: (k, v) => { ledger.set(k, String(v)); },
+  },
   onReceipt: (r) => receipts.push({
     type: r.type, phase: r.capsule?.phase, line: r.capsule?.line,
     rawHead: r.rawText ? String(r.rawText).slice(0, 200) : undefined,
@@ -46,6 +52,15 @@ out.steps.task_status = await layer.execute({ name: 'task_status', args: {} })
   .then((r) => ({ ok: r.ok, count: r.capsules?.length, error: r.error }));
 out.steps.host_recall = await layer.execute({ name: 'host_recall', args: { query: 'super-agent', limit: 3 } })
   .then((r) => ({ ok: r.ok, count: r.items?.length, error: r.error }));
+console.log('READS', JSON.stringify({
+  needs_you: out.steps.needs_you, task_status: out.steps.task_status, host_recall: out.steps.host_recall,
+}));
+// 提案工具必须明说不可用、不假成功（主机 /api/pair、/api/memories/sync 未实现）。
+for (const name of ['pair_device', 'memory_sync']) {
+  const r = await layer.execute({ name, args: {} });
+  out.steps[name] = { ok: r.ok, error: r.error || r.human || r.forModel };
+}
+console.log('PROPOSED', JSON.stringify({ pair_device: out.steps.pair_device, memory_sync: out.steps.memory_sync }));
 
 const del = await layer.execute({
   name: 'delegate_task',
@@ -55,8 +70,9 @@ const del = await layer.execute({
   },
 });
 out.steps.delegate = { ok: del.ok, accepted: !!del.accepted, queued: !!del.queued, error: del.error };
+console.log('DELEGATE', JSON.stringify(out.steps.delegate));
 if (del.queued) { console.log('QUEUED, flush after probe'); await connect.probe(); void layer.flushQueue(); }
-const deadline = Date.now() + 240_000;
+const deadline = Date.now() + (del.accepted || del.queued ? 240_000 : 0);
 while (Date.now() < deadline
   && !receipts.some((r) => ['done', 'failed', 'unknown'].includes(r.type))) {
   await new Promise((r) => setTimeout(r, 2000));
