@@ -422,3 +422,10 @@
 .message-bubble__avatar{width:32px;height:32px}
 .message-bubble__col{max-width:76%}
 .message-bubble__body{padding:12px 15px;line-height:1.68}
+
+.message-bubble__widgets { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.message-bubble__widgets[hidden] { display: none; }
+.message-bubble__widget {
+  width: min(320px, 78vw); max-width: 100%; border: 0;
+  border-radius: 16px; background: var(--surface-2); display: block;
+}

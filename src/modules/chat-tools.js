@@ -53,6 +53,7 @@ import { PERSONAS, PERSONA_IDS, normalizeMode, setIntimacyMode } from './persona
 import { estimateAvatarSetCost as defaultEstimateCost } from './image-gen.js';
 import { parseCaptureIntent } from './secretary.js';
 import { runCode as defaultRunCode, HEART_CODE, CODE_LIMITS } from './code-executor.js';
+import { HEART_WIDGET_HTML, validateWidget } from './web-widget.js';
 // 回执开场/收尾走大模型预生成微台词，FLAVOR 仅离线兜底（line-gen）
 import { lineGen } from './line-gen.js';
 import {
@@ -79,6 +80,7 @@ export const CHAT_TOOL_NAMES = Object.freeze([
   'send_photo',          // 她发照片 {scene?, count}（确认闸，生图真发聊天）
   'create_persona',      // 聊天内生成新形象 {concept,name_hint,...}（费用确认→草稿预览→按钮入库）
   'draw_with_code',      // 本地沙箱跑代码画图 {code,title?}（离线免费，无确认闸）
+  'show_web',            // 对话内互动页面 {html,title?,height?}（沙箱 iframe，离线免费）
 ]);
 const TOOL_SET = new Set(CHAT_TOOL_NAMES);
 const GENERATE_TOOLS = new Set(['generate_avatar', 'generate_user_avatar', 'send_photo', 'create_persona']);
@@ -228,6 +230,13 @@ export function parseChatIntent(text, { imageContext = false } = {}) {
   }
 
   let m;
+
+  // ---- 对话内互动爱心（沙箱 iframe 可点，离线免费）：
+  // 画个能点的爱心 / 来个互动爱心 / 能点的爱心给我玩。
+  if (!/图标/u.test(t) && !/^(?:不要|别|不许)/u.test(t)
+    && /(?:能点|可点|互动|能玩|会动).{0,4}爱心|爱心.{0,4}(?:能点|可点|互动|能玩)/u.test(t)) {
+    return intent('show_web', { html: HEART_WIDGET_HTML, title: '可点爱心', height: 340 }, 0.95);
+  }
 
   // ---- 本地沙箱画爱心（离线免费真出图，不走生图确认闸）：
   // 画个爱心 / 用代码画一颗爱心给我 / 给我画个爱心看看。
@@ -608,6 +617,10 @@ function validateArgs(tool, args) {
       if (!Number.isInteger(count)
         || count < CHAT_TOOL_LIMITS.countMin || count > CHAT_TOOL_LIMITS.countMax) return null;
       return { description, count };
+    }
+    case 'show_web': {
+      const v = validateWidget(a);
+      return v.ok ? v.widget : null;
     }
     case 'draw_with_code': {
       const code = typeof a.code === 'string' ? a.code.trim() : '';
@@ -1169,6 +1182,17 @@ export function createChatToolExecutor(deps = {}) {
           return executeSendPhoto(args, intent.confirmed);
         case 'create_persona':
           return executeCreatePersona(args, intent.confirmed);
+        case 'show_web': {
+          // 对话内沙箱 iframe（web-widget）：离线免费、无确认闸，
+          // HTML 只进气泡，receipt 只给人话。
+          const v = validateWidget(args);
+          if (!v.ok) return fail('web-widget-invalid', receipt(deps, v.human));
+          return {
+            ok: true,
+            receipt: receipt(deps, `「${v.widget.title || '互动页面'}」放进对话里啦，点一点试试，我在手机本地做的，没联网。`),
+            webWidgets: [v.widget],
+          };
+        }
         case 'draw_with_code': {
           // 本地 Worker 沙箱（code-executor）：离线免费、无确认闸；
           // deps.runCode 可注入（测试/装配覆盖），缺省真沙箱。

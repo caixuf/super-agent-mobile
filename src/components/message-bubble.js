@@ -12,6 +12,7 @@
 
 // M4 收敛：图标走 C14 primitives 单份。
 import { icon as primIcon, fmtTime, renderInlineMd, bindScrollFade } from './primitives.js';
+import { buildWidgetDocument, normalizeWidgets, WEB_LIMITS } from '../modules/web-widget.js';
 
 // 气泡朗读全局互斥（评审 P2 串扰）：同一时刻只许一条在读。
 // A 读时点 B，A 的按钮状态同步复位（不再假装还在读/停止
@@ -65,6 +66,7 @@ export function mountMessageBubble(el, props = {}) {
     avatarSrc: props.avatarSrc || '',
     avatarAlt: props.avatarAlt || '',
     images: Array.isArray(props.images) ? props.images : [],
+    webWidgets: normalizeWidgets(props.webWidgets),
   };
   let { onRetry, onCopy, onFootnote, onDeleteImage, onSpeak } = props;
   let copyTimer = 0;
@@ -146,7 +148,9 @@ export function mountMessageBubble(el, props = {}) {
   typing.innerHTML = '<i></i><i></i><i></i>';
   const imagesEl = document.createElement('div');
   imagesEl.className = 'message-bubble__images';
-  bubble.append(imagesEl, textSpan, cursor, typing);
+  const widgetsEl = document.createElement('div');
+  widgetsEl.className = 'message-bubble__widgets';
+  bubble.append(imagesEl, widgetsEl, textSpan, cursor, typing);
 
   const meta = document.createElement('div');
   meta.className = 'message-bubble__meta';
@@ -349,6 +353,41 @@ export function mountMessageBubble(el, props = {}) {
         imagesEl.append(wrap);
       }
     }
+    // 对话内互动页面（show_web）：沙箱 iframe 内嵌，sandbox 只给
+    // allow-scripts（opaque origin，碰不到宿主存储/DOM/桥），
+    // CSP 在 buildWidgetDocument 注入禁网络。高度只认该 iframe
+    // 自己 postMessage 回报并钳制，其余消息丢弃。
+    const widgetKey = state.webWidgets.map((w) => `${w.title}:${w.html.length}:${w.height}`).join('|');
+    if (widgetKey !== render._widgetKey) {
+      render._widgetKey = widgetKey;
+      for (const f of render._widgetFrames || []) {
+        if (f._onMsg) window.removeEventListener('message', f._onMsg);
+      }
+      render._widgetFrames = [];
+      widgetsEl.replaceChildren();
+      widgetsEl.hidden = state.webWidgets.length === 0;
+      for (const w of state.webWidgets) {
+        const frame = document.createElement('iframe');
+        frame.className = 'message-bubble__widget';
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.setAttribute('title', w.title || '互动页面');
+        frame.setAttribute('loading', 'lazy');
+        frame.referrerPolicy = 'no-referrer';
+        frame.style.height = `${w.height}px`;
+        frame.srcdoc = buildWidgetDocument(w);
+        frame._onMsg = (ev) => {
+          if (ev.source !== frame.contentWindow) return;
+          const h = ev.data?.type === 'sa-web-widget-height'
+            ? Math.floor(Number(ev.data.height)) : NaN;
+          if (Number.isFinite(h)) {
+            frame.style.height = `${Math.max(WEB_LIMITS.heightMin, Math.min(WEB_LIMITS.heightMax, h))}px`;
+          }
+        };
+        window.addEventListener('message', frame._onMsg);
+        render._widgetFrames.push(frame);
+        widgetsEl.append(frame);
+      }
+    }
     el.dataset.status = state.status;
     bubble.classList.toggle('is-error', state.status === 'error');
     cursor.hidden = state.status !== 'streaming';
@@ -468,6 +507,7 @@ export function mountMessageBubble(el, props = {}) {
       if (next.onFootnote !== undefined) onFootnote = next.onFootnote;
       if (next.onSpeak !== undefined) onSpeak = next.onSpeak;
       if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
+      if (next.webWidgets !== undefined) state.webWidgets = normalizeWidgets(next.webWidgets);
       if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
       // 正在读时消息离开完成态（重生成/流式）：停读复位，
       // 不对着已变的文本继续念旧句。
@@ -479,6 +519,10 @@ export function mountMessageBubble(el, props = {}) {
       // 不动全局注册表，不误停别人在读的那条。
       resetSpeaking(true);
       destroyed = true;
+      for (const f of render._widgetFrames || []) {
+        if (f._onMsg) window.removeEventListener('message', f._onMsg);
+      }
+      render._widgetFrames = [];
       speakHintBubbles.delete(bubbleId);
       refreshSpeakHint();
       clearTimeout(copyTimer);

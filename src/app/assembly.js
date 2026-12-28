@@ -1233,6 +1233,7 @@ export function createAssembly(ctx) {
     if (!intent) return null;
     const r = await chatToolExecutor.execute(intent);
     if (r.personaDraft) return { text: r.receipt, images: r.images || [], personaDraft: r.personaDraft };
+    if (r.webWidgets?.length) return { text: r.receipt, images: r.images || [], webWidgets: r.webWidgets };
     return r.images?.length ? { text: r.receipt, images: r.images } : r.receipt;
   };
   // 预览卡按钮动作：入库令牌只在这里（按钮）发放，模型伪造不了。

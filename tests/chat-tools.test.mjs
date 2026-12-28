@@ -196,7 +196,7 @@ test('白名单越权拒绝：未知工具与非法参数一律不执行', async
     'ask_reminder_time', 'capture_note',
       'create_persona', 'draw_with_code', 'generate_avatar', 'generate_user_avatar', 'post_moment', 'read_clipboard', 'send_photo',
     'set_animation', 'set_icon', 'set_intimacy_mode', 'set_persona',
-    'set_preset', 'set_reminder', 'set_theme', 'set_user_name',
+    'set_preset', 'set_reminder', 'set_theme', 'set_user_name', 'show_web',
   ]);
 });
 

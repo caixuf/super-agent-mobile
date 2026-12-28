@@ -22,6 +22,7 @@ import { createPiToolLoop } from '../modules/pi-agent.js';
 import { llm as llmCore } from '../modules/llm.js';
 import { visionStore, parseDataUrl, visionCandidateText, currentVisionSupport } from '../modules/vision.js';
 import { mountMessageBubble } from './message-bubble.js';
+import { normalizeWidgets } from '../modules/web-widget.js';
 import { stripMemoryPrefix } from './memory-item.js';
 import { effectiveSystemPrompt } from '../modules/system-prompt.js';
 import { cleanAssistantText, cleanHistoryForModel, stripStageDirections, guardFakeToolReceipt, ensureReplyText, isTemplateRefusal, refusalFallbackText } from '../modules/chat-hygiene.js';
@@ -241,6 +242,7 @@ export function mountChatStream(el, props = {}) {
           capsuleLine: typeof m.capsuleLine === 'string' ? m.capsuleLine.slice(0, 500) : '',
           retryText: m.retryText || '',
           imageIds: Array.isArray(m.imageIds) ? m.imageIds.filter((x) => typeof x === 'string') : [],
+          webWidgets: normalizeWidgets(m.webWidgets),
           retryImageIds: Array.isArray(m.retryImageIds) ? m.retryImageIds.filter((x) => typeof x === 'string') : [],
           personaDraftId: typeof m.personaDraftId === 'string' ? m.personaDraftId : '',
           personaDraftDone: m.personaDraftDone === true,
@@ -409,6 +411,7 @@ export function mountChatStream(el, props = {}) {
       images: (m.imageIds || []).map((id) => ({
         id, src: deps.visionStore.get(id)?.dataUrl || null,
       })),
+      webWidgets: m.webWidgets || [],
       onDeleteImage: (id) => {
         deps.visionStore.remove(id);
         for (const msg of messages) syncView(msg);
@@ -712,9 +715,9 @@ export function mountChatStream(el, props = {}) {
     if (onBusyChange) onBusyChange(busy);
   }
 
-  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [], personaDraftId = '' } = {}) {
+  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [], personaDraftId = '', webWidgets = [] } = {}) {
     lastReplyText = String(text || '');
-    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds, personaDraftId });
+    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds, personaDraftId, webWidgets: normalizeWidgets(webWidgets) });
     maybeScroll();
     save(true);
     return m;
@@ -851,6 +854,7 @@ export function mountChatStream(el, props = {}) {
     })();
     const protocol = cfg.protocol || 'openai';
     const toolImages = []; // run_code 等本地工具出的图（dataUrl）
+    const toolWebWidgets = []; // show_web 互动页面（沙箱 iframe）
     const loop = createPiToolLoop({
       chatWithTools: deps.chatWithTools,
       chatStream: deps.chatStream,
@@ -860,6 +864,11 @@ export function mountChatStream(el, props = {}) {
       executeTool: async (call) => {
         const r = await deps.toolLayer.execute(call);
         // 工具图只进气泡不进模型上下文（forModel 已是人话结论）
+        if (Array.isArray(r?.webWidgets)) {
+          for (const w of normalizeWidgets(r.webWidgets)) {
+            if (toolWebWidgets.length < 2) toolWebWidgets.push(w);
+          }
+        }
         if (Array.isArray(r?.images)) {
           for (const d of r.images) {
             if (typeof d === 'string' && d.startsWith('data:image/')
@@ -901,7 +910,7 @@ export function mountChatStream(el, props = {}) {
       const res = await loop.run({
         systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
       });
-      return { text: res.text, executedTools: res.executedTools || [], images: toolImages };
+      return { text: res.text, executedTools: res.executedTools || [], images: toolImages, webWidgets: toolWebWidgets };
     } finally {
       if (activePiLoop === loop) activePiLoop = null;
     }
@@ -959,7 +968,7 @@ export function mountChatStream(el, props = {}) {
           assistantReply(String(receipt.text || '')
             + (saveFailed && !imageIds.length
               ? '（照片生成了但没存进手机本地存储，删点旧图再让我发一次。）' : ''),
-          { imageIds, personaDraftId: receipt.personaDraft?.draftId || '' });
+          { imageIds, personaDraftId: receipt.personaDraft?.draftId || '', webWidgets: receipt.webWidgets || [] });
           return;
         }
         assistantReply(String(receipt));
@@ -1324,10 +1333,12 @@ export function mountChatStream(el, props = {}) {
       let full;
       let executedTools = [];
       let toolImages = [];
+      let toolWebWidgets = [];
       if (deps.toolLayer && deps.chatWithTools) {
         const loopRes = await runToolLoop(sys, history, onDelta);
         full = loopRes.text; executedTools = loopRes.executedTools || [];
         toolImages = loopRes.images || [];
+        toolWebWidgets = loopRes.webWidgets || [];
       } else {
         full = abortSupported
           ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1350,6 +1361,7 @@ export function mountChatStream(el, props = {}) {
             const r = await runToolLoop(retrySys, history, onDelta);
             retryFull = r.text; executedTools = r.executedTools || executedTools;
             toolImages = [...toolImages, ...(r.images || [])].slice(0, 4);
+          toolWebWidgets = [...toolWebWidgets, ...(r.webWidgets || [])].slice(0, 2);
           } else {
             retryFull = abortSupported
               ? await deps.chatStream([{ role: 'system', content: retrySys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1443,6 +1455,9 @@ export function mountChatStream(el, props = {}) {
         if (saveFailed && !ids.length) {
           out.text = `${out.text}（图画好了但没存进手机本地存储，删点旧图再让我画一次。）`;
         }
+      }
+      if (toolWebWidgets.length) {
+        out.webWidgets = normalizeWidgets([...(out.webWidgets || []), ...toolWebWidgets]);
       }
       lastReplyText = finalText;
       // 定稿末句表情再对一次（清洗后文本为准，流式尾巴可能被剥）

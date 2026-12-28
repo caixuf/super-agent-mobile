@@ -51,7 +51,7 @@ const memStorage = () => {
 
 test('注册表：提案工具不可见不可调用，借能力四件+本地 run_code 齐', () => {
   assert.deepEqual(availableTools().map((t) => t.name),
-    ['delegate_task', 'task_status', 'needs_you', 'host_recall', 'run_code',
+    ['delegate_task', 'task_status', 'needs_you', 'host_recall', 'run_code', 'show_web',
       'phone_open_link', 'phone_snapshot', 'phone_tap', 'phone_swipe', 'phone_type', 'phone_global']);
   assert.equal(TOOL_REGISTRY.find((t) => t.name === 'memory_sync').available, false);
   const v = validateToolCall('memory_sync', {});
@@ -74,8 +74,8 @@ test('参数校验：未知工具/未知字段/缺必填/超长/类型错一律�
 test('双协议规格同源：字段与必填一致', () => {
   const o = toOpenAITools();
   const a = toAnthropicTools();
-  assert.equal(o.length, 11); // 4 后台 + 6 操控手机 + 1 本地代码沙箱
-  assert.equal(a.length, 11);
+  assert.equal(o.length, 12); // 4 后台 + 6 操控手机 + run_code + show_web
+  assert.equal(a.length, 12);
   assert.equal(o[0].function.name, 'delegate_task');
   assert.deepEqual(o[0].function.parameters.required, ['task']);
   assert.deepEqual(a[0].input_schema.required, ['task']);
@@ -116,12 +116,12 @@ test('提示词段：连接态三档明说，不假装', () => {
 test('路由口径：本地代码走 run_code 离线照办，只有主机文件/长任务才派后台', () => {
   for (const opts of [{ connected: true, configured: true }, { connected: false, configured: false }]) {
     const prompt = toolPromptSection(opts);
-    assert.match(prompt, /本地画图\/算数\/演示算法必须用 run_code 当场办、离线照办，绝不派 delegate_task/);
+    assert.match(prompt, /本地画图\/算数\/演示算法必须用 run_code 当场办、互动\/小游戏\/可点页面必须用 show_web 当场办、离线照办，绝不派 delegate_task/);
     assert.match(prompt, /只有需要主机文件、主机代码仓、长任务、联网深挖才派 delegate_task/);
     assert.doesNotMatch(prompt, /需要主机文件、代码、长任务/);
   }
   assert.match(toolPromptSection({ connected: false, configured: false }),
-    /本地画图\/算数\/演示算法走 run_code，离线照办，不许连带拒绝/);
+    /本地画图\/算数\/演示算法走 run_code、互动页面走 show_web，离线照办，不许连带拒绝/);
 });
 
 test('胶囊与回执翻译：小桃口吻、阶段映射', () => {
@@ -274,7 +274,7 @@ test('chatWithTools OpenAI 流式：tool_calls 分片累积', async () => {
   const res = await chatWithTools([{ role: 'user', content: '修CI' }], () => {}, {
     fetchImpl, tools: toOpenAITools(), sleep: async () => {},
   });
-  assert.equal(body.tools.length, 11);
+  assert.equal(body.tools.length, 12);
   assert.equal(res.text, '交给我');
   assert.deepEqual(res.toolCalls, [{ id: 'c1', name: 'delegate_task', args: { task: '修CI' } }]);
 });
