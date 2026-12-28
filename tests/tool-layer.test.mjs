@@ -113,6 +113,17 @@ test('提示词段：连接态三档明说，不假装', () => {
   assert.match(toolPromptSection({ connected: false, configured: false }), /还没连接/);
 });
 
+test('路由口径：本地代码走 run_code 离线照办，只有主机文件/长任务才派后台', () => {
+  for (const opts of [{ connected: true, configured: true }, { connected: false, configured: false }]) {
+    const prompt = toolPromptSection(opts);
+    assert.match(prompt, /本地画图\/算数\/演示算法必须用 run_code 当场办、离线照办，绝不派 delegate_task/);
+    assert.match(prompt, /只有需要主机文件、主机代码仓、长任务、联网深挖才派 delegate_task/);
+    assert.doesNotMatch(prompt, /需要主机文件、代码、长任务/);
+  }
+  assert.match(toolPromptSection({ connected: false, configured: false }),
+    /本地画图\/算数\/演示算法走 run_code，离线照办，不许连带拒绝/);
+});
+
 test('胶囊与回执翻译：小桃口吻、阶段映射', () => {
   const run = capsuleFromTask({ id: 't1', title: '修 CI', status: 'running', progress: 0.5 });
   assert.equal(run.phase, 'running');
