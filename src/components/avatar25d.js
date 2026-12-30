@@ -36,8 +36,31 @@ export function mountAvatar25d(host, opts = {}) {
   let orbitLoaded = 0;
   let orbitIndex = -1;
   const orbitImgs = [];
+  const orbitLoadedIdx = new Set();
   const orbitActive = () => multiView && !viewSrcs && orbitReady;
   let probing = false;
+  // 解码缓存：换图前必须 decode 完成，否则 WebView 先撤旧图再解码新图
+  // 中间帧露底 = 闪屏（真机互动闪屏根因之一）。持引用防解码缓存回收。
+  const decodedImgs = new Map(); // path -> {img, ready:boolean, promise}
+  function decodeImage(path) {
+    if (!path) return Promise.resolve(false);
+    let e = decodedImgs.get(path);
+    if (e) return e.promise;
+    const img = new Image();
+    e = { img, ready: false, promise: null };
+    e.promise = new Promise((resolve) => {
+      img.onload = async () => {
+        try { await img.decode?.(); } catch { /* onload 已够显示 */ }
+        e.ready = true; resolve(true);
+      };
+      img.onerror = () => resolve(false);
+      img.src = path;
+    });
+    decodedImgs.set(path, e);
+    return e.promise;
+  }
+  const imageReady = (path) => !!decodedImgs.get(path)?.ready;
+  let lastBaseKey = null;
   let probedOnce = false; // 缺资产只探一次，避免每次 paintHead 刷 12 个 404
 
   const root = el('div', 'touch__a25');
@@ -98,10 +121,11 @@ export function mountAvatar25d(host, opts = {}) {
     const count = orbitFrameCount(personaId);
     orbitLoaded = 0;
     for (let i = 0; i < count; i++) {
-      const im = new Image();
-      im.onload = () => { orbitLoaded += 1; };
-      im.src = orbitFramePath(personaId, i);
-      orbitImgs.push(im); // 持引用防解码缓存被回收，拖动换帧不闪
+      const path = orbitFramePath(personaId, i);
+      void decodeImage(path).then((ok) => {
+        if (ok && !destroyed) { orbitLoaded += 1; orbitLoadedIdx.add(i); }
+      });
+      orbitImgs.push(decodedImgs.get(path)?.img);
     }
   }
   function probeAssets() {
@@ -112,10 +136,10 @@ export function mountAvatar25d(host, opts = {}) {
     let pending = exprs.length + 1;
     const done = () => { pending -= 1; if (pending <= 0) { probing = false; paintTag(); } };
     const probe = (path, set, id) => {
-      const im = new Image();
-      im.onload = () => { if (!destroyed) { set.add(id); paintTag(); } done(); };
-      im.onerror = () => done(); // 缺失即回落，不报错不冒充
-      im.src = path;
+      void decodeImage(path).then((ok) => {
+        if (ok && !destroyed) { set.add(id); paintTag(); }
+        done();
+      });
     };
     for (const e of exprs) probe(avatar25dExprPath(personaId, e), exprAssets, e);
     if (hasOrbitFrames(personaId) && !viewSrcs) {
@@ -134,15 +158,18 @@ export function mountAvatar25d(host, opts = {}) {
     let pending = AVATAR25D_VIEWS.length;
     const one = () => { pending -= 1; if (pending <= 0) done(); };
     for (const v of AVATAR25D_VIEWS) {
-      const im = new Image();
-      im.onload = () => { if (!destroyed) { viewAssets.add(v.id); paintTag(); } one(); };
-      im.onerror = () => one();
-      im.src = avatar25dViewPath(personaId, v.id);
+      void decodeImage(avatar25dViewPath(personaId, v.id)).then((ok) => {
+        if (ok && !destroyed) { viewAssets.add(v.id); paintTag(); }
+        one();
+      });
     }
   }
 
   function setLayerSrc(src) {
-    for (const im of Object.values(layerImgs)) im.src = src;
+    for (const im of Object.values(layerImgs)) {
+      // 同 src 重赋会让 WebView 重新解码露底闪一帧，跳过
+      if (im.getAttribute('src') !== src) im.src = src;
+    }
   }
 
   function applyPose(t) {
@@ -209,9 +236,15 @@ export function mountAvatar25d(host, opts = {}) {
       const idx = orbitFrameIndex(azimuth, orbitFrameCount(personaId));
       currentViewId = nearestView(azimuth).id;
       if (idx !== orbitIndex) {
-        orbitIndex = idx;
-        viewImg.style.transition = 'none';
-        viewImg.src = orbitFramePath(personaId, idx);
+        const path = orbitFramePath(personaId, idx);
+        if (orbitLoadedIdx.has(idx) || imageReady(path)) {
+          orbitIndex = idx;
+          viewImg.style.transition = 'none';
+          if (viewImg.getAttribute('src') !== path) viewImg.src = path;
+        } else {
+          // 目标帧未解码：保持当前帧不闪，后台解码完再补一帧
+          void decodeImage(path).then(() => { if (!destroyed) renderViews(); });
+        }
       }
       viewImg.style.opacity = '1';
       viewImgB.style.opacity = '0';
@@ -258,10 +291,16 @@ export function mountAvatar25d(host, opts = {}) {
       personaId = id;
       viewAssets.clear(); exprAssets.clear(); probedOnce = false;
       orbitReady = false; orbitLoaded = 0; orbitIndex = -1; orbitImgs.length = 0;
-      azimuth = 0; currentViewId = 'front'; simTiltY = 0;
+      azimuth = 0; currentViewId = 'front'; simTiltY = 0; lastBaseKey = null;
+      orbitLoadedIdx.clear();
     },
     /** 换底图：multiView=true 表示默认装扮，环绕帧/多视角/表情资产对得上。 */
     setBase(src, { multiView: mv = false, viewSrcs: vs = null } = {}) {
+      // 幂等：props 更新（亲密度/主题等）会反复 paintHead→setBase，
+      // 同底图重置 azimuth/opacity/层 src = 互动页周期性闪屏主因。
+      const baseKey = `${personaId}|${src || ''}|${mv ? 1 : 0}|${vs ? Object.keys(vs).sort().join(',') + ':' + (vs.front || '').length : ''}`;
+      if (baseKey === lastBaseKey) return;
+      lastBaseKey = baseKey;
       baseSrc = src || '';
       viewSrcs = vs && Object.keys(vs).length >= 8 ? vs : null;
       multiView = viewSrcs ? true : (!!mv && hasAvatar25dAssets(personaId));
@@ -306,8 +345,14 @@ export function mountAvatar25d(host, opts = {}) {
         ? Math.min(azimuth, 360 - azimuth) <= 12 : currentViewId === 'front';
       const realFace = multiView && nearFront && exprAssets.has(expr) && expr !== 'calm';
       if (realFace) {
-        exprToken += 1; exprImg.src = avatar25dExprPath(personaId, expr);
-        exprImg.style.opacity = '1'; // 360ms 交叉淡化真换脸
+        const tk = ++exprToken;
+        const path = avatar25dExprPath(personaId, expr);
+        // 解码完成才淡入，未解码先显 = 空白帧闪脸
+        void decodeImage(path).then((ok) => {
+          if (destroyed || tk !== exprToken || !ok) return;
+          if (exprImg.getAttribute('src') !== path) exprImg.src = path;
+          exprImg.style.opacity = '1';
+        });
       } else {
         exprImg.style.opacity = '0'; // 旧表情层淡出即撤，禁止与新图长时间共存
         const tk = ++exprToken;

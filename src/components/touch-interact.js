@@ -283,7 +283,7 @@ export function mountTouchInteract(root, props) {
   // 多视角/真表情资产只在默认装扮时对得上姿势，其余单图 2.5D 明说。
   let zoneTransform = null; // 换装单图自动微调（多视角/默认装扮为 null 用逐角度表）
   function setStageImage(src, multiView = false) {
-    img.src = src || '';
+    if (img.getAttribute('src') !== (src || '')) img.src = src || ''; // 同图重赋闪帧
     engine25d.setPersona(personaId());
     const viewSrcs = multiView ? null : wardrobeViewSet(localStorage, personaId(), comboKey());
     engine25d.setBase(src || '', { multiView, viewSrcs });
@@ -665,6 +665,12 @@ export function mountTouchInteract(root, props) {
     expandBtn.hidden = true;
   });
   backBtn.addEventListener('click', () => { flushPersist(); p.onBack?.(); });
+  // 系统返回键：换装面板开着先关面板，不直接退页（shell 派发 sa:back）
+  const onSystemBack = (e) => {
+    if (!wardrobe.hidden) { setWardrobeOpen(false); e.detail.handled = true; }
+    else if (dock.hidden) { dock.hidden = false; expandBtn.hidden = true; e.detail.handled = true; }
+  };
+  document.addEventListener('sa:back', onSystemBack);
 
   paintHead();
   setBubble('进来啦，全身都给你看。选动作，点我。', 'model');
@@ -732,6 +738,7 @@ export function mountTouchInteract(root, props) {
       destroyed = true;
       engine25d.destroy();
       engine3d?.destroy(); engine3d = null;
+      document.removeEventListener('sa:back', onSystemBack);
       clearInterval(decayTimer); clearTimeout(idleTimer); clearTimeout(reactTimer); clearTimeout(handFadeTimer);
       flushPersist();
       root.classList.remove('touch');

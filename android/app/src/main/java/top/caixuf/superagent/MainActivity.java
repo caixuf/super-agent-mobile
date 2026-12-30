@@ -45,6 +45,28 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /**
+     * 系统返回键：先问 JS（浮层关 > 子页回上一页 > 首页双击提示），
+     * JS 不消费才退到桌面且保状态（moveTaskToBack 不杀进程）。
+     * 旧行为任何页直接退桌面，用户判不人性化。
+     */
+    @Override
+    public void onBackPressed() {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                        "window.__saHandleBack ? window.__saHandleBack() : false",
+                        value -> {
+                            if (!"true".equals(value)) moveTaskToBack(true);
+                        });
+                return;
+            }
+        } catch (Exception ignored) {
+            // 桥异常回落保状态退桌面，不崩
+        }
+        moveTaskToBack(true);
+    }
+
     /** 主动通知深链：暂存目标 bot，JS 消费后直达对应聊天。 */
     private void stashCareTarget(Intent intent) {
         if (intent == null) return;

@@ -9,7 +9,8 @@
 // errBar 走 C12 states，输入栏走 C06 composer——壳内不再私造第二份。
 // 边界：不碰后端；数据只来自 props.store，动作经回调上抛装配层。
 import { iconEl as icon, el, bindScrollFade, refreshScrollFade } from './primitives.js';
-import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar } from './states.js';
+import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar, toast } from './states.js';
+import { decideBack, pushRoute } from '../modules/back-nav.js';
 import { createAppShellDrawer } from './app-shell-drawer.js';
 import { mountAvatarStage } from './avatar-stage.js';
 import { deriveAvatarState } from '../modules/avatar-state.js';
@@ -415,10 +416,45 @@ export function mountAppShell(root, props) {
     scrollSaved[cur] = screens[cur].scrollTop;
     if (!opts.fromHash) history.pushState(null, '', `#/${route}`);
     store.set({ route });
+    trackRoute(route);
     if (typeof props.onRouteChange === 'function') props.onRouteChange(route);
   }
   const onHashChange = () => navigate(routeFromHash() || 'home', { fromHash: true });
   window.addEventListener('hashchange', onHashChange);
+  // 系统返回键（原生 MainActivity 调 __saHandleBack）：浮层先关 >
+  // 子页回上一页 > 首页双击退出。直接退桌面不人性化（用户原话）。
+  let routeStack = [store.get().route || 'home'];
+  let lastExitAt = 0;
+  const trackRoute = (route) => { routeStack = pushRoute(routeStack, route); };
+  function handleBack() {
+    // 屏内浮层（互动换装等）先消费
+    const ev = new CustomEvent('sa:back', { detail: { handled: false } });
+    document.dispatchEvent(ev);
+    if (ev.detail.handled) return true;
+    const dialog = document.querySelector('[role="dialog"]:not([hidden]), dialog[open]');
+    const decision = decideBack({
+      overlayOpen: drawerOpen || !!dialog,
+      route: store.get().route, stack: routeStack,
+      lastExitAt, now: Date.now(),
+    });
+    if (decision.action === 'close-overlay') {
+      if (drawerOpen) setDrawer(false);
+      else dialog?.querySelector('[data-cancel], .btn-cancel, button')?.click();
+      return true;
+    }
+    if (decision.action === 'navigate') {
+      routeStack = routeStack.slice(0, routeStack.lastIndexOf(decision.route) + 1);
+      navigate(decision.route);
+      return true;
+    }
+    if (decision.action === 'toast-exit') {
+      lastExitAt = Date.now();
+      toast('再按一次返回退出');
+      return true;
+    }
+    return false; // exit：交原生退到桌面（保状态）
+  }
+  globalThis.__saHandleBack = handleBack;
 
   // ---------- 键盘顶起：visualViewport -> --app-h（rAF 合并，评审 M16） ----------
   const vv = window.visualViewport;
