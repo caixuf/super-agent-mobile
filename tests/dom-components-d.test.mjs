@@ -141,13 +141,13 @@ test('home mount/update 浅比较/destroy + 离线不叠横幅', () => {
   };
   const handle = mountHome(root, props);
   polyfill(root);
-  assert.match(root.textContent, /今日待办/);
+  assert.match(root.textContent, /今日还剩 1 件/);
   assert.doesNotMatch(root.textContent, /现在离线/, '离线只留 modeBar，首页不重复');
-  const hero = root.querySelector('.home-hero');
+  const hero = root.querySelector('.home-msg');
   handle.update({ ...props });
-  assert.equal(root.querySelector('.home-hero'), hero, '同值 update 不重建 hero');
+  assert.equal(root.querySelector('.home-msg'), hero, '同值 update 不重建列表');
   handle.update({ counts: { ...props.counts, tasksOpen: 3 } });
-  assert.notEqual(root.querySelector('.home-hero'), hero, '计数变了才重渲染');
+  assert.notEqual(root.querySelector('.home-msg'), hero, '计数变了才重渲染');
   assert.match(root.textContent, /3件未完成|3 件未完成|3/);
   handle.destroy();
   assert.equal(root.children.length, 0);

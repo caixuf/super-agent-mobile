@@ -254,3 +254,15 @@
 .chat-stream__scroll{padding:var(--space-5,20px) var(--space-5,20px) var(--space-6,24px)}
 .chat-stream__list{gap:20px}
 .chat-stream__day{margin:4px 0}
+
+/* ===== 桃白聊天流：暖灰画布、日期胶囊、快捷 chip 浅桃 ===== */
+.chat-stream{background:var(--bg)}
+.chat-stream__day span{
+  background:color-mix(in srgb,var(--text) 20%,transparent);
+  color:var(--surface);border-radius:6px;font-size:var(--fs-xs);padding:3px 9px;
+}
+.chat-stream__chip{
+  background:var(--accent-soft);color:var(--on-accent-soft);border:0;
+  border-radius:99px;font-weight:var(--fw-semibold);
+}
+.chat-stream__guide-card{background:var(--surface);box-shadow:var(--shadow-s);border:0}

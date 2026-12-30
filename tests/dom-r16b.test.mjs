@@ -195,13 +195,11 @@ test('R16 home needYou 小于分项和：取分项和下限，总数分项对账
     },
     onGoto: () => {},
   });
-  const row = screen.querySelector('.home-today__row');
-  assert.match(row.textContent, /需要你 5 件事/,
+  const row = screen.querySelector('.home-row--pin');
+  assert.match(row.textContent, /有 5 件事需要你/,
     'needYou=1 < 候选3+逾期2，总数取 5（R16 前报 1 与分项对不上）');
-  assert.match(row.textContent, /3 条记忆等你确认 · 2 条待办已逾期/);
-  assert.doesNotMatch(row.textContent, /其它待确认/);
-  assert.match(screen.querySelector('.home-hero__summary').textContent,
-    /有 5 件事需要你/);
+  assert.match(screen.textContent, /3 条等你确认/);
+  assert.match(screen.textContent, /2 件已逾期/);
   home.destroy();
 });
 

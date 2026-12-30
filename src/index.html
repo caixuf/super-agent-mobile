@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<meta name="theme-color" content="#fff5f7">
+<meta name="theme-color" content="#f3f1f0">
 <title>Super Agent · 小桃</title>
 <!-- CSS 确定性加载（评审 M2）：静态 link 固定级联顺序，禁止运行时探活/注入。
      tokens -> base -> motion -> primitives -> states -> app-shell -> 各组件 -> style.css(空标记) -->
@@ -36,7 +36,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-theme="xiaotao">
-<script>try{var t=localStorage.getItem('sa_theme')==='nova'?'nova':'xiaotao';document.body.dataset.theme=t;if(t==='nova'){document.querySelector('meta[name="theme-color"]').content='#160710'}}catch(e){}</script>
+<script>try{var t=localStorage.getItem('sa_theme')==='nova'?'nova':'xiaotao';document.body.dataset.theme=t;if(t==='nova'){document.querySelector('meta[name="theme-color"]').content='#171214'}}catch(e){}</script>
 <!-- 图标唯一真源是 C14 primitives 注册表（R2 M4：sprite 已删） -->
 <!-- C02 AppShell 壳：顶栏（抽屉钮+主题钮）/左侧抽屉/tabbar/异常细提示条由 app-shell.js 渲染进挂载点；
      各屏 main 是组件 mount 点，未装配时壳用 C12 占位，绝不白屏。
@@ -45,8 +45,8 @@
   <header id="topbarMount"></header>
   <div id="modeBarMount"></div>
 
-  <main id="screen-home" class="screen" data-route="home" aria-label="首页" tabindex="-1"></main>
-  <main id="screen-chat" class="screen" data-route="chat" aria-label="对话" tabindex="-1" hidden></main>
+  <main id="screen-home" class="screen" data-route="home" aria-label="消息" tabindex="-1"></main>
+  <main id="screen-chat" class="screen" data-route="chat" aria-label="聊天" tabindex="-1" hidden></main>
   <main id="screen-memory" class="screen" data-route="memory" aria-label="我的记忆" tabindex="-1" hidden></main>
   <main id="screen-tasks" class="screen" data-route="tasks" aria-label="今日待办" tabindex="-1" hidden></main>
   <main id="screen-me" class="screen" data-route="me" aria-label="我的" tabindex="-1" hidden></main>
@@ -54,7 +54,7 @@
   <main id="screen-connect" class="screen" data-route="connect" aria-label="连接主机" tabindex="-1" hidden></main>
   <main id="screen-avatar" class="screen" data-route="avatar" aria-label="换个形象" tabindex="-1" hidden></main>
   <main id="screen-user-avatar" class="screen" data-route="user-avatar" aria-label="我的头像" tabindex="-1" hidden></main>
-  <main id="screen-moments" class="screen" data-route="moments" aria-label="她的朋友圈" tabindex="-1" hidden></main>
+  <main id="screen-moments" class="screen" data-route="moments" aria-label="动态" tabindex="-1" hidden></main>
   <main id="screen-touch" class="screen" data-route="touch" aria-label="形象互动" tabindex="-1" hidden></main>
 
   <footer id="footerMount">

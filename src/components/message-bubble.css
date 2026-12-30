@@ -365,34 +365,34 @@
 /* 任务胶囊视觉身份（工具层）：四态可扫读，去面板化只给气泡皮肤 */
 .message-bubble--capsule .message-bubble__body {
   border: 1px solid var(--border, rgba(0,0,0,.08));
-  border-left: 3px solid var(--accent, #ff8fab);
+  border-left: 3px solid var(--accent, var(--brand));
 }
 .message-bubble--capsule[data-capsule-phase="running"] .message-bubble__body,
 .message-bubble--capsule[data-capsule-phase="queued"] .message-bubble__body {
-  border-left-color: var(--accent, #ff8fab);
+  border-left-color: var(--accent, var(--brand));
 }
 .message-bubble--capsule[data-capsule-phase="needs-you"] .message-bubble__body {
-  border-left-color: #f5a623;
+  border-left-color: var(--gold);
   box-shadow: 0 0 0 2px rgba(245,166,35,.25);
 }
 .message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
-  border-left-color: #34c759;
+  border-left-color: var(--ok);
 }
 .message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
 .message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
-  border-left-color: #ff5a5a;
+  border-left-color: var(--danger);
 }
 /* 胶囊底色与闲聊气泡拉开（评审：扫一眼分清系统状态 vs 小桃说话） */
 .message-bubble--capsule .message-bubble__body {
-  background: color-mix(in srgb, var(--accent, #ff8fab) 7%, var(--surface, #fff));
+  background: color-mix(in srgb, var(--accent, var(--brand)) 7%, var(--surface, #fff));
   border-left-width: 4px;
 }
 .message-bubble--capsule[data-capsule-phase="done"] .message-bubble__body {
-  background: color-mix(in srgb, #34c759 8%, var(--surface, #fff));
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface, #fff));
 }
 .message-bubble--capsule[data-capsule-phase="failed"] .message-bubble__body,
 .message-bubble--capsule[data-capsule-phase="unknown"] .message-bubble__body {
-  background: color-mix(in srgb, #ff5a5a 8%, var(--surface, #fff));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface, #fff));
 }
 /* 多模态识图（P0-②） */
 .message-bubble__images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -428,4 +428,28 @@
 .message-bubble__widget {
   width: min(320px, 78vw); max-width: 100%; border: 0;
   border-radius: 16px; background: var(--surface-2); display: block;
+}
+
+/* ===== 桃白聊天（屏 02/07-14）：40 方圆头像、16px 气泡、5px 小角 ===== */
+.message-bubble{gap:9px;padding:5px 14px}
+.message-bubble__avatar{
+  width:40px;height:40px;border-radius:9px;border:0;margin-top:0;
+}
+.message-bubble__avatar--user{background:var(--text);color:var(--bg);box-shadow:none}
+.message-bubble__col{max-width:72%}
+.message-bubble__body{
+  padding:10px 13px;font-size:var(--fs-chat);line-height:1.5;
+  border-radius:var(--radius-bubble);
+}
+.message-bubble--assistant .message-bubble__body{
+  border:0;border-top-left-radius:5px;box-shadow:var(--shadow-s);
+}
+.message-bubble--user .message-bubble__body{
+  border-top-right-radius:5px;box-shadow:none;
+}
+.message-bubble__image img{border-radius:14px}
+.message-bubble--capsule .message-bubble__body{
+  background:var(--surface);border:0;border-left:3px solid var(--gold);
+  border-radius:var(--radius-m);box-shadow:var(--shadow-s);
+  font-size:var(--fs-m);
 }

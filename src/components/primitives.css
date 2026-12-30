@@ -427,3 +427,8 @@ body {
   .prim-seg__item:active:not(:disabled), .prim-field__clear:active { transform: none; }
   .prim-spinner { animation: none; border-top-color: color-mix(in srgb, currentColor 55%, transparent); }
 }
+
+/* ===== 桃白基础件：主按钮陶土玫实色无光晕，chip 浅桃 ===== */
+.prim-btn--primary{background:var(--accent);color:var(--on-accent);box-shadow:none;border-radius:var(--radius-s)}
+.prim-btn--primary:active:not(:disabled){background:var(--accent-2)}
+.prim-btn--soft{background:var(--accent-soft);color:var(--on-accent-soft);box-shadow:none}

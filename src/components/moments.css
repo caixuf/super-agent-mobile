@@ -117,3 +117,8 @@
 .moments-empty__ic { color: var(--accent-text); }
 .moments-empty__title { color: var(--text); font-weight: var(--fw-semibold); margin: var(--space-3) 0 4px; }
 .moments-empty__sub { margin: 0; font-size: var(--fs-s); line-height: var(--lh-normal); }
+
+/* ===== 桃白动态（屏 03/15）：全幅封面、白面帖子、发丝分隔 ===== */
+.moments{background:var(--surface);padding-bottom:var(--space-6)}
+.moments-cover{height:288px;border-radius:0;margin:0}
+.moments-cover__ava{border-radius:14px;border:2.5px solid var(--surface)}

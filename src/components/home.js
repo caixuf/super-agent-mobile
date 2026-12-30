@@ -78,6 +78,7 @@ function normalize(props) {
   // （候选+逾期）时取分项和为下限，不报「需要你 1 件事 /
   // 3 条等确认 · 2 条逾期」的负差额账；大于分项和的差额在
   // todayRows 明说「其它待确认」。
+  counts.momentsUnread = num(c.momentsUnread);
   counts.needYou = Math.max(
     c.needYou == null
       ? counts.memoryCandidate + counts.tasksOverdue
@@ -121,6 +122,8 @@ function normalize(props) {
     state: ['loading', 'error'].includes(p.state) ? p.state : 'ready',
     error: typeof p.error === 'string' && p.error ? p.error : '首页数据没读出来，本地记忆和待办都还在。',
     heroSrc: p.heroSrc || copy.heroSrc,
+    avatarSrc: asst?.src || copy.heroSrc,
+    online: p.online !== false,
     onGoto: typeof p.onGoto === 'function' ? p.onGoto : () => {},
     onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
     onAvatarTap: typeof p.onAvatarTap === 'function' ? p.onAvatarTap : null,
@@ -349,7 +352,7 @@ export function mountHome(root, props) {
     sec.setAttribute('role', 'alert');
     sec.append(icon('alert', 'home-error__ic'));
     const body = el('div', 'home-error__body');
-    body.append(el('b', '', '首页数据没读出来'));
+    body.append(el('b', '', '消息数据没读出来'));
     body.append(el('p', '', p.error));
     sec.append(body);
     if (p.onRetry) {
@@ -361,6 +364,103 @@ export function mountHome(root, props) {
       sec.append(b);
     }
     return sec;
+  }
+
+
+  // 桃白屏 01 消息列表：置顶她（点进聊天 02）+ 服务行（记忆/日程/动态/
+  // 秘书/主机），预览与角标全是真计数/真状态，不编未读不编时间。
+  function messageList() {
+    const wrap = el('div', 'home-msg');
+    const search = el('label', 'home-msg__search');
+    search.append(icon('search', 'home-msg__search-ic'));
+    const input = el('input', 'home-msg__search-in');
+    input.type = 'search';
+    input.placeholder = '搜索她说过的话、记忆、日程';
+    input.setAttribute('aria-label', '搜索消息、记忆与日程');
+    search.append(input);
+    wrap.append(search);
+
+    const list = el('div', 'home-msg__list');
+    list.setAttribute('role', 'list');
+    const summary = summaryParts(p).map(t => typeof t === 'string' ? t : (t.num || t.keep || '')).join('');
+    const life = p.assistantId
+      ? `${lifeNowFor(p.assistantId).statusLine} · 今天${dailyMoodFor(p.assistantId).label}` : '';
+    const rows = [
+      { key: 'chat', goto: 'chat', pin: true, avatar: p.avatarSrc,
+        name: p.copy.name,
+        lv: p.intimacyMode === 'companion' && p.intimacyView ? `${p.intimacyView.levelName} ${p.intimacyView.score}` : '',
+        prev: summary, sub: life, badge: 0, presence: p.online },
+      { key: 'memory', goto: 'memory', icon: 'heart-fill', tone: 'rose', name: '记忆',
+        prev: p.counts.memoryCandidate > 0
+          ? `${p.counts.memoryCandidate} 条等你确认 · 已记住 ${p.counts.memoryActive} 件`
+          : `已记住 ${p.counts.memoryActive} 件 · 都在本机`,
+        badge: p.counts.memoryCandidate },
+      { key: 'tasks', goto: 'tasks', icon: 'cal', tone: 'gold', name: '日程提醒',
+        prev: p.counts.tasksOverdue > 0
+          ? `${p.counts.tasksOverdue} 件已逾期 · 今日还剩 ${p.counts.tasksOpen} 件`
+          : (p.counts.tasksOpen > 0 ? `今日还剩 ${p.counts.tasksOpen} 件` : '今天没有待办，安心'),
+        badge: p.counts.tasksOverdue },
+      { key: 'moments', goto: 'moments', icon: 'image', tone: 'sage', name: '她的动态',
+        prev: p.counts.momentsUnread > 0 ? `${p.counts.momentsUnread} 条新动态等你看` : '看看她今天的生活',
+        badge: p.counts.momentsUnread },
+      { key: 'secretary', goto: 'secretary', icon: 'bell', tone: 'ink', name: '贴身秘书',
+        prev: p.counts.needYou > 0 ? `${p.counts.needYou} 件事需要你` : '提醒与捕获都安顿好了', badge: 0 },
+      { key: 'connect', goto: 'connect', icon: 'sparkles', tone: 'plum', name: '连接主机',
+        prev: '借电脑的能力办重活 · 可选', badge: 0 },
+    ];
+    for (const r of rows) {
+      const b = el('button', `home-row${r.pin ? ' home-row--pin' : ''} m-press-soft`);
+      b.type = 'button';
+      b.dataset.action = 'goto';
+      b.dataset.goto = r.goto;
+      b.dataset.key = r.key;
+      b.dataset.search = `${r.name} ${r.prev}`;
+      b.setAttribute('role', 'listitem');
+      b.setAttribute('aria-label', `${r.name}，${r.prev}`);
+      if (r.avatar) {
+        const aw = el('span', 'home-row__avwrap');
+        const img = el('img', 'home-row__av');
+        img.src = r.avatar; img.alt = ''; img.decoding = 'async';
+        img.addEventListener('error', () => img.remove(), { once: true });
+        aw.append(img);
+        if (r.presence != null) {
+          aw.append(el('i', `home-row__presence${r.presence ? '' : ' is-off'}`));
+        }
+        b.append(aw);
+      } else {
+        const ic = el('span', `home-row__svc home-row__svc--${r.tone}`);
+        ic.append(icon(r.icon, 'home-row__svc-ic'));
+        b.append(ic);
+      }
+      const mid = el('span', 'home-row__mid');
+      const nameRow = el('span', 'home-row__name');
+      nameRow.append(el('span', '', r.name));
+      if (r.lv) nameRow.append(el('span', 'home-row__lv', r.lv));
+      mid.append(nameRow);
+      mid.append(el('span', 'home-row__prev', r.prev));
+      if (r.sub) mid.append(el('span', 'home-row__sub', r.sub));
+      b.append(mid);
+      const meta = el('span', 'home-row__meta');
+      if (r.badge > 0) meta.append(el('span', 'home-row__badge', String(Math.min(r.badge, 99))));
+      b.append(meta);
+      list.append(b);
+    }
+    const empty = el('p', 'home-msg__empty', '没找到这一行，换个词试试');
+    empty.hidden = true;
+    input.addEventListener('input', () => {
+      const q = input.value.trim();
+      let shown = 0;
+      for (const row of list.querySelectorAll('.home-row')) {
+        const hit = !q || row.dataset.search.includes(q);
+        row.hidden = !hit;
+        if (hit) shown++;
+      }
+      empty.hidden = shown > 0;
+    });
+    wrap.append(list, empty);
+    wrap.append(el('p', 'home-msg__foot',
+      `${p.greeting} · ${p.dateLabel} · 记忆与待办只存在这台手机里`));
+    return wrap;
   }
 
   function render() {
@@ -390,9 +490,8 @@ export function mountHome(root, props) {
       return;
     }
 
-    root.append(hero());
-    // 错误态计数不可信，「今天」两行不报数，只给可恢复路径。
-    root.append(p.state === 'error' ? errorPanel() : today());
+    // 桃白消息列表为主框架；错误态计数不可信，只给可恢复路径不报数。
+    root.append(p.state === 'error' ? errorPanel() : messageList());
 
     if (focusKey) {
       const next = [...root.querySelectorAll('button')]

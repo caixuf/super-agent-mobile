@@ -165,8 +165,8 @@ test('P3-2 按压弹簧接线：prim 构建器/壳/首页真按钮带 m-press �
 
   const homeRoot = phone.querySelector('#screen-home');
   const home = mountHome(homeRoot, { theme: 'xiaotao', counts: { ...COUNTS }, onGoto() {} });
-  assert.ok(homeRoot.querySelector('.home-today__row').classList.contains('m-press-soft'),
-    '首页今天行弹簧');
+  assert.ok(homeRoot.querySelector('.home-row').classList.contains('m-press-soft'),
+    '消息列表行弹簧');
   home.destroy();
 });
 
@@ -225,12 +225,8 @@ test('P3-3 抽屉副文案不再省略号截断、总结句不可拆词组+balan
     counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
     onGoto() {},
   });
-  const summary = homeRoot.querySelector('.home-hero__summary');
-  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我替你存进本地记忆。/ /* v1.1 澜姐御姐口吻，不带哦～ */);
-  const keeps = summary.querySelectorAll('.home-hero__summary-keep')
-    .map((n) => n.textContent);
-  assert.deepEqual(keeps, ['「记住我喜欢…」，', '记忆。'],
-    '引语与句尾不可拆，不劈喜欢不留孤行（澜姐口吻无哦～）');
+  const summary = homeRoot.querySelector('.home-row--pin');
+  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我替你存进本地记忆。/);
   home.destroy();
 
   const homeCss = read('src/components/home.css');

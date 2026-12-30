@@ -15,18 +15,20 @@ import { createAppShellDrawer } from './app-shell-drawer.js';
 import { mountAvatarStage } from './avatar-stage.js';
 import { deriveAvatarState } from '../modules/avatar-state.js';
 
+// 桃白主框架（2026-12-31 定版屏 01-06）：消息/动态/记忆/日程/我的五 tab，
+// 聊天是消息列表点入的二级屏（屏 02），输入栏只在聊天出现。
 export const ROUTES = [
-  { key: 'home', label: '首页', icon: 'home' },
-  { key: 'chat', label: '对话', icon: 'chat' },
-  { key: 'memory', label: '记忆', icon: 'heart-fill', bow: true },
+  { key: 'home', label: '消息', icon: 'chat' },
+  { key: 'moments', label: '动态', icon: 'image' },
+  { key: 'memory', label: '记忆', icon: 'heart-fill' },
   { key: 'tasks', label: '日程', icon: 'calendar' },
   { key: 'me', label: '我的', icon: 'user' },
-  // 二级屏（集成扩屏）：不进 tabbar，入口在「我的」菜单 + hash 深链
+  // 二级屏：不进 tabbar，入口在消息列表/「我的」菜单 + hash 深链
+  { key: 'chat', label: '聊天', icon: 'chat', secondary: true },
   { key: 'secretary', label: '贴身秘书', icon: 'bell', secondary: true },
   { key: 'connect', label: '连接主机', icon: 'sparkles', secondary: true },
   { key: 'avatar', label: '换个形象', icon: 'sparkles', secondary: true },
   { key: 'user-avatar', label: '我的头像', icon: 'user', secondary: true },
-  { key: 'moments', label: '她的朋友圈', icon: 'image', secondary: true },
   { key: 'touch', label: '形象互动', icon: 'heart-fill', secondary: true },
 ];
 const ROUTE_KEYS = ROUTES.map(r => r.key);
@@ -37,13 +39,13 @@ export function themeMeta(theme) {
   return theme === 'nova'
     ? {
         name: '澜姐', sub: '在线 · 交给我', subOff: '交给我', avatarSrc: 'assets/presets/lanjie-candidate-avatar.jpg',
-        themeColor: '#160710', composerPh: '和澜姐说点什么…',
-        toggleIcon: 'sun', toggleLabel: '切换到粉白皮肤',
+        themeColor: '#171214', composerPh: '和澜姐说点什么…',
+        toggleIcon: 'sun', toggleLabel: '切换到桃白皮肤',
       }
     : {
         name: '小桃', sub: '在线 · 随时陪你', subOff: '随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
-        themeColor: '#fff5f7', composerPh: '和 小桃 说点什么…',
-        toggleIcon: 'moon', toggleLabel: '切换到深空皮肤',
+        themeColor: '#f3f1f0', composerPh: '和 小桃 说点什么…',
+        toggleIcon: 'moon', toggleLabel: '切换到夜桃皮肤',
       };
 }
 
@@ -74,8 +76,8 @@ export function createStore(initial) {
 const capBadge = n => (n > 99 ? '99+' : String(n));
 
 const PLACEHOLDER = {
-  home: { icon: 'home', title: '首页正在装配中', body: '首页组件还没到齐，先不拿假卡片糊弄你。下方输入栏可以直接跟我说话，记忆和待办都照常可用。' },
-  chat: { icon: 'chat', title: '对话正在装配中', body: '对话组件还没到齐。下方输入栏说「记住我喜欢…」仍会真存进本地记忆；真聊等组件装配完成。' },
+  home: { icon: 'chat', title: '消息正在装配中', body: '消息列表组件还没到齐，先不拿假卡片糊弄你。记忆和待办都照常可用。' },
+  chat: { icon: 'chat', title: '聊天正在装配中', body: '聊天组件还没到齐。下方输入栏说「记住我喜欢…」仍会真存进本地记忆；真聊等组件装配完成。' },
   memory: { icon: 'brain', title: '记忆面板正在装配中', body: '记忆面板组件还没到齐，你的记忆都安全存在这台手机里，没有丢。' },
   tasks: { icon: 'calendar', title: '日程正在装配中', body: '日程组件还没到齐，本地待办都还在手机里，没有丢。' },
   me: { icon: 'user', title: '设置正在装配中', body: '设置组件还没到齐。主题可以先用右上角按钮切换，模型配置等组件装配完成。' },
@@ -83,7 +85,7 @@ const PLACEHOLDER = {
   connect: { icon: 'sparkles', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
   avatar: { icon: 'sparkles', title: '形象库正在装配中', body: '形象组件还没到齐，当前形象不受影响。' },
   'user-avatar': { icon: 'user', title: '头像页正在装配中', body: '头像组件还没到齐，当前头像不受影响。' },
-  moments: { icon: 'image', title: '朋友圈正在装配中', body: '朋友圈组件还没到齐，她的动态都还在手机里。' },
+  moments: { icon: 'image', title: '动态正在装配中', body: '动态组件还没到齐，她的动态都还在手机里。' },
   touch: { icon: 'heart-fill', title: '互动页正在装配中', body: '互动组件还没到齐，先回聊天陪她说话。' },
 };
 
@@ -135,7 +137,8 @@ export function mountAppShell(root, props) {
   drawerBtn.setAttribute('aria-expanded', 'false');
   drawerBtn.setAttribute('aria-controls', 'appDrawer');
   drawerBtn.append(icon('menu'));
-  topbar.append(drawerBtn, avatar, who, themeBtn);
+  const pageTitle = el('div', 'app-shell__pagetitle');
+  topbar.append(drawerBtn, pageTitle, avatar, who, themeBtn);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
   // 点头像出完整形象进互动页（用户定版入口）
@@ -548,6 +551,12 @@ export function mountAppShell(root, props) {
       // 首页 B 版：顶栏只留抽屉钮+主题钮（身份在 hero 与抽屉头部，
       // 不再重复）；其它屏保留头像/名字/在线态。路由切换关抽屉。
       topbar.classList.toggle('is-home', s.route === 'home');
+      // 桃白顶栏：tab 屏只留页标题（消息/动态/记忆/日程/我的），
+      // 二级屏保留助理身份（聊天屏 02 名字+在线态）。
+      const isTab = !!tabBtns[s.route];
+      topbar.classList.toggle('is-tab', isTab);
+      pageTitle.textContent = isTab
+        ? (TAB_ROUTES.find(r => r.key === s.route)?.label || '') : '';
       root.classList.toggle('is-touch-immersive', s.route === 'touch'); // 互动页人物全屏：壳顶栏/底栏全收
       if (drawerOpen) setDrawer(false, { focus: false });
       // 转场方向感（C13）：按 tab 顺序判左右，往右的屏从右进、
@@ -588,8 +597,8 @@ export function mountAppShell(root, props) {
           tab.btn.tabIndex = (on || (!tabBtns[s.route] && r.key === lastTabRoute)) ? 0 : -1;
         }
       }
-      // 输入栏只在首页/对话出现，其余屏给内容让位
-      $('#composerMount').hidden = !(s.route === 'home' || s.route === 'chat');
+      // 输入栏只在聊天出现，其余屏给内容让位
+      $('#composerMount').hidden = s.route !== 'chat'; // 桃白：输入栏只在聊天屏
       prevRoute = s.route;
     }
     if (!changed || changed.includes('counts')) {
@@ -602,6 +611,11 @@ export function mountAppShell(root, props) {
       // 日程角标只数逾期待办：候选记忆已在记忆 tab 角标计数，needYou
       // （候选+逾期）整包挂日程会让同一候选双角标重复计数（评审体验#12）。
       // needYou 总口径不变，首页/任务页仍报候选+逾期总数。
+const momentsBadge = tabBtns.moments.badge;
+      momentsBadge.hidden = !(c.momentsUnread > 0);
+      momentsBadge.textContent = capBadge(c.momentsUnread || 0);
+      tabBtns.moments.btn.setAttribute('aria-label',
+        c.momentsUnread > 0 ? `动态，${c.momentsUnread} 条新动态` : '动态');
       const taskBadge = tabBtns.tasks.badge;
       taskBadge.hidden = !(c.tasksOverdue > 0);
       taskBadge.textContent = capBadge(c.tasksOverdue || 0);

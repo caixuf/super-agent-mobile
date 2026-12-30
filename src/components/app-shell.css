@@ -523,3 +523,37 @@ button.app-shell__mode-seg{color:color-mix(in srgb,var(--accent-text) 88%,var(--
 .app-shell__modebar:has(> .app-shell__mode-seg:only-child){justify-content:flex-start}
 .app-shell__modebar:has(> .app-shell__mode-seg:only-child) .app-shell__mode-seg{flex:none;justify-content:flex-start;text-align:left}
 .app-shell__modebar:has(.app-shell__mode-seg.is-warn):not(:has(.app-shell__mode-seg.is-long)):has(> .app-shell__mode-seg:only-child) .app-shell__mode-seg{flex:none;justify-content:flex-start;text-align:left}
+
+/* ===== 桃白主框架（2026-12-31 屏 01-06）：白面顶栏/底栏、细分隔、克制 ===== */
+.app-shell__topbar{
+  background:var(--surface-glass);backdrop-filter:blur(14px);
+  border-bottom:1px solid var(--border);box-shadow:none;
+  min-height:52px;padding:2px var(--space-4);
+}
+.app-shell__pagetitle{
+  display:none;font-size:var(--fs-l);font-weight:var(--fw-semibold);
+  color:var(--text);letter-spacing:.01em;
+}
+.app-shell__topbar.is-tab .app-shell__pagetitle{display:block}
+.app-shell__topbar.is-tab .app-shell__avatar,
+.app-shell__topbar.is-tab .app-shell__who{display:none}
+.app-shell__topbar.is-tab .app-shell__iconbtn:last-child{margin-left:auto}
+.app-shell__avatar{border-radius:var(--radius-av)}
+.app-shell__name{font-size:var(--fs-l);font-weight:var(--fw-semibold)}
+.app-shell__sub{font-size:0.71875rem;color:var(--muted)}
+.app-shell__tabbar{
+  background:var(--tabbar-bg);backdrop-filter:blur(14px);
+  border-top:1px solid var(--border);box-shadow:none;margin-top:0;
+  padding-bottom:var(--safe-b);
+}
+.app-shell__tab{color:var(--tab-inactive);gap:2px;padding:6px 0 4px}
+.app-shell__tab svg{width:26px;height:26px;stroke-width:1.6}
+.app-shell__tab small{font-size:0.625rem}
+.app-shell__tab.is-on{color:var(--tab-active);font-weight:var(--fw-semibold)}
+.app-shell__tab.is-on::after{display:none}
+.app-shell__badge{
+  background:var(--badge-bg);color:var(--badge-text);
+  min-width:18px;height:18px;border-radius:99px;font-size:0.6875rem;
+}
+.app-shell__drawer{background:var(--surface);box-shadow:var(--shadow-l)}
+.app-shell__drawer-chip{background:var(--surface-2);border-color:transparent}

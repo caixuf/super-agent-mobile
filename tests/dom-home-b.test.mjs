@@ -42,7 +42,7 @@ function makeStore(patch = {}) {
   });
 }
 
-test('B 版首页：hero+总结+今天两行，无四宫格/chips/猜你想问/脚注', () => {
+test('桃白消息列表：置顶她+服务行，真计数预览，无四宫格/chips/猜你想问', () => {
   const phone = freshPhone();
   const screen = phone.querySelector('#screen-home');
   const gotos = [];
@@ -51,16 +51,14 @@ test('B 版首页：hero+总结+今天两行，无四宫格/chips/猜你想问/�
     counts: { ...COUNTS }, onGoto: (r) => gotos.push(r),
   });
   assert.match(screen.textContent, /晚上好/);
-  assert.match(screen.textContent, /我是小桃/);
+  assert.match(screen.textContent, /小桃/);
   assert.match(screen.textContent, /12月21日 星期一/);
-  assert.match(screen.querySelector('.home-hero__summary').textContent,
+  assert.match(screen.querySelector('.home-row--pin').textContent,
     /有 3 件事需要你，其余都安顿好了。/);
-  const rows = screen.querySelectorAll('.home-today__row');
-  assert.equal(rows.length, 2, '今天一张面两行');
-  assert.match(rows[0].textContent, /需要你 3 件事/);
-  assert.match(rows[0].textContent, /2 条记忆等你确认 · 1 条待办已逾期/);
-  assert.match(rows[1].textContent, /今日待办还剩 3 件/);
-  assert.match(rows[1].textContent, /其中 1 件已逾期/);
+  const rows = screen.querySelectorAll('.home-row');
+  assert.equal(rows.length, 6, '置顶她+记忆/日程/动态/秘书/主机五行');
+  assert.match(rows[1].textContent, /2 条等你确认 · 已记住 128 件/);
+  assert.match(rows[2].textContent, /1 件已逾期 · 今日还剩 3 件/);
   // 旧密度元素全删
   assert.equal(screen.querySelector('.home-grid'), null);
   assert.equal(screen.querySelector('.home-chips'), null);
@@ -68,11 +66,12 @@ test('B 版首页：hero+总结+今天两行，无四宫格/chips/猜你想问/�
   assert.doesNotMatch(screen.textContent, /猜你想问|模型状态|我的记忆|不出手机/);
   dom.fire(rows[0], 'click', {});
   dom.fire(rows[1], 'click', {});
-  assert.deepEqual(gotos, ['tasks', 'tasks']);
+  dom.fire(rows[3], 'click', {});
+  assert.deepEqual(gotos, ['chat', 'memory', 'moments']);
   home.destroy();
 });
 
-test('B 版首页总结句变体 + 需要你分项差额明说 + 纯候选直达记忆', () => {
+test('桃白消息预览变体 + 需要你分项差额明说 + 纯候选直达记忆', () => {
   const phone = freshPhone();
   const screen = phone.querySelector('#screen-home');
   const gotos = [];
@@ -81,28 +80,28 @@ test('B 版首页总结句变体 + 需要你分项差额明说 + 纯候选直达
     counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 4 },
     onGoto: (r) => gotos.push(r),
   });
-  assert.match(screen.textContent, /我是澜姐/); // v1.1 御姐换牌
-  assert.match(screen.querySelector('.home-today__row').textContent,
-    /2 条记忆等你确认 · 2 件其它待确认/, '差额明说，总数与分项对得上');
+  assert.match(screen.textContent, /澜姐/);
+  assert.match(screen.querySelector('.home-row--pin').textContent,
+    /有 4 件事需要你/, '差额明说，总数与分项对得上');
   home.update({
     counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 2 },
   });
-  dom.fire(screen.querySelector('.home-today__row'), 'click', {});
-  assert.deepEqual(gotos, ['memory'], '只有候选记忆时直达记忆屏');
+  dom.fire(screen.querySelectorAll('.home-row')[1], 'click', {});
+  assert.deepEqual(gotos, ['memory'], '记忆行直达记忆屏');
   home.update({
     counts: { memoryActive: 5, memoryCandidate: 0, tasksOpen: 2, tasksOverdue: 0, needYou: 0 },
   });
-  assert.match(screen.querySelector('.home-hero__summary').textContent,
+  assert.match(screen.querySelector('.home-row--pin').textContent,
     /需要你的事都处理完了，今天还剩 2 件待办/);
   home.update({
     counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
   });
-  assert.match(screen.querySelector('.home-hero__summary').textContent, /记住我喜欢/);
-  assert.match(screen.textContent, /今日待办 0 件/);
+  assert.match(screen.querySelector('.home-row--pin').textContent, /记住我喜欢/);
+  assert.match(screen.textContent, /今天没有待办/);
   home.destroy();
 });
 
-test('B 版首页错误态：不报数、重试在；加载骨架同形', () => {
+test('桃白消息错误态：不报数、重试在；加载骨架同形', () => {
   const phone = freshPhone();
   const screen = phone.querySelector('#screen-home');
   let retried = 0;
@@ -110,8 +109,8 @@ test('B 版首页错误态：不报数、重试在；加载骨架同形', () => 
     theme: 'xiaotao', state: 'error', counts: { ...COUNTS },
     onGoto: () => {}, onRetry: () => { retried++; },
   });
-  assert.equal(screen.querySelector('.home-today'), null, '错误态计数不可信不报数');
-  assert.match(screen.textContent, /首页数据没读出来/);
+  assert.equal(screen.querySelector('.home-msg__list'), null, '错误态计数不可信不报数');
+  assert.match(screen.textContent, /消息数据没读出来/);
   dom.fire(screen.querySelector('.home-error__retry'), 'click', {});
   assert.equal(retried, 1);
   home.update({ state: 'loading' });
@@ -165,8 +164,8 @@ test('抽屉：状态/功能/快捷提问/脚注齐全，动作真接线', () =>
   assert.match(row('memory').textContent, /128 条已记住 · 2 条待确认/);
   assert.equal(row('memory').querySelector('.app-shell__drawer-badge').textContent, '2');
   assert.match(row('secretary').textContent, /贴身秘书/);
-  assert.match(row('theme').textContent, /切换深空皮肤/);
-  assert.match(row('theme').textContent, /当前皮肤 · 粉白 · 不换形象/);
+  assert.match(row('theme').textContent, /切换夜桃/);
+  assert.match(row('theme').textContent, /当前皮肤 · 桃白 · 不换形象/);
   assert.match(drawer.textContent, /记忆与待办都存在这台手机里，不出手机。/);
 
   const btn = phone.querySelector('.app-shell__drawerbtn');

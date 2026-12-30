@@ -460,3 +460,8 @@
   .states-skel__row::after, .states-skel__card::after,
   .states-skel__bubble::after, .states-skel__lines--solo::after { animation: none; opacity: 0; }
 }
+
+/* ===== 桃白状态集（屏 31-34）：低饱和空/错/成功 ===== */
+.states-empty__medal--accent{background:var(--accent-soft);color:var(--accent-text)}
+.states-empty__title{font-size:var(--fs-l);font-weight:var(--fw-semibold)}
+.states-empty__body{color:var(--muted);line-height:1.65}

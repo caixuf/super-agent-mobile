@@ -784,3 +784,7 @@
 }
 
 .settings__me .settings__entry-row { min-height: 4.375rem; }
+
+/* ===== 桃白我的/设置（屏 06/26-30）：白面分组、克制 hero ===== */
+.settings__hero{background:var(--surface);box-shadow:none;border:0}
+.settings__pill,.settings__badge{background:var(--accent-soft);color:var(--on-accent-soft)}

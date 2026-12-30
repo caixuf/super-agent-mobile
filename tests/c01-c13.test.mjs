@@ -73,16 +73,16 @@ test('契约 §2.5 必备 token 双主题齐全', () => {
 });
 
 test('设计稿锚点色原样保留在 brand/bg/text', () => {
-  assert.equal(hexOf(xiaotao, '--brand').toLowerCase(), '#ff6b9d');
-  assert.equal(hexOf(xiaotao, '--brand-2').toLowerCase(), '#ffb3c6');
-  assert.equal(hexOf(xiaotao, '--brand-3').toLowerCase(), '#ffd6e0');
-  assert.equal(hexOf(xiaotao, '--bg').toLowerCase(), '#fff5f7');
-  assert.equal(hexOf(xiaotao, '--text').toLowerCase(), '#3d2c35');
-  assert.equal(hexOf(nova, '--bg').toLowerCase(), '#160710'); // v1.1 澜姐墨黑
-  assert.equal(hexOf(nova, '--surface-2').toLowerCase(), '#381828');
-  assert.equal(hexOf(nova, '--brand').toLowerCase(), '#8e1f3f'); // 酒红
-  assert.equal(hexOf(nova, '--brand-2').toLowerCase(), '#c9a15a'); // 鎏金
-  assert.equal(hexOf(nova, '--text').toLowerCase(), '#f7e9ee');
+  assert.equal(hexOf(xiaotao, '--brand').toLowerCase(), '#e8a0b4');
+  assert.equal(hexOf(xiaotao, '--brand-2').toLowerCase(), '#f2c4ce');
+  assert.equal(hexOf(xiaotao, '--brand-3').toLowerCase(), '#f9e3e8');
+  assert.equal(hexOf(xiaotao, '--bg').toLowerCase(), '#f3f1f0');
+  assert.equal(hexOf(xiaotao, '--text').toLowerCase(), '#1b1518');
+  assert.equal(hexOf(nova, '--bg').toLowerCase(), '#171214'); // v1.1 澜姐墨黑
+  assert.equal(hexOf(nova, '--surface-2').toLowerCase(), '#2c2126');
+  assert.equal(hexOf(nova, '--brand').toLowerCase(), '#8e3350'); // 酒红
+  assert.equal(hexOf(nova, '--brand-2').toLowerCase(), '#d8b078'); // 鎏金
+  assert.equal(hexOf(nova, '--text').toLowerCase(), '#f3ecee');
 });
 
 test('双主题小字对比度 ≥4.5:1（WCAG AA）', () => {
@@ -104,7 +104,7 @@ test('双主题小字对比度 ≥4.5:1（WCAG AA）', () => {
     ['--on-danger', '--danger'], ['--on-ok', '--ok'], ['--on-warn', '--warn'],
     ['--tab-inactive', '--bg'], ['--tab-active', '--bg'],
     ['--badge-text', '--badge-bg'],
-    ['--bubble-me-text', '--accent'],
+    ['--bubble-me-text', '--bubble-me-solid'],
   ];
   for (const [themeName, theme] of Object.entries(themes)) {
     for (const [fg, bg] of pairs) {
@@ -135,7 +135,7 @@ test('尺度纪律：字号 rem / 间距 4pt / 触控 44px / 圆角阶梯', () =
   assert.equal(shared['--tap'], '44px');
   const radii = ['--radius-s', '--radius-m', '--radius-l', '--radius-xl']
     .map((n) => parseFloat(shared[n]) * 16);
-  assert.deepEqual(radii, [12, 16, 20, 24]);
+  assert.deepEqual(radii, [10, 14, 18, 22]);
   assert.equal(shared['--radius-pill'], '99rem');
 });
 
