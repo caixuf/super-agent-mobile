@@ -11,17 +11,17 @@
 .touch__a25-expr{opacity:0;transition:opacity 160ms ease}
 .touch__a25-blush{position:absolute;inset:0;opacity:0;transition:opacity .18s ease;pointer-events:none;
   background:
-    radial-gradient(ellipse 7% 3% at 42% 20%,rgba(255,120,160,.20),transparent 70%),
-    radial-gradient(ellipse 7% 3% at 58% 20%,rgba(255,120,160,.20),transparent 70%)}
+    radial-gradient(ellipse 7% 3% at 42% 20%,color-mix(in srgb, var(--rose-bright) 20%, transparent),transparent 70%),
+    radial-gradient(ellipse 7% 3% at 58% 20%,color-mix(in srgb, var(--rose-bright) 20%, transparent),transparent 70%)}
 .touch__a25-tag{position:absolute;z-index:4;left:12px;top:calc(var(--safe-t,0px) + 52px);
-  font-size:10px;color:rgba(255,255,255,.88);background:rgba(30,14,22,.36);
-  border:1px solid rgba(255,255,255,.28);border-radius:99px;padding:2px 8px;pointer-events:none;
+  font-size:10px;color:color-mix(in srgb, var(--on-image) 88%, transparent);background:color-mix(in srgb, var(--scrim-ink) 36%, transparent);
+  border:1px solid color-mix(in srgb, var(--on-image) 28%, transparent);border-radius:99px;padding:2px 8px;pointer-events:none;
   backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 .touch__a25-azimuth{position:absolute;z-index:4;left:50%;top:calc(var(--safe-t,0px) + 52px);
-  transform:translateX(-50%);font-size:12px;font-weight:700;color:#fff;
-  background:rgba(255,107,157,.82);border:1px solid rgba(255,255,255,.5);
+  transform:translateX(-50%);font-size:12px;font-weight:700;color:var(--on-image);
+  background:color-mix(in srgb, var(--rose-bright) 82%, transparent);border:1px solid color-mix(in srgb, var(--on-image) 50%, transparent);
   border-radius:99px;padding:4px 12px;pointer-events:none;white-space:nowrap;
-  box-shadow:0 4px 14px rgba(60,10,30,.3)}
+  box-shadow:0 4px 14px color-mix(in srgb, var(--scrim-ink) 30%, transparent)}
 .touch__a25-azimuth[hidden]{display:none!important}
 .touch__a25.is-reduced .touch__a25-view,.touch__a25.is-reduced .touch__a25-expr,
 .touch__a25.is-reduced .touch__a25-blush{transition:none}

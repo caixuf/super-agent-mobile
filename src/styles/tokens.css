@@ -72,6 +72,16 @@
   --z-pop: 40;
   --z-toast: 60;
   --z-dialog: 80;
+
+  /* 图上浮层/舞台色（与主题无关，组件 CSS 禁硬编码色的收口）：
+     互动/2.5D 全屏图上恒深底白字，不随桃白/夜桃翻转。 */
+  --mix-shade: #000000;      /* color-mix 压暗端 */
+  --mask-solid: #000000;     /* mask 渐变实端（只取 alpha） */
+  --on-image: #ffffff;
+  --scrim-ink: #1e0e16;      /* 图上深色浮层基色，配 color-mix 调 alpha */
+  --stage-bg: #1a1014;       /* 全屏互动舞台底 */
+  --rose-bright: #ff6b9d;    /* 图上腮红/热区亮玫，配 color-mix 调 alpha */
+  --glass-rose: rgb(255 248 250 / 0.78);
 }
 
 /* ---- 桃白（默认主题，2026-12-31 全新 UIUX 定版） -------------------------

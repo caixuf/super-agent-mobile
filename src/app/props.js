@@ -23,7 +23,7 @@ export function createProps(ctx) {
     sendText, toast, confirmDlg, applyTheme, clearTraces,
     memory, llm, sync, connect, secretary, parseCaptureIntent,
     getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments, touch = null,
-    chatWithTools = null, toolLayer = null, localLlm = null,
+    chatWithTools = null, toolLayer = null, localLlm = null, openConversation = null,
   } = ctx;
   const goto = route => navigate(route);
 
@@ -320,6 +320,9 @@ export function createProps(ctx) {
         animate: s.animationEnabled !== false,
         stageSpeaking: !!s.chatSpeaking,
         onGoto: cb.goto, onRetry: cb.refreshAll, onAvatarTap: cb.onAvatarTap,
+        conversations: s.conversations || [], searchIndex: s.searchIndex || [],
+        privateMode: !!s.privateMode,
+        onOpenConversation: openConversation,
       };
       case 'chat': return {
         ...base,
@@ -388,7 +391,7 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression', 'animationEnabled', 'intimacy'],
+  home: ['theme', 'counts', 'conversations', 'searchIndex', 'privateMode', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression', 'animationEnabled', 'intimacy'],
   chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],

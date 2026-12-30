@@ -132,28 +132,28 @@ body::-webkit-scrollbar,
  * both=两头都有、空=滚不动或已到头，不渐隐免得末项像被裁。
  * mask 里的 black 只取 alpha 通道，不是主题色。 */
 [data-scroll-fade="x"][data-fade="end"] {
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, var(--mask-solid) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, var(--mask-solid) calc(100% - 28px), transparent);
 }
 [data-scroll-fade="x"][data-fade="start"] {
-  -webkit-mask-image: linear-gradient(to right, transparent, black 28px);
-  mask-image: linear-gradient(to right, transparent, black 28px);
+  -webkit-mask-image: linear-gradient(to right, transparent, var(--mask-solid) 28px);
+  mask-image: linear-gradient(to right, transparent, var(--mask-solid) 28px);
 }
 [data-scroll-fade="x"][data-fade="both"] {
-  -webkit-mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
-  mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, var(--mask-solid) 28px, var(--mask-solid) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, var(--mask-solid) 28px, var(--mask-solid) calc(100% - 28px), transparent);
 }
 [data-scroll-fade="y"][data-fade="end"] {
-  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
-  mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, var(--mask-solid) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, var(--mask-solid) calc(100% - 28px), transparent);
 }
 [data-scroll-fade="y"][data-fade="start"] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 28px);
-  mask-image: linear-gradient(to bottom, transparent, black 28px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--mask-solid) 28px);
+  mask-image: linear-gradient(to bottom, transparent, var(--mask-solid) 28px);
 }
 [data-scroll-fade="y"][data-fade="both"] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 28px, black calc(100% - 28px), transparent);
-  mask-image: linear-gradient(to bottom, transparent, black 28px, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--mask-solid) 28px, var(--mask-solid) calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, var(--mask-solid) 28px, var(--mask-solid) calc(100% - 28px), transparent);
 }
 
 [hidden] {

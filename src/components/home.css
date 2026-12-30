@@ -53,12 +53,12 @@
     radial-gradient(12rem 8rem at 6% 108%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%);
   /* 去面板化后 glow 四边羽化，不露矩形接缝 */
   -webkit-mask-image:
-    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
-    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+    linear-gradient(to right, transparent 0, var(--mask-solid) 12%, var(--mask-solid) 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, var(--mask-solid) 14%, var(--mask-solid) 86%, transparent 100%);
   -webkit-mask-composite: source-in;
   mask-image:
-    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
-    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+    linear-gradient(to right, transparent 0, var(--mask-solid) 12%, var(--mask-solid) 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, var(--mask-solid) 14%, var(--mask-solid) 86%, transparent 100%);
   mask-composite: intersect;
 }
 .home-hero__img {
@@ -67,12 +67,12 @@
   object-fit: cover; object-position: 50% 16%;
   /* 左缘+下缘渐隐融入 hero 底色, 人物右出血贴设计稿; 预留尺寸防 CLS */
   -webkit-mask-image:
-    linear-gradient(to right, transparent 0, black 30%),
-    linear-gradient(to top, transparent 0, black 18%);
+    linear-gradient(to right, transparent 0, var(--mask-solid) 30%),
+    linear-gradient(to top, transparent 0, var(--mask-solid) 18%);
   -webkit-mask-composite: source-in;
   mask-image:
-    linear-gradient(to right, transparent 0, black 30%),
-    linear-gradient(to top, transparent 0, black 18%);
+    linear-gradient(to right, transparent 0, var(--mask-solid) 30%),
+    linear-gradient(to top, transparent 0, var(--mask-solid) 18%);
   mask-composite: intersect;
   user-select: none; pointer-events: none;
 }
@@ -86,16 +86,16 @@
   /* 边缘羽化消矩形接缝（R2 P1-5）：径向 + 左/下线性三层取交集，
      图的四条边都融进深空底，不再露裁切矩形。 */
   -webkit-mask-image:
-    radial-gradient(ellipse 68% 64% at 52% 46%, black 26%, transparent 66%),
-    linear-gradient(to right, transparent 0, black 26%),
-    linear-gradient(to top, transparent 0, black 24%),
-    linear-gradient(to bottom, transparent 0, black 16%);
+    radial-gradient(ellipse 68% 64% at 52% 46%, var(--mask-solid) 26%, transparent 66%),
+    linear-gradient(to right, transparent 0, var(--mask-solid) 26%),
+    linear-gradient(to top, transparent 0, var(--mask-solid) 24%),
+    linear-gradient(to bottom, transparent 0, var(--mask-solid) 16%);
   -webkit-mask-composite: source-in;
   mask-image:
-    radial-gradient(ellipse 68% 64% at 52% 46%, black 26%, transparent 66%),
-    linear-gradient(to right, transparent 0, black 26%),
-    linear-gradient(to top, transparent 0, black 24%),
-    linear-gradient(to bottom, transparent 0, black 16%);
+    radial-gradient(ellipse 68% 64% at 52% 46%, var(--mask-solid) 26%, transparent 66%),
+    linear-gradient(to right, transparent 0, var(--mask-solid) 26%),
+    linear-gradient(to top, transparent 0, var(--mask-solid) 24%),
+    linear-gradient(to bottom, transparent 0, var(--mask-solid) 16%);
   mask-composite: intersect;
 }
 /* 澜姐 hero 光晕溢出盒外与页面底色融合（暧昧酒红光影）。 */
@@ -125,12 +125,12 @@
     radial-gradient(1.5px 1.5px at 30% 78%, color-mix(in srgb, var(--text) 40%, transparent), transparent 100%);
   /* glow 自身四边羽化：不羽化时渐变在盒边缘硬切，露矩形接缝（截图实测） */
   -webkit-mask-image:
-    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
-    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+    linear-gradient(to right, transparent 0, var(--mask-solid) 12%, var(--mask-solid) 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, var(--mask-solid) 14%, var(--mask-solid) 86%, transparent 100%);
   -webkit-mask-composite: source-in;
   mask-image:
-    linear-gradient(to right, transparent 0, black 12%, black 88%, transparent 100%),
-    linear-gradient(to bottom, transparent 0, black 14%, black 86%, transparent 100%);
+    linear-gradient(to right, transparent 0, var(--mask-solid) 12%, var(--mask-solid) 88%, transparent 100%),
+    linear-gradient(to bottom, transparent 0, var(--mask-solid) 14%, var(--mask-solid) 86%, transparent 100%);
   mask-composite: intersect;
 }
 .home--nova .home-hero__name-wrap { white-space: nowrap; }
@@ -299,7 +299,7 @@
   min-height: var(--tap, 2.75rem);
   padding: .45rem 1rem;
   border: 0; border-radius: 99px;
-  background: color-mix(in srgb, var(--accent) 74%, black);
+  background: color-mix(in srgb, var(--accent) 74%, var(--mix-shade));
   color: var(--on-accent);
   font-size: var(--fs-s, .875rem); font-weight: 700;
   transition: transform 160ms ease;
@@ -377,26 +377,26 @@
     width: 34%; max-height: 100%;
     object-position: 50% 30%;
     -webkit-mask-image:
-      linear-gradient(to right, transparent 0, black 18%),
-      linear-gradient(to top, transparent 0, black 12%);
+      linear-gradient(to right, transparent 0, var(--mask-solid) 18%),
+      linear-gradient(to top, transparent 0, var(--mask-solid) 12%);
     mask-image:
-      linear-gradient(to right, transparent 0, black 18%),
-      linear-gradient(to top, transparent 0, black 12%);
+      linear-gradient(to right, transparent 0, var(--mask-solid) 18%),
+      linear-gradient(to top, transparent 0, var(--mask-solid) 12%);
   }
   .home--nova .home-hero__img {
     width: 42%; right: -.5rem; top: -.5rem;
     height: calc(100% + 1rem);
     object-position: 50% 52%;
     -webkit-mask-image:
-      radial-gradient(ellipse 68% 64% at 52% 54%, black 26%, transparent 66%),
-      linear-gradient(to right, transparent 0, black 26%),
-      linear-gradient(to top, transparent 0, black 24%),
-      linear-gradient(to bottom, transparent 0, black 16%);
+      radial-gradient(ellipse 68% 64% at 52% 54%, var(--mask-solid) 26%, transparent 66%),
+      linear-gradient(to right, transparent 0, var(--mask-solid) 26%),
+      linear-gradient(to top, transparent 0, var(--mask-solid) 24%),
+      linear-gradient(to bottom, transparent 0, var(--mask-solid) 16%);
     mask-image:
-      radial-gradient(ellipse 68% 64% at 52% 54%, black 26%, transparent 66%),
-      linear-gradient(to right, transparent 0, black 26%),
-      linear-gradient(to top, transparent 0, black 24%),
-      linear-gradient(to bottom, transparent 0, black 16%);
+      radial-gradient(ellipse 68% 64% at 52% 54%, var(--mask-solid) 26%, transparent 66%),
+      linear-gradient(to right, transparent 0, var(--mask-solid) 26%),
+      linear-gradient(to top, transparent 0, var(--mask-solid) 24%),
+      linear-gradient(to bottom, transparent 0, var(--mask-solid) 16%);
   }
   .home-hero__text { max-width: 72%; padding: .8rem 0 .8rem 1.1rem; }
   .home-hero__date { margin-bottom: .3rem; font-size: .76rem; }
@@ -455,11 +455,11 @@
   background:
     radial-gradient(15rem 9rem at 86% 10%,color-mix(in srgb,var(--accent-2) 30%,transparent),transparent 62%),
     radial-gradient(11rem 7rem at 8% 104%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 62%);
-  -webkit-mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%);
-  mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%)}
+  -webkit-mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,var(--mask-solid) 42%,transparent 78%);
+  mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,var(--mask-solid) 42%,transparent 78%)}
 .home--nova .home-hero__glow{opacity:.9;
-  -webkit-mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%);
-  mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,black 42%,transparent 78%)}
+  -webkit-mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,var(--mask-solid) 42%,transparent 78%);
+  mask-image:radial-gradient(ellipse 92% 88% at 50% 46%,var(--mask-solid) 42%,transparent 78%)}
 .home--assistant .home-hero__glow{opacity:.5}
 .home-hero__stage{right:-.5rem;width:min(56%,19.5rem);aspect-ratio:3/4;top:48%}
 .home--companion .home-hero__stage{width:min(60%,20.5rem)}
@@ -608,16 +608,14 @@
   background:var(--ok);border:2.5px solid var(--surface);
 }
 .home-row__presence.is-off{background:var(--border-strong)}
+/* 服务图标单色相（两席硬伤）：全行同一陶土玫浅底+深玫字形，
+   只靠字形区分，不堆金/绿/墨/紫多色相；色彩精致克制。 */
 .home-row__svc{
   width:48px;height:48px;border-radius:var(--radius-av);flex:none;
-  display:flex;align-items:center;justify-content:center;color:var(--on-accent);
-  background:var(--accent);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--accent-text);background:var(--accent-soft);
 }
 .home-row__svc-ic{width:24px;height:24px}
-.home-row__svc--gold{background:var(--gold)}
-.home-row__svc--sage{background:var(--ok)}
-.home-row__svc--ink{background:var(--text);color:var(--bg)}
-.home-row__svc--plum{background:var(--muted)}
 .home-row__mid{flex:1;min-width:0;display:flex;flex-direction:column}
 .home-row__name{
   font-size:1.03125rem;font-weight:var(--fw-medium);
@@ -635,7 +633,48 @@
   font-size:var(--fs-xs);color:var(--placeholder);margin-top:2px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.home-row__meta{flex:none;align-self:flex-start;padding-top:4px}
+.home-row__meta{
+  flex:none;align-self:flex-start;padding-top:4px;
+  display:flex;flex-direction:column;align-items:flex-end;gap:5px;
+}
+.home-row__time{font-size:var(--fs-xs);color:var(--placeholder);white-space:nowrap}
+.home-row__prev.is-unread{color:var(--text);font-weight:var(--fw-semibold)}
+.home-row__cur{
+  font-size:0.65625rem;font-weight:var(--fw-semibold);color:var(--accent-text);
+  background:var(--accent-soft);padding:1.5px 6px;border-radius:99px;
+}
+.home-row__avbadge{
+  position:absolute;right:-6px;top:-6px;min-width:18px;height:18px;
+  padding:0 5px;border-radius:99px;background:var(--badge-bg);color:var(--badge-text);
+  font-size:0.6875rem;font-weight:var(--fw-semibold);
+  display:inline-flex;align-items:center;justify-content:center;
+  border:2px solid var(--surface);
+}
+.home-row--pin .home-row__avbadge{border-color:var(--surface-2)}
+.home-msg__list[hidden],.home-msg__results[hidden]{display:none}
+.home-msg__results{background:var(--surface)}
+.home-hit{
+  display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  padding:11px var(--space-4);position:relative;background:transparent;
+  border:0;font:inherit;color:var(--text);cursor:pointer;min-height:60px;
+}
+.home-hit:active{background:var(--surface-2)}
+.home-hit::after{
+  content:"";position:absolute;left:var(--space-4);right:0;bottom:0;
+  height:1px;background:var(--border);
+}
+.home-hit:last-child::after{display:none}
+.home-hit__tag{
+  flex:none;font-size:var(--fs-xs);font-weight:var(--fw-semibold);
+  color:var(--accent-text);background:var(--accent-soft);
+  padding:2px 7px;border-radius:99px;
+}
+.home-hit__mid{flex:1;min-width:0;display:flex;flex-direction:column}
+.home-hit__title{font-size:var(--fs-m);font-weight:var(--fw-medium)}
+.home-hit__text{
+  font-size:0.84375rem;color:var(--muted);margin-top:2px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 .home-row__badge{
   min-width:18px;height:18px;padding:0 5px;border-radius:99px;
   background:var(--badge-bg);color:var(--badge-text);
@@ -647,3 +686,6 @@
   text-align:center;color:var(--placeholder);font-size:var(--fs-xs);
   padding:16px 30px;line-height:1.6;
 }
+/* 搜索热区 ≥44（tap-render 真量测）：容器与输入框同高 */
+.home-msg__search{height:44px}
+.home-msg__search-in{align-self:stretch}

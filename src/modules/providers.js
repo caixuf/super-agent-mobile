@@ -947,7 +947,8 @@ export async function discoverModels({
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ctrl.abort(); },
     Math.min(Math.max(timeoutMs, 1), 2147483647));
-  timer.unref?.();
+  // 不 unref：被 await 的超时/落盘定时器须 ref 住事件循环，
+  // 否则 Node 下进程可在 promise pending 时退出（全量测试 cancelled 根因）。
   const onAbort = () => ctrl.abort();
   signal?.addEventListener?.('abort', onAbort, { once: true });
   if (signal?.aborted) ctrl.abort();

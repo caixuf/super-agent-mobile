@@ -714,7 +714,7 @@ for (let i = 0; i < attempts; i++) {
 if (privatePaused()) return { outcome: 'private-paused', polls: i, seen };
 if (i > 0) {
 const wait = Math.min(pollMs * 1.5 ** (i - 1), 10000);
-await new Promise((r) => { const t = setTimeout(r, wait); t?.unref?.(); });
+await new Promise((r) => setTimeout(r, wait)); // 不 unref：轮询 sleep 被 await
 }
 let tasks;
 try { ({ tasks } = await connect.listTasks()); } catch { errors += 1; continue; }

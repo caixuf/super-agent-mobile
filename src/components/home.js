@@ -16,6 +16,7 @@ import {
   readSceneOverride, writeSceneOverride,
 } from '../modules/expression.js';
 import { lifeNowFor, dailyMoodFor } from '../modules/alive.js';
+import { searchIndex as runSearch, formatMessageTime } from '../modules/conversations.js';
 
 const ICON_ALIAS = {
   cal: 'calendar', chev: 'chevron-right', alert: 'alert-triangle',
@@ -128,6 +129,11 @@ function normalize(props) {
     onRetry: typeof p.onRetry === 'function' ? p.onRetry : null,
     onAvatarTap: typeof p.onAvatarTap === 'function' ? p.onAvatarTap : null,
     assistantId: asst?.presetId || '',
+    // 多形象会话行 + 真搜索索引（装配层喂真源；缺省回落单行旧口径）
+    conversations: Array.isArray(p.conversations) ? p.conversations : [],
+    searchEntries: Array.isArray(p.searchIndex) ? p.searchIndex : [],
+    privateMode: !!p.privateMode,
+    onOpenConversation: typeof p.onOpenConversation === 'function' ? p.onOpenConversation : null,
   };
 }
 
@@ -367,16 +373,21 @@ export function mountHome(root, props) {
   }
 
 
-  // 桃白屏 01 消息列表：置顶她（点进聊天 02）+ 服务行（记忆/日程/动态/
-  // 秘书/主机），预览与角标全是真计数/真状态，不编未读不编时间。
+  // 桃白屏 01 消息列表：多形象会话行（当前置顶，其余按真最后消息
+  // 时间倒序；预览=真最后一条、时间=真 at、未读=主动账真计数，
+  // 装配层 conversations 真源）+ 服务行（记忆/日程/动态/秘书/主机，
+  // 图标单色相陶土玫浅底）。搜索真搜聊天正文/记忆/日程索引，
+  // 私密模式索引为空、只筛行名并明说。
   function messageList() {
     const wrap = el('div', 'home-msg');
     const search = el('label', 'home-msg__search');
     search.append(icon('search', 'home-msg__search-ic'));
     const input = el('input', 'home-msg__search-in');
     input.type = 'search';
-    input.placeholder = '搜索她说过的话、记忆、日程';
-    input.setAttribute('aria-label', '搜索消息、记忆与日程');
+    input.placeholder = p.privateMode ? '私密模式 · 只按名字找' : '搜索她说过的话、记忆、日程';
+    input.setAttribute('aria-label', p.privateMode
+      ? '私密模式，搜索只按名字筛选，不搜聊天与记忆正文'
+      : '搜索聊天记录、记忆与日程');
     search.append(input);
     wrap.append(search);
 
@@ -385,27 +396,42 @@ export function mountHome(root, props) {
     const summary = summaryParts(p).map(t => typeof t === 'string' ? t : (t.num || t.keep || '')).join('');
     const life = p.assistantId
       ? `${lifeNowFor(p.assistantId).statusLine} · 今天${dailyMoodFor(p.assistantId).label}` : '';
+    // 会话行：有真源用真源；无真源（旧装配/单测）回落当前形象一行，
+    // 预览用今日总结，不编最后消息/时间/未读。
+    const convRows = p.conversations.length ? p.conversations.map((c) => ({
+      key: `chat-${c.id}`, goto: 'chat', personaId: c.id, pin: !!c.current,
+      avatar: c.avatarSrc || p.avatarSrc, name: c.name,
+      lv: c.lv || (c.current && p.intimacyMode === 'companion' && p.intimacyView
+        ? `${p.intimacyView.levelName} ${p.intimacyView.score}` : ''),
+      prev: c.preview || (c.current ? summary : '还没聊过，点开跟她说句话'),
+      sub: c.current ? life : '',
+      time: c.timeLabel || '', badge: c.unread || 0,
+      presence: c.current ? p.online : null,
+    })) : [{
+      key: 'chat', goto: 'chat', personaId: p.assistantId || '', pin: true,
+      avatar: p.avatarSrc, name: p.copy.name,
+      lv: p.intimacyMode === 'companion' && p.intimacyView
+        ? `${p.intimacyView.levelName} ${p.intimacyView.score}` : '',
+      prev: summary, sub: life, time: '', badge: 0, presence: p.online,
+    }];
     const rows = [
-      { key: 'chat', goto: 'chat', pin: true, avatar: p.avatarSrc,
-        name: p.copy.name,
-        lv: p.intimacyMode === 'companion' && p.intimacyView ? `${p.intimacyView.levelName} ${p.intimacyView.score}` : '',
-        prev: summary, sub: life, badge: 0, presence: p.online },
-      { key: 'memory', goto: 'memory', icon: 'heart-fill', tone: 'rose', name: '记忆',
+      ...convRows,
+      { key: 'memory', goto: 'memory', icon: 'heart-fill', name: '记忆',
         prev: p.counts.memoryCandidate > 0
           ? `${p.counts.memoryCandidate} 条等你确认 · 已记住 ${p.counts.memoryActive} 件`
           : `已记住 ${p.counts.memoryActive} 件 · 都在本机`,
         badge: p.counts.memoryCandidate },
-      { key: 'tasks', goto: 'tasks', icon: 'cal', tone: 'gold', name: '日程提醒',
+      { key: 'tasks', goto: 'tasks', icon: 'cal', name: '日程提醒',
         prev: p.counts.tasksOverdue > 0
           ? `${p.counts.tasksOverdue} 件已逾期 · 今日还剩 ${p.counts.tasksOpen} 件`
           : (p.counts.tasksOpen > 0 ? `今日还剩 ${p.counts.tasksOpen} 件` : '今天没有待办，安心'),
         badge: p.counts.tasksOverdue },
-      { key: 'moments', goto: 'moments', icon: 'image', tone: 'sage', name: '她的动态',
+      { key: 'moments', goto: 'moments', icon: 'image', name: '她的动态',
         prev: p.counts.momentsUnread > 0 ? `${p.counts.momentsUnread} 条新动态等你看` : '看看她今天的生活',
         badge: p.counts.momentsUnread },
-      { key: 'secretary', goto: 'secretary', icon: 'bell', tone: 'ink', name: '贴身秘书',
+      { key: 'secretary', goto: 'secretary', icon: 'bell', name: '贴身秘书',
         prev: p.counts.needYou > 0 ? `${p.counts.needYou} 件事需要你` : '提醒与捕获都安顿好了', badge: 0 },
-      { key: 'connect', goto: 'connect', icon: 'sparkles', tone: 'plum', name: '连接主机',
+      { key: 'connect', goto: 'connect', icon: 'sparkles', name: '连接主机',
         prev: '借电脑的能力办重活 · 可选', badge: 0 },
     ];
     for (const r of rows) {
@@ -414,9 +440,11 @@ export function mountHome(root, props) {
       b.dataset.action = 'goto';
       b.dataset.goto = r.goto;
       b.dataset.key = r.key;
+      if (r.personaId) b.dataset.personaId = r.personaId;
       b.dataset.search = `${r.name} ${r.prev}`;
       b.setAttribute('role', 'listitem');
-      b.setAttribute('aria-label', `${r.name}，${r.prev}`);
+      b.setAttribute('aria-label',
+        `${r.name}，${r.prev}${r.time ? `，${r.time}` : ''}${r.badge > 0 ? `，${r.badge} 条未读` : ''}`);
       if (r.avatar) {
         const aw = el('span', 'home-row__avwrap');
         const img = el('img', 'home-row__av');
@@ -426,9 +454,12 @@ export function mountHome(root, props) {
         if (r.presence != null) {
           aw.append(el('i', `home-row__presence${r.presence ? '' : ' is-off'}`));
         }
+        if (r.badge > 0 && r.personaId) {
+          aw.append(el('span', 'home-row__avbadge', String(Math.min(r.badge, 99))));
+        }
         b.append(aw);
       } else {
-        const ic = el('span', `home-row__svc home-row__svc--${r.tone}`);
+        const ic = el('span', 'home-row__svc');
         ic.append(icon(r.icon, 'home-row__svc-ic'));
         b.append(ic);
       }
@@ -436,28 +467,71 @@ export function mountHome(root, props) {
       const nameRow = el('span', 'home-row__name');
       nameRow.append(el('span', '', r.name));
       if (r.lv) nameRow.append(el('span', 'home-row__lv', r.lv));
+      if (r.pin && p.conversations.length > 1) {
+        nameRow.append(el('span', 'home-row__cur', '当前'));
+      }
       mid.append(nameRow);
-      mid.append(el('span', 'home-row__prev', r.prev));
+      mid.append(el('span', `home-row__prev${r.badge > 0 && r.personaId ? ' is-unread' : ''}`, r.prev));
       if (r.sub) mid.append(el('span', 'home-row__sub', r.sub));
       b.append(mid);
       const meta = el('span', 'home-row__meta');
-      if (r.badge > 0) meta.append(el('span', 'home-row__badge', String(Math.min(r.badge, 99))));
+      if (r.time) meta.append(el('span', 'home-row__time', r.time));
+      if (r.badge > 0 && !r.personaId) {
+        meta.append(el('span', 'home-row__badge', String(Math.min(r.badge, 99))));
+      }
       b.append(meta);
       list.append(b);
     }
-    const empty = el('p', 'home-msg__empty', '没找到这一行，换个词试试');
+    // 真搜索结果区：命中聊天正文/记忆/日程，点进对应屏（聊天切形象）。
+    const results = el('div', 'home-msg__results');
+    results.setAttribute('role', 'list');
+    results.hidden = true;
+    const empty = el('p', 'home-msg__empty', '没找到，换个词试试');
     empty.hidden = true;
+    const KIND_LABEL = { chat: '聊天', memory: '记忆', task: '日程' };
     input.addEventListener('input', () => {
       const q = input.value.trim();
+      if (!q) {
+        list.hidden = false; results.hidden = true; empty.hidden = true;
+        for (const row of list.querySelectorAll('.home-row')) row.hidden = false;
+        return;
+      }
+      const hits = runSearch(p.searchEntries, q);
+      if (hits.length) {
+        list.hidden = true; empty.hidden = true; results.hidden = false;
+        results.replaceChildren(...hits.map((h) => {
+          const b = el('button', 'home-hit m-press-soft');
+          b.type = 'button';
+          b.dataset.action = 'goto';
+          b.dataset.goto = h.goto;
+          b.dataset.key = `hit-${h.kind}-${h.personaId || h.goto}`;
+          if (h.personaId) b.dataset.personaId = h.personaId;
+          b.setAttribute('role', 'listitem');
+          b.setAttribute('aria-label', `${KIND_LABEL[h.kind] || ''}，${h.title}，${h.text}`);
+          b.append(el('span', 'home-hit__tag', KIND_LABEL[h.kind] || ''));
+          const mid = el('span', 'home-hit__mid');
+          mid.append(el('span', 'home-hit__title', h.title));
+          mid.append(el('span', 'home-hit__text', h.text));
+          b.append(mid);
+          const tl = h.at ? formatMessageTime(h.at) : '';
+          if (tl) b.append(el('span', 'home-row__time', tl));
+          return b;
+        }));
+        return;
+      }
+      // 索引无命中：退回行名/预览筛选（服务行与形象名仍可找），
+      // 两边都空才明说没找到，不假装搜过正文。
+      results.hidden = true;
       let shown = 0;
       for (const row of list.querySelectorAll('.home-row')) {
-        const hit = !q || row.dataset.search.includes(q);
+        const hit = row.dataset.search.toLowerCase().includes(q.toLowerCase());
         row.hidden = !hit;
         if (hit) shown++;
       }
+      list.hidden = shown === 0;
       empty.hidden = shown > 0;
     });
-    wrap.append(list, empty);
+    wrap.append(list, results, empty);
     wrap.append(el('p', 'home-msg__foot',
       `${p.greeting} · ${p.dateLabel} · 记忆与待办只存在这台手机里`));
     return wrap;
@@ -504,6 +578,12 @@ export function mountHome(root, props) {
     const b = e.target.closest('button[data-action]');
     if (!b || !root.contains(b)) return;
     if (b.dataset.action === 'retry') { p.onRetry?.(); return; }
+    // 会话行/搜索命中带 personaId：切到她再进聊天（装配层清未读）；
+    // 无回调时回落普通跳转，不丢点击。
+    if (b.dataset.personaId && p.onOpenConversation) {
+      p.onOpenConversation(b.dataset.personaId);
+      return;
+    }
     if (b.dataset.goto) p.onGoto(b.dataset.goto);
   }
 
@@ -527,9 +607,12 @@ export function mountHome(root, props) {
         stageVideo: x.stageVideo, animate: x.animate,
         intimacyMode: x.intimacyMode, personaGreeting: x.personaGreeting,
         intimacyView: x.intimacyView, assistantId: x.assistantId,
+        conversations: x.conversations, searchEntries: x.searchEntries,
+        privateMode: x.privateMode,
       });
       if (sig(next) === sig(prev)
-        && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry) return;
+        && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry
+        && next.onOpenConversation === prev.onOpenConversation) return;
       // 只变形象状态：原地 update 舞台，动画不重启、视频不重载
       const sigNoState = (x) => sig({ ...x, stageState: '', stageSpeaking: false });
       if (stageHandle && sigNoState(next) === sigNoState(prev)) {

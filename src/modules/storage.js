@@ -342,7 +342,7 @@ export function createStorage(env = {}) {
     if (flushTimer) clearTimeout(flushTimer);
     const wait = Math.min(debounceMs, Math.max(0, MAX_PENDING_MS - (now - firstPendingAt)));
     flushTimer = setTimeout(() => { flushTimer = null; void doFlush().catch(() => {}); }, wait);
-    if (typeof flushTimer.unref === 'function') flushTimer.unref();
+    // 不 unref：待落盘 flush 须 ref 住事件循环，退出前真落盘。
   }
 
   async function doFlush() {

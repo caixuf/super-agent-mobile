@@ -83,8 +83,8 @@
   color: var(--on-accent);
   background: var(--grad-accent, linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent) 82%, black),
-    color-mix(in srgb, var(--accent) 94%, black)
+    color-mix(in srgb, var(--accent) 82%, var(--mix-shade)),
+    color-mix(in srgb, var(--accent) 94%, var(--mix-shade))
   ));
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;

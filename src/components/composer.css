@@ -130,8 +130,8 @@
   color: var(--on-accent);
   background: var(--grad-accent, linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent) 82%, black),
-    color-mix(in srgb, var(--accent) 94%, black)
+    color-mix(in srgb, var(--accent) 82%, var(--mix-shade)),
+    color-mix(in srgb, var(--accent) 94%, var(--mix-shade))
   ));
   box-shadow: var(--glow, 0 6px 16px color-mix(in srgb, var(--accent) 38%, transparent));
   cursor: pointer;
@@ -187,8 +187,8 @@
 .composer__send.is-busy:disabled {
   background: var(--grad-accent, linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent) 82%, black),
-    color-mix(in srgb, var(--accent) 94%, black)
+    color-mix(in srgb, var(--accent) 82%, var(--mix-shade)),
+    color-mix(in srgb, var(--accent) 94%, var(--mix-shade))
   ));
   color: var(--on-accent);
   box-shadow: var(--glow, 0 6px 16px color-mix(in srgb, var(--accent) 38%, transparent));
@@ -313,7 +313,7 @@
 .composer__preview-del {
   position: absolute; top: -10px; right: -10px; width: 44px; height: 44px; min-width: 44px; min-height: 44px;
   background-clip: content-box; padding: 12px; box-sizing: border-box;
-  border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff;
+  border: 0; border-radius: 50%; background: color-mix(in srgb, var(--mix-shade) 55%, transparent); color: var(--on-image);
   font-size: 14px; line-height: 1; cursor: pointer;
 }
 .composer__preview-note { font-size: 12px; color: var(--muted); }
@@ -351,3 +351,6 @@
 .composer__send:active:not(:disabled){background:var(--accent-2)}
 .composer__pop{background:var(--surface-2);border-top:1px solid var(--border)}
 .composer__pop-item,.composer__attach-item{background:var(--surface);box-shadow:var(--shadow-s)}
+/* 输入热区 ≥44（tap-render 真量测） */
+.composer__field{min-height:var(--tap)}
+.composer__field textarea{min-height:var(--tap);box-sizing:border-box}

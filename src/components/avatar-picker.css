@@ -442,6 +442,6 @@
   position: absolute; top: .35rem; right: .35rem; z-index: 2;
   min-width: 1.25rem; height: 1.25rem; padding: 0 .3rem;
   display: grid; place-items: center; border-radius: 99px;
-  background: var(--danger, var(--accent)); color: #fff;
+  background: var(--danger); color: var(--on-danger);
   font-size: var(--fs-xs, .75rem); font-style: normal; font-weight: 700;
 }

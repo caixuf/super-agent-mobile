@@ -411,16 +411,22 @@ async function runExtraction(userText, assistantText, opts) {
   try {
     const call = Promise.resolve().then(() => chat(messages, () => {}, { signal: opts.signal, timeoutMs }));
     call.catch(() => {}); // 超时后底层仍可能 reject，避免 unhandled rejection
-    raw = await Promise.race([
-      call,
-      new Promise((_, reject) => {
-        const t = setTimeout(
-          () => reject(saError(ERR.LLM_TIMEOUT, `抽取超时（>${timeoutMs}ms）`, { retryable: true })),
-          timeoutMs,
-        );
-        if (typeof t.unref === 'function') t.unref();
-      }),
-    ]);
+    let timeoutTimer = null;
+    try {
+      raw = await Promise.race([
+        call,
+        new Promise((_, reject) => {
+          // 不 unref：超时定时器被 await，须 ref 住事件循环；
+          // race 落定后 finally 清掉，不拖进程退出。
+          timeoutTimer = setTimeout(
+            () => reject(saError(ERR.LLM_TIMEOUT, `抽取超时（>${timeoutMs}ms）`, { retryable: true })),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    }
   } catch (err) {
     // extraction/failed 已并入 errors.js 冻结枚举（集成收口）：未分类异常不冒充 llm/network
     return finish([], freshDropped(), asSaError(err, ERR.EXTRACTION_FAILED, '抽取失败：模型调用异常'));

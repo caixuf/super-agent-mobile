@@ -24,7 +24,8 @@ import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
 import { createGreeting, formatGreetingLedger, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
-import { loadJealousy, loadThread, appendProactiveMessage } from '../modules/chat-threads.js';
+import { loadJealousy, loadThread, loadThreads, appendProactiveMessage } from '../modules/chat-threads.js';
+import { buildConversations, buildSearchIndex } from '../modules/conversations.js';
 import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
@@ -1253,6 +1254,22 @@ export function createAssembly(ctx) {
     return { text: '这个动作我做不了。' };
   };
 
+  // 消息列表点形象行：切到她（独立聊天线）+ 清她的未读账 + 进聊天。
+  // 无效 id setPreset 抛错明说，不乱切不假装已打开。
+  function openConversation(personaId) {
+    try {
+      if (avatarStore.currentAssistant().presetId !== personaId) {
+        avatarStore.setPreset(personaId);
+      }
+    } catch (e) {
+      toast(`这个形象打不开：${e?.message || e}`, { type: 'error' });
+      return;
+    }
+    proactive.clearUnread?.(personaId);
+    refreshCounts();
+    getShell().navigate('chat');
+  }
+
   const propsFor = createProps({
     store,
     navigate: route => getShell().navigate(route),
@@ -1263,7 +1280,7 @@ export function createAssembly(ctx) {
     getHostCache: () => hostCache,
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
-    chatTool: handleChatTool, personaDraftAction, moments: momentsApi,
+    chatTool: handleChatTool, personaDraftAction, moments: momentsApi, openConversation,
     touch: {
       tietieActive: () => { try { return activePluginPack(localStorage)?.id === 'tietie'; } catch { return false; } },
       generateLine,
@@ -1325,6 +1342,57 @@ export function createAssembly(ctx) {
     });
     const cur = store.get().counts;
     if (Object.keys(counts).some(k => counts[k] !== cur[k])) store.set({ counts });
+    refreshConversations();
+  }
+
+  // 消息列表真源刷新：多形象行（真最后一条/时间/未读）+ 真搜索索引。
+  // 与计数同节奏（refreshAll/主动落流/切形象都经 refreshCounts）；
+  // 签名没变不 set，避免无谓重渲染。私密模式预览与索引不带正文。
+  function refreshConversations() {
+    try {
+      const current = avatarStore.currentAssistant();
+      const lvOf = (id) => {
+        try {
+          if (avatarStore.getIntimacy(id) !== 'companion') return '';
+          const v = createIntimacy({}).get(id);
+          return `${v.levelName} ${v.score}`;
+        } catch { return ''; }
+      };
+      const personas = [
+        ...ASSISTANT_PRESETS.map((preset) => ({
+          id: preset.id, name: preset.name,
+          avatarSrc: preset.id === current.presetId && current.src
+            ? current.src : preset.avatarSrc,
+          lv: lvOf(preset.id),
+        })),
+        ...customPersonaStore.list().map((c) => ({
+          id: c.id, name: c.name, avatarSrc: c.image || '', lv: lvOf(c.id),
+        })),
+      ];
+      const { threads } = loadThreads(localStorage, current.presetId);
+      let unreadByBot = {};
+      try { unreadByBot = proactive.unreadCounts().byBot || {}; } catch { /* 读不到不编未读 */ }
+      const privateMode = isPrivate();
+      const conversations = buildConversations({
+        personas, threads, unreadByBot,
+        currentId: current.presetId, privateMode,
+      });
+      let memories = [];
+      try {
+        memories = [...(memory.list('active') || []), ...(memory.list('candidate') || [])];
+      } catch { /* 记忆读不到搜索只剩聊天/日程，不编 */ }
+      const searchIndex = buildSearchIndex({
+        personas, threads, memories,
+        tasks: readLocalTasks(localStorage), privateMode,
+      });
+      const prev = store.get();
+      if (JSON.stringify(prev.conversations || []) !== JSON.stringify(conversations)
+        || JSON.stringify(prev.searchIndex || []) !== JSON.stringify(searchIndex)) {
+        store.set({ conversations, searchIndex });
+      }
+    } catch (e) {
+      console.warn('[app] 消息列表真源刷新失败', e?.message || e);
+    }
   }
   let wasPrivate = isPrivate();
   let voicePrivateSent; // 上次真传给 voice-ui 的 privateMode（变化才传）
@@ -1854,6 +1922,7 @@ export function createAssembly(ctx) {
         proactive.clearUnread?.(avatarStore.currentAssistant().presetId);
         refreshCounts();
       }
+      if (s.route === 'home') refreshCounts();
     }
     router.notify(changed);
     if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();

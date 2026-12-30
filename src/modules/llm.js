@@ -1777,8 +1777,7 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
   const sleepImpl = typeof opts.sleep === 'function'
     ? opts.sleep
     : (ms) => new Promise((resolve) => {
-      const t = setTimeout(resolve, ms);
-      t.unref?.();
+      setTimeout(resolve, ms); // 不 unref：sleep 被 await，须 ref 住事件循环
     });
 
   if (!hydrated) await ready; // 未水合不抢跑出站：等确证私密状态（P1 fail-closed）
@@ -1879,7 +1878,7 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
     totalFired = true;
     currentAbort?.('total');
   }, Math.min(opts.timeoutMs, 2147483647));
-  totalTimer?.unref?.();
+  // total/idle 超时定时器不 unref：被 await 的请求须 ref 住事件循环。
 
   const sleepAbortable = async (delay) => {
     const remaining = deadline - now();
@@ -1928,7 +1927,6 @@ async function runChat({ messages: rawMessages, onDelta, options, stream }) {
         if (opts.idleTimeoutMs === Infinity) return;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => abortWith('idle'), Math.min(opts.idleTimeoutMs, 2147483647));
-        idleTimer.unref?.();
       };
       resetIdle(); // 等首字节也算 idle
 

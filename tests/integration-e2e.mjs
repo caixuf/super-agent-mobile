@@ -144,6 +144,14 @@ async function sendChat(text) {
   await click('#composerMount .composer__send, #composerMount button[type=submit]');
 }
 
+// 桃白主框架：聊天是消息列表点入的二级屏，无 #tab-chat。
+async function goChat() {
+  if (await evaluate(`!document.querySelector('#screen-chat').hidden`)) return;
+  await click('#tab-home');
+  await waitFor('消息列表', `!!document.querySelector('#screen-home .home-row--pin')`);
+  await click('#screen-home .home-row--pin');
+  await waitFor('chat 屏', `!document.querySelector('#screen-chat').hidden`);
+}
 const steps = [];
 const step = (name) => { steps.push(name); console.log('✔', name); };
 try {
@@ -156,7 +164,7 @@ try {
   step('首页真渲染（小桃主题）');
   await shot('xiaotao-home-430x932.png');
 
-  await click('#tab-chat');
+  await goChat();
   await waitFor('chat 屏', `!document.querySelector('#screen-chat').hidden`);
   await sendChat('记住我喜欢喝冰美式');
   await waitFor('记下来啦回执', `document.querySelector('#screen-chat').innerText.includes('记下来啦')`);
@@ -170,7 +178,7 @@ try {
 
   await cdp('Page.reload');
   await waitFor('reload boot', `window.__saBooted === true`);
-  await click('#tab-chat');
+  await goChat();
   await sendChat('我喜欢喝什么？');
   await waitFor('本地召回命中', `document.querySelector('#screen-chat').innerText.includes('冰美式')`);
   step('reload 持久 + 本地召回命中');
@@ -179,7 +187,7 @@ try {
   await evaluate(`localStorage.setItem('sa_llm_v1', JSON.stringify({base:${JSON.stringify(origin + '/mock/v1')},key:'test-key',model:'mock-1'}))`);
   await cdp('Page.reload');
   await waitFor('reload2 boot', `window.__saBooted === true`);
-  await click('#tab-chat');
+  await goChat();
   await sendChat('你好，介绍一下你自己');
   await waitFor('mock 流式回复', `document.querySelector('#screen-chat').innerText.includes('模拟模型回复')`, 30000);
   step('聊天流式 mock（SSE 增量渲染）');
@@ -218,7 +226,7 @@ try {
   await waitFor('私密 modeBar', `document.querySelector('.app-shell__modebar').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
   const modeText = await evaluate(`document.querySelector('.app-shell__modebar').innerText`);
   if (/未填模型|还没接/.test(modeText)) throw new Error('私密态 modeBar 假状态文案: ' + modeText);
-  await click('#tab-chat');
+  await goChat();
   await waitFor('私密引导卡', `document.querySelector('#screen-chat').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
   const chatText = await evaluate(`document.querySelector('#screen-chat').innerText`);
   if (/还没接模型 API/.test(chatText)) throw new Error('私密态聊天引导卡假状态文案');
@@ -284,18 +292,18 @@ try {
   await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
 
   // 双主题
-  await evaluate(`document.querySelector('[aria-label="切换到深空皮肤"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到夜桃皮肤"]')?.click()`);
   await waitFor('nova 主题', `document.body.dataset.theme === 'nova'`);
   await click('#tab-home');
   await sleep(600);
   await shot('nova-home-430x932.png');
   step('Nova 主题切换');
-  await evaluate(`document.querySelector('[aria-label="切换到粉白皮肤"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到桃白皮肤"]')?.click()`);
   await waitFor('回小桃', `document.body.dataset.theme === 'xiaotao'`);
 
   // 聊天驱动配置（v1.1）：「换成御姐」本地真执行+回执，不走模型；
   // 主题解绑（2026-12-24）：换形象不换皮肤，theme 保持粉白。
-  await click('#tab-chat');
+  await goChat();
   await sendChat('换成御姐');
   await waitFor('聊天换御姐回执', `document.querySelector('#screen-chat').innerText.includes('换成澜姐了')`);
   await waitFor('聊天换御姐皮肤不变', `document.body.dataset.theme === 'xiaotao'`);
@@ -323,7 +331,7 @@ try {
   await click('#tab-home');
   await sleep(700);
   const land = await evaluate(`(() => {
-    const cards = [...document.querySelectorAll('#screen-home .home-today__row')];
+    const cards = [...document.querySelectorAll('#screen-home .home-row')].slice(0, 2);
     const footer = document.querySelector('#footerMount');
     if (cards.length !== 2 || !footer) return { ok: false, why: 'rows=' + cards.length };
     const bottom = Math.max(...cards.map(c => c.getBoundingClientRect().bottom));
@@ -331,8 +339,8 @@ try {
     return { ok: bottom <= top + 1, bottom: Math.round(bottom), footerTop: Math.round(top) };
   })()`);
   await shot('xiaotao-home-landscape-932x430.png');
-  if (!land.ok) throw new Error(`横屏今天两行未进首屏: ${JSON.stringify(land)}`);
-  step(`横屏今天两行进首屏（行底 ${land.bottom} ≤ footer ${land.footerTop}）`);
+  if (!land.ok) throw new Error(`横屏消息列表前两行未进首屏: ${JSON.stringify(land)}`);
+  step(`横屏消息列表前两行进首屏（行底 ${land.bottom} ≤ footer ${land.footerTop}）`);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 430, height: 932, deviceScaleFactor: 2, mobile: true });
 
   const embed = await evaluate(`window.__sa ? document.body.innerText.slice(0,80) : ''`);

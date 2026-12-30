@@ -380,8 +380,8 @@
   color-mix(in srgb,var(--brand) 20%,transparent) 44%,transparent 68%)}
 .avatar-stage--shape-arch .avatar-stage__dots{top:7%;right:12%}
 .avatar-stage--shape-arch .avatar-stage__ring{
-  -webkit-mask-image:linear-gradient(to bottom,black 90%,transparent 100%);
-  mask-image:linear-gradient(to bottom,black 90%,transparent 100%)}
+  -webkit-mask-image:linear-gradient(to bottom,var(--mask-solid) 90%,transparent 100%);
+  mask-image:linear-gradient(to bottom,var(--mask-solid) 90%,transparent 100%)}
 .avatar-stage--shape-arch .avatar-stage__img,
 .avatar-stage--shape-arch .avatar-stage__video{object-position:44% 22%}
 
