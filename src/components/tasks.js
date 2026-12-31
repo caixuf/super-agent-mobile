@@ -158,6 +158,7 @@ export function mountTasks(el, props = {}) {
   let current = { ...props };
   let destroyed = false;
   let editingId = null;
+  let menuId = null; // 「··」操作菜单展开的待办 id（波4：编辑/删除不常驻外露）
   let hostSeq = 0;
   let undoState = null; // {snapshot, timer}
   let feedbackTimer = null;
@@ -406,21 +407,32 @@ export function mountTasks(el, props = {}) {
     main.append(meta);
 
     const ops = h('span', 'tasks__ops');
-    const editBtn = h('button', 'tasks__icon-btn');
-    editBtn.type = 'button';
-    editBtn.dataset.act = 'edit';
-    editBtn.dataset.id = t.id;
-    editBtn.setAttribute('aria-label', `编辑：${t.b}`);
-    editBtn.title = '编辑';
-    editBtn.innerHTML = iconSvg('pencil', 18);
-    const delBtn = h('button', 'tasks__icon-btn tasks__icon-btn--danger');
-    delBtn.type = 'button';
-    delBtn.dataset.act = 'delete';
-    delBtn.dataset.id = t.id;
-    delBtn.setAttribute('aria-label', `删除：${t.b}`);
-    delBtn.title = '删除';
-    delBtn.innerHTML = iconSvg('trash', 18);
-    ops.append(editBtn, delBtn);
+    const menuBtn = h('button', 'tasks__menu-btn', '··');
+    menuBtn.type = 'button';
+    menuBtn.dataset.act = 'menu';
+    menuBtn.dataset.id = t.id;
+    menuBtn.setAttribute('aria-label', `更多操作：${t.b}`);
+    menuBtn.setAttribute('aria-haspopup', 'menu');
+    menuBtn.setAttribute('aria-expanded', String(menuId === t.id));
+    ops.append(menuBtn);
+    if (menuId === t.id) {
+      const menu = h('span', 'tasks__menu');
+      menu.setAttribute('role', 'menu');
+      const editBtn = h('button', 'tasks__menu-item', '编辑');
+      editBtn.type = 'button';
+      editBtn.dataset.act = 'edit';
+      editBtn.dataset.id = t.id;
+      editBtn.setAttribute('role', 'menuitem');
+      editBtn.setAttribute('aria-label', `编辑：${t.b}`);
+      const delBtn = h('button', 'tasks__menu-item', '删除');
+      delBtn.type = 'button';
+      delBtn.dataset.act = 'delete';
+      delBtn.dataset.id = t.id;
+      delBtn.setAttribute('role', 'menuitem');
+      delBtn.setAttribute('aria-label', `删除：${t.b}`);
+      menu.append(editBtn, delBtn);
+      ops.append(menu);
+    }
 
     li.append(checkLabel, time, main, ops);
     return li;
@@ -753,6 +765,11 @@ export function mountTasks(el, props = {}) {
   }, { signal });
 
   root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && menuId && !editingId) {
+      menuId = null;
+      renderAll();
+      return;
+    }
     if (e.key === 'Escape' && editingId) {
       editingId = null;
       renderAll();
@@ -762,12 +779,23 @@ export function mountTasks(el, props = {}) {
 
   root.addEventListener('click', (e) => {
     const btn = e.target.closest?.('[data-act]');
+    const { act, id } = btn?.dataset || {};
+    if (act === 'menu' && !btn.disabled) {
+      menuId = menuId === id ? null : id;
+      renderAll();
+      return;
+    }
+    // 点菜单外任意处先收菜单；点到别的动作则顺手执行该动作
+    if (menuId && !e.target.closest?.('.tasks__menu')) {
+      menuId = null;
+      if (!btn || btn.disabled) { renderAll(); return; }
+    }
     if (!btn || btn.disabled) return;
-    const { act, id } = btn.dataset;
     if (act === 'toggle') toggleTask(id);
-    else if (act === 'edit') { editingId = id; renderAll(); }
+    else if (act === 'edit') { menuId = null; editingId = id; renderAll(); }
     else if (act === 'edit-cancel') { editingId = null; renderAll(); }
     else if (act === 'delete') {
+      menuId = null;
       const t = tasks.find((x) => x.id === id);
       if (!t) return;
       const snapshot = tasks;

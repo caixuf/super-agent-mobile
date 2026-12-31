@@ -112,6 +112,7 @@ export function mountMemoryItem(root, props) {
   let busy = false;
   let editing = false;
   let confirming = null; // 'forget' | 'reject' | null
+  let menuOpen = false; // 「··」菜单（波4：纠正/忘掉不常驻外露）
   let expanded = false;
   let errorMsg = '';
 
@@ -160,6 +161,17 @@ export function mountMemoryItem(root, props) {
     if (typeof item.score === 'number') {
       const pct = Math.max(0, Math.min(100, Math.round(item.score * 100)));
       head.append(el('span', 'mem-item__score', `相关度 ${pct}%`));
+    }
+    if (mode !== 'candidate' && !editing && !confirming) {
+      const menuBtn = el('button', 'mem-item__menu-btn', '··');
+      menuBtn.type = 'button';
+      menuBtn.dataset.op = 'menu';
+      menuBtn.disabled = busy;
+      menuBtn.setAttribute('aria-label', `更多操作：${excerpt()}`);
+      menuBtn.setAttribute('aria-haspopup', 'menu');
+      menuBtn.setAttribute('aria-expanded', String(menuOpen));
+      menuBtn.addEventListener('click', () => { menuOpen = !menuOpen; render(); }, { signal });
+      head.append(menuBtn);
     }
     root.append(head);
 
@@ -302,9 +314,8 @@ export function mountMemoryItem(root, props) {
       return;
     }
 
-    const ops = el('div', 'mem-item__ops');
     const mkBtn = (key, label, cls, aria, fn) => {
-      const b = el('button', `mem-item__btn ${cls}`, label);
+      const b = el('button', cls, label);
       b.type = 'button';
       b.dataset.op = key;
       b.disabled = busy;
@@ -313,25 +324,30 @@ export function mountMemoryItem(root, props) {
       return b;
     };
     if (mode === 'candidate') {
-      ops.append(mkBtn('approve', busy ? '处理中…' : '确认记住', 'mem-item__btn--primary',
+      const ops = el('div', 'mem-item__ops');
+      ops.append(mkBtn('approve', busy ? '处理中…' : '确认记住', 'mem-item__btn mem-item__btn--primary',
         `确认记住：${excerpt()}`,
         () => run(() => cb.onApprove && cb.onApprove(item.id), '确认失败，再试一次')));
-      ops.append(mkBtn('correct', '先纠正', 'mem-item__btn--ghost',
+      ops.append(mkBtn('correct', '先纠正', 'mem-item__btn mem-item__btn--ghost',
         `纠正候选：${excerpt()}`, () => { editing = true; render(); }));
-      ops.append(mkBtn('reject', '拒绝', 'mem-item__btn--danger-ghost',
+      ops.append(mkBtn('reject', '拒绝', 'mem-item__btn mem-item__btn--ghost',
         `拒绝候选：${excerpt()}`, () => { confirming = 'reject'; render(); }));
-    } else {
-      ops.append(mkBtn('correct', '纠正', 'mem-item__btn--ghost',
-        `纠正：${excerpt()}`, () => { editing = true; render(); }));
-      ops.append(mkBtn('forget', '忘掉', 'mem-item__btn--danger-ghost',
-        `忘掉：${excerpt()}`, () => { confirming = 'forget'; render(); }));
+      root.append(ops);
+    } else if (menuOpen) {
+      const menu = el('div', 'mem-item__menu');
+      menu.setAttribute('role', 'menu');
+      menu.append(mkBtn('correct', '纠正', 'mem-item__menu-item',
+        `纠正：${excerpt()}`, () => { menuOpen = false; editing = true; render(); }));
+      menu.append(mkBtn('forget', '忘掉', 'mem-item__menu-item',
+        `忘掉：${excerpt()}`, () => { menuOpen = false; confirming = 'forget'; render(); }));
+      root.append(menu);
     }
-    root.append(ops);
   }
 
   function focusBtn(op) {
     requestAnimationFrame(() => {
-      const b = root.querySelector(`[data-op="${op}"]`);
+      const b = root.querySelector(`[data-op="${op}"]`)
+        || root.querySelector('[data-op="menu"]');
       if (b) b.focus();
     });
   }

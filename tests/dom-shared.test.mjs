@@ -267,6 +267,7 @@ test('memory-item/health 冒烟：update 早退、忘掉确认、计数一行', 
   const headNode = root.firstElementChild;
   handle.update({ item: { ...item }, mode: 'active' });
   assert.equal(root.firstElementChild, headNode, '同值 update 不重渲染');
+  root.querySelector('[data-op="menu"]').click(); // 波4：忘掉收进「··」
   byText(root, 'button', '忘掉').click();
   assert.match(root.textContent, /确认忘掉/);
   byText(root, 'button', '确认忘掉').click();

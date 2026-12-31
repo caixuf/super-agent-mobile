@@ -32,6 +32,7 @@ export function mountMoments(root, props = {}) {
   let p = normalize(props);
   let destroyed = false;
   let openCommentId = ''; // 展开评论输入的动态 id
+  let menuOpenId = ''; // 「··」浮层展开的动态 id（波4：赞/评论不常驻外露）
   let draft = '';
 
   function snap() {
@@ -109,23 +110,38 @@ export function mountMoments(root, props = {}) {
     foot.append(el('span', 'moments-post__time', fmtWhen(post.createdAt) || ''));
     const acts = el('div', 'moments-post__acts');
     foot.append(acts);
-    const like = el('button', `moments-act m-press${post.liked ? ' is-on' : ''}`);
-    like.type = 'button';
-    like.dataset.action = 'like';
-    like.dataset.id = post.id;
-    like.setAttribute('aria-pressed', String(!!post.liked));
-    like.setAttribute('aria-label', post.liked ? '取消点赞' : '点赞');
-    like.append(iconEl(post.liked ? 'heart-fill' : 'heart', { size: 18 }));
-    like.append(el('span', '', '赞'));
-    acts.append(like);
-    const cmt = el('button', 'moments-act m-press');
-    cmt.type = 'button';
-    cmt.dataset.action = 'comment-open';
-    cmt.dataset.id = post.id;
-    cmt.setAttribute('aria-label', '评论这条动态');
-    cmt.append(iconEl('chat', { size: 18 }));
-    cmt.append(el('span', '', '评论'));
-    acts.append(cmt);
+    if (menuOpenId === post.id) {
+      const menu = el('div', 'moments-menu');
+      menu.setAttribute('role', 'menu');
+      const like = el('button', `moments-menu__item${post.liked ? ' is-on' : ''}`);
+      like.type = 'button';
+      like.dataset.action = 'like';
+      like.dataset.id = post.id;
+      like.setAttribute('role', 'menuitem');
+      like.setAttribute('aria-pressed', String(!!post.liked));
+      like.setAttribute('aria-label', post.liked ? '取消点赞' : '点赞');
+      like.append(iconEl(post.liked ? 'heart-fill' : 'heart', { size: 16 }));
+      like.append(el('span', '', post.liked ? '取消' : '赞'));
+      menu.append(like);
+      const cmt = el('button', 'moments-menu__item');
+      cmt.type = 'button';
+      cmt.dataset.action = 'comment-open';
+      cmt.dataset.id = post.id;
+      cmt.setAttribute('role', 'menuitem');
+      cmt.setAttribute('aria-label', '评论这条动态');
+      cmt.append(iconEl('chat', { size: 16 }));
+      cmt.append(el('span', '', '评论'));
+      menu.append(cmt);
+      acts.append(menu);
+    }
+    const dots = el('button', 'moments-dots', '··');
+    dots.type = 'button';
+    dots.dataset.action = 'menu';
+    dots.dataset.id = post.id;
+    dots.setAttribute('aria-label', '赞或评论');
+    dots.setAttribute('aria-haspopup', 'menu');
+    dots.setAttribute('aria-expanded', String(menuOpenId === post.id));
+    acts.append(dots);
     body.append(foot);
 
     if (post.liked || post.comments.length) {
@@ -201,14 +217,25 @@ export function mountMoments(root, props = {}) {
 
   async function onClick(e) {
     const b = e.target.closest('[data-action]');
-    if (!b || !root.contains(b) || !p.moments) return;
+    if (!b || !root.contains(b)) {
+      if (menuOpenId) { menuOpenId = ''; render(); } // 点浮层外收起
+      return;
+    }
     const action = b.dataset.action;
     const id = b.dataset.id;
+    if (action === 'menu') {
+      menuOpenId = menuOpenId === id ? '' : id;
+      render();
+      return;
+    }
+    if (!p.moments) return;
     if (action === 'like') {
+      menuOpenId = '';
       const r = p.moments.toggleLike(id);
       if (r.ok && r.gained) p.toast('她看见你点赞啦');
       render(); p.onCountsChange();
     } else if (action === 'comment-open') {
+      menuOpenId = '';
       openCommentId = openCommentId === id ? '' : id;
       draft = '';
       render();

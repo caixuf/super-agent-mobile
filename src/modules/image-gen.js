@@ -1,6 +1,6 @@
-// AI 生图适配器（v1.1 线 B，2026-12-21）：给头像/形象多状态生成用。
+// AI 画图适配器（v1.1 线 B，2026-12-21）：给头像/形象多状态生成用。
 // 已核通路只有 MiniMax 国内 H3-Image：
-//   POST https://api.minimax.cn/v1/images/generations（文生图）
+//   POST https://api.minimax.cn/v1/images/generations（文画图）
 //   POST https://api.minimax.cn/v1/images/edits（1~16 张参考图，
 //     JSON images[].image_url，data URI/公网 URL 均可；角色一致性
 //     多状态走这条：先生成主形象，再拿它当参考图出其它状态）
@@ -18,7 +18,7 @@
 // 探活实证（2026-12-21，家里 WSL CCP Plan key）：generations
 // 1K 1:1 真调用 200、8.3 秒、1024×1024 jpeg，URL 立即下载成功
 // （report/avatar-v11/probe/）；edits 仅 mock 覆盖，真调用未探。
-// DeepSeek/Kimi 无生图接口；其余家未适配/未实测，目录 imageGen
+// DeepSeek/Kimi 无画图接口；其余家未适配/未实测，目录 imageGen
 // 标记明说（providers.js），能力判定单源走 imageGenCapability。
 //
 // 出站走 native-http 原生桥（绕 CORS），与 llm/providers 同通道
@@ -28,7 +28,7 @@
 // 图片 URL 时不带 key（签名链接去 CDN 域，带 key=泄漏）。
 // cfg 形态与 llm.cfg/effectiveCfg 对齐（base/key/providerId/
 // presetId/protocol/privateMode），同时认 baseUrl/apiKey 别名，
-// A 线集成传哪种都不炸。私密模式 fail-closed：生图是远程出站，
+// A 线集成传哪种都不炸。私密模式 fail-closed：画图是远程出站，
 // privateMode 开着直接拒绝，不偷走远程。
 
 import { providerById, providerByBase, readBodyCapped, cancelResponseBody } from './providers.js';
@@ -106,7 +106,7 @@ function resolveProvider(providerOrCfg) {
   return null;
 }
 
-// 生图能力判定（UI 显隐/文案单源）：supported 时 reason 是人话
+// 画图能力判定（UI 显隐/文案单源）：supported 时 reason 是人话
 // 说明（含费用与无透明背景），不支持时 reason 说清为什么+怎么办。
 export function imageGenCapability(providerOrCfg) {
   const provider = resolveProvider(providerOrCfg);
@@ -114,7 +114,7 @@ export function imageGenCapability(providerOrCfg) {
     && providerOrCfg.privateMode) {
     return {
       supported: false, providerId: provider?.id || '',
-      reason: '私密模式开着：生图要把提示词发给远程服务，已拒绝；关掉私密模式后再生成。',
+      reason: '私密模式开着：画图要把提示词发给远程服务，已拒绝；关掉私密模式后再生成。',
       costPerImageCny: IMAGE_GEN_COST_PER_IMAGE_CNY,
     };
   }
@@ -125,21 +125,21 @@ export function imageGenCapability(providerOrCfg) {
       costPerImageCny: IMAGE_GEN_COST_PER_IMAGE_CNY,
     };
   }
-  const mark = provider.imageGen || { supported: false, note: '这家生图未适配。' };
+  const mark = provider.imageGen || { supported: false, note: '这家画图还没接好。' };
   return {
     supported: !!mark.supported,
     providerId: provider.id,
     providerLabel: provider.label || provider.id,
     model: mark.model || '',
     adapter: mark.adapter || 'minimax',
-    reason: mark.note || (mark.supported ? '可生图。' : '这家不能生图。'),
+    reason: mark.note || (mark.supported ? '可以画图。' : '这家画不了图。'),
     costPerImageCny: Number.isFinite(mark.costPerImageCny)
       ? mark.costPerImageCny : IMAGE_GEN_COST_PER_IMAGE_CNY,
   };
 }
 
-// 生图端点：目录 base 是聊天口径（MiniMax 国内 .../anthropic），
-// 生图在同 origin 的 /v1/images/*。剥掉已知聊天后缀再拼，避免
+// 画图端点：目录 base 是聊天口径（MiniMax 国内 .../anthropic），
+// 画图在同 origin 的 /v1/images/*。剥掉已知聊天后缀再拼，避免
 // 用户手填 .../v1 或完整 endpoint 时拼双层。
 export function imageGenUrl(base, kind) {
   let raw = String(base || '').trim();
@@ -181,17 +181,17 @@ function classifyStatus(status, detail, key, providerLabel = 'MiniMax 国内') {
   }
   if (status === 404 || status === 405 || status === 501) {
     return new ImageGenError('not-supported',
-      `这家没有生图接口（${status}）：换 MiniMax 国内或 OpenDesign 中国站的 key 才能生图`, opts);
+      `这家画不了图（${status}）：换 MiniMax 国内或 OpenDesign 中国站的 key 才能画图`, opts);
   }
   if (status >= 500) {
     return new ImageGenError('server',
       `对方服务出错（${status}）：不是你的配置问题；这次可能已扣费，稍后确认余额再决定要不要重试`, opts);
   }
   // 400 多为内容审查/参数拒绝：把上游原因（已 scrub）带上屏，
-  // 不然用户只看到「拒绝了」无从改词（2026-12-24 生图坏了复盘）。
+  // 不然用户只看到「拒绝了」无从改词（2026-12-24 画图坏了复盘）。
   const why = detail ? `，上游原因：${scrub(detail, key).slice(0, 120)}` : '';
   return new ImageGenError(status === 400 ? 'content' : 'http',
-    `对方拒绝了生图请求（${status}）${why}。换个日常穿搭/场景说法再试，这次未生成不扣费`, opts);
+    `对方拒绝了画图请求（${status}）${why}。换个日常穿搭/场景说法再试，这次未生成不扣费`, opts);
 }
 
 // 参考图入参归一：字符串（data URI 或 https URL）或
@@ -333,7 +333,7 @@ export async function generateAvatarImages({
   const references = normalizeReferences(referenceImages);
   if (cfg?.privateMode) {
     throw new ImageGenError('private',
-      '私密模式开着：生图要把提示词发给远程服务，已拒绝；关掉私密模式后再生成');
+      '私密模式开着：画图要把提示词发给远程服务，已拒绝；关掉私密模式后再生成');
   }
   const capability = imageGenCapability(cfg);
   if (!capability.supported) {
@@ -341,7 +341,7 @@ export async function generateAvatarImages({
   }
   const key = cfgKey(cfg);
   if (!key) {
-    throw new ImageGenError('no-key', `还没填 key：填上 ${capability.providerLabel || '供应商'} 的 key 才能生图`);
+    throw new ImageGenError('no-key', `还没填 key：填上 ${capability.providerLabel || '供应商'} 的 key 才能画图`);
   }
   const base = cfgBase(cfg) || 'https://api.minimax.cn';
   const url = imageGenUrl(base,
@@ -349,7 +349,7 @@ export async function generateAvatarImages({
   const check = validateEndpoint(url);
   if (!check.ok || check.scheme !== 'https') {
     throw new ImageGenError('insecure',
-      `生图地址不安全，已拒绝带 key 出站：${check.warnings.join('；') || '请使用 https'}`);
+      `画图地址不安全，已拒绝带 key 出站：${check.warnings.join('；') || '请使用 https'}`);
   }
   const model = capability.model || IMAGE_GEN_MODEL;
   // Seedream（OpenDesign 中国站，OpenAI Images 形态）：便宜档
@@ -430,7 +430,7 @@ export async function generateAvatarImages({
       });
     } catch (e) {
       throw classifyAbort(e) || new ImageGenError('network',
-        '连不上生图服务：可能是网络/代理问题；请求可能已到达服务端并计费，确认余额后再重试',
+        '连不上画图服务：可能是网络/代理问题；请求可能已到达服务端并计费，确认余额后再重试',
         { detail: scrub(e?.message || e, key) });
     }
     if (!res.ok) {
@@ -457,7 +457,7 @@ export async function generateAvatarImages({
       const { text: okText, truncated } = await readBodyCapped(
         res, RESPONSE_MAX_BYTES, { race: raceAbort });
       if (truncated) {
-        throw new ImageGenError('too-large', '生图服务返回过大，已拒绝解析');
+        throw new ImageGenError('too-large', '画图服务返回过大，已拒绝解析');
       }
       payload = JSON.parse(okText);
     } catch (e) {

@@ -171,6 +171,13 @@ body[data-theme="xiaotao"] {
   --input-border: var(--border-strong);
   --badge-bg: #d63a3a;
   --badge-text: #ffffff;
+  /* iOS 微信基线（波4 P0，子界面专用，主界面不引用） */
+  --wx-bg: #ededed;            /* 子界面灰底 */
+  --wx-link: #576b95;          /* 朋友圈昵称/评论名 */
+  --wx-menu-bg: #4c4c4c;       /* 朋友圈「··」深色浮层 */
+  --wx-menu-text: #ffffff;
+  --wx-gray: #888888;          /* 次级文字 13pt 灰 */
+  --wx-hairline: rgb(0 0 0 / 0.08);
   --overlay: rgb(27 21 24 / 0.44);
   --skeleton: #e9e2e0;
   --skeleton-shine: rgb(255 255 255 / 0.65);
@@ -267,6 +274,13 @@ body[data-theme="nova"] {
   --input-border: var(--border-strong);
   --badge-bg: #d63a3a;
   --badge-text: #ffffff;
+  /* iOS 微信基线深色对应（波4 P0，子界面专用） */
+  --wx-bg: #171214;
+  --wx-link: #8fa3c8;
+  --wx-menu-bg: #2c2c2e;
+  --wx-menu-text: #ffffff;
+  --wx-gray: #9a8f94;
+  --wx-hairline: rgb(243 236 238 / 0.10);
   --overlay: rgb(10 6 8 / 0.62);
   --skeleton: #2c2126;
   --skeleton-shine: rgb(255 255 255 / 0.10);

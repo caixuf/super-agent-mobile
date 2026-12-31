@@ -428,3 +428,141 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .mem-panel>.mem-panel__field-row:first-of-type .mem-panel__pill{background:var(--surface);color:var(--accent-text)}
 .tasks__badge{min-width:18px;height:18px;padding:0 5px;border-radius:99px;font-size:11px;line-height:18px;text-align:center}
 .tasks__item-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+/* ===== 子界面波4 P0（2026-12-31，iOS 微信狠评 UI6.2/体验6.8 返工）=====
+   P0-1 基线：子屏灰底 + 白面整幅行、行高56、导航44/标题17 semibold、
+   次级13灰、hairline 发丝线、圆角收敛 8-12。
+   P0-2 操作收纳：日程编辑/删除、记忆纠正/忘掉、朋友圈赞/评论
+   全部收进「··」菜单（JS 真渲染，非 CSS 藏）。
+   P0-3 红色收敛：红只留逾期提示与破坏性确认态；徽标/常驻删除字/
+   普通按钮去红。硬线：主界面消息列表/聊天气泡零覆盖；
+   颜色全 token（微信基线色在 tokens 的 --wx-*），深色同规则。 */
+
+/* ---- P0-1 子屏画布：灰底 + 中性灰阶（作用域内 token 重映射，
+   桃色只留主行动/点缀，不再暖米粉污染系统色）---- */
+#screen-me,#screen-memory,#screen-tasks,#screen-discover,#screen-avatar,#screen-connect,#screen-secretary{
+  --bg:var(--wx-bg);--bg-2:var(--wx-bg);
+  --surface-2:color-mix(in srgb,var(--wx-bg) 55%,var(--surface));
+  --surface-3:color-mix(in srgb,var(--wx-bg) 82%,var(--surface));
+  --placeholder:var(--wx-gray);
+  --muted:color-mix(in srgb,var(--text) 62%,var(--surface));
+  --border:color-mix(in srgb,var(--text) 10%,var(--surface));
+  --hairline:var(--wx-hairline);
+  background:var(--wx-bg);
+}
+/* 导航栏：44 + 标题 17 semibold + 灰底 hairline（子屏/二级屏） */
+.phone[data-route="avatar"] .app-shell__topbar,.phone[data-route="discover"] .app-shell__topbar,
+.phone[data-route="me"] .app-shell__topbar,.phone[data-route="tasks"] .app-shell__topbar,
+.phone[data-route="memory"] .app-shell__topbar,.phone[data-route="connect"] .app-shell__topbar,
+.phone[data-route="secretary"] .app-shell__topbar,.phone.is-secondary .app-shell__topbar{
+  background:var(--wx-bg);backdrop-filter:none;-webkit-backdrop-filter:none;
+  border-bottom:.5px solid var(--wx-hairline);min-height:calc(var(--safe-t) + 44px);
+}
+.phone[data-route="moments"] .app-shell__topbar{
+  background:var(--surface);backdrop-filter:none;-webkit-backdrop-filter:none;
+  border-bottom:.5px solid var(--wx-hairline);min-height:calc(var(--safe-t) + 44px);
+}
+.phone[data-route="tasks"] .app-shell__pagetitle,.phone[data-route="memory"] .app-shell__pagetitle,
+.phone[data-route="connect"] .app-shell__pagetitle,.phone[data-route="secretary"] .app-shell__pagetitle,
+.phone[data-route="moments"] .app-shell__pagetitle{font-size:17px;font-weight:600}
+.settings__page-head{background:var(--wx-bg)}
+
+/* 列表组整幅白面（去内嵌卡）：灰底上白组、组间灰缝 */
+#phone>main#screen-discover{padding:12px 0 28px}
+.discover-group,.settings__entries,.settings__menu,.avatar-picker__rows,.avatar-picker__add-list{
+  border-radius:0;border-left:0;border-right:0;box-shadow:none;margin-inline:0;
+}
+.discover-row{padding-inline:16px}
+.avatar-picker__add-search{margin-inline:16px;height:40px;border-radius:8px;box-shadow:none}
+.avatar-picker__search-input{text-align:left}
+
+/* 行高收敛 56 / 主字 16 / 次级 13 灰 */
+.settings__menu-row,.settings__entry-row,.settings__me .settings__entry-row,
+.settings__settings-page .settings__entry-row,.avatar-picker__row,.avatar-picker__menu-row,
+.avatar-picker__friend-row,.avatar-picker__add-list .avatar-picker__friend-row,
+.discover-row,.settings__preset-row,.avatar-picker__voice-pick{min-height:56px}
+.settings__menu-tx b,.settings__entry-title,.discover-row__label,.avatar-picker__friend-name,
+.tasks__item-title,.mem-item__text,.moments-post__text{font-size:16px}
+.settings__menu-tx b,.settings__entry-title,.discover-row__label{font-weight:400}
+.settings__menu-tx small,.avatar-picker__friend-sub,.tasks__item-meta,.tasks__need-tx small,
+.mem-item__meta,.mem-panel__meta,.moments-post__time,.avatar-picker__group-head,
+.avatar-picker__create-view .avatar-picker__hint{font-size:13px;color:var(--wx-gray)}
+.avatar-picker__friend-avatar,.avatar-picker__add-list .avatar-picker__friend-avatar,
+.avatar-picker__fn-ic,.avatar-picker__add-list .avatar-picker__fn-ic{
+  width:40px;height:40px;border-radius:6px;box-shadow:none;
+}
+.avatar-picker__friend-avwrap{width:40px;height:40px}
+.avatar-picker__friend-row::after{left:68px}
+.avatar-picker__group-head{padding:6px 16px}
+
+/* 圆角收敛：卡 12 / 按钮 10 / 头像 6-8 */
+.settings__hero,.settings__model-panel,.avatar-picker__section,.avatar-picker__voices,
+.avatar-picker__gen-cell,.avatar-picker__pick-tile,.tasks__undo,.mem-panel__empty{border-radius:12px}
+.avatar-picker__profile-hero{border-radius:0}
+.avatar-picker__profile-avatar{border-radius:8px}
+.avatar-picker__call-btn,.avatar-picker__call-btn2,.avatar-picker__photo-btn{border-radius:10px}
+.settings__field input,.settings__field textarea{border-radius:10px}
+
+/* ---- P0-2 「··」菜单（日程/记忆白卡浮层，朋友圈微信式深色浮层）---- */
+.tasks__local,.tasks__need{overflow:visible}
+.tasks__ops{position:relative;flex:none}
+.tasks__menu-btn,.mem-item__menu-btn{
+  width:44px;height:44px;border:0;background:transparent;cursor:pointer;
+  color:var(--wx-gray);font-size:20px;font-weight:700;letter-spacing:2px;border-radius:8px;
+}
+.tasks__menu-btn:active,.mem-item__menu-btn:active{background:var(--press-bg)}
+.tasks__menu,.mem-item__menu{
+  position:absolute;right:0;z-index:30;display:flex;flex-direction:column;min-width:132px;
+  background:var(--surface);border:.5px solid var(--wx-hairline);border-radius:10px;
+  box-shadow:var(--shadow-m);overflow:hidden;
+}
+.tasks__menu{top:calc(100% - 2px)}
+.mem-item{position:relative}
+.mem-item__head{display:flex;align-items:center;gap:6px}
+.mem-item__menu-btn{margin-left:auto;margin-right:-12px}
+.mem-item__menu{top:46px;right:12px}
+.tasks__menu-item,.mem-item__menu-item{
+  min-height:48px;padding:0 16px;border:0;background:transparent;cursor:pointer;
+  color:var(--text);font-size:15px;text-align:left;
+}
+.tasks__menu-item+.tasks__menu-item,.mem-item__menu-item+.mem-item__menu-item{
+  border-top:.5px solid var(--wx-hairline);
+}
+.tasks__menu-item:active,.mem-item__menu-item:active{background:var(--press-bg)}
+.moments-post__acts{position:relative;display:flex;align-items:center}
+.moments-dots{
+  width:44px;height:44px;border:0;cursor:pointer;border-radius:6px;
+  background:linear-gradient(var(--surface-2),var(--surface-2)) center/100% 32px no-repeat;
+  color:var(--wx-link);font-size:18px;font-weight:700;letter-spacing:2px;
+}
+.moments-dots:active{background:linear-gradient(var(--press-bg),var(--press-bg)) center/100% 32px no-repeat}
+.moments-menu{
+  position:absolute;right:calc(100% + 8px);top:50%;transform:translateY(-50%);z-index:30;
+  display:flex;background:var(--wx-menu-bg);border-radius:8px;overflow:hidden;box-shadow:var(--shadow-m);
+}
+.moments-menu__item{
+  display:flex;align-items:center;gap:6px;min-height:44px;padding:0 16px;border:0;cursor:pointer;
+  background:transparent;color:var(--wx-menu-text);font-size:14px;white-space:nowrap;
+}
+.moments-menu__item+.moments-menu__item{
+  border-left:.5px solid color-mix(in srgb,var(--wx-menu-text) 25%,transparent);
+}
+.moments-menu__item.is-on{color:var(--brand-2)}
+.moments-post__name,.moments-comment b{color:var(--wx-link)}
+
+/* ---- P0-3 红色收敛：徽标/常驻删除字/普通按钮去红 ---- */
+.tasks__badge{background:var(--accent);color:var(--on-accent);box-shadow:none}
+.discover-row__dot{background:var(--accent);box-shadow:none}
+.avatar-picker__tile-badge{background:var(--accent)}
+.phone[data-route="avatar"] .app-shell__badge,.phone[data-route="discover"] .app-shell__badge,
+.phone[data-route="me"] .app-shell__badge{background:var(--accent)}
+.tasks__clear-done,.tasks__text-btn{color:var(--wx-gray)}
+.tasks__need-row--overdue{color:var(--text)}
+.tasks__need-row--overdue .tasks__need-tx small{color:var(--danger)}
+.tasks__need-done{color:var(--accent-text);background:transparent;border:0}
+.settings__btn--danger-ghost,.settings__btn--traces{color:var(--muted)}
+.avatar-picker__delete-friend{color:var(--text);font-weight:400;border-radius:0}
+.mem-item__btn--danger-ghost{color:var(--muted);border-color:var(--wx-hairline)}
+#screen-connect .prim-btn--danger-soft{
+  color:var(--muted);background:var(--surface);border-color:var(--wx-hairline);
+}

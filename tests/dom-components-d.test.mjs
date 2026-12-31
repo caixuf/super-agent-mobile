@@ -216,7 +216,9 @@ test('tasks mount/添加反馈去重/uid 唯一/撤销 10s/浅比较/destroy', a
   assert.notEqual(root2.querySelector('.tasks__input').id, input.id);
   handle2.destroy();
 
-  // 删除撤销窗口 10 秒播报
+  // 删除撤销窗口 10 秒播报（波4：删除收进「··」菜单，先开菜单）
+  root.querySelectorAll('[data-act="menu"]')[0].click();
+  polyfill(root);
   const del = root.querySelectorAll('[data-act="delete"]')[0];
   del.click();
   polyfill(root);

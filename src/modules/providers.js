@@ -119,8 +119,8 @@ export const PROVIDERS = [
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
-    note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。同一把 key 还管生图和云端朗读（默认真人音色，按字走额度）。',
-    imageGen: { supported: true, model: 'MiniMax-H3-Image', adapter: 'minimax', costPerImageCny: 0.143, note: '同一把 key 可生图，约 ¥0.143/张（1K），无透明背景。' },
+    note: '填 MiniMax 国内站的 key（国内/国际站 key 不通用）。同一把 key 还管画图和云端朗读（默认真人音色，按字走额度）。',
+    imageGen: { supported: true, model: 'MiniMax-H3-Image', adapter: 'minimax', costPerImageCny: 0.143, note: '同一把 key 可以画图，约 ¥0.143/张（1K），无透明背景。' },
     vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
   },
   {
@@ -129,7 +129,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 MiniMax 国际站的 key（国内/国际站 key 不通用）。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, model: 'MiniMax-H3-Image', note: '国际站生图未实测，暂未开放。' },
+    imageGen: { supported: false, model: 'MiniMax-H3-Image', note: '国际站暂时画不了图。' },
     vision: { supported: 'unknown', note: '国际站识图未实测，可试发，失败明说。' },
   },
   {
@@ -138,7 +138,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['deepseek-flash'],
     note: '填 DeepSeek 的 key，注意账户余额。',
-    imageGen: { supported: false, note: 'DeepSeek 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    imageGen: { supported: false, note: 'DeepSeek 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: 'DeepSeek 官方识图未实测，可试发；MiniMax 通道的 deepseek-flash 已探活通。' },
   },
   {
@@ -147,7 +147,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国内站的 key。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    imageGen: { supported: false, note: 'Kimi 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
@@ -156,7 +156,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Kimi（Moonshot）国际站的 key。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: 'Kimi 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    imageGen: { supported: false, note: 'Kimi 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
@@ -165,7 +165,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 Anthropic 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: 'Claude 没有生图接口；想生图换 MiniMax 国内的 key。' },
+    imageGen: { supported: false, note: 'Claude 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: true, note: 'Claude 3/4 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
@@ -174,7 +174,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 OpenAI 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: 'OpenAI 生图本版未适配（未实测）。' },
+    imageGen: { supported: false, note: 'OpenAI 画图还没接好。' },
     vision: { supported: true, note: 'GPT-4o/5 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
@@ -183,7 +183,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填阿里百炼的 key。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: '阿里百炼生图本版未适配（未实测）。' },
+    imageGen: { supported: false, note: '阿里百炼画图还没接好。' },
     vision: { supported: 'unknown', note: '通义 Qwen-VL 系可试发，未实测。' },
   },
   {
@@ -192,7 +192,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'official', verified: false,
     fallbackModels: ['qwen3.7-max', 'deepseek-v4-pro', 'glm-5.2', 'kimi-k2.7-code', 'qwen3.7-plus', 'deepseek-v4-flash', 'qwen3.6-flash'],
     note: '填 Token Plan 专属 key（sk-sp- 开头），和阿里百炼按量的 key/地址都不通用（仅北京地域）。未实测：列表拉不到可手填模型名。注意个人版官方用途限 AI 编程工具与 agent 交互式使用，不适用于自动化脚本、应用后端或批量调用，超范围可能停订阅或封 key。',
-    imageGen: { supported: false, note: 'Token Plan 的图像/语音模型不走文本接口，本版未适配；想生图换 MiniMax 国内的 key。' },
+    imageGen: { supported: false, note: 'Token Plan 的图像/语音模型不走文本接口，本版未适配；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: '取决于所选文本模型是否带视觉，可试发，未实测。' },
   },
   {
@@ -201,7 +201,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: ['glm-5.2', 'glm-5', 'glm-4-9b'],
     note: '填 Z.AI 的 key。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: 'Z.AI 生图本版未适配（未实测）。' },
+    imageGen: { supported: false, note: 'Z.AI 画图还没接好。' },
     vision: { supported: 'unknown', note: 'GLM-4V 系可试发，未实测。' },
   },
   {
@@ -210,7 +210,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'ccp', verified: false,
     fallbackModels: ['ark-code-latest'],
     note: '填火山方舟的 key。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: '火山方舟生图本版未适配（未实测）。' },
+    imageGen: { supported: false, note: '火山方舟画图还没接好。' },
     vision: { supported: 'unknown', note: '豆包视觉系可试发，未实测。' },
   },
   {
@@ -219,7 +219,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
     note: '填 OpenRouter 的 key。未实测：列表拉不到可手填模型名。',
-    imageGen: { supported: false, note: 'OpenRouter 生图本版未适配（未实测）。' },
+    imageGen: { supported: false, note: 'OpenRouter 画图还没接好。' },
     vision: { supported: 'unknown', note: '取决于所选模型是否带 vision，可试发。' },
   },
   {
@@ -228,7 +228,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'official', verified: false,
     fallbackModels: ['glm-5.2', 'deepseek-v4-pro', 'kimi-k2.6'],
     note: '填 OpenCode Go 订阅的 key（opencode.ai 登录后复制），模型列表自动拉。未实测：列表拉不到可手填模型名；其中 MiniMax/Qwen 系走另一套接口，选了聊不通就换 GLM/Kimi/DeepSeek 系。',
-    imageGen: { supported: false, note: 'OpenCode Go 生图未实测，暂未开放；想生图换 MiniMax 国内的 key。' },
+    imageGen: { supported: false, note: 'OpenCode Go 画图未实测，暂未开放；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: '取决于所选模型是否带视觉，可试发，未实测。' },
   },
   {
@@ -236,8 +236,8 @@ export const PROVIDERS = [
     protocol: 'openai', base: 'https://api.opendesign.cn/v1',
     auth: 'api_key', source: 'official', verified: true,
     fallbackModels: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k3', 'minimax-m4', 'qwen3.8-max'],
-    note: '填 OpenDesign 中国站订阅的 key（sk-amr- 开头），模型列表自动拉。2026-12-25 真 key 实测清单 35 个：聊天含 DeepSeek/GLM/Kimi/MiniMax/Qwen/MiMo 多模态系，另有 Seedream 生图与 Seedance/Wan 视频模型在清单内。',
-    imageGen: { supported: true, model: 'seedream-5.0-flash', adapter: 'seedream', costPerImageCny: 0.12, note: '同一把 key 可生图，走 Seedream 5.0-flash 便宜档（钉死不走 pro/旗舰），预估约 ¥0.12/张（1K，实际以 OpenDesign 账单为准），参考图锁脸同接口。' },
+    note: '填 OpenDesign 中国站订阅的 key（sk-amr- 开头），模型列表自动拉。2026-12-25 真 key 实测清单 35 个：聊天含 DeepSeek/GLM/Kimi/MiniMax/Qwen/MiMo 多模态系，另有 Seedream 画图与 Seedance/Wan 视频模型在清单内。',
+    imageGen: { supported: true, model: 'seedream-5.0-flash', adapter: 'seedream', costPerImageCny: 0.12, note: '同一把 key 可以画图，走 Seedream 5.0-flash 便宜档（钉死不走 pro/旗舰），预估约 ¥0.12/张（1K，实际以 OpenDesign 账单为准），参考图锁脸同接口。' },
     vision: { supported: 'unknown', note: '清单声明多款模型支持图片/视频输入，识图可试发，真机样本待验。' },
   },
   {
@@ -246,7 +246,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
     note: '其它 OpenAI 兼容服务，自己填地址；家里 llama.cpp/Ollama 局域网地址填这里，key 可留空或任意填，模型列表自动拉。',
-    imageGen: { supported: false, note: '自定义服务生图未适配。' },
+    imageGen: { supported: false, note: '自定义服务画图还没接好。' },
     vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
   {
@@ -255,7 +255,7 @@ export const PROVIDERS = [
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
     note: '其它 Anthropic 兼容服务，自己填地址；填 key 后同样自动拉模型列表，拉不到可手填模型名。',
-    imageGen: { supported: false, note: '自定义服务生图未适配。' },
+    imageGen: { supported: false, note: '自定义服务画图还没接好。' },
     vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
 ];
