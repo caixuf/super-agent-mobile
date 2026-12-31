@@ -26,7 +26,7 @@ import { createProactive } from '../modules/proactive.js';
 import { createGreeting, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
 import { loadJealousy, loadThread, loadThreads, appendProactiveMessage } from '../modules/chat-threads.js';
 import { buildConversations, buildSearchIndex, totalUnread } from '../modules/conversations.js';
-import { migrateFriends } from '../modules/friend-migrate.js';
+import { migrateFriends, repairOrphanFriends } from '../modules/friend-migrate.js';
 import { createFriendStore } from '../modules/friend-model.js';
 import { buildSystemSignals, mergeConversationRows } from '../modules/friend-scope.js';
 import { parseFriendDeepLink } from '../modules/friend-connect.js';
@@ -1278,12 +1278,35 @@ export function createAssembly(ctx) {
   function friendStore() { return createFriendStore({ storage: localStorage }); }
   // 多好友兼容层（chat-friend.js 约定）：按 friendId 解析好友，
   // 进聊天不切全局当前形象；线 A 好友模型接入时只换这里。
+  // 好友表兜底形象：形象注册表查不到（自定义行坏/丢）但好友表
+  // 有她时，用好友表资料合成形象进聊天，聊天记录不许因形象
+  // 数据坏就打不开（2026-12-31 真机 custom 好友）。
+  function friendTableAssistant(friendId) {
+    try {
+      const f = friendId ? friendStore().getFriend(friendId) : null;
+      if (!f) return null;
+      const name = f.name && f.name !== f.id ? f.name : '新朋友';
+      return {
+        kind: 'custom-persona', presetId: f.id, name,
+        tag: f.tagline || '', theme: 'xiaotao',
+        src: f.avatar || '', heroSrc: f.avatar || '',
+        sub: '在线 · 随时陪你', subOff: '随时陪你',
+        initial: name.charAt(0) || '新', liveSrc: '', homeSub: '',
+        persona: f.persona || '', genPrompt: f.anchor || '',
+        personaId: f.id, personaText: '', greeting: '',
+        voiceStyle: f.voice || 'sweet', fromFriendTable: true,
+      };
+    } catch { return null; }
+  }
   function resolveFriend(friendId) {
     const a = (friendId && avatarStore.assistantById(friendId))
+      || friendTableAssistant(friendId)
       || avatarStore.currentAssistant();
     return {
       ...a, id: a.presetId,
-      personaPrompt: avatarStore.personaPromptFor(a.presetId),
+      personaPrompt: a.fromFriendTable
+        ? (a.persona || `你是用户的个人助理${a.name}。说话像真人：短句、自然、有反应，先接话再办事。只发你说的话，不写动作旁白。`)
+        : avatarStore.personaPromptFor(a.presetId),
       intimacy: avatarStore.getIntimacy(a.presetId),
     };
   }
@@ -1324,7 +1347,8 @@ export function createAssembly(ctx) {
   // （proactive 主动账 + friend-model 会话账，标未读一并清）。
   // 无效 id 明说，不乱切不假装已打开；全局当前形象不动。
   function openConversation(friendId, locate = null) {
-    const friend = friendId ? avatarStore.assistantById(friendId) : null;
+    const friend = friendId
+      ? (avatarStore.assistantById(friendId) || friendTableAssistant(friendId)) : null;
     if (friendId && !friend) {
       toast('这位好友打不开：形象数据不在了', { type: 'error' });
       return;
@@ -1518,7 +1542,10 @@ export function createAssembly(ctx) {
     if (friendMigrateTried) return;
     friendMigrateTried = true;
     try {
-      if (friendStore().isMigrated()) return;
+      if (friendStore().isMigrated()) {
+        try { repairOrphanFriends({ storage: localStorage }); } catch { /* 修复失败不挡列表 */ }
+        return;
+      }
       let memoryItems = [];
       try {
         memoryItems = [...(memory.list('active') || []), ...(memory.list('candidate') || [])];

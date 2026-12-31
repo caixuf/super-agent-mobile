@@ -82,6 +82,36 @@ function sanitizePersona(p) {
     source: p.source === 'photo' ? 'photo' : 'chat', recommendedTheme: p.recommendedTheme === 'nova' ? 'nova' : 'xiaotao',
     aiGenerated: true, createdAt: Number(p.createdAt) || 0 };
 }
+// 本机存量抢救：形象行只要 id 还在就不许整个人消失（图超限/字段
+// 过长/图不是 data URL 时旧清洗整行丢弃 -> 好友表孤儿、点开报
+// 形象数据不在了，2026-12-31 真机 custom 好友）。字段截断、坏图
+// 留空走首字头像；硬线内容仍拒绝。入境清洗 sanitizeCustomPersona
+// 保持严格口径不变，这里只救本机已有数据。
+function salvagePersona(p) {
+  if (!p || !isCustomPersonaId(p.id)) return null;
+  const cut = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/gu, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, max);
+  const value = {
+    name: cut(p.name, 12) || '新朋友',
+    concept: cut(p.concept, 200),
+    appearance: cut(p.appearance, 200),
+    personality: cut(p.personality, 200),
+    relationship: cut(p.relationship, 60),
+    voiceStyle: VOICE_STYLES.includes(p.voiceStyle) ? p.voiceStyle : 'sweet',
+  };
+  if (!value.concept) value.concept = value.name;
+  if (!value.appearance) value.appearance = value.concept;
+  if (HARDLINE.test(`${value.concept} ${value.name} ${value.appearance} ${value.personality}`)) return null;
+  const image = typeof p.image === 'string'
+    && ((p.image.startsWith('data:image/') && p.image.length <= MAX_IMAGE)
+      || (/^https:\/\//.test(p.image) && p.image.length <= 2000))
+    ? p.image : '';
+  return { id: p.id, ...value, image,
+    personaText: String(p.personaText || buildPersonaText(value)).slice(0, 2000),
+    source: p.source === 'photo' ? 'photo' : 'chat',
+    recommendedTheme: p.recommendedTheme === 'nova' ? 'nova' : 'xiaotao',
+    aiGenerated: true, createdAt: Number(p.createdAt) || 0 };
+}
 function sanitizeDraft(d) {
   if (!d || typeof d.id !== 'string') return null;
   const v = validateProposal({ concept: d.concept, name: d.name, appearance: d.appearance, personality: d.personality, relationship: d.relationship, voice_style: d.voiceStyle });
@@ -99,7 +129,8 @@ export function createCustomPersonaStore({ storage, now = () => Date.now() } = {
     try {
       const raw = JSON.parse(store.getItem(CUSTOM_PERSONAS_KEY) || 'null');
       return {
-        personas: (Array.isArray(raw?.personas) ? raw.personas : []).map(sanitizePersona).filter(Boolean),
+        personas: (Array.isArray(raw?.personas) ? raw.personas : [])
+          .map((p) => sanitizePersona(p) || salvagePersona(p)).filter(Boolean),
         drafts: (Array.isArray(raw?.drafts) ? raw.drafts : []).map(sanitizeDraft).filter(Boolean),
       };
     } catch { return { personas: [], drafts: [] }; }

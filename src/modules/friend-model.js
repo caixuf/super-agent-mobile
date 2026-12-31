@@ -36,7 +36,9 @@ export function sanitizeFriend(raw) {
   return {
     id: raw.id,
     name: str(raw.name, 32) || raw.id,
-    avatar: str(raw.avatar ?? raw.avatarSrc, 600_000),
+    // 超限头像宁可留空走首字头像，也不能截断成破图 data URL
+    avatar: (() => { const a = raw.avatar ?? raw.avatarSrc;
+      return typeof a === 'string' && a.length <= 600_000 ? a : ''; })(),
     anchor: str(raw.anchor, 2000),
     voice: str(raw.voice, 64),
     persona: str(raw.persona ?? raw.personaText, 4000),

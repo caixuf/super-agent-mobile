@@ -6,7 +6,7 @@ import {
   createFriendStore, FRIEND_MODEL_KEY, FRIEND_BACKUP_KEY,
 } from '../src/modules/friend-model.js';
 import {
-  migrateFriends, rollbackFriendMigration, planTietieFriendImport,
+  migrateFriends, rollbackFriendMigration, planTietieFriendImport, repairOrphanFriends,
   applyTietieFriendImport, snapshotLegacy,
 } from '../src/modules/friend-migrate.js';
 import {
@@ -506,4 +506,46 @@ test('W3 回归：非法线程 id 折入小桃时逐好友计数累加不覆盖'
   assert.equal(r.ok, true, r.error);
   assert.equal(r.counts.messages, 3);
   assert.equal(r.counts.messagesByFriend.xiaotao, 3);
+});
+
+test('孤儿 custom 好友修复：旧键坏行回填+无旧键从招呼认名，聊天不动', () => {
+  const storage = mem({
+    sa_custom_personas_v1: JSON.stringify({ personas: [{
+      id: 'custom_bad1', name: '小小飞', concept: 'x'.repeat(300),
+      appearance: '长发', image: 'data:image/jpeg;base64,' + 'A'.repeat(700_000),
+      personaText: '小小飞人设', voiceStyle: 'sweet', createdAt: NOW - 9000,
+    }], drafts: [] }),
+    sa_chat_v1: JSON.stringify({ v: 2, threads: {
+      custom_bad1: [{ id: 'b1', role: 'assistant', text: '晚上好，我是小小飞，刚来到你身边。', at: NOW - 8000 }],
+      custom_gone1: [{ id: 'g1', role: 'assistant', text: '晚上好，我是阿梨，刚来到你身边。', at: NOW - 7000 }],
+    } }),
+  });
+  // 模拟已迁移存量：好友表里两行都是孤儿（name=id、无头像）
+  const model = { v: 1, migratedAt: NOW - 1000, source: 'legacy-persona-v1', updatedAt: NOW,
+    friend: [
+      { id: 'xiaotao', name: '小桃', kind: 'preset' },
+      { id: 'custom_bad1', name: 'custom_bad1', kind: 'orphan' },
+      { id: 'custom_gone1', name: 'custom_gone1', kind: 'orphan' },
+    ],
+    conversation: {}, intimacy: {}, moment: [], memory: [],
+    message: [
+      { id: 'b1', friendId: 'custom_bad1', role: 'assistant', body: '晚上好，我是小小飞，刚来到你身边。', ts: NOW - 8000 },
+      { id: 'g1', friendId: 'custom_gone1', role: 'assistant', body: '晚上好，我是阿梨，刚来到你身边。', ts: NOW - 7000 },
+    ] };
+  storage.setItem(FRIEND_MODEL_KEY, JSON.stringify(model));
+  const r = repairOrphanFriends({ storage, now: () => NOW });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.repaired.sort(), ['custom_bad1', 'custom_gone1']);
+  const store = createFriendStore({ storage, now: () => NOW });
+  const bad = store.getFriend('custom_bad1');
+  assert.equal(bad.name, '小小飞');
+  assert.equal(bad.persona, '小小飞人设');
+  assert.equal(bad.avatar, '', '超限头像留空走首字，不截断破图');
+  assert.equal(bad.kind, 'custom');
+  const gone = store.getFriend('custom_gone1');
+  assert.equal(gone.name, '阿梨', '旧键没了从招呼消息认名');
+  assert.match(gone.persona, /阿梨/);
+  assert.equal(store.messagesFor('custom_bad1').length, 1, '聊天不动');
+  const again = repairOrphanFriends({ storage, now: () => NOW });
+  assert.deepEqual(again.repaired, [], '幂等无变化不落盘');
 });

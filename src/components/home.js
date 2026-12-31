@@ -458,9 +458,15 @@ export function mountHome(root, props) {
         b.append(aw);
       } else {
         const aw = el('span', 'home-row__avwrap');
-        const ic = el('span', `home-row__svc home-row__svc--${r.systemKind || r.key}`);
-        ic.append(icon(r.icon, 'home-row__svc-ic'));
-        aw.append(ic);
+        if (r.icon) {
+          const ic = el('span', `home-row__svc home-row__svc--${r.systemKind || r.key}`);
+          ic.append(icon(r.icon, 'home-row__svc-ic'));
+          aw.append(ic);
+        } else {
+          // 无图好友走首字头像（旧逻辑 icon(undefined) 渲染出 'null'）
+          const nm = r.name && !/^custom_/.test(r.name) ? r.name : '新朋友';
+          aw.append(el('span', 'home-row__svc home-row__initial', nm.charAt(0)));
+        }
         if (r.badge > 0) {
           aw.append(el('span', 'home-row__avbadge', String(Math.min(r.badge, 99))));
         }

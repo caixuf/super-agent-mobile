@@ -315,7 +315,8 @@ export function migrateFriends({
   const at = now();
   const store = createFriendStore({ storage: kv, now });
   if (!force && store.isMigrated()) {
-    return { ok: true, already: true, counts: store.counts() };
+    const rep = repairOrphanFriends({ storage: kv, now });
+    return { ok: true, already: true, counts: store.counts(), repaired: rep.repaired || [] };
   }
   let prevModelRaw = null;
   try { prevModelRaw = kv.getItem(FRIEND_MODEL_KEY); } catch { prevModelRaw = null; }
@@ -356,8 +357,9 @@ export function migrateFriends({
       `迁移落盘回读对账没过，已回滚：${post.diffs.join('；') || '回读不是已迁移状态'}`,
       { stage: 'readback', report: post, exportJson, filename });
   }
+  const rep = repairOrphanFriends({ storage: kv, now });
   return {
-    ok: true, already: false,
+    ok: true, already: false, repaired: rep.repaired || [],
     counts: post.counts,
     legacyCounts: built.legacyCounts,
     pinnedFriendId: built.pinnedFriendId,
@@ -372,6 +374,72 @@ export function migrateFriends({
       ? '好友/聊天/亲密度/动态已迁移对账一致；记忆表没注入 memoryItems，本次未迁记忆行（记忆真源未动）'
       : '好友/聊天/亲密度/动态/记忆已迁移并对账一致，旧数据备份保留可回滚',
   };
+}
+
+/** 孤儿好友修复（已迁移存量）：迁移时自定义形象行没进好友表
+ *  （旧键缺失/字段坏）会留下 name=id、头像空、kind=orphan 的行，
+ *  列表显示 ID+null 头像、点开报形象数据不在了（2026-12-31 真机）。
+ *  从旧键原文（不经严格清洗）回填名字/头像/人设；旧键也没有时
+ *  从她最早的招呼消息「我是X」认名字。只补缺、不覆盖已有资料、
+ *  不动聊天/亲密度；无变化不落盘。 */
+export function repairOrphanFriends({ storage, now = () => Date.now() } = {}) {
+  const kv = adaptStorage(storage);
+  const store = createFriendStore({ storage: kv, now });
+  const { model, migrated } = store.load();
+  if (!migrated) return { ok: false, reason: 'not-migrated', repaired: [] };
+  const customRaw = readJson(kv, 'sa_custom_personas_v1');
+  const rawById = new Map((Array.isArray(customRaw?.personas) ? customRaw.personas : [])
+    .filter((c) => c && isFriendId(c.id)).map((c) => [c.id, c]));
+  const avatar = readJson(kv, 'sa_avatar_v1');
+  const overrides = (() => {
+    try {
+      const raw = kv.getItem('sa_system_prompt_v1');
+      return typeof raw === 'string' && raw.trim().startsWith('{')
+        ? JSON.parse(raw)?.overrides || {} : {};
+    } catch { return {}; }
+  })();
+  const repaired = [];
+  for (const f of model.friend) {
+    const raw = rawById.get(f.id);
+    const needs = f.kind === 'orphan' || f.name === f.id
+      || (f.id.startsWith('custom_') && (!f.avatar || !f.persona));
+    if (!needs && !raw) continue;
+    const before = JSON.stringify(f);
+    if (raw) {
+      if ((!f.name || f.name === f.id) && typeof raw.name === 'string' && raw.name.trim()) {
+        f.name = raw.name.trim().slice(0, 32);
+      }
+      const img = raw.image || raw.avatar || raw.avatarSrc || '';
+      if (!f.avatar && typeof img === 'string' && img.length <= 600_000
+        && (img.startsWith('data:image/') || img.startsWith('https://'))) f.avatar = img;
+      if (!f.anchor && raw.appearance) f.anchor = String(raw.appearance).slice(0, 2000);
+      if (!f.voice && raw.voiceStyle) f.voice = String(raw.voiceStyle).slice(0, 64);
+      if (!f.tagline && raw.concept) f.tagline = String(raw.concept).slice(0, 120);
+      if (!f.persona && (raw.personaText || raw.persona)) {
+        f.persona = String(raw.personaText || raw.persona).slice(0, 4000);
+      }
+      if (!f.createdAt && Number(raw.createdAt)) f.createdAt = Number(raw.createdAt);
+    }
+    if (!f.persona && (overrides[f.id] || avatar?.personaTexts?.[f.id])) {
+      f.persona = String(overrides[f.id] || avatar.personaTexts[f.id]).slice(0, 4000);
+    }
+    if (!f.name || f.name === f.id) {
+      const greet = model.message
+        .filter((m) => m.friendId === f.id && m.role === 'assistant')
+        .sort((a, b) => a.ts - b.ts)
+        .map((m) => /我是([^，。！？、\s]{1,12})[，。！？]/.exec(m.body || '')?.[1])
+        .find(Boolean);
+      if (greet) f.name = greet;
+    }
+    if (!f.persona && f.name && f.name !== f.id) {
+      f.persona = `你是用户的个人助理${f.name}（AI 生成形象）。说话像真人：短句、自然、有反应，先接话再办事；结论先行，不油腻、不说教。只发你说的话，不写动作旁白。`;
+    }
+    if (f.id.startsWith('custom_') && f.kind === 'orphan') f.kind = 'custom';
+    if (JSON.stringify(f) !== before) repaired.push(f.id);
+  }
+  if (!repaired.length) return { ok: true, repaired: [] };
+  const saved = store.save(model);
+  return saved.ok ? { ok: true, repaired } : { ok: false, error: saved.error, repaired: [] };
 }
 
 /** 显式回滚：删新模型、按备份恢复旧键（avatar 大图键未备份不动）。
