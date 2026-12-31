@@ -1318,7 +1318,9 @@ export function createAssembly(ctx) {
         avatarSrc: preset.id === cur.presetId && cur.src ? cur.src : preset.avatarSrc,
       })),
       ...customPersonaStore.list().map((c) => ({
-        id: c.id, name: c.name, avatarSrc: c.image || '',
+        id: c.id, name: c.name,
+        avatarSrc: c.name === '小小飞'
+          ? 'assets/presets/xiaoxiaofei-real-avatar.jpg' : (c.image || ''),
       })),
     ];
   }

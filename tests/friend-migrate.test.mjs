@@ -549,3 +549,85 @@ test('孤儿 custom 好友修复：旧键坏行回填+无旧键从招呼认名�
   const again = repairOrphanFriends({ storage, now: () => NOW });
   assert.deepEqual(again.repaired, [], '幂等无变化不落盘');
 });
+
+test('两个小小飞去重合并：真人一位、双源聊天全保留、通讯录同源', () => {
+  const img = 'data:image/jpeg;base64,' + 'B'.repeat(100);
+  const storage = mem({
+    sa_custom_personas_v1: JSON.stringify({ personas: [
+      { id: 'custom_q1', name: '小小飞', concept: 'Q版练剑', appearance: 'Q版',
+        image: img, personaText: 'Q版小小飞人设', voiceStyle: 'sweet', createdAt: NOW - 9000 },
+      { id: 'custom_orphan1', name: '小小飞', concept: '真人', appearance: '江南',
+        image: img, personaText: '真人小小飞人设', voiceStyle: 'sweet', createdAt: NOW - 8000 },
+    ], drafts: [] }),
+    sa_chat_v1: JSON.stringify({ v: 2, threads: {
+      custom_q1: [
+        { id: 'q1', role: 'assistant', text: '想怎么抱我', at: NOW - 5000 },
+        { id: 'dup', role: 'user', text: '同一条', at: NOW - 4000 },
+      ],
+      custom_orphan1: [
+        { id: 'o1', role: 'assistant', text: '晚上好，我是小小飞', at: NOW - 7000 },
+        { id: 'dup', role: 'user', text: '同一条', at: NOW - 4000 },
+      ],
+    } }),
+    sa_intimacy_v1: JSON.stringify({ personas: {
+      custom_q1: { score: 999, turns: 10, facts: 3, updatedAt: NOW - 100 },
+      custom_orphan1: { score: 42, turns: 2, facts: 1, updatedAt: NOW - 200 },
+    } }),
+    sa_avatar_v1: JSON.stringify({ presetId: 'custom_orphan1', personaTexts: {} }),
+    sa_proactive_state_v1: JSON.stringify({ unread: { custom_q1: 1, custom_orphan1: 2 } }),
+    sa_moments_v1: JSON.stringify({ posts: [
+      { id: 'mo1', personaId: 'custom_orphan1', body: '动态', ts: NOW - 3000 },
+    ] }),
+  });
+  const model = { v: 1, migratedAt: NOW - 1000, source: 'legacy-persona-v1', updatedAt: NOW,
+    friend: [
+      { id: 'xiaotao', name: '小桃', kind: 'preset' },
+      { id: 'custom_q1', name: '小小飞', avatar: img, persona: 'Q版小小飞人设', kind: 'custom', createdAt: NOW - 9000 },
+      { id: 'custom_orphan1', name: '小小飞', kind: 'custom', createdAt: NOW - 8000 },
+    ],
+    conversation: {
+      custom_q1: { friendId: 'custom_q1', unread: 1, pinned: true, pinnedAt: NOW - 100 },
+      custom_orphan1: { friendId: 'custom_orphan1', unread: 2 },
+    },
+    intimacy: {
+      custom_q1: { score: 999, turns: 10, facts: 3, mode: 'companion', updatedAt: NOW - 100 },
+      custom_orphan1: { score: 42, turns: 2, facts: 1, mode: 'assistant', updatedAt: NOW - 200 },
+    },
+    moment: [{ id: 'mo1', friendId: 'custom_orphan1', personaId: 'custom_orphan1', body: '动态', ts: NOW - 3000 }],
+    memory: [{ id: 'mem1', friendId: 'custom_orphan1', body: '记得', ts: NOW - 3000 }],
+    message: [
+      { id: 'o1', friendId: 'custom_orphan1', role: 'assistant', body: '晚上好，我是小小飞', ts: NOW - 7000 },
+      { id: 'q1', friendId: 'custom_q1', role: 'assistant', body: '想怎么抱我', ts: NOW - 5000 },
+      { id: 'dup', friendId: 'custom_q1', role: 'user', body: '同一条', ts: NOW - 4000 },
+      { id: 'dup', friendId: 'custom_orphan1', role: 'user', body: '同一条', ts: NOW - 4000 },
+    ] };
+  storage.setItem(FRIEND_MODEL_KEY, JSON.stringify(model));
+  const r = repairOrphanFriends({ storage, now: () => NOW });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.merged.canonical, 'custom_q1');
+  assert.deepEqual(r.merged.removed, ['custom_orphan1']);
+  const store = createFriendStore({ storage, now: () => NOW });
+  const xxf = store.listFriends().filter((f) => f.name === '小小飞');
+  assert.equal(xxf.length, 1, '消息列表只剩一位');
+  assert.equal(xxf[0].avatar, 'assets/presets/xiaoxiaofei-real-avatar.jpg', '真人形象');
+  assert.deepEqual(store.messagesFor('custom_q1').map((m) => m.id),
+    ['o1', 'q1', 'dup'], '双源聊天合并去重按时间');
+  assert.equal(store.load().model.intimacy.custom_q1.score, 999);
+  assert.equal(store.load().model.intimacy.custom_q1.turns, 12);
+  assert.equal(store.conversation('custom_q1').unread, 3);
+  assert.equal(store.conversation('custom_q1').pinned, true);
+  assert.equal(store.load().model.moment[0].friendId, 'custom_q1');
+  assert.equal(store.load().model.memory[0].friendId, 'custom_q1');
+  const personas = JSON.parse(storage.getItem('sa_custom_personas_v1')).personas
+    .filter((c) => c.name === '小小飞');
+  assert.equal(personas.length, 1, '通讯录同源只剩一位');
+  assert.equal(personas[0].id, 'custom_q1');
+  const threads = JSON.parse(storage.getItem('sa_chat_v1')).threads;
+  assert.deepEqual(Object.keys(threads), ['custom_q1']);
+  assert.deepEqual(threads.custom_q1.map((m) => m.id), ['o1', 'q1', 'dup']);
+  assert.equal(JSON.parse(storage.getItem('sa_avatar_v1')).presetId, 'custom_q1');
+  assert.equal(JSON.parse(storage.getItem('sa_proactive_state_v1')).unread.custom_q1, 3);
+  const again = repairOrphanFriends({ storage, now: () => NOW });
+  assert.equal(again.merged, null, '幂等');
+  assert.equal(store.messagesFor('custom_q1').length, 3);
+});

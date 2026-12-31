@@ -557,7 +557,7 @@ export function mountAvatarPicker(root, props = {}) {
   function friendList() {
     const customs = customPersonaStore.list().map((c) => ({
       id: c.id, name: c.name, tag: c.personality || c.concept,
-      img: c.image, custom: true, voice: VOICE_LABEL[c.voiceStyle] || '甜妹音',
+      img: c.name === '小小飞' ? 'assets/presets/xiaoxiaofei-real-avatar.jpg' : c.image, custom: true, voice: VOICE_LABEL[c.voiceStyle] || '甜妹音',
       concept: c.concept, createdAt: c.createdAt || 0,
     }));
     const presets = ASSISTANT_PRESETS.map((preset) => ({

@@ -376,6 +376,197 @@ export function migrateFriends({
   };
 }
 
+
+const XIAOXIAOFEI_REAL_AVATAR = 'assets/presets/xiaoxiaofei-real-avatar.jpg';
+
+/** 两个「小小飞」去重合并（2026-12-31 用户定版真人形象）：
+ *  自定义形象生成了两行同名好友（Q版一位 + 孤儿一位），消息列表
+ *  与通讯录各显两个。保留消息/亲密度更丰的一位为正身，另一位
+ *  聊天（六表+旧线程双源）、亲密度、动态、记忆、未读、置顶全
+ *  并入正身后删重复行；旧键（自定义形象/聊天/亲密度/动态/主动/
+ *  当前形象）同步合并，通讯录与消息列表同源只剩一位真人小小飞。
+ *  旧键写失败抛错、六表不落盘（已写的旧键合并幂等可重试）。 */
+function mergeDuplicateXiaoxiaofei(model, kv, rawById) {
+  const dupes = model.friend.filter((f) => f.name === '小小飞' && !f.archivedAt);
+  if (dupes.length < 2) return null;
+  const msgCount = (id) => model.message.filter((m) => m.friendId === id).length;
+  const rank = (f) => msgCount(f.id) * 1000 + (model.intimacy[f.id]?.score || 0)
+    + (f.persona ? 10 : 0) + (rawById.has(f.id) ? 5 : 0);
+  const sorted = [...dupes].sort((a, b) => rank(b) - rank(a)
+    || (a.createdAt || Infinity) - (b.createdAt || Infinity));
+  const keep = sorted[0];
+  const removed = sorted.slice(1);
+  const removedIds = removed.map((f) => f.id);
+  const allIds = [keep.id, ...removedIds];
+
+  // ---- 旧键合并（先写，失败整批不落六表）----
+  const writeJson = (key, obj) => kv.setItem(key, JSON.stringify(obj));
+  // 自定义形象：正身一行（缺行则合成，通讯录才有她），删重复行
+  const customRaw = readJson(kv, 'sa_custom_personas_v1') || { personas: [], drafts: [] };
+  const personas = Array.isArray(customRaw.personas) ? customRaw.personas : [];
+  let keepPersona = personas.find((c) => c?.id === keep.id);
+  if (!keepPersona) {
+    const donor = personas.find((c) => removedIds.includes(c?.id)) || {};
+    keepPersona = { ...donor, id: keep.id };
+    personas.push(keepPersona);
+  }
+  Object.assign(keepPersona, {
+    name: '小小飞',
+    concept: keepPersona.concept || keep.tagline || '真人形象开发搭子',
+    appearance: keepPersona.appearance || keep.anchor || '江南仙女真人形象',
+    personaText: (keep.persona || keepPersona.personaText || '').slice(0, 2000)
+      || keepPersona.personaText,
+    voiceStyle: keepPersona.voiceStyle || 'sweet',
+    createdAt: Math.min(...allIds.map((id) => Number(rawById.get(id)?.createdAt)
+      || Infinity).filter(Number.isFinite), keepPersona.createdAt || Infinity),
+  });
+  if (!Number.isFinite(keepPersona.createdAt)) keepPersona.createdAt = keep.createdAt || 0;
+  customRaw.personas = personas.filter((c) => !removedIds.includes(c?.id));
+  writeJson('sa_custom_personas_v1', customRaw);
+  // 旧聊天线程：合并去重按时间排
+  const chatRaw = readJson(kv, CHAT_THREADS_KEY);
+  if (chatRaw?.threads && typeof chatRaw.threads === 'object') {
+    const seen = new Set();
+    const mergedMsgs = allIds.flatMap((id) => chatRaw.threads[id] || [])
+      .filter((m) => {
+        const k = m?.id || `${m?.role}|${m?.at}|${m?.text}`;
+        if (seen.has(k)) return false;
+        seen.add(k); return true;
+      })
+      .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
+    chatRaw.threads[keep.id] = mergedMsgs;
+    for (const id of removedIds) delete chatRaw.threads[id];
+    writeJson(CHAT_THREADS_KEY, chatRaw);
+  }
+  // 旧亲密度/模式：分数取大、轮次相加
+  const intRaw = readJson(kv, 'sa_intimacy_v1');
+  if (intRaw?.personas) {
+    const rows = allIds.map((id) => intRaw.personas[id]).filter(Boolean);
+    if (rows.length) {
+      intRaw.personas[keep.id] = {
+        ...rows[0],
+        score: Math.max(...rows.map((r) => Number(r.score) || 0)),
+        turns: rows.reduce((n, r) => n + (Number(r.turns) || 0), 0),
+        facts: rows.reduce((n, r) => n + (Number(r.facts) || 0), 0),
+        updatedAt: Math.max(...rows.map((r) => Number(r.updatedAt) || 0)),
+      };
+    }
+    for (const id of removedIds) delete intRaw.personas[id];
+    writeJson('sa_intimacy_v1', intRaw);
+  }
+  const modeRaw = readJson(kv, 'sa_intimacy_mode');
+  if (modeRaw?.modes) {
+    if (allIds.some((id) => modeRaw.modes[id] === 'companion')) {
+      modeRaw.modes[keep.id] = 'companion';
+    }
+    for (const id of removedIds) delete modeRaw.modes[id];
+    writeJson('sa_intimacy_mode', modeRaw);
+  }
+  // 旧动态/主动未读/当前形象/人设覆盖指向正身
+  const momentsRaw = readJson(kv, 'sa_moments_v1');
+  if (Array.isArray(momentsRaw?.posts)) {
+    for (const post of momentsRaw.posts) {
+      if (removedIds.includes(post?.personaId)) post.personaId = keep.id;
+    }
+    writeJson('sa_moments_v1', momentsRaw);
+  }
+  const proactiveRaw = readJson(kv, 'sa_proactive_state_v1');
+  if (proactiveRaw?.unread && typeof proactiveRaw.unread === 'object') {
+    proactiveRaw.unread[keep.id] = allIds
+      .reduce((n, id) => n + (Number(proactiveRaw.unread[id]) || 0), 0);
+    for (const id of removedIds) delete proactiveRaw.unread[id];
+    writeJson('sa_proactive_state_v1', proactiveRaw);
+  }
+  const avatarRaw = readJson(kv, 'sa_avatar_v1');
+  if (avatarRaw) {
+    if (removedIds.includes(avatarRaw.presetId)) avatarRaw.presetId = keep.id;
+    if (avatarRaw.personaTexts) {
+      for (const id of removedIds) {
+        if (!avatarRaw.personaTexts[keep.id] && avatarRaw.personaTexts[id]) {
+          avatarRaw.personaTexts[keep.id] = avatarRaw.personaTexts[id];
+        }
+        delete avatarRaw.personaTexts[id];
+      }
+    }
+    writeJson('sa_avatar_v1', avatarRaw);
+  }
+  const promptRaw = readJson(kv, 'sa_system_prompt_v1');
+  if (promptRaw?.overrides) {
+    for (const id of removedIds) {
+      if (!promptRaw.overrides[keep.id] && promptRaw.overrides[id]) {
+        promptRaw.overrides[keep.id] = promptRaw.overrides[id];
+      }
+      delete promptRaw.overrides[id];
+    }
+    writeJson('sa_system_prompt_v1', promptRaw);
+  }
+
+  // ---- 六表合并 ----
+  for (const f of removed) {
+    keep.anchor = keep.anchor || f.anchor;
+    keep.voice = keep.voice || f.voice;
+    keep.persona = keep.persona || f.persona;
+    keep.tagline = keep.tagline || f.tagline;
+    if (f.createdAt && (!keep.createdAt || f.createdAt < keep.createdAt)) {
+      keep.createdAt = f.createdAt;
+    }
+  }
+  keep.avatar = XIAOXIAOFEI_REAL_AVATAR;
+  keep.kind = 'custom';
+  keep.archivedAt = 0;
+  const seenMsg = new Set();
+  model.message = model.message
+    .map((m) => (removedIds.includes(m.friendId) ? { ...m, friendId: keep.id } : m))
+    .filter((m) => {
+      if (m.friendId !== keep.id) return true;
+      if (seenMsg.has(m.id)) return false;
+      seenMsg.add(m.id); return true;
+    })
+    .sort((a, b) => a.ts - b.ts);
+  for (const row of model.memory) {
+    if (removedIds.includes(row.friendId)) row.friendId = keep.id;
+  }
+  for (const row of model.moment) {
+    if (removedIds.includes(row.friendId)) {
+      row.friendId = keep.id; row.personaId = keep.id;
+    }
+  }
+  const intRows = allIds.map((id) => model.intimacy[id]).filter(Boolean);
+  if (intRows.length) {
+    model.intimacy[keep.id] = sanitizeIntimacy({
+      score: Math.max(...intRows.map((r) => r.score || 0)),
+      turns: intRows.reduce((n, r) => n + (r.turns || 0), 0),
+      facts: intRows.reduce((n, r) => n + (r.facts || 0), 0),
+      mode: intRows.some((r) => r.mode === 'companion') ? 'companion' : 'assistant',
+      updatedAt: Math.max(...intRows.map((r) => r.updatedAt || 0)),
+    });
+  }
+  const convs = allIds.map((id) => model.conversation[id]).filter(Boolean);
+  const keepConv = model.conversation[keep.id]
+    || sanitizeConversation(keep.id, null);
+  const mine = model.message.filter((m) => m.friendId === keep.id);
+  const last = mine.length ? mine[mine.length - 1] : null;
+  const draftConv = [...convs].sort((a, b) => (b.draftAt || 0) - (a.draftAt || 0))[0];
+  model.conversation[keep.id] = sanitizeConversation(keep.id, {
+    ...keepConv,
+    lastMsgAt: last?.ts || 0,
+    lastPreview: last ? last.body.slice(0, 200) : '',
+    unread: convs.reduce((n, c) => n + (c.unread || 0), 0),
+    pinned: convs.some((c) => c.pinned),
+    pinnedAt: Math.max(0, ...convs.map((c) => c.pinnedAt || 0)),
+    muted: keepConv.muted || convs.some((c) => c.muted),
+    draft: draftConv?.draft || '',
+    draftAt: draftConv?.draftAt || 0,
+    markedUnread: convs.some((c) => c.markedUnread),
+  });
+  model.friend = model.friend.filter((f) => !removedIds.includes(f.id));
+  for (const id of removedIds) {
+    delete model.conversation[id];
+    delete model.intimacy[id];
+  }
+  return { canonical: keep.id, removed: removedIds, messages: mine.length };
+}
+
 /** 孤儿好友修复（已迁移存量）：迁移时自定义形象行没进好友表
  *  （旧键缺失/字段坏）会留下 name=id、头像空、kind=orphan 的行，
  *  列表显示 ID+null 头像、点开报形象数据不在了（2026-12-31 真机）。
@@ -403,7 +594,7 @@ export function repairOrphanFriends({ storage, now = () => Date.now() } = {}) {
     const raw = rawById.get(f.id);
     const needs = f.kind === 'orphan' || f.name === f.id
       || (f.id.startsWith('custom_') && (!f.avatar || !f.persona));
-    if (!needs && !raw) continue;
+    if (!needs && !raw && !(f.name === '小小飞' && f.avatar !== XIAOXIAOFEI_REAL_AVATAR)) continue;
     const before = JSON.stringify(f);
     if (raw) {
       if ((!f.name || f.name === f.id) && typeof raw.name === 'string' && raw.name.trim()) {
@@ -436,12 +627,19 @@ export function repairOrphanFriends({ storage, now = () => Date.now() } = {}) {
     }
     if (f.id.startsWith('custom_') && f.kind === 'orphan') f.kind = 'custom';
     // 用户定版：小小飞换真人形象锚点图，只换头像字段，聊天/人设不动
-    if (f.name === '小小飞') f.avatar = 'assets/presets/xiaoxiaofei-real-avatar.jpg';
+    if (f.name === '小小飞') f.avatar = XIAOXIAOFEI_REAL_AVATAR;
     if (JSON.stringify(f) !== before) repaired.push(f.id);
   }
-  if (!repaired.length) return { ok: true, repaired: [] };
+  let merged = null;
+  try {
+    merged = mergeDuplicateXiaoxiaofei(model, kv, rawById);
+  } catch (e) {
+    return { ok: false, error: `小小飞去重合并没写完（旧键合并幂等可重试）：${e?.message || e}`, repaired: [] };
+  }
+  if (!repaired.length && !merged) return { ok: true, repaired: [], merged: null };
   const saved = store.save(model);
-  return saved.ok ? { ok: true, repaired } : { ok: false, error: saved.error, repaired: [] };
+  return saved.ok ? { ok: true, repaired, merged }
+    : { ok: false, error: saved.error, repaired: [], merged: null };
 }
 
 /** 显式回滚：删新模型、按备份恢复旧键（avatar 大图键未备份不动）。
