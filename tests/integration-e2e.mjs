@@ -293,13 +293,13 @@ try {
   await waitFor('冷启动步后关私密恢复', `document.querySelector('.app-shell__modebar').hidden === true`);
 
   // 双主题
-  await evaluate(`document.querySelector('[aria-label="切换到夜桃皮肤"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到深色"]')?.click()`);
   await waitFor('nova 主题', `document.body.dataset.theme === 'nova'`);
   await click('#tab-home');
   await sleep(600);
   await shot('nova-home-430x932.png');
   step('Nova 主题切换');
-  await evaluate(`document.querySelector('[aria-label="切换到桃白皮肤"]')?.click()`);
+  await evaluate(`document.querySelector('[aria-label="切换到浅色"]')?.click()`);
   await waitFor('回小桃', `document.body.dataset.theme === 'xiaotao'`);
 
   // 聊天驱动配置（v1.1）：「换成御姐」本地真执行+回执，不走模型；

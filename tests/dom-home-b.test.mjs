@@ -168,7 +168,7 @@ test('抽屉：状态/功能/快捷提问/脚注齐全，动作真接线', () =>
   assert.equal(row('memory').querySelector('.app-shell__drawer-badge').textContent, '2');
   assert.match(row('secretary').textContent, /贴身秘书/);
   assert.match(row('theme').textContent, /切换深色/);
-  assert.match(row('theme').textContent, /当前皮肤 · 桃白 · 不换形象/);
+  assert.match(row('theme').textContent, /当前外观 · 浅色/);
   assert.match(drawer.textContent, /记忆与待办都存在这台手机里，不出手机。/);
 
   const btn = phone.querySelector('.app-shell__drawerbtn');
