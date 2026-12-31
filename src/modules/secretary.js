@@ -633,6 +633,7 @@ export function createSecretary(env = {}) {
       missedPolicy: ['fire', 'skip', 'expire'].includes(input.missedPolicy) ? input.missedPolicy : 'fire',
       graceMs: isFiniteNum(input.graceMs) ? Math.max(0, input.graceMs) : 15 * 60 * 1000,
       source: clean(input.source || 'manual', 30), created: now, updated: now,
+      companionId: clean(input.companionId, 64), companionName: clean(input.companionName, 24),
       pendingDelivery: status === 'due'
         ? { deliveryId: null, fireAt: now, deliveredAt: now } : null,
     };
@@ -796,6 +797,7 @@ export function createSecretary(env = {}) {
       dueAt: isFiniteNum(input.dueAt) ? input.dueAt : null,
       waitingOn: null, followUpAt: null, question: null,
       source: clean(input.source || 'manual', 30),
+      companionId: clean(input.companionId, 64), companionName: clean(input.companionName, 24),
       created: now, updated: now, history: [{ at: now, from: null, to: 'inbox', note: '' }],
     };
     state.tasks.push(t);

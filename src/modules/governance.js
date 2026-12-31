@@ -765,6 +765,10 @@ function normalizeItem(it, now) {
   if (typeof it.supersedes !== 'string') it.supersedes = null;
   if (typeof it.superseded_by !== 'string') it.superseded_by = null;
   if (!('vec' in it)) it.vec = null;
+  it.friendId = typeof it.friendId === 'string' ? it.friendId.trim().slice(0, 64) : '';
+  it.scope = it.scope === 'shared' || !it.friendId ? 'shared' : 'friend';
+  if (typeof it.category !== 'string') it.category = '';
+  if (typeof it.originQuote !== 'string') it.originQuote = '';
   return it;
 }
 
@@ -1146,11 +1150,16 @@ export function admit(db, draft, now = Date.now()) {
 
   // 与存量条目分类（只看活条目 active/candidate 做吸收/冲突；superseded 单独防复活）
   const draftProf = profileOf(text);
+  const draftFriendId = typeof draft.friendId === 'string' ? draft.friendId.trim().slice(0, 64) : '';
+  const draftScope = draft.scope === 'shared' || !draftFriendId ? 'shared' : 'friend';
+  const sameScope = (it) => draftScope === 'shared'
+    ? (it.scope === 'shared' || !it.friendId)
+    : it.friendId === draftFriendId && it.scope !== 'shared';
   const live = [];
   const dead = [];
   for (const raw of db.items) {
     const it = normalizeItem(raw, now);
-    if (!it) continue;
+    if (!it || !sameScope(it)) continue;
     const c = classify(text, cluster, draftVec, it, draftProf);
     if (it.status === 'active' || it.status === 'candidate') live.push(c);
     else if (it.status === 'superseded') dead.push(c);
@@ -1285,6 +1294,10 @@ export function admit(db, draft, now = Date.now()) {
     flags: [...new Set(flags)],
     history: [],
     version: nextVersion(db),
+    friendId: draftScope === 'shared' ? '' : draftFriendId,
+    scope: draftScope,
+    category: typeof draft.category === 'string' ? draft.category.slice(0, 16) : '',
+    originQuote: typeof draft.originQuote === 'string' ? draft.originQuote.slice(0, 300) : '',
     origin: typeof draft.origin === 'string' && draft.origin ? draft.origin.slice(0, 64)
       : (typeof db.device_id === 'string' && db.device_id ? db.device_id : 'local'),
     hash: '',

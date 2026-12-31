@@ -47,6 +47,7 @@ import { collectSoul, defaultSoulStorage } from './modules/soul-backup.js';
 import {
   enqueueOp, enqueueOps, syncNow as syncNowEngine, sync as syncEngine,
 } from './modules/sync.js';
+import { memoryVisibleTo } from './modules/friend-scope.js';
 
 export { extractByRules, extractByRulesDetailed, embedState, hashEmbed, warmupEmbed };
 
@@ -215,7 +216,7 @@ export const memory = {
 
   // 默认 source='unknown'（governance UNKNOWN_TRUST candidate 档）：调用方
   // 漏传来源不得 trusted 直达 active；显式 manual/聊天等才走 trusted。
-  async add(text, { kind = 'fact', source = 'unknown', status, autoRemember } = {}) {
+  async add(text, { kind = 'fact', source = 'unknown', status, autoRemember, friendId = '', scope, category = '', originQuote = '' } = {}) {
     const clean = String(text ?? '').trim();
     if (!clean) return null;
     if (isMemoryWritePaused()) return null; // 私密模式/闸未知：不落记忆（stats 明说）
@@ -233,6 +234,7 @@ export const memory = {
     const before = snapshotVersions(store);
     const outcome = admit(store, {
       text: clean, kind, source: mapSource(source), status, vec,
+      friendId, scope, category, originQuote,
       // 自动记住：调用方显式传或开关开着时 llm-extract 无冲突直达
       // active（治理层判冲突/嫌疑/flag，dream 等来源不放行）。
       autoRemember: autoRemember !== undefined ? !!autoRemember : (isMemoryAutoRemember() && status !== 'candidate'),
@@ -257,14 +259,15 @@ export const memory = {
     };
   },
 
-  list(status = 'active') {
+  list(status = 'active', { friendId } = {}) {
     return ensureDb().items
       .filter((i) => i.status === status)
+      .filter((i) => friendId === undefined || memoryVisibleTo(i, friendId))
       .sort((a, b) => b.updated - a.updated)
       .map(publicItem);
   },
 
-  async recall(query, limit = 5) {
+  async recall(query, limit = 5, { friendId } = {}) {
     const gen = generation;
     const store = ensureDb();
     const q = String(query ?? '').trim();
@@ -281,7 +284,9 @@ export const memory = {
     if (gen !== generation) { noteClearDiscard('recall'); return []; }
     if (cleared) return [];
     const now = Date.now();
-    const ranked = rankItems(store.items, q, qv, { limit, now });
+    const pool = friendId === undefined ? store.items
+      : store.items.filter((i) => memoryVisibleTo(i, friendId));
+    const ranked = rankItems(pool, q, qv, { limit, now });
     // await 期间 import/clear 已换库：旧 store 的 hits/重嵌不回写互覆（P1）
     if (gen === generation && !cleared) {
       // hits 内存即时计数不丢，落盘按节流窗合并（不再每轮整信封 saveDb）
