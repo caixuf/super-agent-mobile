@@ -208,6 +208,22 @@ export function mountHome(root, props) {
   let destroyed = false;
   let stageHandle = null;
   let searchOpen = false;
+  // 搜索面借壳顶栏（子界面 v2 波2）：进搜索标题变「搜索」+出返回钮，
+  // 取消/返回/系统返回都关搜索面并恢复消息标题，不再挂「消息(n)」。
+  const announceSearch = () => {
+    try {
+      document.dispatchEvent(new CustomEvent('sa:subview',
+        { detail: { title: searchOpen ? '搜索' : null } }));
+    } catch { /* 壳未挂（单测）不拦搜索本身 */ }
+  };
+  const closeSearch = () => {
+    if (!searchOpen) return;
+    searchOpen = false;
+    announceSearch();
+    render();
+  };
+  const onSubviewBack = () => closeSearch();
+  document.addEventListener('sa:subview-back', onSubviewBack);
 
   root.classList.add('home');
 
@@ -380,7 +396,7 @@ export function mountHome(root, props) {
     search.append(input);
     const cancel = el('button', 'home-search__cancel m-press-soft', '取消');
     cancel.type = 'button';
-    cancel.addEventListener('click', () => { searchOpen = false; render(); });
+    cancel.addEventListener('click', closeSearch);
     searchBar.append(search, cancel);
     searchBar.hidden = !searchOpen;
     wrap.append(searchBar);
@@ -679,7 +695,7 @@ export function mountHome(root, props) {
   render();
 
   return {
-    openSearch() { searchOpen = true; render(); },
+    openSearch() { searchOpen = true; announceSearch(); render(); },
     update(nextProps) {
       if (destroyed) return;
       const prev = p;
@@ -714,6 +730,8 @@ export function mountHome(root, props) {
     },
     destroy() {
       destroyed = true;
+      document.removeEventListener('sa:subview-back', onSubviewBack);
+      if (searchOpen) { searchOpen = false; announceSearch(); }
       stageHandle?.destroy?.();
       stageHandle = null;
       root.removeEventListener('click', onClick);

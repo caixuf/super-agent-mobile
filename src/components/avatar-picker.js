@@ -1115,7 +1115,7 @@ export function mountAvatarPicker(root, props = {}) {
   const PERSONALITY_CHIPS = ['温柔', '有主见', '会撒娇', '御姐', '清纯', '粘人', '毒舌', '治愈'];
   const createState = {
     step: 1, name: '', desc: '', chips: new Set(), voiceStyle: 'gentle',
-    candidates: [], selected: 0, generating: false, feeArmed: false,
+    candidates: [], selected: 0, generating: false, feeArmed: false, voiceOpen: false,
     persona: null, greeting: '',
   };
   function openCreate(prefill = {}) {
@@ -1181,8 +1181,20 @@ export function mountAvatarPicker(root, props = {}) {
       chips.append(b);
     }
     createView.append(chips);
-    createView.append(el('h3', 'avatar-picker__create-label', '声音'));
+    const VOICE_LABELS = { gentle: '温柔姐姐音', sweet: '甜妹音', mature: '御姐音', cool: '清冷音', soft: '软糯音' };
+    const voiceToggle = el('button', 'avatar-picker__voice-toggle m-press-soft');
+    voiceToggle.type = 'button';
+    voiceToggle.setAttribute('aria-expanded', String(createState.voiceOpen));
+    voiceToggle.append(el('span', 'avatar-picker__voice-toggle-label', '声音'),
+      el('span', 'avatar-picker__voice-toggle-val', VOICE_LABELS[createState.voiceStyle] || ''),
+      el('span', 'avatar-picker__voice-toggle-chev', createState.voiceOpen ? '收起' : '展开'));
+    voiceToggle.addEventListener('click', () => {
+      createState.voiceOpen = !createState.voiceOpen;
+      renderCreate();
+    });
+    createView.append(voiceToggle);
     const voices = el('div', 'avatar-picker__voices');
+    voices.hidden = !createState.voiceOpen; // 声音列表默认折叠，主 CTA 进首屏（波3）
     voices.setAttribute('role', 'radiogroup');
     voices.setAttribute('aria-label', '选择声音');
     for (const [style, label] of [['gentle', '温柔姐姐音'], ['sweet', '甜妹音'],
@@ -1205,7 +1217,7 @@ export function mountAvatarPicker(root, props = {}) {
       tryBtn.addEventListener('click', async () => {
         const speak = globalThis.__saVoice?.speak;
         if (typeof speak !== 'function') {
-          say('这个安装包还没有语音引擎，试听不了；她入驻后聊天里能朗读', 'error');
+          say('还没有语音引擎，试听不了', 'error');
           return;
         }
         try { await speak('你好呀，以后就用这个声音陪你说话。'); }
@@ -1218,8 +1230,8 @@ export function mountAvatarPicker(root, props = {}) {
     const cap = capability();
     const fee = el('p', 'avatar-picker__fee');
     fee.textContent = cap.supported
-      ? `生成 4 张候选图，${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '按供应商计费'}，确认后才调用。也可以从相册选一张，不花钱。`
-      : `${cap.reason || '当前供应商不支持生图'} 可以从相册选一张当她的样子，不花钱。`;
+      ? `生成 4 张${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '按供应商计费'}，确认后才调用`
+      : '配好生图后可用，也可从相册选图';
     const goBtn = el('button', 'avatar-picker__gen-btn m-press',
       createState.feeArmed ? '确认费用，生成候选图' : '让她生成候选图');
     goBtn.type = 'button';
@@ -1259,9 +1271,11 @@ export function mountAvatarPicker(root, props = {}) {
       '导入聊天记录生成她');
     importBtn.type = 'button';
     importBtn.addEventListener('click', () => openImport());
-    createView.append(fee, goBtn, uploadBtn, uploadInput, importBtn,
+    const actions = el('div', 'avatar-picker__create-actions');
+    actions.append(fee, goBtn, uploadBtn, uploadInput, importBtn,
       el('p', 'avatar-picker__hint',
-        '也可以直接在聊天里跟小桃说「给我变个新姐姐」，她会在聊天里生成。'));
+        '也可以在聊天里跟小桃说「给我变个新姐姐」。'));
+    createView.append(actions); // CTA 吸底，首屏可见（波3）
   }
   async function generateCandidates() {
     createState.generating = true;

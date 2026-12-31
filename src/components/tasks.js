@@ -122,10 +122,10 @@ function normalizeHost(payload) {
     : Array.isArray(payload?.tasks) ? payload.tasks
     : Array.isArray(payload?.items) ? payload.items
     : Array.isArray(payload?.data) ? payload.data : null;
-  if (!raw) throw new Error('主机返回的数据看不懂（不是任务列表）');
+  if (!raw) throw new Error('同步数据看不懂');
   return raw.map((x) => {
     const o = x && typeof x === 'object' ? x : {};
-    const title = String(o.title || o.name || o.text || o.summary || '').trim() || '（无标题主机任务）';
+    const title = String(o.title || o.name || o.text || o.summary || '').trim() || '（无标题任务）';
     const rawStatus = String(o.status || o.state || '').trim();
     const [label, tone] = HOST_STATUS[rawStatus.toLowerCase()]
       || [rawStatus ? rawStatus.slice(0, 16) : '状态未知', 'muted'];
@@ -181,13 +181,13 @@ export function mountTasks(el, props = {}) {
       } else {
         const norm = normalizeStored(parsed, today);
         tasks = norm.tasks;
-        if (norm.dropped) notice = `有 ${norm.dropped} 条本地待办数据不完整，已跳过；其余 ${tasks.length} 条完好。`;
+        if (norm.dropped) notice = `有 ${norm.dropped} 条待办不完整，已跳过；其余 ${tasks.length} 条完好。`;
       }
     }
   } catch {
     corrupt = true;
     tasks = [];
-    notice = '本地待办数据读不出来（可能已损坏）。原数据没有被覆盖；你添加新待办后会重新保存一份。';
+    notice = '待办读不出来，原数据没被覆盖；加新待办后会重新保存。';
   }
 
   // ---- 静态骨架(无用户数据) ----
@@ -204,21 +204,6 @@ export function mountTasks(el, props = {}) {
       <span class="tasks__notice-tx"></span>
       <button type="button" class="tasks__notice-x" data-act="notice-x" aria-label="知道了，关闭说明">${iconSvg('x')}</button>
     </div>
-    <section class="tasks__progress" aria-labelledby="${idPrefix}-progress-h">
-      <div class="tasks__ring-wrap">
-        <svg class="tasks__ring" viewBox="0 0 72 72" role="progressbar"
-             aria-labelledby="${idPrefix}-progress-h" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <circle class="tasks__ring-track" cx="36" cy="36" r="30"></circle>
-          <circle class="tasks__ring-bar" cx="36" cy="36" r="30"></circle>
-        </svg>
-        <span class="tasks__ring-pct" aria-hidden="true">–</span>
-      </div>
-      <div class="tasks__progress-tx">
-        <h3 id="${idPrefix}-progress-h" class="tasks__progress-h">今日进度</h3>
-        <p class="tasks__progress-main"></p>
-        <p class="tasks__progress-sub"></p>
-      </div>
-    </section>
     <section class="tasks__need" aria-labelledby="${idPrefix}-need-h">
       <div class="tasks__sec-head">
         <h3 id="${idPrefix}-need-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('bell')}</span>需要你</h3>
@@ -228,7 +213,7 @@ export function mountTasks(el, props = {}) {
     </section>
     <section class="tasks__local" aria-labelledby="${idPrefix}-local-h">
       <div class="tasks__sec-head">
-        <h3 id="${idPrefix}-local-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('check')}</span>本地待办</h3>
+        <h3 id="${idPrefix}-local-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('check')}</span>待办</h3>
         <button type="button" class="tasks__text-btn" data-act="clear-done" hidden></button>
       </div>
       <div class="tasks__list-wrap"></div>
@@ -246,19 +231,10 @@ export function mountTasks(el, props = {}) {
     </section>
     <section class="tasks__host" aria-labelledby="${idPrefix}-host-h" hidden>
       <div class="tasks__sec-head">
-        <h3 id="${idPrefix}-host-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('spark')}</span>主机任务</h3>
-        <span class="tasks__src-tag">来源：已配置主机 · 只读</span>
-        <button type="button" class="tasks__icon-btn" data-act="host-refresh" aria-label="刷新主机任务">${iconSvg('refresh')}</button>
+        <h3 id="${idPrefix}-host-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('spark')}</span>同步任务</h3>
+        <button type="button" class="tasks__icon-btn" data-act="host-refresh" aria-label="刷新同步任务">${iconSvg('refresh')}</button>
       </div>
       <div class="tasks__host-body"></div>
-    </section>
-    <section class="tasks__save-note" aria-label="本地保存说明">
-      <span class="tasks__save-ic" aria-hidden="true">${iconSvg('bell')}</span>
-      <div class="tasks__save-tx">
-        <b>本地保存</b>
-        <small class="tasks__save-sub"></small>
-      </div>
-      <button type="button" class="tasks__text-btn tasks__save-cta" data-act="goto-me" hidden>去配置</button>
     </section>
     <div class="tasks__undo" role="status" hidden>
       <span class="tasks__undo-tx"></span>
@@ -271,21 +247,15 @@ export function mountTasks(el, props = {}) {
   const refs = {
     title: $('.tasks__title'), date: $('.tasks__date'),
     notice: $('.tasks__notice'), noticeTx: $('.tasks__notice-tx'),
-    ring: $('.tasks__ring'), ringBar: $('.tasks__ring-bar'), ringPct: $('.tasks__ring-pct'),
-    progMain: $('.tasks__progress-main'), progSub: $('.tasks__progress-sub'),
-    badge: $('.tasks__badge'), needBody: $('.tasks__need-body'),
+    badge: $('.tasks__badge'), needSec: $('.tasks__need'), needBody: $('.tasks__need-body'),
     clearDone: $('[data-act="clear-done"]'), listWrap: $('.tasks__list-wrap'),
     addForm: $('.tasks__add'), input: $('.tasks__input'),
     formErr: $('.tasks__form-err'), feedback: $('.tasks__feedback'),
     hostSec: $('.tasks__host'), hostBody: $('.tasks__host-body'),
     hostRefresh: $('[data-act="host-refresh"]'),
-    saveSub: $('.tasks__save-sub'), saveCta: $('[data-act="goto-me"]'),
     undo: $('.tasks__undo'), undoTx: $('.tasks__undo-tx'),
     live: $('[data-live]'),
   };
-  const RING_C = 2 * Math.PI * 30;
-  refs.ringBar.style.strokeDasharray = String(RING_C);
-  refs.ringBar.style.strokeDashoffset = String(RING_C);
 
   const candidateCount = () => {
     const n = Number(current.counts?.memoryCandidate);
@@ -329,31 +299,23 @@ export function mountTasks(el, props = {}) {
       corrupt = false;
       return true;
     } catch {
-      feedback('保存失败：这台设备的浏览器存储不可用，刷新后可能丢失。');
+      feedback('保存失败，刷新后可能丢失。');
       return false;
     }
   }
 
   // ---- 渲染: 头部 / 进度 ----
   function renderHead(now) {
-    refs.title.textContent = '今日待办';
-    refs.date.textContent = `${now.getMonth() + 1}月${now.getDate()}日 星期${'日一二三四五六'[now.getDay()]}`;
+    // 波3：顶栏已有「日程提醒」，页内只留日期小灰字+小结一行，
+    // 不再挂进度仪表盘大卡。
+    refs.title.textContent = `${now.getMonth() + 1}月${now.getDate()}日 星期${'日一二三四五六'[now.getDay()]}`;
   }
   function renderProgress(now) {
     const c = computeCounts(now);
-    const pct = c.tasksTotal ? Math.round((c.tasksDone / c.tasksTotal) * 100) : 0;
-    refs.ring.setAttribute('aria-valuenow', String(pct));
-    refs.ring.setAttribute('aria-valuetext',
-      c.tasksTotal ? `已完成 ${c.tasksDone} 条，共 ${c.tasksTotal} 条` : '还没有待办');
-    refs.ringBar.style.strokeDashoffset = String(RING_C * (1 - pct / 100));
-    refs.ringPct.textContent = c.tasksTotal ? `${pct}%` : '–';
-    refs.progMain.textContent = c.tasksTotal
-      ? `已完成 ${c.tasksDone} / ${c.tasksTotal} 条` : '还没有待办';
-    refs.progSub.textContent = !c.tasksTotal
-      ? '在下方加第一条，进度会按真实勾选计算。'
-      : c.tasksOverdue ? `有 ${c.tasksOverdue} 条已逾期，先处理它们吧。`
-      : c.tasksOpen === 0 ? '今天的待办都清完啦，安心休息。'
-      : `还剩 ${c.tasksOpen} 条，按时间排好了。`;
+    refs.date.textContent = !c.tasksTotal ? '还没有待办'
+      : c.tasksOverdue ? `${c.tasksOverdue} 条已逾期`
+      : c.tasksOpen === 0 ? '都完成啦'
+      : `还剩 ${c.tasksOpen} 条`;
   }
 
   // ---- 渲染: 需要你(候选记忆 + 逾期) ----
@@ -366,20 +328,15 @@ export function mountTasks(el, props = {}) {
     refs.badge.textContent = total > 99 ? '99+' : String(total);
     refs.badge.setAttribute('aria-label', `共 ${total} 项需要你处理`);
 
+    refs.needSec.hidden = total === 0; // 空时整区不占屏（波3）
     const frag = document.createDocumentFragment();
-    if (total === 0) {
-      const calm = h('p', 'tasks__need-calm');
-      calm.append(iconSpan('check', 'tasks__need-calm-ic'),
-        h('span', '', '暂时没有需要你拍板的事。'));
-      frag.append(calm);
-    }
     if (cand > 0) {
       const row = h('button', 'tasks__need-row');
       row.type = 'button';
       row.dataset.act = 'goto-memory';
       const tx = h('span', 'tasks__need-tx');
       tx.append(h('b', '', `${cand} 条记忆待确认`),
-        h('small', '', '和已记住的冲突或太像，等你裁决后才生效'));
+        h('small', '', '确认后才生效'));
       row.append(iconSpan('brain', 'tasks__need-ic'), tx, iconSpan('chev', 'tasks__need-chev'));
       frag.append(row);
     }
@@ -574,10 +531,6 @@ export function mountTasks(el, props = {}) {
   function renderHost() {
     const configured = !!current.syncConfigured;
     refs.hostSec.hidden = !configured;
-    refs.saveCta.hidden = configured;
-    refs.saveSub.textContent = configured
-      ? '待办保存在手机里，杀进程不丢；系统通知提醒尚未接入，不假装已开启。主机任务为只读展示，改动请在主机上操作。'
-      : '待办保存在手机里，杀进程不丢；系统通知提醒尚未接入，不假装已开启。主机任务未接入——在「我的」配置同步后，这里会多一区只读的主机任务。';
     if (!configured) return;
 
     refs.hostRefresh.disabled = host.status === 'loading';
@@ -587,18 +540,18 @@ export function mountTasks(el, props = {}) {
     const frag = document.createDocumentFragment();
     if (host.status === 'loading' || host.status === 'idle') {
       const wrap = h('div', 'tasks__skeleton-wrap');
-      wrap.setAttribute('aria-label', '正在加载主机任务');
+      wrap.setAttribute('aria-label', '正在同步任务');
       for (let i = 0; i < 3; i += 1) {
         const row = h('div', 'tasks__skeleton');
         row.append(h('span', 'tasks__sk tasks__sk--title'), h('span', 'tasks__sk tasks__sk--meta'));
         wrap.append(row);
       }
-      frag.append(wrap, h('p', 'tasks__host-note', '正在向已配置主机要任务列表…'));
+      frag.append(wrap, h('p', 'tasks__host-note', '正在同步…'));
     } else if (host.status === 'error') {
       const box = h('div', 'tasks__error');
       const tx = h('span', 'tasks__need-tx');
-      tx.append(h('b', '', '主机任务没拉下来'),
-        h('small', '', `${host.error}。本地待办不受影响。`));
+      tx.append(h('b', '', '同步任务没拉下来'),
+        h('small', '', `${host.error}。待办不受影响。`));
       const retry = h('button', 'tasks__add-btn tasks__error-retry', '重试');
       retry.type = 'button';
       retry.dataset.act = 'host-refresh';
@@ -606,10 +559,10 @@ export function mountTasks(el, props = {}) {
       frag.append(box);
     } else if (!host.items.length) {
       frag.append(h('p', 'tasks__host-note',
-        `主机上暂无任务。${host.fetchedAt ? `（${pad(host.fetchedAt.getHours())}:${pad(host.fetchedAt.getMinutes())} 已刷新）` : ''}`));
+        `暂无同步任务${host.fetchedAt ? `（${pad(host.fetchedAt.getHours())}:${pad(host.fetchedAt.getMinutes())} 已刷新）` : ''}`));
     } else {
       const ul = h('ul', 'tasks__list tasks__list--host');
-      ul.setAttribute('aria-label', '主机任务（只读）');
+      ul.setAttribute('aria-label', '同步任务');
       for (const item of host.items.slice(0, HOST_RENDER_CAP)) {
         const li = h('li', 'tasks__item tasks__item--host');
         const main = h('span', 'tasks__item-main');
@@ -638,7 +591,7 @@ export function mountTasks(el, props = {}) {
       }
       frag.append(ul);
       const notes = [];
-      if (host.items.length > HOST_RENDER_CAP) notes.push(`只显示前 ${HOST_RENDER_CAP} 条，主机上共 ${host.items.length} 条`);
+      if (host.items.length > HOST_RENDER_CAP) notes.push(`只显示前 ${HOST_RENDER_CAP} 条，共 ${host.items.length} 条`);
       if (host.fetchedAt) notes.push(`${pad(host.fetchedAt.getHours())}:${pad(host.fetchedAt.getMinutes())}:${pad(host.fetchedAt.getSeconds())} 已刷新`);
       if (notes.length) frag.append(h('p', 'tasks__host-note', notes.join(' · ')));
     }
@@ -666,13 +619,13 @@ export function mountTasks(el, props = {}) {
     const fetcher = typeof current.fetchHostTasks === 'function'
       ? current.fetchHostTasks : defaultFetchHostTasks;
     try {
-      if (typeof fetcher !== 'function') throw new Error('主机任务接口未接入');
+      if (typeof fetcher !== 'function') throw new Error('同步还没配好');
       clearTimeout(hostTimer);
       const payload = await Promise.race([
         fetcher(),
         new Promise((_, reject) => {
           hostTimer = setTimeout(
-            () => reject(new Error(`主机响应超时（${HOST_TIMEOUT_MS / 1000} 秒）`)), HOST_TIMEOUT_MS);
+            () => reject(new Error(`同步超时（${HOST_TIMEOUT_MS / 1000} 秒）`)), HOST_TIMEOUT_MS);
         }),
       ]);
       if (destroyed || seq !== hostSeq) return; // 过期响应不覆盖新状态

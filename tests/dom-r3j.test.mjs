@@ -202,7 +202,7 @@ test('共享时间函数单份 + 撤销窗口文案同源', () => {
   assert.match(item, /UNDO_WINDOW_MS \/ 1000/, '忘掉文案由常量生成');
   assert.doesNotMatch(item, /6 秒内可撤销/, '6 秒旧文案已清');
   const panel = readFileSync(new URL('../src/components/memory-panel.js', import.meta.url), 'utf8');
-  assert.match(panel, /timeout: UNDO_WINDOW_MS/, 'toast timeout 同源');
+  assert.match(panel, /timeout: actionLabel \? UNDO_WINDOW_MS/, '撤销条 timeout 同源，普通提示不久占屏');
 });
 
 test('keyframes 收敛：组件 CSS 零私有 keyframes，motion 单份齐全（R3 收口）', () => {

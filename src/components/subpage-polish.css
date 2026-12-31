@@ -244,7 +244,7 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .moments-post__time{font-size:12.5px;color:var(--placeholder)}
 .moments-post__acts{gap:4px}
 .moments-act{min-height:44px;padding:0 10px;border-radius:10px;font-size:13px}
-.moments-act:active{background:var(--press-bg)}
+.moments-act:active{background:linear-gradient(var(--press-bg),var(--press-bg)) center/100% 36px no-repeat}
 .moments-comments{margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--surface-2)}
 .moments-comment{font-size:14px;line-height:1.55}
 .moments-comment-form{gap:9px;margin-top:10px}
@@ -269,3 +269,162 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 }
 .moments-cover__who{align-self:flex-end;padding:5px 12px;border-radius:99px;background:color-mix(in srgb,var(--surface) 78%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .moments-cover__name{color:var(--text);text-shadow:none;padding-bottom:0}
+
+/* ===== 子界面精致化 v2 波3返工（2026-12-31，波2评审 UI7.8/体验8.4）
+   口径：iOS 微信克制列表——分组小灰字、白底整幅行、hairline 左缩进、
+   行高56、左16、圆角8-12、按压灰底；砍仪表盘/说明墙/工程话术。
+   硬线：主界面消息列表零覆盖（不写消息行/消息屏选择器）；
+   颜色全 token，深色同规则。 */
+/* 子页底栏隐藏（微信式二级页），主 CTA 不被底栏挤出首屏 */
+.phone.is-subview .app-shell__tabbar{display:none}
+/* 导航栏 44 + 标题 17 semibold 居中 + hairline（子页/二级屏，
+   消息与聊天屏不碰） */
+.phone[data-route="avatar"] .app-shell__topbar,.phone[data-route="discover"] .app-shell__topbar,.phone[data-route="me"] .app-shell__topbar,.phone.is-secondary .app-shell__topbar{min-height:calc(var(--safe-t) + 44px);border-bottom:.5px solid var(--hairline)}
+.phone[data-route="avatar"] .app-shell__pagetitle,.phone[data-route="discover"] .app-shell__pagetitle,.phone[data-route="me"] .app-shell__pagetitle,.phone.is-secondary .app-shell__pagetitle{font-size:17px;font-weight:600}
+/* 分组卡圆角收克制 12，按压整行灰底 */
+.discover-group,.settings__menu,.settings__entries,.avatar-picker__add-list,.avatar-picker__voices{border-radius:12px;box-shadow:none}
+.discover-row,.settings__menu-row,.settings__entry-row,.avatar-picker__friend-row{min-height:56px;padding-inline:16px}
+.discover-row:active,.settings__menu-row:active,.settings__entry-row:active,.avatar-picker__friend-row:active{background:var(--press-bg)}
+.settings__btn--primary,.settings__cta,.settings__btn--ghost{border-radius:10px;min-height:48px;box-shadow:none}
+/* iOS 开关/分段 */
+.moments-switch__track{width:51px;height:31px;border-radius:99px}
+.moments-switch__track::after{width:27px;height:27px;top:2px;left:2px}
+.moments-switch__input:checked+.moments-switch__track{transform:none}
+.moments-switch__input:checked+.moments-switch__track::after{transform:translateX(20px)}
+.mem-panel__seg .prim-seg{border-radius:9px;padding:2px;background:var(--surface-3)}
+.mem-panel__seg .prim-seg__item{border-radius:7px;min-height:44px}
+.mem-panel__seg .prim-seg__item.is-on{background:var(--surface);box-shadow:var(--shadow-s)}
+
+/* ---- 06 日程：克制列表，仪表盘/说明墙已删（JS） ---- */
+#phone>main#screen-tasks{padding:0;background:var(--bg)}
+.tasks{gap:0;padding:0 0 32px}
+.tasks__head{padding:10px 16px 8px}
+.tasks__head-tx{display:flex;align-items:baseline;justify-content:space-between;width:100%}
+.tasks__title{font-size:13px;font-weight:400;color:var(--placeholder)}
+.tasks__date{font-size:13px;color:var(--muted)}
+.tasks__notice{margin:0 16px 8px;border-radius:10px;padding:10px 12px}
+.tasks__need,.tasks__local,.tasks__host{background:var(--surface);border:0;border-radius:0;box-shadow:none;padding:0;margin-top:8px}
+.tasks__need[hidden],.tasks__host[hidden]{display:none}
+.tasks__sec-head{padding:14px 16px 6px;margin:0}
+.tasks__sec-h{font-size:13px;font-weight:400;color:var(--placeholder);letter-spacing:.02em}
+.tasks__sec-h .tasks__ic{display:none}
+.tasks__need-row{border:0;border-radius:0;box-shadow:none;background:transparent;min-height:56px;padding:8px 16px;margin:0;width:100%;text-align:left}
+.tasks__need-row:active{background:var(--press-bg)}
+.tasks__need-row+.tasks__need-row{background-image:linear-gradient(var(--hairline),var(--hairline));background-size:calc(100% - 16px) .5px;background-position:16px 0;background-repeat:no-repeat}
+.tasks__need-tx b{font-size:15px;font-weight:400}
+.tasks__need-tx small{font-size:12.5px;color:var(--placeholder)}
+.tasks__item{min-height:56px;padding:8px 16px;gap:10px;border:0}
+.tasks__item+.tasks__item{border-top:0;background-image:linear-gradient(var(--hairline),var(--hairline));background-size:calc(100% - 16px) .5px;background-position:16px 0;background-repeat:no-repeat}
+.tasks__item:active{background-color:var(--press-bg)}
+.tasks__check-face{width:22px;height:22px;border-radius:50%}
+.tasks__time{width:48px;flex:none;padding:0;background:transparent;font-size:15px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums;text-align:left}
+.tasks__item.is-overdue .tasks__time{background:transparent;color:var(--danger)}
+.tasks__item-title{font-size:15.5px;font-weight:400}
+.tasks__item-meta{font-size:12.5px;color:var(--placeholder)}
+.tasks__chip{border-radius:6px;padding:1px 6px}
+.tasks__done-head{padding:14px 16px 4px;margin:0;font-size:13px;color:var(--placeholder)}
+.tasks__empty{padding:36px 32px 12px}
+.tasks__empty-title{font-size:15px;font-weight:500}
+.tasks__empty-sub{font-size:13px;color:var(--placeholder)}
+.tasks__add{margin:12px 16px 16px;gap:10px}
+.tasks__field{min-height:44px;border:0;border-radius:10px;background:var(--surface-2);padding-left:12px}
+.tasks__input{min-height:44px;font-size:15px}
+.tasks__add-btn{min-height:44px;border-radius:10px;padding:0 18px;box-shadow:none}
+.tasks__add-btn:active{transform:none;background:var(--accent-2)}
+.tasks__ghost-btn{border-radius:10px;min-height:44px}
+.tasks__host-note{padding:4px 16px 14px;font-size:13px;color:var(--placeholder)}
+.tasks__undo{margin:12px 16px 0;border-radius:12px}
+.tasks__clear-done,.tasks__text-btn{color:var(--accent-text);font-size:13px;min-height:44px;padding:0 4px}
+
+/* ---- 07 记忆：计数一行 + 克制搜索/记一条 + 白底行 ---- */
+#phone>main#screen-memory{padding:0;background:var(--bg)}
+.mem-panel{gap:10px;padding:0 0 32px}
+.mem-health{background:transparent;border:0;border-radius:0;box-shadow:none;padding:12px 16px 0}
+.mem-health__line{font-size:13px;color:var(--placeholder);line-height:1.5}
+.mem-health__note{margin-top:8px;font-size:13px;border-radius:10px}
+.mem-panel__seg{margin:2px 16px 0;min-height:48px}
+.mem-panel__chips{margin:0 16px;gap:8px}
+.mem-panel__chips .prim-chip{min-height:44px;border-radius:99px;background:var(--surface);border-color:var(--hairline);font-size:13px;color:var(--muted)}
+.mem-panel__field-row{margin:0 16px;gap:10px}
+.mem-panel .prim-field__box{height:44px;min-height:44px;border:0;border-radius:10px;background:var(--surface);box-shadow:none}
+.mem-panel__pill{height:44px;min-height:44px;min-width:62px;border-radius:10px;box-shadow:none;font-size:14px}
+.mem-panel__pill:active{transform:none}
+.mem-panel__meta{font-size:12.5px;color:var(--placeholder);padding:0 16px}
+.mem-panel__list{gap:0;background:var(--surface)}
+.mem-item{background:var(--surface);border:0;border-radius:0;box-shadow:none;padding:14px 16px}
+.mem-item+.mem-item{background-image:linear-gradient(var(--hairline),var(--hairline));background-size:calc(100% - 16px) .5px;background-position:16px 0;background-repeat:no-repeat}
+.mem-item__head{gap:6px;margin-bottom:4px}
+.mem-item__badge{background:transparent;border:0;padding:0;font-size:11.5px;font-weight:400;color:var(--placeholder)}
+.mem-item__badge--kind{display:none}
+.mem-item__badge--cand{color:var(--accent-text)}
+.mem-item__text{font-size:15px;line-height:1.6}
+.mem-item__meta{font-size:12px;color:var(--placeholder)}
+.mem-item__ops{gap:10px;margin-top:10px}
+.mem-item__btn{min-height:44px;min-width:72px;border-radius:10px;font-size:14px}
+.mem-item__btn--ghost{background:var(--surface-2);border:0;color:var(--text)}
+.mem-item__btn--ghost:active{background:var(--press-bg)}
+.mem-item__textarea{border:0;border-radius:10px;background:var(--surface-2);padding:12px}
+.mem-panel__empty{margin:0 16px;border:0;border-radius:12px;box-shadow:none;background:var(--surface)}
+.mem-panel__more{margin:12px 16px 0;min-height:44px;border-radius:10px;border:0;background:var(--surface);color:var(--accent-text)}
+.mem-panel__form-err{margin:0 16px;font-size:13px}
+
+/* ---- 09 生成新朋友：压缩间距，声音折叠，CTA 吸底 ---- */
+.avatar-picker__create-view{padding:10px 16px 0}
+.avatar-picker__steps-title{display:none}
+.avatar-picker__steps-row{margin-bottom:12px}
+.avatar-picker__step{padding:4px 10px;font-size:12px}
+.avatar-picker__create-name{min-height:48px;margin-bottom:10px;padding:11px 14px;border:0;border-radius:12px;box-shadow:none;background:var(--surface);font-size:16px}
+.avatar-picker__create-desc{min-height:84px;padding:12px 14px;border:0;border-radius:12px;box-shadow:none;background:var(--surface);font-size:15px;line-height:1.55}
+.avatar-picker__create-view .avatar-picker__hint{font-size:12.5px;margin-top:8px}
+.avatar-picker__create-label{margin:16px 0 8px;font-size:13px;font-weight:400;letter-spacing:.02em;color:var(--placeholder);text-transform:none}
+.avatar-picker__chips{gap:8px}
+.avatar-picker__chip{min-height:44px;padding:0 14px;border:0;border-radius:99px;background:var(--surface);font-size:14px}
+.avatar-picker__chip[data-on="true"]{background:var(--accent);color:var(--on-accent)}
+.avatar-picker__voice-toggle{display:flex;align-items:center;gap:8px;width:100%;min-height:56px;margin-top:16px;padding:0 16px;border:0;border-radius:12px;background:var(--surface);font-size:15px;text-align:left}
+.avatar-picker__voice-toggle:active{background:var(--press-bg)}
+.avatar-picker__voice-toggle-val{margin-left:auto;color:var(--placeholder);font-size:14px}
+.avatar-picker__voice-toggle-chev{color:var(--placeholder);font-size:13px}
+.avatar-picker__voices{margin-top:8px;border:0;box-shadow:none;border-radius:12px}
+.avatar-picker__voices[hidden]{display:none}
+.avatar-picker__voice-row{padding:0 16px;border-bottom:.5px solid var(--hairline)}
+.avatar-picker__voice-pick{min-height:52px;font-size:15px}
+.avatar-picker__create-actions{position:sticky;bottom:0;margin:16px -16px 0;padding:10px 16px calc(var(--safe-b) + 14px);background:var(--surface-glass);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border-top:.5px solid var(--hairline)}
+.avatar-picker__fee{margin:0 0 10px;padding:0;background:transparent;color:var(--placeholder);font-size:12.5px;text-align:center}
+.avatar-picker__gen-btn{min-height:50px;margin-top:0;border-radius:12px;box-shadow:none;font-size:16px}
+.avatar-picker__photo-btn{min-height:46px;margin-top:10px;border:0;border-radius:12px;background:var(--surface);font-size:15px}
+.avatar-picker__photo-btn:active{background:var(--press-bg)}
+
+/* ---- 11 朋友圈：封面全幅贴边 + 微信式赞评 ---- */
+#phone>main#screen-moments{padding:0;background:var(--surface)}
+.moments{background:var(--surface);padding-bottom:40px}
+.moments-cover{height:260px;margin:0;border-radius:0;overflow:hidden}
+.moments-cover__hero{width:100%;height:260px;object-fit:cover;display:block}
+.moments-cover__meta{right:16px;bottom:14px;gap:12px;align-items:flex-end}
+.moments-cover__who{align-self:flex-end;padding:0;border-radius:0;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
+.moments-cover__name{font-size:17px;font-weight:600;color:var(--on-cover);text-shadow:0 1px 8px var(--shadow-ink-45);padding-bottom:8px}
+.moments-cover__ava{width:64px;height:64px;border-radius:8px;border:2px solid var(--surface);box-shadow:var(--shadow-s)}
+.moments-warn{margin:12px 16px;border-radius:10px;padding:10px 12px}
+.moments-post{padding:16px;gap:12px}
+.moments-post__ava{width:40px;height:40px;border-radius:6px;box-shadow:none}
+.moments-post__name{font-size:15px;font-weight:600;color:color-mix(in srgb,var(--name-plum) 62%,var(--muted))}
+.moments-post__text{margin:4px 0 8px;font-size:15px;line-height:1.6}
+.moments-post__photo{width:min(220px,72%);border-radius:4px}
+.moments-post__foot{margin-top:10px}
+.moments-post__time{font-size:12.5px;color:var(--placeholder)}
+.moments-post__acts{gap:8px}
+.moments-act{min-height:44px;padding:0 12px;border:0;border-radius:6px;background:linear-gradient(var(--surface-2),var(--surface-2)) center/100% 36px no-repeat;color:color-mix(in srgb,var(--name-plum) 62%,var(--muted));font-size:13px}
+.moments-act svg{width:16px;height:16px}
+.moments-act:active{background:var(--press-bg)}
+.moments-act.is-on{background:linear-gradient(var(--accent-soft),var(--accent-soft)) center/100% 36px no-repeat;color:var(--accent-text)}
+.moments-comments{margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--surface-2)}
+.moments-comment{font-size:14px;line-height:1.55}
+.moments-comment b{color:color-mix(in srgb,var(--name-plum) 62%,var(--muted));font-weight:600}
+.moments-comment-form{gap:8px;margin-top:10px}
+.moments-comment-input{min-height:44px;border:0;border-radius:8px;background:var(--surface-2);padding:0 12px;font-size:15px}
+.moments-comment-send{min-height:44px;padding:0 16px;border-radius:8px;background:var(--accent);box-shadow:none}
+.moments-hr{margin:0 0 0 68px;height:.5px;background:var(--hairline)}
+.moments-empty{padding:56px 32px}
+/* 波3目视收尾：搜索钮降权、角标收小、逾期备注不截断 */
+.mem-panel>.mem-panel__field-row:first-of-type .mem-panel__pill{background:var(--surface);color:var(--accent-text)}
+.tasks__badge{min-width:18px;height:18px;padding:0 5px;border-radius:99px;font-size:11px;line-height:18px;text-align:center}
+.tasks__item-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}

@@ -194,6 +194,18 @@ export function toast(msg, { type = 'info', actionLabel = '', onAction = null, t
   return entry.handle;
 }
 
+/** 页面切换清 toast（波3）：旧页提示不串到新页，排队一并清。 */
+export function clearToasts() {
+  // 立即摘除不走退场动画：换页瞬间旧提示就不该还在新页上
+  for (const e of [...toastLive.values()]) {
+    clearTimeout(e.timer);
+    e.el?.remove();
+    e.el = null;
+  }
+  toastLive.clear();
+  toastQueue.length = 0;
+}
+
 /** 当前排队（未上屏）toast 数，诊断/测试用。 */
 export function pendingToastCount() { return toastQueue.length; }
 

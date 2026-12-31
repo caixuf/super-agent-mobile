@@ -476,17 +476,18 @@
 .states-welcome__browse { border: 1px solid var(--on-image); background: transparent; color: var(--on-image); }
 
 /* ===== 线 B 反馈对稿（屏 34）：深色胶囊 toast + 左对齐确认卡 ===== */
-.states-toasts{width:auto;max-width:calc(100vw - 2rem);justify-items:center}
+.states-toasts{width:min(calc(100vw - 32px),340px);max-width:calc(100vw - 32px);justify-items:center;
+  top:calc(var(--safe-t,0px) + 56px);bottom:auto}
 .states-toast{
   background:color-mix(in srgb,var(--text) 90%,var(--bg));
-  color:var(--bg);border:0;border-radius:14px;min-height:52px;
-  padding:8px 10px 8px 18px;box-shadow:var(--shadow-l);
+  color:var(--bg);border:0;border-radius:12px;min-height:48px;max-width:100%;
+  box-sizing:border-box;padding:8px 6px 8px 14px;box-shadow:var(--shadow-l);
 }
 .states-toast__ic{width:auto;height:auto;background:transparent}
 .states-toast--success .states-toast__ic{color:var(--ok);background:transparent}
 .states-toast--error .states-toast__ic{color:var(--danger);background:transparent}
 .states-toast--info .states-toast__ic{color:var(--brand);background:transparent}
-.states-toast__msg{font-size:var(--fs-m);font-weight:var(--fw-normal);flex:none}
+.states-toast__msg{font-size:14px;font-weight:var(--fw-normal);flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
 .states-toast__action{color:var(--brand)}
 .states-toast__close{color:color-mix(in srgb,var(--bg) 65%,transparent)}
 .states-dialog__card{

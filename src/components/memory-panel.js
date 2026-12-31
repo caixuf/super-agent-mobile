@@ -134,7 +134,7 @@ export function mountMemoryPanel(root, props = {}) {
   const addMount = el('div', 'mem-panel__field-mount');
   const addField = mountField(addMount, {
     id: `${uid}-new`, ariaLabel: '手动记一条', icon: 'plus', clearable: false,
-    placeholder: '手动记一条，如：妈妈生日是3月5号', enterKeyHint: 'done',
+    placeholder: '记一条，如：妈妈生日3月5号', enterKeyHint: 'done',
     maxLength: MAX_LEN,
   });
   const addInput = addField.input;
@@ -221,9 +221,9 @@ export function mountMemoryPanel(root, props = {}) {
       mode: state.tab === 'candidate' && !state.searchResults ? 'candidate' : 'active',
       highlight: state.searchResults ? state.query : '',
       onApprove: id => mutate(() => memory.approve(id),
-        rivals.length ? '已确认记住，上面那条已被这条取代合并' : '已确认记住'),
+        rivals.length ? '已确认，旧的那条已合并' : '已确认记住'),
       onReject: id => forgetWithUndo(id,
-        rivals.length ? '已拒绝这条候选，上面那条保留' : '已拒绝这条候选'),
+        rivals.length ? '已拒绝，旧的那条保留' : '已拒绝'),
       onCorrect: async (id, text) => {
         const ok = await memory.correct(id, text);
         if (!ok) return false;
@@ -233,9 +233,9 @@ export function mountMemoryPanel(root, props = {}) {
         if (stillCandidate) {
           state.tab = 'candidate';
           refresh({ keepVisible: true });
-          showToast('已纠正，但和已记住的一条太像，先放待确认了；确认后才合并生效');
+          showToast('已纠正，先放待确认了');
         } else {
-          showToast('已纠正，新说法即时生效');
+          showToast('已纠正');
           refresh({ keepVisible: true });
         }
         return true;
@@ -256,7 +256,7 @@ export function mountMemoryPanel(root, props = {}) {
     const box = el('div', 'mem-panel__empty');
     const conf = {
       'no-memory': ['还没有记住什么', '在上面手动记一条，或去聊天里说「记住我喜欢…」。', '去记一条', () => addInput.focus()],
-      'no-candidate': ['没有待确认的候选', '自动记住开着时新记忆直接生效；只有和已记住的冲突、太像或转发导入的才到这里等你裁决。', null, null],
+      'no-candidate': ['没有待确认的', '和已记住的冲突或太像的，才会到这里等你确认。', null, null],
       'no-doc': ['没有文档参考', '导入的文档会单独放在这里，不和个人事实混排。', null, null],
       'no-result': [`没找到和「${state.query}」相关的记忆`, '换个说法试试，或清空搜索看全部。', '清空搜索', () => clearSearch()],
     }[kind];
@@ -280,7 +280,7 @@ export function mountMemoryPanel(root, props = {}) {
     listEl.setAttribute('aria-busy', state.searching ? 'true' : 'false');
 
     if (state.searching) {
-      meta.textContent = `正在手机本地找「${state.query}」…`;
+      meta.textContent = `正在找「${state.query}」…`;
       renderSkeleton(listEl, { rows: 3, variant: 'card', label: '正在搜索记忆' });
       moreBtn.hidden = true;
       return;
@@ -301,13 +301,13 @@ export function mountMemoryPanel(root, props = {}) {
     const shown = Math.min(state.visible, items.length);
     if (state.searchResults) {
       meta.textContent = items.length
-        ? `「${state.query}」找到 ${items.length} 条（按相关程度排）· 显示 ${shown} 条`
+        ? `找到 ${items.length} 条 · 显示 ${shown} 条`
         : '';
     } else if (state.tab === 'candidate') {
       meta.textContent = items.length ? `${items.length} 条待确认，确认后才生效` : '';
     } else {
       const scope = state.source === 'doc' ? '文档参考' : state.source === 'all' ? '全部记忆' : '个人事实';
-      meta.textContent = items.length ? `${scope}共 ${items.length} 条 · 显示 ${shown} 条` : '';
+      meta.textContent = items.length ? `${scope} ${items.length} 条 · 显示 ${shown} 条` : '';
     }
 
     if (!items.length) {
@@ -378,7 +378,7 @@ export function mountMemoryPanel(root, props = {}) {
     } catch (e) {
       if (seq !== searchSeq) return;
       state.searchResults = null;
-      state.searchError = `本地搜索出错：${e && e.message ? e.message : e}。记忆本身没丢，点重试。`;
+      state.searchError = `搜索出错：${e && e.message ? e.message : e}。记忆没丢，点重试。`;
     }
     state.searching = false;
     renderList();
@@ -425,21 +425,21 @@ export function mountMemoryPanel(root, props = {}) {
         state.tab = 'candidate';
         refresh();
         showToast(outcome?.reason === 'semantic-near-dup-candidate'
-          ? '这条和已记住的太像，先放待确认了；去确认合并或拒绝保留旧的'
+          ? '和已记住的太像，先放待确认了'
           : outcome?.reason === 'conflict-marked'
-            ? '这条和已记住的说法冲突，先放待确认了；确认后才取代旧说法'
-            : '这条先放待确认了，确认后才生效');
+            ? '和已记住的说法冲突，先放待确认了'
+            : '先放待确认了，确认后才生效');
       } else if (outcome?.action === 'deduped'
         && outcome.reason !== 'trusted-corroboration-promoted') {
         state.tab = 'active';
         refresh();
         showToast(outcome.reason === 'exact-duplicate' || existed
-          ? '这条已经记着了，没重复记'
+          ? '已经记着了，没重复记'
           : '和已记住的太像，没重复记');
       } else {
         state.tab = 'active';
         refresh();
-        showToast(existed ? '这条已经记着了，已帮你置顶' : '记住了，就存在这台手机里');
+        showToast(existed ? '已经记着了' : '记住了');
       }
     } catch (err) {
       addErr.hidden = false;
@@ -478,9 +478,9 @@ export function mountMemoryPanel(root, props = {}) {
         });
         if (restored) {
           refresh({ keepVisible: true });
-          showToast('已恢复，来源标为「撤销恢复」');
+          showToast('已恢复');
         } else {
-          showToast('恢复失败，这条还没回来，再试一次');
+          showToast('恢复失败，再试一次');
         }
       },
     });
@@ -489,7 +489,7 @@ export function mountMemoryPanel(root, props = {}) {
 
   function showToast(msg, { actionLabel, onAction } = {}) {
     const fn = typeof props.toast === 'function' ? props.toast : statesToast;
-    fn(msg, { actionLabel, onAction, timeout: UNDO_WINDOW_MS }); // 撤销窗口与确认文案同源（primitives）
+    fn(msg, { actionLabel, onAction, timeout: actionLabel ? UNDO_WINDOW_MS : undefined }); // 只有撤销条吃撤销窗口，普通提示不久占屏（波3）
   }
 
   refresh();

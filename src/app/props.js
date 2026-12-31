@@ -119,7 +119,7 @@ export function createProps(ctx) {
     onCapture: async kind => {
       if (kind === 'text') {
         goto('chat');
-        toast('直接打字告诉我，或说「记住…」我就存进本地记忆');
+        toast('直接打字，或说「记住…」');
         return;
       }
       if (kind === 'voice') {
@@ -131,7 +131,7 @@ export function createProps(ctx) {
       }
       if (kind === 'photo') {
         const att = await secretary.takePhoto();
-        toast(att.memoryLinked ? '照片已存附件并记进记忆' : '照片已存附件（OCR 未接入，不编造识别文本）');
+        toast(att.memoryLinked ? '照片已存，并记进记忆' : '照片已存附件');
         refreshAll();
       }
     },

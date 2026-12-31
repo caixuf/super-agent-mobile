@@ -245,7 +245,7 @@ test('核心链路：候选审批（DOM 级）', async () => {
   const panel = mountMemoryPanel(root, { memory });
   root.querySelector('[data-value="candidate"]').click();
   assert.match(root.textContent, /用户住在安亭/);
-  assert.match(root.textContent, /待确认 · 还没生效/);
+  assert.match(root.textContent, /待确认/);
   byText(root, 'button', '确认记住').click();
   await tick();
   assert.equal(memory.items[0].status, 'active', '审批后候选转正');
@@ -253,7 +253,7 @@ test('核心链路：候选审批（DOM 级）', async () => {
   panel.destroy();
 });
 
-test('memory-item/health 冒烟：update 早退、忘掉确认、健康卡 CTA', async () => {
+test('memory-item/health 冒烟：update 早退、忘掉确认、计数一行', async () => {
   const root = freshRoot();
   let forgot = null;
   const item = {
@@ -281,13 +281,12 @@ test('memory-item/health 冒烟：update 早退、忘掉确认、健康卡 CTA',
     embed: { ready: true }, docCount: 1, lastUpdated: Date.now(),
     onGotoCandidates: () => { goto++; },
   });
-  assert.match(root.textContent, /本地语义模型就绪/);
-  assert.match(root.textContent, /2\.0 KB/);
+  // 波3：健康度仪表盘砍掉，顶部只留计数小字一行
+  assert.match(root.textContent, /已记住 3 条 · 待确认 2 条/);
+  assert.doesNotMatch(root.textContent, /本地语义|本地占用|已忘掉记录|记忆健康度/);
   const healthHead = root.firstElementChild;
   health.update({ stats: { active: 3, candidate: 2, tombstones: 1, bytes: 2048 }, embed: { ready: true } });
-  assert.equal(root.firstElementChild, healthHead, '健康卡同值 update 早退');
-  byText(root, 'button', '去确认 2 条').click();
-  assert.equal(goto, 1);
+  assert.equal(root.firstElementChild, healthHead, '计数行同值 update 早退');
   health.destroy();
 });
 

@@ -91,11 +91,10 @@ export function mountMoments(root, props = {}) {
     head.append(el('span', 'moments-post__name', authorName));
     body.append(head);
     body.append(el('p', 'moments-post__text', post.text));
-    // 文案来源明说：模型没连上/离线时的兜底文案不冒充她现写的
-    if (post.textSource === 'fallback') {
-      body.append(el('p', 'moments-post__scene', '离线兜底文案 · 连上模型后她会自己写'));
+    let photoSrc = post.imageData || post.image || who.heroSrc || authorSrc || '';
+    if (photoSrc && photoSrc === p.heroSrc && authorSrc && authorSrc !== photoSrc) {
+      photoSrc = authorSrc; // 封面与帖图不同图（波3）
     }
-    const photoSrc = post.imageData || post.image || who.heroSrc || (isCurrent ? p.heroSrc : '');
     if (photoSrc) {
       const img = el('img', 'moments-post__photo');
       img.src = photoSrc; img.alt = `${authorName}的动态配图`;
@@ -103,7 +102,7 @@ export function mountMoments(root, props = {}) {
       body.append(img);
       const sceneLabel = MOMENT_SCENES[post.scene]?.label || '';
       const statusTx = post.imageStatus === 'generating' ? '配图生成中…'
-        : post.imageStatus === 'fallback' ? '生图没成，先用预设图' : '';
+        : '';
       if (statusTx) body.append(el('p', 'moments-post__scene', statusTx));
     }
     const foot = el('div', 'moments-post__foot');
@@ -140,8 +139,7 @@ export function mountMoments(root, props = {}) {
       for (const c of post.comments) {
         const row = el('p', 'moments-comment');
         row.append(el('b', '', c.author === 'her' ? authorName : '你'));
-        row.append(document.createTextNode(`：${c.text}`
-          + (c.author === 'her' && c.source === 'fallback' ? '（离线兜底文案）' : '')));
+        row.append(document.createTextNode(`：${c.text}`));
         box.append(row);
       }
       body.append(box);
@@ -222,8 +220,7 @@ export function mountMoments(root, props = {}) {
       if (!r.ok) { p.toast(r.message || '评论没发出去'); return; }
       draft = ''; openCommentId = '';
       if (r.message) p.toast(r.message);
-      else if (r.reply?.source === 'fallback') p.toast('她回你啦（模型没连上，这句是离线兜底文案）');
-      else if (r.gained) p.toast('她回你啦');
+      else if (r.gained || r.reply) p.toast('她回你啦');
       render(); p.onCountsChange();
     } else if (action === 'delete') {
       const ok = p.confirmDlg
@@ -239,8 +236,7 @@ export function mountMoments(root, props = {}) {
     } else if (action === 'post-now') {
       const r = await p.moments.postNow();
       if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
-      p.toast(r.textSource === 'fallback'
-        ? '她发好啦（模型没连上，这条是离线兜底文案）' : '她发好啦');
+      p.toast('她发好啦');
       render(); p.onCountsChange();
       root.querySelector('.moments-post')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -254,7 +250,7 @@ export function mountMoments(root, props = {}) {
       render();
     } else if (e.target.dataset?.action === 'scene-toggle') {
       const on = p.moments.setSceneImage?.(e.target.checked);
-      p.toast(on ? '场景生图开啦' : '场景生图关啦，配图用预设图');
+      p.toast(on ? '场景生图开啦' : '场景生图关啦');
       render();
     }
   }

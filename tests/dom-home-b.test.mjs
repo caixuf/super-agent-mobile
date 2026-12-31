@@ -20,6 +20,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
 function freshPhone() {
+  location.hash = '#/home'; // 波3横幅按路由显隐，隔离上一测的 hash 污染
   document.body.replaceChildren();
   document.activeElement = document.body;
   dom.localStorage.clear();

@@ -9,7 +9,7 @@
 // errBar 走 C12 states，输入栏走 C06 composer——壳内不再私造第二份。
 // 边界：不碰后端；数据只来自 props.store，动作经回调上抛装配层。
 import { iconEl as icon, el, bindScrollFade, refreshScrollFade } from './primitives.js';
-import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar, toast } from './states.js';
+import { renderEmpty, renderError, renderSkeleton, showErrBar, hideErrBar, toast, clearToasts } from './states.js';
 import { decideBack, pushRoute } from '../modules/back-nav.js';
 import { createAppShellDrawer } from './app-shell-drawer.js';
 import { mountAvatarStage } from './avatar-stage.js';
@@ -175,10 +175,17 @@ export function mountAppShell(root, props) {
     navigate(store.get().route === 'chat' ? 'home' : (lastTabRoute || 'home'));
   });
   document.addEventListener('sa:subview', (e) => {
-    subviewTitle = e.detail && typeof e.detail.title === 'string' ? e.detail.title : null;
+    const nextTitle = e.detail && typeof e.detail.title === 'string' ? e.detail.title : null;
+    if (nextTitle !== subviewTitle) clearToasts(); // 子页切换清旧提示，不串页
+    subviewTitle = nextTitle;
+    root.classList.toggle('is-subview', subviewTitle !== null);
+    paintModebar();
     const route = store.get().route;
     const routeLabel = ROUTES.find(r => r.key === route)?.label || '';
-    pageTitle.textContent = subviewTitle !== null ? subviewTitle : routeLabel;
+    const unread = store.get().unreadTotal || 0;
+    pageTitle.textContent = subviewTitle !== null ? subviewTitle
+      : route === 'home' && unread > 0
+        ? `${routeLabel}(${unread > 99 ? '99+' : unread})` : routeLabel;
     backBtn.hidden = subviewTitle === null && !!tabBtns[route];
     searchBtn.hidden = plusBtn.hidden = !(subviewTitle === null && route === 'home');
     addFriendBtn.hidden = !(subviewTitle === null && route === 'avatar');
@@ -272,7 +279,12 @@ export function mountAppShell(root, props) {
   let lastSegs = [];
   function paintModebar() {
     const segs = lastSegs;
-    modebar.hidden = segs.length === 0; // 正常态零占屏
+    // 模型横幅只在消息/聊天/我（模型相关）出现，子页不每屏挂
+    // （波3）；设置内模型子页标题带「模型」仍显示，其余子页隐藏。
+    const route = store.get().route;
+    const bannerRoute = route === 'home' || route === 'chat' || route === 'me';
+    const inSubview = subviewTitle !== null && !/模型/.test(subviewTitle);
+    modebar.hidden = segs.length === 0 || !bannerRoute || inSubview;
     const stacked = segs.length >= 2 && segs.some((g) => g.cls.includes('is-long'));
     const segNode = (seg) => {
       const node = el(seg.action ? 'button' : 'span',
@@ -369,7 +381,7 @@ export function mountAppShell(root, props) {
     // 语义降级是内部状态（L1/2026-12-22 口径）：首屏不展示，
     // 完整技术状态在抽屉「状态」组 + 记忆健康度里可查，不藏。
     const sig = JSON.stringify(segs);
-    if (sig === modeSig) return; // 签名不变不重建，保住焦点与滚动位置
+    if (sig === modeSig) { paintModebar(); return; } // 内容不变不重建，但路由/子页显隐要重判
     modeSig = sig;
     lastSegs = segs;
     modeExpanded = false; // 异常集合变了重新折叠，高度预算不被旧展开态吃掉
@@ -502,6 +514,8 @@ export function mountAppShell(root, props) {
       return;
     }
     subviewTitle = null;
+    root.classList.remove('is-subview');
+    clearToasts(); // 换页清旧提示，不串页遮新页操作行
     scrollSaved[cur] = screens[cur].scrollTop;
     if (!opts.fromHash) history.pushState(null, '', routeHash(route, friendId));
     store.set(route === 'chat'
@@ -656,6 +670,7 @@ export function mountAppShell(root, props) {
       });
     }
     if (!changed || changed.includes('route')) {
+      root.dataset.route = s.route;
       if (tabBtns[s.route]) lastTabRoute = s.route;
       // 微信式顶栏：tab 屏标题居中（消息带未读总数）+ 右图标；
       // 二级屏返回+标题居中；聊天屏返回+她的名字+电话/更多。
@@ -743,7 +758,7 @@ export function mountAppShell(root, props) {
       pageTitle.textContent = s.unreadTotal > 0
         ? `消息(${s.unreadTotal > 99 ? '99+' : s.unreadTotal})` : '消息';
     }
-    if (!changed || changed.some(k => ['llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
+    if (!changed || changed.some(k => ['route', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);
     }
     if (!changed || changed.some(k => ['theme', 'online', 'counts', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'embed', 'syncConfigured', 'connectState', 'assistant'].includes(k))) {

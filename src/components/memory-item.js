@@ -22,7 +22,7 @@ const SOURCE_LABEL = {
   doc: '文档参考',
   '文档': '文档参考',
   import: '导入',
-  sync: '主机同步',
+  sync: '同步',
   '撤销恢复': '撤销恢复',
   'undo-restore': '撤销恢复',
 };
@@ -149,13 +149,13 @@ export function mountMemoryItem(root, props) {
     const head = el('div', 'mem-item__head');
     const doc = isDoc(item);
     const src = el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''),
-      SOURCE_LABEL[item.source] || String(item.source || '本地记忆'));
+      SOURCE_LABEL[item.source] || String(item.source || '记忆'));
     head.append(src);
     if (item.kind && KIND_LABEL[item.kind] && !(doc && item.kind === 'doc')) {
       head.append(el('span', 'mem-item__badge mem-item__badge--kind', KIND_LABEL[item.kind]));
     }
     if (mode === 'candidate') {
-      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认 · 还没生效'));
+      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认'));
     }
     if (typeof item.score === 'number') {
       const pct = Math.max(0, Math.min(100, Math.round(item.score * 100)));
