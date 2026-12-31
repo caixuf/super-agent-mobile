@@ -436,3 +436,74 @@ test('W5 dispatch 请求体带 friend metadata、结果回 friend_id', async () 
   assert.deepEqual(body.messages, [{ role: 'user', content: '合成派单' }],
     'messages 不塞好友私密上下文，后端身份不变');
 });
+
+test('W3 回归：空正文 error/typing 行不卡迁移（2026-12-31 真机根因）', () => {
+  const storage = legacyStorage();
+  const chat = JSON.parse(storage.getItem('sa_chat_v1'));
+  // 真机形态：assistant 空正文 + status error（重试占位行）
+  chat.threads.xiaotao.push(
+    { id: 'e1', role: 'assistant', text: '', at: NOW - 500, status: 'error', retryText: '合成问题一' });
+  chat.threads.lanjie.push(
+    { id: 'e2', role: 'assistant', text: '', at: NOW - 400, status: 'error' });
+  storage.setItem('sa_chat_v1', JSON.stringify(chat));
+  const r = migrateFriends({
+    storage, presets: PRESETS, memoryItems: MEMORY_ITEMS, now: () => NOW,
+  });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.counts.messages, 7, '空正文行一条不丢、计数对齐');
+  assert.equal(r.counts.messagesByFriend.xiaotao, 3);
+  assert.equal(r.counts.messagesByFriend.lanjie, 2);
+  const store = createFriendStore({ storage, now: () => NOW });
+  const err = store.messagesFor('xiaotao').find((m) => m.id === 'e1');
+  assert.equal(err.status, 'error');
+  assert.equal(err.retryText, '合成问题一', '重试入口保留');
+});
+
+test('W3 回归：大体积旧键备份瘦身（只记校验和，原文原地保留）', () => {
+  const storage = legacyStorage();
+  const big = 'x'.repeat(200_000);
+  const moments = JSON.parse(storage.getItem('sa_moments_v1'));
+  moments.posts[0].imageData = `data:image/jpeg;base64,${big}`;
+  storage.setItem('sa_moments_v1', JSON.stringify(moments));
+  const chatBefore = storage.getItem('sa_chat_v1');
+  const momentsBefore = storage.getItem('sa_moments_v1');
+  const r = migrateFriends({
+    storage, presets: PRESETS, memoryItems: MEMORY_ITEMS, now: () => NOW,
+  });
+  assert.equal(r.ok, true, r.error);
+  const backup = JSON.parse(storage.getItem(FRIEND_BACKUP_KEY));
+  assert.equal(backup.legacy.sa_moments_v1, null, '大键不整份复制进备份');
+  assert.ok(backup.checksums.sa_moments_v1, '校验和在');
+  assert.ok(backup.sizes.sa_moments_v1 > 200_000, '长度在');
+  assert.ok(storage.getItem(FRIEND_BACKUP_KEY).length < 100_000,
+    '备份整体瘦身，不吃配额');
+  assert.equal(storage.getItem('sa_chat_v1'), chatBefore, '旧键只读未动');
+  assert.equal(storage.getItem('sa_moments_v1'), momentsBefore, '旧键只读未动');
+  // 模型里动态图只存一份
+  const store = createFriendStore({ storage, now: () => NOW });
+  assert.ok(store.momentsFor('xiaotao')[0].imageData.length > 200_000);
+  // 回滚：删新模型、旧键原样还在
+  const rb = rollbackFriendMigration({ storage });
+  assert.equal(rb.ok, true, rb.error);
+  assert.equal(storage.getItem('sa_moments_v1'), momentsBefore);
+});
+
+test('W3 回归：非法线程 id 折入小桃时逐好友计数累加不覆盖', () => {
+  const storage = mem({
+    sa_avatar_v1: JSON.stringify({ presetId: 'xiaotao' }),
+    sa_chat_v1: JSON.stringify({
+      v: 2,
+      threads: {
+        xiaotao: [{ id: 'a', role: 'user', text: '一', at: NOW - 300 }],
+        'bad id!': [
+          { id: 'b', role: 'user', text: '二', at: NOW - 200 },
+          { id: 'c', role: 'assistant', text: '三', at: NOW - 100 },
+        ],
+      },
+    }),
+  });
+  const r = migrateFriends({ storage, presets: PRESETS, now: () => NOW });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.counts.messages, 3);
+  assert.equal(r.counts.messagesByFriend.xiaotao, 3);
+});

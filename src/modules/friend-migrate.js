@@ -72,22 +72,29 @@ const checksum = (s) => {
   return h.toString(16).padStart(8, '0');
 };
 
-/** 迁移前备份：旧键原文快照 + 导出 JSON。头像大图键只记校验和
- *  不整份复制（配额纪律；旧键本身不删，回滚靠旧键原文还在）。 */
+/** 迁移前备份：旧键原文快照 + 导出 JSON。头像大图键与大体积旧键
+ *  （聊天/动态图/自定义形象图，合计可达数 MB）只记校验和+长度，
+ *  不整份复制——旧键迁移全程只读保留、原地就是回滚源，复制一份
+ *  只会先把 localStorage 配额吃光让模型落盘失败（2026-12-31
+ *  真机备份 1.59M 字符）。小键仍整份入备份。 */
+export const BACKUP_INLINE_MAX = 65_536;
 export function snapshotLegacy(storage, now = Date.now()) {
   const kv = adaptStorage(storage);
   const legacy = {};
   const checksums = {};
+  const sizes = {};
   for (const key of LEGACY_KEYS) {
     let raw = null;
     try { raw = kv.getItem(key); } catch { raw = null; }
     checksums[key] = raw ? checksum(raw) : '';
-    legacy[key] = key === 'sa_avatar_v1' ? null : raw;
+    sizes[key] = raw ? raw.length : 0;
+    legacy[key] = (key === 'sa_avatar_v1' || !raw || raw.length > BACKUP_INLINE_MAX)
+      ? null : raw;
   }
   const backup = {
     v: 1, kind: 'xiaotao.friend-migration-backup', at: now,
-    legacy, checksums,
-    note: 'sa_avatar_v1 只记校验和（大图不复制）；旧键迁移全程只读保留',
+    legacy, checksums, sizes,
+    note: '大体积旧键只记校验和+长度、原文原地保留作回滚源（迁移只读旧键）；小键整份备份',
   };
   return {
     backup,
@@ -242,8 +249,11 @@ export function buildModelFromLegacy(storage, {
   const legacyCounts = {
     friends: model.friend.length,
     messages: Object.values(threads).reduce((n, a) => n + a.length, 0),
-    messagesByFriend: Object.fromEntries(Object.entries(threads)
-      .map(([id, a]) => [isFriendId(id) ? id : DEFAULT_FRIEND_ID, a.length])),
+    messagesByFriend: Object.entries(threads).reduce((acc, [id, a]) => {
+      const fid = isFriendId(id) ? id : DEFAULT_FRIEND_ID;
+      acc[fid] = (acc[fid] || 0) + a.length;
+      return acc;
+    }, {}),
     intimacyByFriend: Object.fromEntries(Object.entries(intimacyRaw)
       .filter(([id]) => isFriendId(id))
       .map(([id, e]) => [id, Math.min(999, Math.max(0,

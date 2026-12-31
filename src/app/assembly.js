@@ -1527,10 +1527,12 @@ export function createAssembly(ctx) {
         storage: localStorage, presets: ASSISTANT_PRESETS, memoryItems,
       });
       if (!r.ok) {
+        console.error('[friend-migrate] failed:', r.error || '未知原因');
         toast(`好友数据迁移没完成，聊天记录原样保留：${r.error || '未知原因'}`,
           { type: 'error' });
       }
     } catch (e) {
+      console.error('[friend-migrate] threw:', e?.message || e);
       toast(`好友数据迁移没完成，聊天记录原样保留：${e?.message || e}`,
         { type: 'error' });
     }

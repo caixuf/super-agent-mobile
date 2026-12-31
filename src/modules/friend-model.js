@@ -71,16 +71,26 @@ export function sanitizeMessage(raw, fallbackFriendId = DEFAULT_FRIEND_ID) {
   if (!isObj(raw)) return null;
   const role = raw.role === 'user' || raw.role === 'assistant' ? raw.role : '';
   const body = typeof (raw.body ?? raw.text) === 'string' ? (raw.body ?? raw.text) : '';
-  if (!role || (!body && !(Array.isArray(raw.imageIds) && raw.imageIds.length))) return null;
+  // 空正文行也是真行（error/typing 占位、重试入口挂在它身上）：
+  // 丢弃会让迁移对账消息数对不上、整批回滚（2026-12-31 真机
+  // 504 条里 2 条空正文 error 行卡死迁移）。只认 role 合法。
+  if (!role) return null;
   const friendId = isFriendId(raw.friendId ?? raw.friend_id ?? raw.personaId)
     ? (raw.friendId ?? raw.friend_id ?? raw.personaId) : fallbackFriendId;
   const ts = num(raw.ts ?? raw.at);
-  return {
-    ...raw,
+  // 白名单字段：不 spread 原行（webWidgets/voice/retry 副本会把
+  // 模型撑大数倍，localStorage 配额下迁移落盘先爆）。
+  const out = {
     id: str(raw.id, 128) || `m-${friendId}-${ts}-${body.length}`,
     friendId, role, body, text: body, ts, at: ts,
     readAt: num(raw.readAt ?? raw.read_at),
+    status: str(raw.status, 32) || 'done',
+    imageIds: (Array.isArray(raw.imageIds) ? raw.imageIds : [])
+      .filter((x) => typeof x === 'string').slice(0, 9),
   };
+  if (raw.footnote) out.footnote = str(raw.footnote, 200);
+  if (!body && raw.retryText) out.retryText = str(raw.retryText, 2000);
+  return out;
 }
 
 export function sanitizeMemoryRow(raw) {
@@ -115,12 +125,26 @@ export function sanitizeMoment(raw, fallbackFriendId = DEFAULT_FRIEND_ID) {
   if (!body.trim()) return null;
   const fid = raw.friendId ?? raw.friend_id ?? raw.personaId;
   const ts = num(raw.ts ?? raw.createdAt);
+  // 白名单：imageData 是真数据只存一份，未知字段不整行复制进模型。
   return {
-    ...raw,
     id: str(raw.id, 128) || `moment-${ts}`,
     friendId: isFriendId(fid) ? fid : fallbackFriendId,
+    personaId: isFriendId(fid) ? fid : fallbackFriendId,
     body, text: body,
     media: str(raw.media ?? raw.image, 600_000),
+    image: str(raw.image, 600_000),
+    imageRef: str(raw.imageRef, 32),
+    imageData: str(raw.imageData, 600_000),
+    images: (Array.isArray(raw.images) ? raw.images : [])
+      .filter((x) => typeof x === 'string').slice(0, 9),
+    imageStatus: str(raw.imageStatus, 32),
+    likes: Array.isArray(raw.likes) ? raw.likes.slice(0, 99) : [],
+    comments: Array.isArray(raw.comments) ? raw.comments.slice(0, 99) : [],
+    liked: raw.liked === true,
+    scene: str(raw.scene, 32),
+    location: str(raw.location, 64),
+    visibility: str(raw.visibility, 32),
+    author: str(raw.author, 32),
     ts, createdAt: ts,
   };
 }
