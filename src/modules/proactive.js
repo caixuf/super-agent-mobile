@@ -985,7 +985,10 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     },
     /** 未读主动账：noteUnread（问候卡落流）/ unreadCounts / clearUnread（读后清）。 */
     noteUnread(personaId) {
-      const id = resolvePersona(personaId).id;
+      // 自定义好友 id 直通：resolvePersona 不认 custom_ 会回落小桃，
+      // 新好友的第一条招呼未读不能记到小桃头上（线 D 加好友）。
+      const id = /^custom_/.test(String(personaId || ''))
+        ? String(personaId) : resolvePersona(personaId).id;
       const s = loadState();
       s.unread = { ...(s.unread || {}), [id]: ((s.unread || {})[id] || 0) + 1 };
       saveState(s);
@@ -998,7 +1001,10 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     clearUnread(personaId) {
       const s = loadState();
       if (!s.unread || !Object.keys(s.unread).length) return;
-      if (personaId) delete s.unread[resolvePersona(personaId).id];
+      if (personaId) {
+        delete s.unread[/^custom_/.test(String(personaId))
+          ? String(personaId) : resolvePersona(personaId).id];
+      }
       else s.unread = {};
       saveState(s);
     },
