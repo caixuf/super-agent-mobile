@@ -313,16 +313,27 @@ function sanitizePost(raw) {
     .slice(-MOMENTS_LIMITS.maxComments)
     .map(c => ({
       id: String(c.id || ''),
-      author: c.author === 'her' ? 'her' : 'user',
+      author: c.author === 'her' ? 'her' : c.author === 'friend' ? 'friend' : 'user',
+      friendId: normFriendId(c.friendId), authorName: String(c.authorName || '').slice(0, 24),
       text: c.text.trim().slice(0, MOMENTS_LIMITS.commentMax),
       // 她的回复来源明说：model=大模型生成，fallback=离线兜底文案
       source: c.author === 'her'
         ? (c.source === 'model' ? 'model' : 'fallback') : '',
       at: Number(c.at) || createdAt,
     })) : [];
+  const friendId = normFriendId(raw.friendId) || normFriendId(raw.personaId) || 'xiaotao';
   return {
     id: String(raw.id || `m${createdAt}`),
-    personaId: PERSONAS[raw.personaId] ? raw.personaId : 'xiaotao',
+    personaId: friendId, friendId,
+    author: raw.author === 'user' ? 'user' : 'her',
+    location: String(raw.location || '').slice(0, 40),
+    visibility: ['friends', 'only-her', 'private'].includes(raw.visibility) ? raw.visibility : 'friends',
+    images: (Array.isArray(raw.images) ? raw.images : [])
+      .filter(x => typeof x === 'string' && x && x.length <= 600_000).slice(0, 9),
+    likes: (Array.isArray(raw.likes) ? raw.likes : [])
+      .filter(x => x && normFriendId(x.friendId))
+      .map(x => ({ friendId: normFriendId(x.friendId), name: String(x.name || '').slice(0, 24) }))
+      .slice(0, 50),
     kind: MOMENT_KINDS.includes(raw.kind) ? raw.kind : 'daily',
     source: ['auto', 'chat', 'manual'].includes(raw.source) ? raw.source : 'auto',
     // 文案来源明说：model=大模型生成，chat=聊天里指定，fallback=离线兜底
@@ -345,6 +356,7 @@ function sanitizePost(raw) {
   };
 }
 
+const normFriendId = (id) => (typeof id === 'string' && id.trim() ? id.trim().slice(0, 64) : '');
 let uidSeq = 0;
 const uid = now => `m${now.toString(36)}${(++uidSeq).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -379,18 +391,18 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       state.lastAutoAt = Number(parsed.lastAutoAt) || 0;
       if (parsed.lastAutoByPersona && typeof parsed.lastAutoByPersona === 'object') {
         for (const [id, at] of Object.entries(parsed.lastAutoByPersona)) {
-          if (PERSONAS[id] && Number(at) > 0) state.lastAutoByPersona[id] = Number(at);
+          if (normFriendId(id) && Number(at) > 0) state.lastAutoByPersona[id] = Number(at);
         }
       } else if (state.lastAutoAt) state.lastAutoByPersona.xiaotao = state.lastAutoAt;
       state.lastSeenAt = Number(parsed.lastSeenAt) || 0;
       // bot 为中心：未读按 bot 分账；旧全局 lastSeenAt 作全员已读基线迁移
       if (parsed.lastSeenByPersona && typeof parsed.lastSeenByPersona === 'object') {
         for (const [id, at] of Object.entries(parsed.lastSeenByPersona)) {
-          if (PERSONAS[id] && Number(at) > 0) state.lastSeenByPersona[id] = Number(at);
+          if (normFriendId(id) && Number(at) > 0) state.lastSeenByPersona[id] = Number(at);
         }
       }
       const pc = parsed.pendingCelebrate;
-      state.pendingCelebrate = pc && PERSONAS[pc.personaId]
+      state.pendingCelebrate = pc && normFriendId(pc.personaId)
         ? { personaId: pc.personaId, levelName: String(pc.levelName || ''), at: Number(pc.at) || 0 }
         : null;
       const dc = parsed.dayCount;
@@ -403,14 +415,14 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       }
       if (Array.isArray(parsed.pendingCelebrates)) {
         state.pendingCelebrates = parsed.pendingCelebrates
-          .filter(pc => pc && PERSONAS[pc.personaId])
+          .filter(pc => pc && normFriendId(pc.personaId))
           .map(pc => ({ personaId: pc.personaId, levelName: String(pc.levelName || ''), at: Number(pc.at) || 0 }));
       } else if (state.pendingCelebrate) {
         state.pendingCelebrates = [state.pendingCelebrate];
       }
       if (Array.isArray(parsed.pendingEvents)) {
         state.pendingEvents = parsed.pendingEvents
-          .filter(e => e && PERSONAS[e.personaId] && typeof e.type === 'string')
+          .filter(e => e && normFriendId(e.personaId) && typeof e.type === 'string')
           .slice(-10)
           .map(e => ({ personaId: e.personaId, type: e.type.slice(0, 32),
             title: String(e.title || '').slice(0, 80), at: Number(e.at) || 0 }));
@@ -516,11 +528,15 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     return body;
   }
 
-  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', sceneText = '', trigger = '', textSource = 'fallback' }) {
+  function doPost({ personaId, mode, kind, text, image, source, ts, scene = '', sceneText = '', trigger = '', textSource = 'fallback', author = 'her', location = '', visibility = 'friends', images = [] }) {
     const s = load();
-    const p = resolvePersona(personaId);
+    const friendId = normFriendId(personaId) || resolvePersona(personaId).id;
     const post = {
-      id: uid(ts), personaId: p.id,
+      id: uid(ts), personaId: friendId, friendId, author,
+      location: String(location || '').slice(0, 40),
+      visibility: ['friends', 'only-her', 'private'].includes(visibility) ? visibility : 'friends',
+      images: (Array.isArray(images) ? images : []).filter(x => typeof x === 'string' && x && x.length <= 600_000).slice(0, 9),
+      likes: [],
       kind: MOMENT_KINDS.includes(kind) ? kind : 'daily',
       source, textSource,
       text: String(text).trim().slice(0, MOMENTS_LIMITS.textMax),
@@ -532,7 +548,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       createdAt: ts, liked: false, likeCounted: false, comments: [],
     };
     s.posts = [post, ...s.posts].slice(0, MOMENTS_LIMITS.maxPosts);
-    if (source === 'auto') { s.lastAutoAt = ts; s.lastAutoByPersona[p.id] = ts; }
+    if (source === 'auto') { s.lastAutoAt = ts; s.lastAutoByPersona[friendId] = ts; }
     const dc = rollDay(ts);
     dc.total += 1;
     if (source === 'auto') dc.auto += 1;
@@ -560,7 +576,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     markSeen(personaId) {
       const s = load();
       const at = now();
-      if (personaId && PERSONAS[personaId]) s.lastSeenByPersona[personaId] = at;
+      if (normFriendId(personaId)) s.lastSeenByPersona[normFriendId(personaId)] = at;
       else {
         s.lastSeenAt = at;
         for (const id of Object.keys(PERSONAS)) s.lastSeenByPersona[id] = at;
@@ -623,7 +639,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       if (privateMode) {
         return { ok: false, reason: 'private', message: '私密模式开着，她不发动态。关掉私密模式再发。' };
       }
-      const g = gate(source, ts, resolvePersona(personaId).id, trigger);
+      const g = gate(source, ts, normFriendId(personaId) || resolvePersona(personaId).id, trigger);
       if (!g.ok) return g;
       const effKind = normalizeMode(mode) !== 'companion' && (kind === 'miss' || kind === 'mood')
         ? 'daily' : kind;
@@ -656,7 +672,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
         return this.post(args);
       }
       const ts = now();
-      const g = gate(source, ts, resolvePersona(personaId).id, trigger);
+      const g = gate(source, ts, normFriendId(personaId) || resolvePersona(personaId).id, trigger);
       if (!g.ok) return g;
       const effKind = normalizeMode(mode) !== 'companion' && (kind === 'miss' || kind === 'mood')
         ? 'daily' : kind;
@@ -686,7 +702,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
       // 闸住入队顺延不丢；重要事件绕每日自动一条（gate 内口径）。
       const ev = event && typeof event.type === 'string' ? event : s.pendingEvents[0];
       if (ev) {
-        const evPersona = PERSONAS[ev.personaId] ? ev.personaId : personaId;
+        const evPersona = normFriendId(ev.personaId) || personaId;
         const key = `${evPersona}:${ev.type}`;
         if (s.eventKeys[key] === dayKey(ts)) {
           return { none: { ok: false, reason: 'event-deduped' },
@@ -777,7 +793,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
         return r;
       }
       const ts = now();
-      const g = gate(postArgs.source, ts, resolvePersona(postArgs.personaId).id, postArgs.trigger);
+      const g = gate(postArgs.source, ts, normFriendId(postArgs.personaId) || resolvePersona(postArgs.personaId).id, postArgs.trigger);
       if (!g.ok) { plan.onResult(g); return g; }
       const effKind = normalizeMode(postArgs.mode) !== 'companion'
         && (postArgs.kind === 'miss' || postArgs.kind === 'mood') ? 'daily' : postArgs.kind;
@@ -795,9 +811,8 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
 
     /** 重要事件入队（任务完成/纪念日等，闸内顺延补发，同日同类去重）。 */
     queueEvent(personaId, type, title = '') {
-      const p = resolvePersona(personaId);
       const s = load();
-      const item = { personaId: p.id, type: String(type).slice(0, 32),
+      const item = { personaId: normFriendId(personaId) || resolvePersona(personaId).id, type: String(type).slice(0, 32),
         title: String(title || '').slice(0, 80), at: now() };
       if (!s.pendingEvents.some(e => e.personaId === item.personaId && e.type === item.type)) {
         s.pendingEvents = [...s.pendingEvents, item].slice(-10);
@@ -808,14 +823,43 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
 
     /** 亲密度升级记 pending 庆祝（闸满顺延，maybeAuto 补发不丢）。 */
     queueCelebrate(personaId, levelName = '') {
-      const p = resolvePersona(personaId);
-      const item = { personaId: p.id, levelName: String(levelName || ''), at: now() };
+      const item = { personaId: normFriendId(personaId) || resolvePersona(personaId).id, levelName: String(levelName || ''), at: now() };
       load().pendingCelebrates.push(item);
       load().pendingCelebrate = load().pendingCelebrates[0];
       save();
       return item;
     },
 
+    postAsUser({ friendId, personaId, text = '', images = [], location = '',
+      visibility = 'only-her', privateMode = false } = {}) {
+      const body = String(text || '').trim();
+      if (!body && !(Array.isArray(images) && images.length)) {
+        return { ok: false, reason: 'empty', message: '写点什么，或者加张图再发。' };
+      }
+      const ts = now();
+      const snap = snapshotState();
+      const post = doPost({
+        personaId: normFriendId(friendId) || normFriendId(personaId) || 'xiaotao',
+        mode: 'assistant', kind: 'daily', text: body || '分享了图片',
+        image: '', source: 'manual', ts, textSource: 'chat',
+        author: 'user', location, visibility, images,
+      });
+      if (!saveOrRollback(snap)) {
+        return { ok: false, reason: 'storage-full', message: '手机存储满了，这条没存上。' };
+      }
+      return { ok: true, post, privateMode: !!privateMode };
+    },
+    likeByFriend(id, friendId, name = '') {
+      const post = load().posts.find(p => p.id === id);
+      const fid = normFriendId(friendId);
+      if (!post || !fid) return { ok: false, reason: 'not-found' };
+      if (!Array.isArray(post.likes)) post.likes = [];
+      if (!post.likes.some(l => l.friendId === fid)) {
+        post.likes.push({ friendId: fid, name: String(name || '').slice(0, 24) });
+        save();
+      }
+      return { ok: true, post };
+    },
     toggleLike(id) {
       const s = load();
       const post = s.posts.find(p => p.id === id);
