@@ -104,3 +104,26 @@ test('记忆 admit 跨作用域不吸收', () => {
   const c = admit(db, { text: '他不吃辣', source: 'manual' }, now + 2000);
   assert.equal(c.item.scope, 'shared');
 });
+
+import { createSecretary } from '../src/modules/secretary.js';
+test('日程共享 + companionId 记谁陪你记着（提醒/任务）', async () => {
+  const kvMap = new Map();
+  const kv = { get: k => kvMap.get(k) ?? null, set: (k, v) => kvMap.set(k, v), remove: k => kvMap.delete(k) };
+  const T0 = new Date(2026, 11, 31, 9, 0).getTime();
+  const s = createSecretary({ kv, now: () => T0 });
+  await s.load();
+  const r = s.createReminder({
+    title: '陪妈妈复查', rule: { type: 'once', at: T0 + 3600e3 },
+    companionId: 'xiaotao', companionName: '小桃',
+  });
+  assert.equal(r.companionId, 'xiaotao');
+  const t = s.createTask({ title: '补猫粮', companionId: 'nuanjie', companionName: '暖姐' });
+  assert.equal(t.companionName, '暖姐');
+  // 系统信号：日程提醒行认秘书提醒，未读=到期/今天
+  const rows = buildSystemSignals({
+    reminders: [{ title: '陪妈妈复查', status: 'due', fireAt: T0 }],
+    now: new Date(T0),
+  });
+  assert.equal(rows[0].id, 'sys-schedule');
+  assert.equal(rows[0].unread, 1);
+});
