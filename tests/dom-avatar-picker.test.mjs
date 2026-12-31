@@ -31,24 +31,24 @@ function freshRoot() {
 const byText = (root, sel, text) =>
   [...root.querySelectorAll(sel)].find(n => n.textContent.includes(text));
 
-test('助理模式：八预设图墙点选即同步单源 + 亲密程度分段', () => {
+test('好友通讯录：八预设行无亲密度/当前标记，点行进资料，相处模式在资料页', () => {
   const store = freshStore({ sa_theme: 'nova' });
   const root = freshRoot();
   const handle = mountAvatarPicker(root, { mode: 'assistant', theme: 'nova', store });
-  const tiles = root.querySelectorAll('.avatar-picker__tile[data-preset]');
-  assert.equal(tiles.length, 8);
+  const rows = root.querySelectorAll('.avatar-picker__friend-row[data-preset]');
+  assert.equal(rows.length, 8);
   assert.match(root.textContent, /澜姐/);
+  const list = root.querySelector('.avatar-picker__friend-list');
+  assert.doesNotMatch(list.textContent, /亲密度|心动|专属|当前陪伴|使用中/,
+    '好友列表表面不放亲密度/当前标记');
   root.querySelector('[data-preset="shuangxu"]').click();
-  assert.equal(store.currentAssistant().name, '霜序');
-  assert.equal(
-    root.querySelector('[data-preset="shuangxu"]').getAttribute('aria-checked'), 'true');
-  assert.match(root.querySelector('.avatar-picker__preview-name').textContent, /霜序/);
-  // 亲密程度默认普通，点暧昧陪伴落单源
-  assert.equal(store.getIntimacy(), 'assistant');
-  root.querySelector('[data-intimacy="companion"]').click();
-  assert.equal(store.getIntimacy(), 'companion');
-  assert.equal(
-    root.querySelector('[data-intimacy="companion"]').getAttribute('aria-checked'), 'true');
+  const profile = root.querySelector('.avatar-picker__profile-view');
+  assert.equal(profile.hidden, false);
+  assert.match(profile.textContent, /霜序/);
+  assert.match(profile.textContent, /亲密度/, '亲密度只在资料页深处');
+  assert.equal(store.getIntimacy('shuangxu'), 'assistant');
+  profile.querySelector('[data-intimacy="companion"]').click();
+  assert.equal(store.getIntimacy('shuangxu'), 'companion');
   handle.destroy();
 });
 

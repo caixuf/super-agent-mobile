@@ -124,6 +124,7 @@ export function mountAvatarPicker(root, props = {}) {
   const previewTag = el('p', 'avatar-picker__preview-tag');
   preview.append(stageWrap, previewName, previewTag);
   if (mode === 'user') root.append(preview);
+  else preview.hidden = true; // 助理模式无沉浸预览，元素保留给状态文案
   let stageHandle = null;
   stageWrap.append(previewImg);
 
@@ -308,7 +309,7 @@ export function mountAvatarPicker(root, props = {}) {
     }
   });
 
-  // ---------- 照片生成专属形象（v1.1 追加口径，assistant 专属） ----------
+  // ---------- 照片生成她的形象（v1.1 追加口径，assistant 专属） ----------
   // 同意硬闸三层：①未勾选同意，上传/生成按钮禁用；②点击生成时
   // 代码复查勾选；③store.setPhotoSource 无 consent:true 拒绝入账。
   // 不提供绕过入口。原图与生成图只存手机本地；生成那一刻照片作
@@ -332,7 +333,7 @@ export function mountAvatarPicker(root, props = {}) {
   const photoSection = el('section', 'avatar-picker__gen avatar-picker__photo');
   photoSection.hidden = true;
   const photoIntro = el('p', 'avatar-picker__photo-intro',
-    '上传一张照片，生成只属于你的专属助理形象：多状态图（待机/思考/说话/开心）'
+    '上传一张照片，生成只属于你的助理形象：多状态图（待机/思考/说话/开心）'
     + ' + 活形象动效，生成图会标注「AI 生成」。原图与生成图只存手机本地，'
     + '不上传我们的服务器；生成时照片会作为参考图发给你自己配置的模型供应商。'
     + '随时可一键彻底删除原图与生成图。');
@@ -508,7 +509,7 @@ export function mountAvatarPicker(root, props = {}) {
           + '已停下、后面的状态没有继续调用计费，可稍后重新生成补齐'
           + `${totalCost ? `，本次约 ¥${totalCost}` : ''}`, 'error');
       } else {
-        say(`已生成 ${srcs.length} 张专属形象并启用（AI 生成，活形象动效已开）`
+        say(`已生成 ${srcs.length} 张她的形象并启用（AI 生成，活形象动效已开）`
           + `${totalCost ? `，约 ¥${totalCost}` : ''}`, 'ok');
       }
     } catch (e) {
@@ -615,14 +616,20 @@ export function mountAvatarPicker(root, props = {}) {
     wallEmpty.textContent = q ? `没找到叫「${searchInput.value.trim()}」的好友` : '';
   }
   if (mode === 'assistant') {
-    bodyRoot.append(searchRow, wallList, wallEmpty);
+    bodyRoot.append(preview, searchRow, wallList, wallEmpty);
     generatedWrap = el('div', 'avatar-picker__generated');
     bodyRoot.append(generatedWrap);
-    bodyRoot.append(sectionTitle('陪伴与主动'));
+    // 陪伴开关默认收起（表面列表不堆开关），点开才展开；设置页同账
     companionHandle = mountCompanionSettings({
       store, proactive: props.proactive, greeting: props.greeting, say,
     });
-    bodyRoot.append(companionHandle.el);
+    companionHandle.el.hidden = true;
+    const companionEntry = actionRow('heart', '陪伴与主动',
+      '她主动找你的节奏，点开调整', () => {
+        companionHandle.el.hidden = !companionHandle.el.hidden;
+        if (!companionHandle.el.hidden) companionHandle.refresh();
+      });
+    bodyRoot.append(companionEntry, companionHandle.el);
     bodyRoot.append(sectionTitle('形象工具'));
     bodyRoot.append(el('p', 'avatar-picker__hint',
       '下面三件作用于正在聊的好友：换她的长相，不换她的人设和聊天记录。'));
@@ -681,7 +688,7 @@ export function mountAvatarPicker(root, props = {}) {
   rows.setAttribute('aria-label', mode === 'user' ? '头像操作' : '形象操作');
   rows.append(
     actionRow('image', '上传图片', '方裁压缩后只存手机本地', () => fileInput.click()),
-    actionRow('sparkles', 'AI 生成专属形象', '用你的模型 API，费用确认后才生成', () => {
+    actionRow('sparkles', 'AI 生成她的形象', '用你的模型 API，费用确认后才生成', () => {
       genSection.hidden = !genSection.hidden;
       if (!genSection.hidden) {
         if (!promptInput.value.trim()) {
@@ -694,7 +701,7 @@ export function mountAvatarPicker(root, props = {}) {
       }
     }),
     ...(mode === 'assistant' ? [
-      actionRow('camera', '照片生成专属形象',
+      actionRow('camera', '照片生成她的形象',
         '上传照片生成多状态形象，须本人或已获肖像本人同意', () => {
           photoSection.hidden = !photoSection.hidden;
           if (!photoSection.hidden) paintPhoto();
@@ -846,7 +853,7 @@ export function mountAvatarPicker(root, props = {}) {
     );
     profileView.append(sectionTitle('她的人设'));
     profileView.append(el('p', 'avatar-picker__hint',
-      `这里写的是${f.name}的专属人设，只对她生效；清空恢复跟随她的人设包。`));
+      `这里写的是${f.name}的人设，只对她生效；清空恢复跟随她的人设包。`));
     const personaInput = el('textarea', 'avatar-picker__persona-input');
     personaInput.rows = 4; personaInput.maxLength = 2000;
     personaInput.dataset.personaEdit = '1';
@@ -1391,6 +1398,10 @@ export function mountAvatarPicker(root, props = {}) {
     if (destroyed) return;
     const state = store.getState();
     if (mode === 'assistant') {
+      const a = store.currentAssistant();
+      previewName.textContent = a.name;
+      previewTag.textContent = a.photoGenerated ? 'AI 生成 · 照片生成她的形象'
+        : a.kind === 'generated' ? 'AI 生成' : a.tag || '';
       renderWall();
       companionHandle?.refresh();
       generatedWrap.replaceChildren();

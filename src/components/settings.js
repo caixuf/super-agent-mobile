@@ -33,7 +33,7 @@ import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
 import { avatarStore } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
-import { ASSISTANT_PRESETS } from '../modules/persona.js';
+import { ASSISTANT_PRESETS } from '../modules/avatar.js';
 import { customPersonaStore } from '../modules/custom-persona.js';
 import { createMoments } from '../modules/moments.js';
 import { mountCompanionSettings } from './companion-settings.js';
