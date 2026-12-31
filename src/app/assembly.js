@@ -28,6 +28,7 @@ import { loadJealousy, loadThread, loadThreads, appendProactiveMessage } from '.
 import { buildConversations, buildSearchIndex, totalUnread } from '../modules/conversations.js';
 import { migrateFriends } from '../modules/friend-migrate.js';
 import { createFriendStore } from '../modules/friend-model.js';
+import { buildSystemSignals, mergeConversationRows } from '../modules/friend-scope.js';
 import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
@@ -1377,6 +1378,28 @@ export function createAssembly(ctx) {
   }
   // 加好友入口：去好友墙/创建（线D 21-24 屏），列表不自造创建流。
   function addFriend() { getShell().navigate('avatar'); }
+  // 加好友完成回调（线D commitNewFriend → props.onFriendAdded）：
+  // 新好友入 E friend 表（消息列表/置顶免打扰真源），再刷列表让
+  // 她的第一条招呼按 addedAt 顶到前面。未迁移先跑启动迁移；
+  // 入表失败明说，不假装已进列表（招呼已在她的线程里，不丢）。
+  function onFriendAdded({ personaId, name, at } = {}) {
+    if (!personaId) return;
+    try {
+      ensureFriendMigrated();
+      const fs = friendStore();
+      if (fs.isMigrated() && !fs.getFriend(personaId)) {
+        const custom = customPersonaStore.list().find((c) => c.id === personaId);
+        const r = fs.upsertFriend({
+          id: personaId, name: name || custom?.name || personaId,
+          avatar: custom?.image || '', createdAt: at || Date.now(),
+        });
+        if (!r.ok) toast(`好友已创建，但没进消息列表账：${r.error || '未知原因'}`, { type: 'error' });
+      }
+    } catch (e) {
+      toast(`好友已创建，但没进消息列表账：${e?.message || e}`, { type: 'error' });
+    }
+    refreshCounts();
+  }
 
   const propsFor = createProps({
     store,
@@ -1389,7 +1412,7 @@ export function createAssembly(ctx) {
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
     chatTool: handleChatTool, personaDraftAction, moments: momentsApi, openConversation,
-    conversationAction, addFriend, resolveFriend, friendsList,
+    conversationAction, addFriend, onFriendAdded, resolveFriend, friendsList,
     touch: {
       tietieActive: () => { try { return activePluginPack(localStorage)?.id === 'tietie'; } catch { return false; } },
       generateLine,
@@ -1520,9 +1543,30 @@ export function createAssembly(ctx) {
       let unreadByBot = {};
       try { unreadByBot = proactive.unreadCounts().byBot || {}; } catch { /* 读不到不编未读 */ }
       const privateMode = isPrivate();
-      const conversations = buildConversations({
+      const friendRows = buildConversations({
         friends, threads, unreadByBot, conversationMeta, privateMode,
       });
+      // 系统信号进列表（线C 服务号式混排，设计稿 01/11 屏）：
+      // 她的动态/记忆待确认/日程提醒有真信号才产出行，按 lastAt
+      // 与未置顶好友混排；置顶区永远在上不被系统行挤下去。
+      let conversations = friendRows;
+      try {
+        const systemRows = buildSystemSignals({
+          momentsPosts: moments.snapshot().posts || [],
+          momentsUnread: moments.unreadCount(),
+          friendNames: Object.fromEntries(friends.map((f) => [f.id, f.name])),
+          memoryCandidates: memory.list('candidate') || [],
+          tasks: readLocalTasks(localStorage),
+          reminders: secretary.listReminders?.() || [],
+          privateMode,
+        });
+        if (systemRows.length) {
+          conversations = [
+            ...friendRows.filter((r) => r.pinned),
+            ...mergeConversationRows(friendRows.filter((r) => !r.pinned), systemRows),
+          ];
+        }
+      } catch { /* 系统信号读不到只剩好友行，不编行 */ }
       let memories = [];
       try {
         memories = [...(memory.list('active') || []), ...(memory.list('candidate') || [])];
@@ -1531,7 +1575,7 @@ export function createAssembly(ctx) {
         personas: friends, threads, memories,
         tasks: readLocalTasks(localStorage), privateMode,
       });
-      const unreadTotal = totalUnread(conversations);
+      const unreadTotal = totalUnread(friendRows); // 总未读只算好友，系统行不重复计
       const prev = store.get();
       if (JSON.stringify(prev.conversations || []) !== JSON.stringify(conversations)
         || JSON.stringify(prev.searchIndex || []) !== JSON.stringify(searchIndex)
@@ -2011,7 +2055,7 @@ export function createAssembly(ctx) {
       } finally { store.set({ chatBusy: false }); refreshAll(); }
     }
     if (/你记得我什么|查记忆|我的记忆/.test(value)) {
-      const items = memory.list();
+      const items = memory.list('active', { friendId });
       await confirmDialog({
         title: items.length ? `我本地记住了 ${items.length} 条` : '还没记住什么',
         body: items.length ? items.slice(0, 8).map(i => `· ${i.text}`).join('\n') : '跟我说「记住我喜欢…」试试，记忆只存在这台手机里。',
@@ -2025,7 +2069,7 @@ export function createAssembly(ctx) {
       for (const r of ruled) {
         // 按档 admit：用户原话 chat-rule 直达；转发/引用 import 档只进
         // candidate 待确认，不冒充用户原话（治理层 untrusted 口径）。
-        const item = await memory.add(r.text, { source: r.source === 'import' ? 'import' : '聊天' });
+        const item = await memory.add(r.text, { source: r.source === 'import' ? 'import' : '聊天', friendId });
         const o = item?.admit_outcome;
         if (o?.action === 'deduped') absorbed++;
         else if (item?.status === 'candidate') {

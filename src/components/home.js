@@ -405,33 +405,43 @@ export function mountHome(root, props) {
     list.setAttribute('role', 'list');
     // 会话行：有真源用真源；无真源（旧装配/单测）回落单行，
     // 预览留空不编最后消息/时间/未读（去假预览）。
-    const convRows = p.conversations.length ? p.conversations.map((c) => ({
-      key: `chat-${c.friendId || c.id}`, goto: 'chat',
-      friendId: c.friendId || c.id, pin: !!c.pinned, muted: !!c.muted,
-      avatar: c.avatarSrc || '', name: c.name,
-      prev: c.preview || '', previewKind: c.previewKind || 'empty',
-      time: c.timeLabel || '', badge: c.unread || 0,
-      badgeKind: c.badge || (c.unread > 0 ? 'count' : 'none'),
-    })) : [{
+    // 系统信号行（线C 服务号式混排）：kind='system' 不进聊天，
+    // goto 直达对应屏，图标按 systemKind；好友行照旧 friendId 导航。
+    const SYS_ICON = { moments: 'image', memory: 'heart-fill', schedule: 'cal' };
+    const convRows = p.conversations.length ? p.conversations.map((c) => (
+      c.kind === 'system' ? {
+        key: c.id, goto: c.goto || 'home', systemKind: c.systemKind || '',
+        icon: SYS_ICON[c.systemKind] || 'bell', name: c.name,
+        prev: c.preview || '', previewKind: 'message',
+        time: c.timeLabel || '', badge: c.unread || 0, badgeKind: 'count',
+      } : {
+        key: `chat-${c.friendId || c.id}`, goto: 'chat',
+        friendId: c.friendId || c.id, pin: !!c.pinned, muted: !!c.muted,
+        avatar: c.avatarSrc || '', name: c.name,
+        prev: c.preview || '', previewKind: c.previewKind || 'empty',
+        time: c.timeLabel || '', badge: c.unread || 0,
+        badgeKind: c.badge || (c.unread > 0 ? 'count' : 'none'),
+      })) : [{
       key: 'chat', goto: 'chat', friendId: p.assistantId || '', pin: false,
       muted: false, avatar: p.avatarSrc, name: p.copy.name,
       prev: '', previewKind: 'empty', time: '', badge: 0, badgeKind: 'none',
     }];
+    const sysKinds = new Set(convRows.map((r) => r.systemKind).filter(Boolean));
     const rows = [
       ...convRows,
-      { key: 'memory', goto: 'memory', icon: 'heart-fill', name: '记忆',
+      ...(sysKinds.has('memory') ? [] : [{ key: 'memory', goto: 'memory', icon: 'heart-fill', name: '记忆',
         prev: p.counts.memoryCandidate > 0
           ? `${p.counts.memoryCandidate} 条等你确认 · 已记住 ${p.counts.memoryActive} 件`
           : `已记住 ${p.counts.memoryActive} 件 · 都在本机`,
-        badge: p.counts.memoryCandidate },
-      { key: 'tasks', goto: 'tasks', icon: 'cal', name: '日程提醒',
+        badge: p.counts.memoryCandidate }]),
+      ...(sysKinds.has('schedule') ? [] : [{ key: 'tasks', goto: 'tasks', icon: 'cal', name: '日程提醒',
         prev: p.counts.tasksOverdue > 0
           ? `${p.counts.tasksOverdue} 件已逾期 · 今日还剩 ${p.counts.tasksOpen} 件`
           : (p.counts.tasksOpen > 0 ? `今日还剩 ${p.counts.tasksOpen} 件` : '今天没有待办，安心'),
-        badge: p.counts.tasksOverdue },
-      { key: 'moments', goto: 'moments', icon: 'image', name: '她的动态',
+        badge: p.counts.tasksOverdue }]),
+      ...(sysKinds.has('moments') ? [] : [{ key: 'moments', goto: 'moments', icon: 'image', name: '她的动态',
         prev: p.counts.momentsUnread > 0 ? `${p.counts.momentsUnread} 条新动态等你看` : '看看她今天的生活',
-        badge: p.counts.momentsUnread },
+        badge: p.counts.momentsUnread }]),
       { key: 'secretary', goto: 'secretary', icon: 'bell', name: '贴身秘书',
         prev: p.counts.needYou > 0 ? `${p.counts.needYou} 件事需要你` : '提醒与捕获都安顿好了', badge: 0 },
       { key: 'connect', goto: 'connect', icon: 'sparkles', name: '连接主机',

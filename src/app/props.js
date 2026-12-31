@@ -24,7 +24,7 @@ export function createProps(ctx) {
     memory, llm, sync, connect, secretary, parseCaptureIntent,
     getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments, touch = null,
     chatWithTools = null, toolLayer = null, localLlm = null, openConversation = null,
-    conversationAction = null, addFriend = null,
+    conversationAction = null, addFriend = null, onFriendAdded = null,
     resolveFriend = null, friendsList = null,
   } = ctx;
   const goto = route => navigate(route);
@@ -383,6 +383,7 @@ export function createProps(ctx) {
       case 'connect': return connectProps(base);
       case 'avatar': return {
         ...base, mode: 'assistant', llm, onBack: () => goto('me'), onGoto: cb.goto,
+        onFriendAdded,
       };
       case 'moments': return {
         ...base, moments, personaMap: momentsPersonaMap(), toast: cb.toast, confirmDlg,

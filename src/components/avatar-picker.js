@@ -590,7 +590,7 @@ export function mountAvatarPicker(root, props = {}) {
       row.dataset.friendId = f.id;
       const unread = unreadByBot[f.id] || 0;
       row.setAttribute('aria-label',
-        `${f.name}的资料${unread ? `，${unread} 条未读` : ''}${pref.muted ? '，免打扰' : ''}`);
+        `${f.name}的资料${unread ? `，主动找了你 ${unread} 次，${unread} 条未读` : ''}${pref.muted ? '，免打扰' : ''}`);
       const avWrap = el('span', 'avatar-picker__friend-avwrap');
       const img = el('img', 'avatar-picker__friend-avatar');
       img.src = f.img; img.alt = ''; img.loading = 'lazy';

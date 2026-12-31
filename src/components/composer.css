@@ -381,19 +381,23 @@
 }
 .composer__hold:active{background:var(--accent-soft)}
 .composer__plus{
-  background:transparent;color:var(--text);
-  border:1.5px solid var(--border-strong);width:34px;height:34px;
-  margin-bottom:5px;
+  /* 热区 44，视觉圆 34（微信密度不缩热区） */
+  background:transparent;color:var(--text);border:0;
+  width:var(--tap);height:var(--tap);position:relative;
+}
+.composer__plus::before{
+  content:"";position:absolute;inset:5px;border-radius:50%;
+  border:1.5px solid var(--border-strong);pointer-events:none;
 }
 .composer__plus svg{width:20px;height:20px}
 .composer__plus.is-open{transform:none;background:var(--surface-3)}
 .composer__send{
-  width:auto;height:40px;border-radius:9px;padding:0 17px;margin-bottom:2px;
+  width:auto;height:var(--tap);min-height:var(--tap);border-radius:9px;padding:0 17px;
   font-size:var(--fs-chat);font-weight:var(--fw-medium);
 }
 .composer__send[hidden],.composer__plus[hidden]{display:none}
 .composer__send.is-busy{width:var(--tap);padding:0}
-.composer__attach{display:none}
+.composer__attach[hidden]{display:none}
 /* 引用条 */
 .composer__quote{
   display:flex;align-items:center;gap:8px;margin:8px 14px 0;
@@ -441,15 +445,16 @@
   cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent;
 }
 .composer__emoji-item:active{background:var(--surface-3)}
-/* 线 B 输入栏收宽：输入框占满中段，单行不折 */
+/* 线 B 输入栏收宽：输入框占满中段，单行不折；钮热区 44 不缩 */
 .composer__form{gap:6px;padding-left:10px;padding-right:10px}
-.composer__mic,.composer__emoji,.composer__plus{width:40px;height:40px}
+.composer__mic,.composer__emoji,.composer__plus{width:var(--tap);height:var(--tap)}
 .composer__field{flex:1;min-width:0}
 .composer__field textarea{width:100%;box-sizing:border-box}
-/* 微信输入栏密度：平底栏、白输入框小圆角、发送小圆角 */
+/* 微信输入栏密度：平底栏、白输入框小圆角、发送小圆角；
+   视觉高 40 的观感靠圆角/字号，热区与输入高守 44 */
 .composer{background:color-mix(in srgb,var(--surface) 55%,var(--bg));
   border-top:1px solid var(--border);box-shadow:none}
-.composer__field{border-radius:6px;min-height:40px;box-shadow:none}
-.composer__field textarea{min-height:40px;padding:9px 10px}
-.composer__send{border-radius:6px;min-height:40px;padding:0 16px}
+.composer__field{border-radius:6px;min-height:var(--tap);box-shadow:none}
+.composer__field textarea{min-height:var(--tap);padding:11px 10px}
+.composer__send{border-radius:6px;min-height:var(--tap);padding:0 16px}
 .composer__plus{border-radius:50%}

@@ -642,6 +642,7 @@
 .avatar-picker__call-btns { display: flex; gap: var(--space-5); margin-top: var(--space-5); }
 .avatar-picker__call-btn {
   display: flex; flex-direction: column; align-items: center; gap: var(--space-1);
+  min-width: var(--tap); min-height: var(--tap);
   border: 0; background: transparent; color: var(--on-image); font-size: var(--fs-xs);
 }
 .avatar-picker__call-btn svg {

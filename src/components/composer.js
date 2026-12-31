@@ -108,6 +108,7 @@ export function mountComposer(el, props = {}) {
   attachBtn.className = 'composer__attach';
   attachBtn.innerHTML = ICON_IMAGE;
   attachBtn.setAttribute('aria-label', '发图片（相册或拍照）');
+  attachBtn.hidden = true; // 发图入口已并入加号八宫格，此钮保留 DOM 兼容旧接线
   attachBtn.setAttribute('aria-haspopup', 'menu');
   attachBtn.setAttribute('aria-expanded', 'false');
   // file input 不用 hidden/display:none：部分 Android WebView（Capacitor

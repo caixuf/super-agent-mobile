@@ -718,7 +718,7 @@ export function mountChatStream(el, props = {}) {
         if (!byId) {
           byId = new Map();
           for (const st of ['active', 'candidate', 'superseded', 'expired']) {
-            try { for (const i of deps.memory.list(st)) byId.set(i.id, i.status); } catch { /* 读失败不改脚注 */ }
+            try { for (const i of deps.memory.list(st, { friendId: threadId() })) byId.set(i.id, i.status); } catch { /* 读失败不改脚注 */ }
           }
         }
         const active = m.memRefs.filter((id) => byId.get(id) === 'active').length;
@@ -829,7 +829,7 @@ export function mountChatStream(el, props = {}) {
     });
     item('heart', '让她记住这句', async () => {
       try {
-        const saved = await deps.memory.add(plainText, { source: '聊天' });
+        const saved = await deps.memory.add(plainText, { source: '聊天', friendId: threadId() });
         notify(saved ? '记对了，她下次会想起来' : '这句没存上，记忆写入可能暂停了',
           saved ? { type: 'success' } : { type: 'error' });
         if (saved && onCountsChange) onCountsChange();
@@ -1043,7 +1043,7 @@ export function mountChatStream(el, props = {}) {
   // 本地记忆直答（未填 key / 离线时）：诚实标注来源，不冒充模型回答。
   async function localRecallAnswer(text) {
     try {
-      const raw = await deps.memory.recall(text, 5);
+      const raw = await deps.memory.recall(text, 5, { friendId: threadId() });
       // 直答展示门槛收紧（R3 P2）：recall 阈值 0.08 偏松（modules/recall.js
       // RECALL_THRESHOLD），问「我喜欢喝什么」会把「妈妈生日…」带进来。
       // 展示层只留真相关：关键词命中 / 语义 cos 高 / 总分高；无 parts
@@ -1131,7 +1131,7 @@ export function mountChatStream(el, props = {}) {
         let saved = 0;
         for (const r of detailed) {
           const item = await deps.memory.add(r.text,
-            { source: r.source === 'import' ? 'import' : '聊天' });
+            { source: r.source === 'import' ? 'import' : '聊天', friendId: threadId() });
           if (item) saved += 1;
         }
         if (saved && !destroyed) {
@@ -1245,7 +1245,7 @@ export function mountChatStream(el, props = {}) {
 
     // 1) 本地指令：查记忆（离线可用，不走模型）
     if (!imageIds.length && LOCAL_QUERY_RE.test(userText)) {
-      const items = deps.memory.list();
+      const items = deps.memory.list('active', { friendId: threadId() });
       const cand = deps.memory.stats?.().candidate || 0;
       assistantReply(
         items.length
@@ -1410,7 +1410,7 @@ export function mountChatStream(el, props = {}) {
         ruled = detailed.map((r) => r.text);
         for (const r of detailed) {
           const item = await deps.memory.add(r.text,
-            { source: r.source === 'import' ? 'import' : '聊天' });
+            { source: r.source === 'import' ? 'import' : '聊天', friendId: threadId() });
           if (item) {
             ruledSaved++;
             noteOutcome(item, r.source);
@@ -1518,7 +1518,7 @@ export function mountChatStream(el, props = {}) {
     try {
       // harmful-suspect 不进 system 注入（评审 E9 纵深：recall 层已排除，
       // 注入 deps 的实现若漏过滤，这里再挡一道）
-      recalled = (await deps.memory.recall(userText, 5))
+      recalled = (await deps.memory.recall(userText, 5, { friendId: threadId() }))
         .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('harmful-suspect')));
     } catch {
       recalled = [];
@@ -1878,7 +1878,7 @@ export function mountChatStream(el, props = {}) {
           if (!f || seenFacts.has(normFact(f))) continue;
           seenFacts.add(normFact(f));
           const item = await deps.memory.add(f, {
-            source: imageIds.length ? '识图' : '自动抽取',
+            source: imageIds.length ? '识图' : '自动抽取', friendId: threadId(),
             ...(autoMode && !imageIds.length
               ? { autoRemember: true }
               : { status: 'candidate', autoRemember: false }),

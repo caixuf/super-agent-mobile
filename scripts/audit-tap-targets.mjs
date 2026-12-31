@@ -170,6 +170,12 @@ const ALLOWLIST = new Map([
   ['.settings__theme-thumb', '主题预览图 img，热区在 __theme-opt'],
   ['.app-shell__mode-summary', '细提示叠加态摘要文案 span，热区在 __mode-seg'],
   ['.app-shell__mode-more', '细提示「展开详情」文案 span，热区在 __mode-seg'],
+  // 合并波（线 B/D）容器行：热区在内部真按钮，容器本身不可点
+  ['.avatar-picker__search-row', '通讯录搜索行容器 div，热区在内部 input'],
+  ['.avatar-picker__steps-row', '创建步骤指示行 div，不可点'],
+  ['.avatar-picker__voice-row', '声音选择行容器 div，热区在 __voice-pick'],
+  ['.avatar-picker__done-name-row', '创建完成名字行容器 div，不可点'],
+  ['.chat-stream__menu', '长按菜单底 sheet 容器 div，热区在 __menu-item/__menu-cancel'],
 ]);
 
 // ---- 尺寸求值：calc/min/max/clamp/var/多单位，零 eval 递归下降 ----

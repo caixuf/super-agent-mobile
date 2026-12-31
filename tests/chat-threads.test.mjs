@@ -68,7 +68,8 @@ test('接线静态闸：切形象换线、共享记忆底座、吃醋默认关�
   assert.match(chat, /换人聊天：旧线先落盘/);
   const asm = readFileSync(new URL('../src/app/assembly.js', import.meta.url), 'utf8');
   assert.match(asm, /loadJealousy\(localStorage\)\.enabled/);
-  const picker = readFileSync(new URL('../src/components/avatar-picker.js', import.meta.url), 'utf8');
+  // 陪伴开关已抽共享组件（线D），静态闸跟到真源文件
+  const picker = readFileSync(new URL('../src/components/companion-settings.js', import.meta.url), 'utf8');
   assert.match(picker, /吃醋联动/);
   assert.match(picker, /独立聊天线/);
 });

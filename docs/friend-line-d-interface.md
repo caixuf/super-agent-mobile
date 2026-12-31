@@ -24,11 +24,17 @@
 
 ## 线 A 消费约定
 
-- 排序：`friendPrefs.all()` + `sortByFriendPrefs(rows, prefs)`
-  （`src/modules/friend-prefs.js`）：置顶先，其余按
+- 置顶/免打扰单真源（合并波统一）：线 E friend-model
+  `conversationMeta()`。`friendPrefs` 只是 D 接口适配层，
+  pinned/muted 读写直达 E，旧账一次性折入后只剩 addedAt；
+  消息列表排序/灰点读 E meta，不再读第二份账。
+- 通讯录墙排序：`friendPrefs.all()`（E 真源读数）+
+  `sortByFriendPrefs(rows, prefs)`：置顶先，其余按
   `max(lastAt, addedAt)` 倒序——新好友招呼 at=addedAt，天然顶部。
-- 免打扰：`prefs[id].muted` 时不弹通知、角标降灰点；
+- 免打扰：E meta `muted` 时不弹通知、角标降灰点；
   未读账照记（`proactive.unreadCounts().byBot[id]`），点开清。
+- 加好友完成装配回调已接：`props.onFriendAdded` →
+  assembly `onFriendAdded` 入 E friend 表 + 刷列表。
 - 置顶行微信式灰底（`--bg-2`）。
 - 资料入口：消息列表长按/点头像可传 `update({openProfileId})`
   给 avatar-picker，直达好友资料页。

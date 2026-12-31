@@ -151,7 +151,9 @@ export function mountAppShell(root, props) {
   callBtn.setAttribute('aria-label', '语音通话');
   callBtn.append(icon('phone'));
   callBtn.addEventListener('click', () => props.onChatAction?.('voice-call'));
+  for (const b of [backBtn, callBtn]) b.hidden = true;
   const moreBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn m-press-icon');
+  moreBtn.hidden = true;
   moreBtn.type = 'button';
   moreBtn.setAttribute('aria-label', '聊天设置');
   moreBtn.setAttribute('aria-haspopup', 'menu');
@@ -595,6 +597,10 @@ export function mountAppShell(root, props) {
       topbar.classList.toggle('is-home', s.route === 'home');
       topbar.classList.toggle('is-chat', s.route === 'chat');
       root.classList.toggle('is-chat', s.route === 'chat');
+      // 聊天顶栏钮组与抽屉/主题钮互斥显隐（[hidden] 形态，热区审计口径）
+      const inChat = s.route === 'chat';
+      backBtn.hidden = callBtn.hidden = moreBtn.hidden = !inChat;
+      drawerBtn.hidden = themeBtn.hidden = inChat;
       // 桃白顶栏：tab 屏只留页标题（消息/动态/记忆/日程/我的），
       // 二级屏保留助理身份（聊天屏 02 名字+在线态）。
       const isTab = !!tabBtns[s.route];

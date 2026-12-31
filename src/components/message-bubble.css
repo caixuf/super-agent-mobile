@@ -535,9 +535,14 @@
 }
 /* 记忆脚注：灰胶囊（屏 02/36 居中系统注的近似，贴气泡下） */
 .message-bubble__footnote{
-  border:0;background:color-mix(in srgb,var(--text) 7%,transparent);
-  color:var(--muted);font-weight:var(--fw-normal);min-height:32px;
+  /* 热区 44，视觉胶囊约 32（::before 底，微信系统注密度） */
+  border:0;background:transparent;position:relative;
+  color:var(--muted);font-weight:var(--fw-normal);min-height:var(--tap);
   padding:5px 13px;border-radius:8px;
+}
+.message-bubble__footnote::before{
+  content:"";position:absolute;inset:6px 0;border-radius:8px;z-index:-1;
+  background:color-mix(in srgb,var(--text) 7%,transparent);pointer-events:none;
 }
 .message-bubble__footnote svg{display:none}
 @media (prefers-reduced-motion: reduce){
