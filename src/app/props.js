@@ -24,6 +24,7 @@ export function createProps(ctx) {
     memory, llm, sync, connect, secretary, parseCaptureIntent,
     getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments, touch = null,
     chatWithTools = null, toolLayer = null, localLlm = null, openConversation = null,
+    conversationAction = null, addFriend = null,
   } = ctx;
   const goto = route => navigate(route);
 
@@ -321,14 +322,19 @@ export function createProps(ctx) {
         stageSpeaking: !!s.chatSpeaking,
         onGoto: cb.goto, onRetry: cb.refreshAll, onAvatarTap: cb.onAvatarTap,
         conversations: s.conversations || [], searchIndex: s.searchIndex || [],
+        unreadTotal: s.unreadTotal || 0,
         privateMode: !!s.privateMode,
         onOpenConversation: openConversation,
+        onConversationAction: conversationAction,
+        onAddFriend: addFriend,
       };
       case 'chat': return {
         ...base,
         avatarSrc: s.assistant?.src || themeMeta(s.theme).avatarSrc,
         assistant: s.assistant || null,
         assistantName: s.assistant?.name || '', emotionPersonaId: s.assistant?.presetId || 'xiaotao',
+        friendId: s.activeFriendId || s.assistant?.presetId || '',
+        searchLocate: s.searchLocate || null,
         assistantInitial: s.assistant?.initial || '',
         userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
         llmConfigured: s.llmConfigured,
@@ -391,8 +397,8 @@ export function createProps(ctx) {
 
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
-  home: ['theme', 'counts', 'conversations', 'searchIndex', 'privateMode', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression', 'animationEnabled', 'intimacy'],
-  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
+  home: ['theme', 'counts', 'conversations', 'searchIndex', 'unreadTotal', 'privateMode', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression', 'animationEnabled', 'intimacy'],
+  chat: ['theme', 'counts', 'online', 'activeFriendId', 'searchLocate', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
   me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],

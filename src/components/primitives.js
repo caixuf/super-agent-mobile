@@ -193,6 +193,7 @@ const PATHS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/>',
   'search-x': '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6M8.5 8.5l5 5M13.5 8.5l-5 5"/>',
   bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15Z"/><path d="M10 21.5a2.2 2.2 0 0 0 4 0"/>',
+  'bell-off': '<path d="M6 16v-5a6 6 0 0 1 9.5-4.3M18 11v5l1.5 3h-15Z"/><path d="M10 21.5a2.2 2.2 0 0 0 4 0"/><path d="m3 3 18 18"/>',
   sparkles: '<path d="M11 4l1.7 4.8L17.5 10.5l-4.8 1.7L11 17l-1.7-4.8L4.5 10.5l4.8-1.7Z"/><path d="M19 3v3M17.5 4.5h3M19.5 15.5v3M18 17h3"/>',
   'sparkle-fill': '<path fill="currentColor" stroke="none" d="M12 3l1.9 5.6 5.6 1.9-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9Z"/>',
   check: '<path d="m4.5 12.5 5 5L19.5 7"/>',

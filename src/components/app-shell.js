@@ -555,8 +555,10 @@ export function mountAppShell(root, props) {
       // 二级屏保留助理身份（聊天屏 02 名字+在线态）。
       const isTab = !!tabBtns[s.route];
       topbar.classList.toggle('is-tab', isTab);
-      pageTitle.textContent = isTab
+      const tabLabel = isTab
         ? (TAB_ROUTES.find(r => r.key === s.route)?.label || '') : '';
+      pageTitle.textContent = s.route === 'home' && s.unreadTotal > 0
+        ? `${tabLabel}(${s.unreadTotal > 99 ? '99+' : s.unreadTotal})` : tabLabel;
       root.classList.toggle('is-touch-immersive', s.route === 'touch'); // 互动页人物全屏：壳顶栏/底栏全收
       if (drawerOpen) setDrawer(false, { focus: false });
       // 转场方向感（C13）：按 tab 顺序判左右，往右的屏从右进、
@@ -601,8 +603,13 @@ export function mountAppShell(root, props) {
       $('#composerMount').hidden = s.route !== 'chat'; // 桃白：输入栏只在聊天屏
       prevRoute = s.route;
     }
-    if (!changed || changed.includes('counts')) {
+    if (!changed || changed.includes('counts') || changed.includes('unreadTotal')) {
       const c = s.counts || {};
+      const homeBadge = tabBtns.home.badge;
+      homeBadge.hidden = !(s.unreadTotal > 0);
+      homeBadge.textContent = capBadge(s.unreadTotal || 0);
+      tabBtns.home.btn.setAttribute('aria-label',
+        s.unreadTotal > 0 ? `消息，${s.unreadTotal} 条未读` : '消息');
       const memBadge = tabBtns.memory.badge;
       memBadge.hidden = !(c.memoryCandidate > 0);
       memBadge.textContent = capBadge(c.memoryCandidate || 0);
@@ -624,6 +631,10 @@ const momentsBadge = tabBtns.moments.badge;
       for (const r of ROUTES) {
         if (screenState[r.key] && screenState[r.key].status !== 'ready') renderPlaceholder(r.key);
       }
+    }
+    if (changed && changed.includes('unreadTotal') && s.route === 'home') {
+      pageTitle.textContent = s.unreadTotal > 0
+        ? `消息(${s.unreadTotal > 99 ? '99+' : s.unreadTotal})` : '消息';
     }
     if (!changed || changed.some(k => ['llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'online', 'embed', 'syncConfigured', 'writePause'].includes(k))) {
       renderModebar(s);

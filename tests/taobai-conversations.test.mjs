@@ -33,18 +33,20 @@ const THREADS = {
   tangtang: [],
 };
 
-test('多形象行：当前置顶、其余按真最后时间倒序、无消息垫后明说', () => {
+test('多好友行：按 last_msg_at 倒序（无 current 置顶）、无消息垫后', () => {
   const rows = buildConversations({
-    personas: PERSONAS, threads: THREADS,
-    unreadByBot: { lanjie: 2 }, currentId: 'lanjie', now: NOW,
+    friends: PERSONAS, threads: THREADS,
+    unreadByBot: { lanjie: 2 }, now: NOW,
   });
-  assert.deepEqual(rows.map((r) => r.id), ['lanjie', 'xiaotao', 'tangtang']);
-  assert.equal(rows[0].preview, '方案我排好了');
-  assert.equal(rows[0].timeLabel, '星期二'); // 12-29 周二（12-31 周四）
-  assert.equal(rows[0].unread, 2, '未读认主动账真计数');
-  assert.equal(rows[1].preview, '早呀，今天想吃什么？');
-  assert.equal(rows[1].timeLabel, '01:05', '今天显示 HH:mm');
-  assert.equal(rows[1].unread, 0);
+  assert.deepEqual(rows.map((r) => r.id), ['xiaotao', 'lanjie', 'tangtang']);
+  assert.equal(rows[1].preview, '方案我排好了');
+  assert.equal(rows[1].timeLabel, '星期二'); // 12-29 周二（12-31 周四）
+  assert.equal(rows[1].unread, 2, '未读认主动账真计数');
+  assert.equal(rows[0].preview, '早呀，今天想吃什么？');
+  assert.equal(rows[0].timeLabel, '01:05', '今天显示 HH:mm');
+  assert.equal(rows[0].unread, 0);
+  assert.equal('current' in rows[0], false, '无 current 字段');
+  assert.equal('lv' in rows[0], false, '无 lv/亲密度字段');
   assert.equal(rows[2].hasMessages, false);
   assert.equal(rows[2].preview, '', '无消息不编预览');
   assert.equal(rows[2].timeLabel, '', '无消息不编时间');
@@ -69,8 +71,7 @@ test('时间口径：今天/昨天/星期/月日/年月日', () => {
 
 test('私密模式：预览遮罩、搜索索引为空，不带正文', () => {
   const rows = buildConversations({
-    personas: PERSONAS, threads: THREADS, currentId: 'xiaotao',
-    privateMode: true, now: NOW,
+    friends: PERSONAS, threads: THREADS, privateMode: true, now: NOW,
   });
   assert.equal(rows[0].preview, '私密模式 · 点开查看');
   const idx = buildSearchIndex({
@@ -100,8 +101,8 @@ test('DOM：多形象行渲染真预览/时间/未读角标，点行切形象，
   const screen = phone.querySelector('#screen-home');
   const opened = [];
   const conversations = buildConversations({
-    personas: PERSONAS, threads: THREADS,
-    unreadByBot: { lanjie: 3 }, currentId: 'xiaotao', now: NOW,
+    friends: PERSONAS, threads: THREADS,
+    unreadByBot: { lanjie: 3 }, now: NOW,
   });
   const idx = buildSearchIndex({
     personas: PERSONAS, threads: THREADS,
@@ -116,14 +117,15 @@ test('DOM：多形象行渲染真预览/时间/未读角标，点行切形象，
   const rows = screen.querySelectorAll('.home-row');
   assert.equal(rows.length, 8, '3 形象行 + 5 服务行');
   assert.match(rows[0].textContent, /小桃/);
-  assert.match(rows[0].textContent, /当前/);
+  assert.doesNotMatch(rows[0].textContent, /当前|亲密度|专属/, '游戏化标签不上表面');
   assert.match(rows[0].textContent, /早呀，今天想吃什么？/);
   assert.match(rows[0].querySelector('.home-row__time').textContent, /01:05/);
   assert.match(rows[1].textContent, /澜姐/);
   assert.equal(rows[1].querySelector('.home-row__avbadge').textContent, '3');
-  assert.match(rows[2].textContent, /还没聊过/);
+  assert.match(rows[2].textContent, /糖糖/);
+  assert.equal(rows[2].querySelector('.home-row__prev').textContent, '', '无消息预览留空不编');
   dom.fire(rows[1], 'click', {});
-  assert.deepEqual(opened, ['lanjie'], '点形象行切到她');
+  assert.deepEqual(opened, ['lanjie'], '点谁聊谁 friendId 导航');
   // 真搜索：搜记忆正文出命中行，点命中去记忆屏
   const input = screen.querySelector('.home-msg__search-in');
   input.value = '拿铁';

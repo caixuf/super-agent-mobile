@@ -689,3 +689,27 @@
 /* 搜索热区 ≥44（tap-render 真量测）：容器与输入框同高 */
 .home-msg__search{height:44px}
 .home-msg__search-in{align-self:stretch}
+/* 线A逻辑接线最小样式（表面像素等新设计稿对稿，不在此磨）：
+   免打扰灰点/铃、草稿红字、加好友钮、长按菜单。 */
+.home-row__avdot{
+  position:absolute;right:-3px;top:-3px;width:10px;height:10px;border-radius:50%;
+  background:var(--placeholder);border:2px solid var(--surface);
+}
+.home-row--pin .home-row__avdot{border-color:var(--surface-2)}
+.home-row__mute{width:15px;height:15px;color:var(--placeholder)}
+.home-row__prev.is-draft{color:var(--badge-bg)}
+.home-msg__add{
+  flex:none;width:44px;height:44px;margin-right:-8px;border:0;background:transparent;
+  color:var(--muted);display:flex;align-items:center;justify-content:center;cursor:pointer;
+}
+.home-msg__add-ic{width:20px;height:20px}
+.home-msg__menu{
+  min-height:44px;margin:8px var(--space-4);background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius-s);overflow:hidden;display:flex;flex-direction:column;
+}
+.home-msg__menu[hidden]{display:none}
+.home-msg__menu-item{
+  border:0;background:transparent;font:inherit;color:var(--text);text-align:left;
+  padding:12px var(--space-4);min-height:44px;cursor:pointer;
+}
+.home-msg__menu-item:active{background:var(--surface-2)}

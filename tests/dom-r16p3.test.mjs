@@ -225,8 +225,9 @@ test('P3-3 抽屉副文案不再省略号截断、总结句不可拆词组+balan
     counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
     onGoto() {},
   });
-  const summary = homeRoot.querySelector('.home-row--pin');
-  assert.match(summary.textContent, /跟我说「记住我喜欢…」，我替你存进本地记忆。/);
+  // 线A去假预览：总结句不上消息列表（hero 总结样式闸仍在下方守）
+  assert.doesNotMatch(homeRoot.querySelector('.home-row').textContent,
+    /记住我喜欢/);
   home.destroy();
 
   const homeCss = read('src/components/home.css');
