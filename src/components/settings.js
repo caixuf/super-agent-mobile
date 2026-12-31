@@ -46,9 +46,9 @@ import {
 } from '../modules/system-prompt.js';
 
 const THEMES = {
-  xiaotao: { name: '桃白', label: '桃白', desc: '暖灰白 · 精致克制 · 不换形象', sub: '皮肤独立，形象不变',
+  xiaotao: { name: '浅色', label: '浅色', desc: '暖灰白 · 精致克制', sub: '只换外观',
     hero: 'xiaotao-hero-crop.jpg', thumb: 'xiaotao-card-crop.jpg' },
-  nova: { name: '夜桃', label: '夜桃', desc: '墨底陶土玫 · 一点暖金 · 不换形象', sub: '皮肤独立，形象不变',
+  nova: { name: '深色', label: '深色', desc: '墨底陶土玫 · 一点暖金', sub: '只换外观',
     hero: 'presets/lanjie-candidate-hero.jpg', thumb: 'presets/lanjie-candidate-avatar.jpg' },
 };
 

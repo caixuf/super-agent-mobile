@@ -43,12 +43,12 @@ export function themeMeta(theme) {
     ? {
         name: '澜姐', sub: '在线 · 交给我', subOff: '交给我', avatarSrc: 'assets/presets/lanjie-candidate-avatar.jpg',
         themeColor: '#171214', composerPh: '和澜姐说点什么…',
-        toggleIcon: 'sun', toggleLabel: '切换到桃白皮肤',
+        toggleIcon: 'sun', toggleLabel: '切换到浅色',
       }
     : {
         name: '小桃', sub: '在线 · 随时陪你', subOff: '随时陪你', avatarSrc: 'assets/xiaotao-avatar.jpg',
         themeColor: '#f3f1f0', composerPh: '和 小桃 说点什么…',
-        toggleIcon: 'moon', toggleLabel: '切换到夜桃皮肤',
+        toggleIcon: 'moon', toggleLabel: '切换到深色',
       };
 }
 
