@@ -234,7 +234,7 @@ test('tasks mount/添加反馈去重/uid 唯一/撤销 10s/浅比较/destroy', a
   assert.equal(root.children.length, 0);
 });
 
-test('chat-stream 停止生成真可用 + 离线不叠横幅', async () => {
+test('chat-stream 停止生成真可用 + 离线横幅对稿33', async () => {
   dom.localStorage.clear();
   const root = freshRoot('screen-chat');
   let sawSignal = false;
@@ -259,7 +259,8 @@ test('chat-stream 停止生成真可用 + 离线不叠横幅', async () => {
     },
   });
   polyfill(root);
-  assert.doesNotMatch(root.textContent, /当前离线/, '离线只留 modeBar，聊天不叠横幅');
+  assert.match(root.textContent, /网络不太稳，她先把话记在本地，好了自动发/,
+    '屏33 离线横幅在聊天屏');
   // 离线时走本地回执不进流式；切回在线再验停止
   chat.update({ online: true });
   const sending = chat.send('你好吗？');
@@ -295,7 +296,7 @@ test('composer 菜单方向键 + autosize 不每 input 读样式 + destroy', () 
     const plus = mount.querySelector('.composer__plus');
     plus.click();
     polyfill(mount);
-    const items = mount.querySelectorAll('.composer__pop-item');
+    const items = mount.querySelectorAll('.composer__grid-item');
     assert.equal(document.activeElement, items[0], '打开菜单聚焦首项');
     dom.keydown(items[0], 'ArrowDown');
     assert.equal(document.activeElement, items[1]);

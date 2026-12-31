@@ -354,3 +354,102 @@
 /* 输入热区 ≥44（tap-render 真量测） */
 .composer__field{min-height:var(--tap)}
 .composer__field textarea{min-height:var(--tap);box-sizing:border-box}
+
+/* ===== 线 B 输入栏（屏 02/08/09）：麦 输入 表情 加号/发送 ===== */
+.composer{background:var(--surface-2)}
+.composer__form{
+  background:transparent;border:0;box-shadow:none;border-radius:0;
+  align-items:flex-end;padding:8px 12px calc(8px + var(--safe-b));gap:8px;
+}
+.composer__mic,.composer__emoji{
+  flex:none;width:var(--tap);height:var(--tap);border:0;background:transparent;
+  color:var(--text);display:grid;place-items:center;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+.composer__mic:active,.composer__emoji:active{transform:scale(.92)}
+.composer__field{
+  background:var(--input-bg);border-radius:var(--radius-s);
+  min-height:var(--tap);align-items:center;
+}
+.composer__field textarea{padding:10px 13px}
+.composer__hold{
+  flex:1;min-height:var(--tap);border:0;border-radius:var(--radius-s);
+  background:var(--surface-3);color:var(--text);font:inherit;
+  font-size:var(--fs-chat);font-weight:var(--fw-semibold);cursor:pointer;
+  -webkit-tap-highlight-color:transparent;touch-action:none;user-select:none;
+  -webkit-user-select:none;
+}
+.composer__hold:active{background:var(--accent-soft)}
+.composer__plus{
+  background:transparent;color:var(--text);
+  border:1.5px solid var(--border-strong);width:34px;height:34px;
+  margin-bottom:5px;
+}
+.composer__plus svg{width:20px;height:20px}
+.composer__plus.is-open{transform:none;background:var(--surface-3)}
+.composer__send{
+  width:auto;height:40px;border-radius:9px;padding:0 17px;margin-bottom:2px;
+  font-size:var(--fs-chat);font-weight:var(--fw-medium);
+}
+.composer__send[hidden],.composer__plus[hidden]{display:none}
+.composer__send.is-busy{width:var(--tap);padding:0}
+.composer__attach{display:none}
+/* 引用条 */
+.composer__quote{
+  display:flex;align-items:center;gap:8px;margin:8px 14px 0;
+  padding:8px 12px;background:var(--surface);border-radius:var(--radius-s);
+  border-left:3px solid var(--brand);color:var(--muted);font-size:var(--fs-s);
+}
+.composer__quote[hidden]{display:none}
+.composer__quote span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.composer__quote-close{
+  flex:none;width:var(--tap);height:var(--tap);margin:-8px -8px -8px 0;
+  border:0;background:transparent;font-size:18px;color:var(--muted);cursor:pointer;
+}
+/* 加号八宫格面板（屏 09） */
+.composer__grid{
+  position:static;width:auto;box-shadow:none;border:0;border-radius:0;
+  background:var(--surface-2);padding:20px 18px 10px;
+  display:grid;grid-template-columns:repeat(4,1fr);gap:22px 8px;
+  transform:none;opacity:1;
+}
+.composer__grid[hidden]{display:none}
+.composer__grid-item{
+  display:flex;flex-direction:column;align-items:center;gap:9px;
+  border:0;background:transparent;font:inherit;font-size:var(--fs-s);
+  color:var(--muted);cursor:pointer;padding:0;min-height:var(--tap);
+  -webkit-tap-highlight-color:transparent;
+}
+.composer__grid-tile{
+  width:62px;height:62px;border-radius:16px;background:var(--surface);
+  box-shadow:var(--shadow-s);display:grid;place-items:center;color:var(--text);
+}
+.composer__grid-item:active .composer__grid-tile{background:var(--accent-soft)}
+.composer__grid-dots{
+  grid-column:1/-1;display:flex;justify-content:center;gap:6px;padding-top:2px;
+}
+.composer__grid-dots i{width:6px;height:6px;border-radius:50%;background:var(--border-strong);opacity:.5}
+.composer__grid-dots i.is-on{background:var(--accent);opacity:1}
+/* 表情面板 */
+.composer__emoji-pop{
+  display:grid;grid-template-columns:repeat(8,1fr);gap:4px;
+  padding:14px 16px 8px;background:var(--surface-2);
+}
+.composer__emoji-pop[hidden]{display:none}
+.composer__emoji-item{
+  min-height:var(--tap);border:0;background:transparent;font-size:24px;
+  cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent;
+}
+.composer__emoji-item:active{background:var(--surface-3)}
+/* 线 B 输入栏收宽：输入框占满中段，单行不折 */
+.composer__form{gap:6px;padding-left:10px;padding-right:10px}
+.composer__mic,.composer__emoji,.composer__plus{width:40px;height:40px}
+.composer__field{flex:1;min-width:0}
+.composer__field textarea{width:100%;box-sizing:border-box}
+/* 微信输入栏密度：平底栏、白输入框小圆角、发送小圆角 */
+.composer{background:color-mix(in srgb,var(--surface) 55%,var(--bg));
+  border-top:1px solid var(--border);box-shadow:none}
+.composer__field{border-radius:6px;min-height:40px;box-shadow:none}
+.composer__field textarea{min-height:40px;padding:9px 10px}
+.composer__send{border-radius:6px;min-height:40px;padding:0 16px}
+.composer__plus{border-radius:50%}

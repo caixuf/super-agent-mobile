@@ -46,7 +46,7 @@ test('composer busy 态：无字 spinner、有字变插话钮可发', () => {
   assert.ok(sendBtn.classList.contains('is-steer'));
   assert.equal(sendBtn.getAttribute('aria-label'), '插话发送，下一轮生效');
   dom.keydown(textarea, 'Enter');
-  assert.deepEqual(sent, [['改查需要确认的', { busy: true }]]);
+  assert.deepEqual(sent, [['改查需要确认的', { busy: true, quote: null }]]);
   assert.equal(textarea.value, '', '插话发出后清空输入');
   handle.destroy();
 });

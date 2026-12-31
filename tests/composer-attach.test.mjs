@@ -39,19 +39,21 @@ function mount(props = {}) {
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-test('发图钮：空闲/busy 都可点开相册拍照弹层，不再 disabled 静默死点', () => {
+test('加号八宫格：相册/拍摄在首行，busy 也能开面板选图', () => {
   const { el, handle } = mount({ busy: true });
-  const attach = el.querySelector('.composer__attach');
-  const pop = el.querySelector('.composer__attach-pop');
-  assert.ok(attach, '发图钮在场');
-  assert.equal(attach.disabled, false, 'busy 时发图钮不禁用（可选图预览）');
+  const plus = el.querySelector('.composer__plus');
+  const pop = el.querySelector('.composer__grid');
+  assert.ok(plus, '加号钮在场');
   assert.equal(pop.hidden, true);
-  attach.click();
-  assert.equal(pop.hidden, false, 'busy 点击弹层打开');
-  assert.ok(pop.classList.contains('is-open'));
-  assert.ok(attach.classList.contains('is-open'));
-  assert.equal(attach.getAttribute('aria-expanded'), 'true');
-  attach.click();
+  plus.click();
+  assert.equal(pop.hidden, false, 'busy 点击面板打开');
+  const items = el.querySelectorAll('.composer__grid-item');
+  assert.equal(items.length, 8, '八宫格');
+  assert.match(items[0].textContent, /相册/);
+  assert.match(items[1].textContent, /拍摄/);
+  assert.match(items[2].textContent, /让她生图/);
+  assert.match(items[7].textContent, /让她记住/);
+  plus.click();
   assert.equal(pop.hidden, true, '再点收起');
   handle.destroy();
 });
@@ -71,30 +73,46 @@ test('file input：sr-only 视觉隐藏而非 display:none，accept=image/*', ()
   handle.destroy();
 });
 
-test('点「从相册选图」：先触发 file input click（保手势链）再收弹层', () => {
+test('点「相册」直达 file input（保手势链），点「拍摄」走相机 input', () => {
   const { el, handle } = mount();
-  const attach = el.querySelector('.composer__attach');
-  const pop = el.querySelector('.composer__attach-pop');
   const fileInput = el.querySelectorAll('input').find((i) => i.type === 'file' && i.multiple);
-  let popHiddenAtClick = null;
-  fileInput.click = () => { popHiddenAtClick = pop.hidden; };
-  attach.click();
-  const items = pop.querySelectorAll('.composer__attach-item');
-  assert.match(items[0].textContent, /从相册选图/);
-  assert.match(items[1].textContent, /拍照/);
+  const camInput = el.querySelectorAll('input').find((i) => i.getAttribute('capture') === 'environment');
+  let albumClicked = 0; let camClicked = 0;
+  fileInput.click = () => { albumClicked += 1; };
+  camInput.click = () => { camClicked += 1; };
+  el.querySelector('.composer__plus').click();
+  const items = el.querySelectorAll('.composer__grid-item');
   items[0].click();
-  assert.equal(popHiddenAtClick, false, 'input.click 在收弹层之前');
-  assert.equal(pop.hidden, true, '点完弹层收起');
+  assert.equal(albumClicked, 1, '相册触发 file input');
+  assert.equal(el.querySelector('.composer__grid').hidden, true, '点完面板收起');
+  el.querySelector('.composer__plus').click();
+  el.querySelectorAll('.composer__grid-item')[1].click();
+  assert.equal(camClicked, 1, '拍摄触发相机 input');
   handle.destroy();
 });
 
-test('＋ 快捷弹层首项是发图片，点开直达相册/拍照弹层', () => {
+test('输入栏对稿：无字显加号、有字换发送，麦钮切按住说话，表情真插入', () => {
   const { el, handle } = mount();
-  el.querySelector('.composer__plus').click();
-  const items = el.querySelectorAll('.composer__pop-item');
-  assert.match(items[0].textContent, /发图片/, '微信式点＋找发图也能找到');
-  items[0].click();
-  assert.equal(el.querySelector('.composer__attach-pop').hidden, false);
+  const plus = el.querySelector('.composer__plus');
+  const send = el.querySelector('.composer__send');
+  assert.equal(plus.hidden, false);
+  assert.equal(send.hidden, true, '无字不显发送');
+  const textarea = el.querySelector('textarea');
+  textarea.value = '你好';
+  dom.fire(textarea, 'input');
+  assert.equal(send.hidden, false, '有字显发送');
+  assert.match(send.textContent, /发送/);
+  assert.equal(plus.hidden, true);
+  textarea.value = '';
+  dom.fire(textarea, 'input');
+  el.querySelector('.composer__mic').click();
+  assert.equal(el.querySelector('.composer__hold').hidden, false, '按住说话栏');
+  assert.match(el.querySelector('.composer__hold').textContent, /按住 说话/);
+  el.querySelector('.composer__mic').click();
+  el.querySelector('.composer__emoji').click();
+  assert.equal(el.querySelector('.composer__emoji-pop').hidden, false);
+  el.querySelectorAll('.composer__emoji-item')[0].click();
+  assert.ok(textarea.value.length > 0, '表情插入输入框');
   handle.destroy();
 });
 
@@ -122,11 +140,9 @@ test('busy 带图发送：不丢图不明说假发，回完再发图还在', asy
   handle.destroy();
 });
 
-test('发图钮样式与＋/麦克风同款：accent 圆钮，不再透明灰图标', () => {
+test('加号宫格样式：白 tile + 克制色，不用未定义 token', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const css = readFileSync(join(root, 'src/components/composer.css'), 'utf8');
-  const block = css.match(/\.composer__attach \{([^}]*)\}/)?.[1] || '';
-  assert.match(block, /background: color-mix\(in srgb, var\(--accent\) 10%, transparent\)/);
-  assert.match(block, /color: var\(--accent-text, var\(--accent\)\)/);
+  assert.match(css, /\.composer__grid-tile\{[^}]*background:var\(--surface\)/);
   assert.doesNotMatch(css, /--text-2/, '未定义 token --text-2 不再用（nova 深底低对比）');
 });

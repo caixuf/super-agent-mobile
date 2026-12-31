@@ -1358,20 +1358,20 @@ export function mountVoiceUi(anchor, props = {}) {
       setState('error');
       return;
     }
-    await deliverTranscript(text, seq);
+    await deliverTranscript(text, seq, Math.max(1, Math.round(durationMs / 1000)));
   }
 
   // 发送一条已确认的识别文本（松手发送/草稿点「发送这句」共用）：
   // 回复回来后自动朗读过私密闸——私密开启/未知或手动模式只出
   // 文字，用户亲手点「朗读这条」才出声。
-  async function deliverTranscript(text, seq) {
+  async function deliverTranscript(text, seq, durationSec = 0) {
     transcript = text;
     clearDraft(); // 真发送了，落盘草稿一并清，不复活
     interrupted = false;
     setState('thinking');
     let reply = null;
     try {
-      reply = await props.onTranscript?.(text);
+      reply = await props.onTranscript?.(text, { durationSec });
     } catch (e) {
       if (!interrupted && seq === finishSeq) {
         errorKind = 'send';
@@ -1394,7 +1394,17 @@ export function mountVoiceUi(anchor, props = {}) {
       setState('ready');
       return;
     }
+    const speakStartedAt = Date.now();
     await speakReply(replyText);
+    // 真 TTS 时长回传聊天层落语音条（屏 02/08），不估算冒充
+    try {
+      document.dispatchEvent(new CustomEvent('sa:voice-reply', {
+        detail: {
+          text: replyText,
+          durationSec: Math.max(1, Math.round((Date.now() - speakStartedAt) / 1000)),
+        },
+      }));
+    } catch { /* 事件通道不可用不挡语音主链 */ }
   }
 
   function interrupt() {
@@ -1649,6 +1659,7 @@ export function mountVoiceUi(anchor, props = {}) {
       }
       return speakReply(text);
     },
+    open: () => openSheet(),
     getDraft: () => draftText,
     // 草稿全貌（装配/验收查）：persisted=false 即私密期
     // 只留内存，关页面就没了，UI 已明说。

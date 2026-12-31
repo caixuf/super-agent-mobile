@@ -14,6 +14,7 @@ import { decideBack, pushRoute } from '../modules/back-nav.js';
 import { createAppShellDrawer } from './app-shell-drawer.js';
 import { mountAvatarStage } from './avatar-stage.js';
 import { deriveAvatarState } from '../modules/avatar-state.js';
+import { parseRouteHash, routeHash } from '../modules/chat-friend.js';
 
 // 桃白主框架（2026-12-31 定版屏 01-06）：消息/动态/记忆/日程/我的五 tab，
 // 聊天是消息列表点入的二级屏（屏 02），输入栏只在聊天出现。
@@ -127,7 +128,7 @@ export function mountAppShell(root, props) {
   const subTx = el('span');
   subRow.append(dot, subTx);
   who.append(nameRow, subRow);
-  const themeBtn = el('button', 'app-shell__iconbtn m-press-icon'); themeBtn.type = 'button';
+  const themeBtn = el('button', 'app-shell__iconbtn app-shell__themebtn m-press-icon'); themeBtn.type = 'button';
   // 抽屉钮（首页 B 版）：次要信息的唯一入口，常驻可见；原「···」菜单删除，
   // 其动作（设置/关于/清空对话）并入抽屉「功能」组。
   const drawerBtn = el('button', 'app-shell__iconbtn app-shell__drawerbtn m-press-icon');
@@ -138,7 +139,25 @@ export function mountAppShell(root, props) {
   drawerBtn.setAttribute('aria-controls', 'appDrawer');
   drawerBtn.append(icon('menu'));
   const pageTitle = el('div', 'app-shell__pagetitle');
-  topbar.append(drawerBtn, pageTitle, avatar, who, themeBtn);
+  // 聊天顶栏（屏 02/36）：返回 < 她+在线态 电话 …；动作经
+  // props.onChatAction(action) 上抛装配层（voice-call/more）。
+  const backBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn m-press-icon');
+  backBtn.type = 'button';
+  backBtn.setAttribute('aria-label', '返回消息列表');
+  backBtn.append(icon('chevron-left'));
+  backBtn.addEventListener('click', () => navigate('home'));
+  const callBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn m-press-icon');
+  callBtn.type = 'button';
+  callBtn.setAttribute('aria-label', '语音通话');
+  callBtn.append(icon('phone'));
+  callBtn.addEventListener('click', () => props.onChatAction?.('voice-call'));
+  const moreBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn m-press-icon');
+  moreBtn.type = 'button';
+  moreBtn.setAttribute('aria-label', '聊天设置');
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.append(icon('more'));
+  moreBtn.addEventListener('click', () => props.onChatAction?.('more'));
+  topbar.append(drawerBtn, backBtn, pageTitle, avatar, who, callBtn, moreBtn, themeBtn);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
   // 点头像出完整形象进互动页（用户定版入口）
@@ -406,23 +425,35 @@ export function mountAppShell(root, props) {
 
   // ---------- 路由：hash 同步 + 返回行为 + 滚动恢复 ----------
   function routeFromHash() {
-    const h = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
-    return ROUTE_KEYS.includes(h) ? h : null;
+    const { route } = parseRouteHash(location.hash);
+    return ROUTE_KEYS.includes(route) ? route : null;
   }
+  // 多好友导航（兼容层 chat-friend.js）：navigate('chat',{friendId})
+  // 进她的聊天，hash #/chat/<friendId>；离开聊天回列表即结束，
+  // chatFriendId 清空。不切全局当前形象。
   function navigate(route, opts = {}) {
     if (!ROUTE_KEYS.includes(route)) route = 'home';
     const cur = store.get().route;
-    if (route === cur && !opts.force) {
+    const friendId = route === 'chat'
+      ? (opts.friendId ?? store.get().chatFriendId ?? null) : null;
+    if (route === cur && !opts.force
+      && (route !== 'chat' || friendId === store.get().chatFriendId)) {
       screens[route].scrollTo({ top: 0, behavior: 'smooth' }); // 重复点当前 tab 回顶
       return;
     }
     scrollSaved[cur] = screens[cur].scrollTop;
-    if (!opts.fromHash) history.pushState(null, '', `#/${route}`);
-    store.set({ route });
+    if (!opts.fromHash) history.pushState(null, '', routeHash(route, friendId));
+    store.set(route === 'chat'
+      ? { route, chatFriendId: friendId }
+      : { route, chatFriendId: null, chatFriend: null, chatPresence: '' });
     trackRoute(route);
     if (typeof props.onRouteChange === 'function') props.onRouteChange(route);
   }
-  const onHashChange = () => navigate(routeFromHash() || 'home', { fromHash: true });
+  const onHashChange = () => {
+    const { route, friendId } = parseRouteHash(location.hash);
+    navigate(ROUTE_KEYS.includes(route) ? route : 'home',
+      { fromHash: true, friendId });
+  };
   window.addEventListener('hashchange', onHashChange);
   // 系统返回键（原生 MainActivity 调 __saHandleBack）：浮层先关 >
   // 子页回上一页 > 首页双击退出。直接退桌面不人性化（用户原话）。
@@ -508,8 +539,16 @@ export function mountAppShell(root, props) {
           subOff: s.assistant.subOff, avatarSrc: s.assistant.src,
           composerPh: `和${s.assistant.name}说点什么…` }
       : themeMeta(s.theme);
-    if (!changed || changed.includes('theme') || changed.includes('online')
-      || changed.includes('assistant') || changed.includes('avatarState')) {
+    // 聊天屏标题是她（chatFriend），不是全局当前形象（屏 02/36）。
+    const chatFriend = s.route === 'chat' ? s.chatFriend : null;
+    if (chatFriend) {
+      meta.name = chatFriend.name;
+      meta.avatarSrc = chatFriend.avatarSrc || meta.avatarSrc;
+      meta.sub = chatFriend.sub || meta.sub;
+      meta.subOff = chatFriend.subOff || meta.subOff;
+    }
+    if (!changed || changed.some(k => ['theme', 'online', 'assistant',
+      'avatarState', 'route', 'chatFriend', 'chatPresence'].includes(k))) {
       if (avatar.getAttribute('src') !== meta.avatarSrc) avatar.src = meta.avatarSrc;
       avatar.alt = `${meta.name}头像`;
       if (!avatarStage) {
@@ -530,7 +569,10 @@ export function mountAppShell(root, props) {
         offline: '和电脑失联了 · 先陪你聊', thinking: '思考中',
       };
       const avSub = AVATAR_SUB[s.avatarState];
-      subTx.textContent = avSub && s.online ? avSub : (s.online ? meta.sub : meta.subOff);
+      subTx.textContent = !s.online
+        ? (s.route === 'chat' ? '离线 · 话先存本地' : meta.subOff)
+        : (s.route === 'chat' && s.chatPresence) ? s.chatPresence
+        : avSub ? avSub : meta.sub;
       avatar.dataset.state = s.avatarState || 'idle';
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
@@ -551,6 +593,8 @@ export function mountAppShell(root, props) {
       // 首页 B 版：顶栏只留抽屉钮+主题钮（身份在 hero 与抽屉头部，
       // 不再重复）；其它屏保留头像/名字/在线态。路由切换关抽屉。
       topbar.classList.toggle('is-home', s.route === 'home');
+      topbar.classList.toggle('is-chat', s.route === 'chat');
+      root.classList.toggle('is-chat', s.route === 'chat');
       // 桃白顶栏：tab 屏只留页标题（消息/动态/记忆/日程/我的），
       // 二级屏保留助理身份（聊天屏 02 名字+在线态）。
       const isTab = !!tabBtns[s.route];
@@ -647,8 +691,9 @@ const momentsBadge = tabBtns.moments.badge;
 
   // 初始路由：hash 优先（深链/刷新恢复），无 hash 落首页并补 hash
   const initial = routeFromHash();
-  if (initial && initial !== store.get().route) store.set({ route: initial });
-  else if (!initial) history.replaceState(null, '', `#/${store.get().route}`);
+  if (initial && initial !== store.get().route) {
+    store.set({ route: initial, chatFriendId: parseRouteHash(location.hash).friendId });
+  } else if (!initial) history.replaceState(null, '', `#/${store.get().route}`);
   render(store.get(), null);
 
   let lastUpdateSig = '';
