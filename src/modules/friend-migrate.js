@@ -435,6 +435,8 @@ export function repairOrphanFriends({ storage, now = () => Date.now() } = {}) {
       f.persona = `你是用户的个人助理${f.name}（AI 生成形象）。说话像真人：短句、自然、有反应，先接话再办事；结论先行，不油腻、不说教。只发你说的话，不写动作旁白。`;
     }
     if (f.id.startsWith('custom_') && f.kind === 'orphan') f.kind = 'custom';
+    // 用户定版：小小飞换真人形象锚点图，只换头像字段，聊天/人设不动
+    if (f.name === '小小飞') f.avatar = 'assets/presets/xiaoxiaofei-real-avatar.jpg';
     if (JSON.stringify(f) !== before) repaired.push(f.id);
   }
   if (!repaired.length) return { ok: true, repaired: [] };

@@ -540,7 +540,7 @@ test('孤儿 custom 好友修复：旧键坏行回填+无旧键从招呼认名�
   const bad = store.getFriend('custom_bad1');
   assert.equal(bad.name, '小小飞');
   assert.equal(bad.persona, '小小飞人设');
-  assert.equal(bad.avatar, '', '超限头像留空走首字，不截断破图');
+  assert.equal(bad.avatar, 'assets/presets/xiaoxiaofei-real-avatar.jpg', '小小飞换真人锚点图');
   assert.equal(bad.kind, 'custom');
   const gone = store.getFriend('custom_gone1');
   assert.equal(gone.name, '阿梨', '旧键没了从招呼消息认名');
