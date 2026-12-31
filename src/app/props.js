@@ -24,6 +24,7 @@ export function createProps(ctx) {
     memory, llm, sync, connect, secretary, parseCaptureIntent,
     getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments, touch = null,
     chatWithTools = null, toolLayer = null, localLlm = null, openConversation = null,
+    resolveFriend = null, friendsList = null,
   } = ctx;
   const goto = route => navigate(route);
 
@@ -324,12 +325,22 @@ export function createProps(ctx) {
         privateMode: !!s.privateMode,
         onOpenConversation: openConversation,
       };
-      case 'chat': return {
+      case 'chat': {
+        // 多好友：与谁聊用谁的形象/人设/亲密档（friendId 兼容层），
+        // 全局当前形象只作缺省兜底。
+        const friend = resolveFriend ? resolveFriend(s.chatFriendId) : null;
+        return {
         ...base,
-        avatarSrc: s.assistant?.src || themeMeta(s.theme).avatarSrc,
-        assistant: s.assistant || null,
-        assistantName: s.assistant?.name || '', emotionPersonaId: s.assistant?.presetId || 'xiaotao',
-        assistantInitial: s.assistant?.initial || '',
+        friendId: friend?.presetId || s.chatFriendId || s.assistant?.presetId || 'xiaotao',
+        friends: friendsList ? friendsList() : [],
+        toast: cb.toast,
+        avatarSrc: friend?.src || s.assistant?.src || themeMeta(s.theme).avatarSrc,
+        assistant: friend || s.assistant || null,
+        persona: friend?.personaPrompt || base.persona,
+        intimacy: friend?.intimacy || base.intimacy,
+        assistantName: friend?.name || s.assistant?.name || '',
+        emotionPersonaId: friend?.presetId || s.assistant?.presetId || 'xiaotao',
+        assistantInitial: friend?.initial || s.assistant?.initial || '',
         userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
         llmConfigured: s.llmConfigured,
         llmSavedConfigured: s.llmSavedConfigured, privateMode: s.privateMode,
@@ -339,7 +350,8 @@ export function createProps(ctx) {
         // 流式 rAF 合并经 deps 缝注入（M10），其余 deps 走组件缺省后端。
         // 大模型优先：兜底开启也不关工具循环，路由在装配层传输内判定。
         deps: { chatStream, chatTool, personaDraftAction, chatWithTools, toolLayer, connect, onOpenHost: () => goto('connect') },
-      };
+        };
+      }
       // writePause/privateMode 必须进 props 签名（R5 体验 P1 回归根因）：
       // 面板内部直读 llm 判暂停，但 router 靠 props 签名决定是否 update；
       // 签名不含暂停态时，切私密后进记忆屏判定「无变化」跳过刷新，
@@ -392,7 +404,7 @@ export function createProps(ctx) {
 /** 每屏依赖的 store 字段（选择性更新，M3）。 */
 export const ROUTE_DEPS = {
   home: ['theme', 'counts', 'conversations', 'searchIndex', 'privateMode', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'modelName', 'assistant', 'chatBusy', 'chatSpeaking', 'avatarEvent', 'avatarExpression', 'animationEnabled', 'intimacy'],
-  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
+  chat: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled', 'chatFriendId'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
   me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],

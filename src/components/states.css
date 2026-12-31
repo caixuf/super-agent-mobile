@@ -465,3 +465,27 @@
 .states-empty__medal--accent{background:var(--accent-soft);color:var(--accent-text)}
 .states-empty__title{font-size:var(--fs-l);font-weight:var(--fw-semibold)}
 .states-empty__body{color:var(--muted);line-height:1.65}
+
+/* ===== 线 B 反馈对稿（屏 34）：深色胶囊 toast + 左对齐确认卡 ===== */
+.states-toasts{width:auto;max-width:calc(100vw - 2rem);justify-items:center}
+.states-toast{
+  background:color-mix(in srgb,var(--text) 90%,var(--bg));
+  color:var(--bg);border:0;border-radius:14px;min-height:52px;
+  padding:8px 10px 8px 18px;box-shadow:var(--shadow-l);
+}
+.states-toast__ic{width:auto;height:auto;background:transparent}
+.states-toast--success .states-toast__ic{color:var(--ok);background:transparent}
+.states-toast--error .states-toast__ic{color:var(--danger);background:transparent}
+.states-toast--info .states-toast__ic{color:var(--brand);background:transparent}
+.states-toast__msg{font-size:var(--fs-m);font-weight:var(--fw-normal);flex:none}
+.states-toast__action{color:var(--brand)}
+.states-toast__close{color:color-mix(in srgb,var(--bg) 65%,transparent)}
+.states-dialog__card{
+  justify-items:stretch;text-align:left;gap:10px;
+  padding:24px 22px 20px;border:0;border-radius:20px;
+}
+.states-dialog__medal{display:none}
+.states-dialog__title{font-size:1.125rem;font-weight:var(--fw-semibold)}
+.states-dialog__body{max-width:none;font-size:var(--fs-m);line-height:1.6}
+.states-dialog__actions{gap:12px;margin-top:12px}
+.states-dialog__actions .prim-btn{min-height:52px;border-radius:12px;font-size:var(--fs-chat)}

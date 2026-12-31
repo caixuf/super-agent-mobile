@@ -50,6 +50,10 @@ function markSpeakHintSeen() {
   refreshSpeakHint();
 }
 
+const ICON_PLAY = primIcon('play', { size: 16 });
+const ICON_PAUSE = primIcon('pause', { size: 16 });
+const ICON_ZAP = primIcon('zap', { size: 15 });
+const ICON_CHECK = primIcon('check', { size: 14 });
 const ICON_COPY = primIcon('copy', { size: 14 });
 const ICON_RETRY = primIcon('refresh', { size: 14 });
 const ICON_BRAIN = primIcon('brain', { size: 14 });
@@ -67,8 +71,20 @@ export function mountMessageBubble(el, props = {}) {
     avatarAlt: props.avatarAlt || '',
     images: Array.isArray(props.images) ? props.images : [],
     webWidgets: normalizeWidgets(props.webWidgets),
+    // 线 B 对稿形态：引用块 / 语音条 / 生图进度 / 借能力结构卡 /
+    // 已读与发送失败（屏 02/07/08/11/33）。
+    quote: props.quote || null,
+    voice: props.voice || null,
+    kind: props.kind || '',
+    progress: props.progress || null,
+    capsuleCard: props.capsuleCard || null,
+    sendState: props.sendState || '',
   };
-  let { onRetry, onCopy, onFootnote, onDeleteImage, onSpeak } = props;
+  let { onRetry, onCopy, onFootnote, onDeleteImage, onSpeak,
+    onLongPress, onPlayVoice, onSendRetry } = props;
+  let voicePlaying = false;
+  let voicePlayedSec = 0;
+  let voiceTimer = 0;
   let copyTimer = 0;
   let speakTimer = 0;
   let speakSeq = 0; // 朗读世代：连点/切换消息旧回调不复活
@@ -150,7 +166,47 @@ export function mountMessageBubble(el, props = {}) {
   imagesEl.className = 'message-bubble__images';
   const widgetsEl = document.createElement('div');
   widgetsEl.className = 'message-bubble__widgets';
-  bubble.append(imagesEl, widgetsEl, textSpan, cursor, typing);
+  const quoteEl = document.createElement('div');
+  quoteEl.className = 'message-bubble__quote';
+  const capsuleEl = document.createElement('div');
+  capsuleEl.className = 'message-bubble__capsule-card';
+  const progressEl = document.createElement('div');
+  progressEl.className = 'message-bubble__gen';
+  const voiceEl = document.createElement('button');
+  voiceEl.type = 'button';
+  voiceEl.className = 'message-bubble__voice';
+  bubble.append(imagesEl, widgetsEl, quoteEl, capsuleEl, progressEl,
+    voiceEl, textSpan, cursor, typing);
+  voiceEl.addEventListener('click', async () => {
+    if (!state.voice) return;
+    if (voicePlaying) {
+      voicePlaying = false;
+      clearInterval(voiceTimer);
+      try { onPlayVoice?.stop?.(); globalThis.__saVoiceUi?.stopSpeaking?.(); } catch { /* 已停 */ }
+      render();
+      return;
+    }
+    voicePlaying = true;
+    voicePlayedSec = 0;
+    render();
+    const total = Math.max(1, Math.round(state.voice.durationSec || 1));
+    clearInterval(voiceTimer);
+    voiceTimer = setInterval(() => {
+      voicePlayedSec = Math.min(total, voicePlayedSec + 1);
+      render();
+      if (voicePlayedSec >= total) { clearInterval(voiceTimer); }
+    }, 1000);
+    try {
+      const play = typeof onPlayVoice === 'function' ? onPlayVoice
+        : globalThis.__saVoiceUi?.speakReply?.bind(globalThis.__saVoiceUi);
+      if (play) await play(state.voice.transcript || state.text);
+    } catch { /* 播放失败状态在按钮文案明说 */ }
+    voicePlaying = false;
+    clearInterval(voiceTimer);
+    voicePlayedSec = 0;
+    if (state.voice) state.voice = { ...state.voice, unread: false };
+    render();
+  });
 
   const meta = document.createElement('div');
   meta.className = 'message-bubble__meta';
@@ -288,7 +344,11 @@ export function mountMessageBubble(el, props = {}) {
   const ops = document.createElement('span');
   ops.className = 'message-bubble__ops';
   ops.append(timeEl, copyBtn, speakBtn);
-  meta.append(ops, speakHintEl, retryBtn, footnoteEl);
+  const readEl = document.createElement('button');
+  readEl.type = 'button';
+  readEl.className = 'message-bubble__read';
+  readEl.addEventListener('click', () => { if (onSendRetry) onSendRetry(); });
+  meta.append(readEl, ops, speakHintEl, retryBtn, footnoteEl);
   speakHintBubbles.set(bubbleId, {
     eligible: false,
     show(on) {
@@ -434,6 +494,11 @@ export function mountMessageBubble(el, props = {}) {
         avatarFallback.hidden = false;
       }
       if (state.role === 'assistant') avatarFallback.textContent = state.avatarAlt || '桃';
+      if (state.role === 'user' && state.avatarAlt && !state.avatarSrc) {
+        avatarFallback.innerHTML = '';
+        avatarFallback.textContent = state.avatarAlt.charAt(0);
+        avatarFallback.classList.add('is-initial');
+      }
     }
     // 提示资格与朗读钮同口径；refresh 保证只有最新一条显。
     const hintEntry = speakHintBubbles.get(bubbleId);
@@ -444,8 +509,144 @@ export function mountMessageBubble(el, props = {}) {
         refreshSpeakHint();
       }
     }
+    // 引用块（屏 02）：竖线 + 她：原话，截断一行半
+    if (state.quote?.text) {
+      quoteEl.hidden = false;
+      quoteEl.replaceChildren();
+      const qn = document.createElement('span');
+      qn.className = 'message-bubble__quote-name';
+      qn.textContent = `${state.quote.name || '她'}：`;
+      const qt = document.createElement('span');
+      qt.textContent = String(state.quote.text).slice(0, 90);
+      quoteEl.append(qn, qt);
+    } else quoteEl.hidden = true;
+    // 借能力结构卡（屏 11）
+    if (state.capsuleCard) {
+      const card = state.capsuleCard;
+      capsuleEl.hidden = false;
+      capsuleEl.replaceChildren();
+      const head = document.createElement('div');
+      head.className = 'message-bubble__capsule-head';
+      const badge = document.createElement('span');
+      badge.className = 'message-bubble__capsule-badge';
+      badge.innerHTML = ICON_ZAP;
+      const title = document.createElement('b');
+      title.textContent = card.title;
+      const phase = document.createElement('span');
+      phase.className = 'message-bubble__capsule-phase';
+      phase.textContent = card.phaseLabel;
+      head.append(badge, title, phase);
+      capsuleEl.append(head);
+      if (card.steps?.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'message-bubble__capsule-steps';
+        for (const step of card.steps) {
+          const li = document.createElement('li');
+          li.dataset.state = step.state;
+          const ic = document.createElement('span');
+          ic.className = 'message-bubble__capsule-step-ic';
+          ic.innerHTML = step.state === 'done' ? ICON_CHECK : '';
+          const tx = document.createElement('span');
+          tx.textContent = step.label;
+          li.append(ic, tx);
+          ul.append(li);
+        }
+        capsuleEl.append(ul);
+      } else if (card.body) {
+        const body = document.createElement('p');
+        body.className = 'message-bubble__capsule-body';
+        body.textContent = card.body;
+        capsuleEl.append(body);
+      }
+      const foot = document.createElement('div');
+      foot.className = 'message-bubble__capsule-foot';
+      foot.textContent = card.footer;
+      capsuleEl.append(foot);
+      textSpan.hidden = true;
+    } else capsuleEl.hidden = true;
+    // 生图进度卡（屏 07）：真等待秒数 + 估算进度条
+    if (state.kind === 'image-gen' && state.progress) {
+      progressEl.hidden = false;
+      const { percent, elapsedSec } = state.progress;
+      progressEl.replaceChildren();
+      const bar = document.createElement('div');
+      bar.className = 'message-bubble__gen-bar';
+      bar.setAttribute('role', 'progressbar');
+      bar.setAttribute('aria-valuenow', String(percent));
+      bar.setAttribute('aria-valuemin', '0');
+      bar.setAttribute('aria-valuemax', '100');
+      const fill = document.createElement('i');
+      fill.style.width = `${percent}%`;
+      bar.append(fill);
+      const main = document.createElement('div');
+      main.className = 'message-bubble__gen-main';
+      main.textContent = `正在生成 · ${percent}%`;
+      const sub = document.createElement('div');
+      sub.className = 'message-bubble__gen-sub';
+      sub.textContent = `已等 ${elapsedSec} 秒 · 约 8 秒`;
+      progressEl.append(bar, main, sub);
+      textSpan.hidden = true;
+      bubble.classList.add('is-gen');
+    } else {
+      progressEl.hidden = true;
+      bubble.classList.remove('is-gen');
+    }
+    // 语音条（屏 02/08）：播放钮 + 波形 + 时长，未听红点
+    if (state.voice) {
+      voiceEl.hidden = false;
+      const total = Math.max(1, Math.round(state.voice.durationSec || 1));
+      voiceEl.replaceChildren();
+      const ic = document.createElement('span');
+      ic.className = 'message-bubble__voice-ic';
+      ic.innerHTML = voicePlaying ? ICON_PAUSE : ICON_PLAY;
+      const wave = document.createElement('span');
+      wave.className = 'message-bubble__voice-wave';
+      wave.setAttribute('aria-hidden', 'true');
+      const bars = [8, 14, 20, 12, 18, 10, 16, 9];
+      bars.forEach((h, i) => {
+        const b = document.createElement('i');
+        b.style.height = `${h}px`;
+        if (voicePlaying && i / bars.length <= voicePlayedSec / total) {
+          b.classList.add('is-played');
+        }
+        wave.append(b);
+      });
+      const dur = document.createElement('span');
+      dur.className = 'message-bubble__voice-dur';
+      dur.textContent = voicePlaying
+        ? `0:${String(voicePlayedSec).padStart(2, '0')} / ${total}″`
+        : `${total}″`;
+      voiceEl.append(ic, wave, dur);
+      if (state.voice.unread && !voicePlaying) {
+        const dot = document.createElement('i');
+        dot.className = 'message-bubble__voice-dot';
+        dot.setAttribute('aria-label', '未听');
+        voiceEl.append(dot);
+      }
+      voiceEl.setAttribute('aria-label',
+        voicePlaying ? '停止播放语音' : `播放语音，${total} 秒`);
+      textSpan.hidden = true;
+    } else voiceEl.hidden = true;
+    // 已读 / 发送失败（屏 02/33）：只挂用户气泡
+    if (state.role === 'user' && state.sendState === 'read') {
+      readEl.hidden = false;
+      readEl.disabled = true;
+      readEl.className = 'message-bubble__read';
+      readEl.textContent = '已读';
+    } else if (state.role === 'user' && state.sendState === 'failed') {
+      readEl.hidden = false;
+      readEl.disabled = !onSendRetry;
+      readEl.className = 'message-bubble__read is-failed';
+      readEl.textContent = '! 发送失败 · 点重试';
+    } else if (state.role === 'user' && state.sendState === 'queued') {
+      readEl.hidden = false;
+      readEl.disabled = true;
+      readEl.className = 'message-bubble__read';
+      readEl.textContent = '待发送 · 联网自动发';
+    } else readEl.hidden = true;
     meta.hidden = timeEl.hidden && copyBtn.hidden && speakBtn.hidden
-      && retryBtn.hidden && footnoteEl.hidden && speakHintEl.hidden;
+      && retryBtn.hidden && footnoteEl.hidden && speakHintEl.hidden
+      && readEl.hidden;
   }
 
   // 代码块复制钮（renderInlineMd 产出 .md-codeblock，流式重渲染
@@ -476,9 +677,11 @@ export function mountMessageBubble(el, props = {}) {
     if (e.target?.closest?.('.md-codeblock')) return;
     clearPress();
     pressTimer = setTimeout(() => {
-      el.classList.toggle('is-meta-open');
       markSpeakHintSeen(); // 学会了，首次提示永久消失
       pressTimer = 0;
+      // 长按菜单（屏 10）优先；无回调回落显 meta（旧口径）
+      if (onLongPress) onLongPress();
+      else el.classList.toggle('is-meta-open');
     }, 450);
   });
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
@@ -509,6 +712,15 @@ export function mountMessageBubble(el, props = {}) {
       if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
       if (next.webWidgets !== undefined) state.webWidgets = normalizeWidgets(next.webWidgets);
       if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
+      if (next.quote !== undefined) state.quote = next.quote || null;
+      if (next.voice !== undefined) state.voice = next.voice || null;
+      if (next.kind !== undefined) state.kind = next.kind || '';
+      if (next.progress !== undefined) state.progress = next.progress || null;
+      if (next.capsuleCard !== undefined) state.capsuleCard = next.capsuleCard || null;
+      if (next.sendState !== undefined) state.sendState = next.sendState || '';
+      if (next.onLongPress !== undefined) onLongPress = next.onLongPress;
+      if (next.onPlayVoice !== undefined) onPlayVoice = next.onPlayVoice;
+      if (next.onSendRetry !== undefined) onSendRetry = next.onSendRetry;
       // 正在读时消息离开完成态（重生成/流式）：停读复位，
       // 不对着已变的文本继续念旧句。
       if (speaking && state.status !== 'done') resetSpeaking(true);
@@ -527,6 +739,7 @@ export function mountMessageBubble(el, props = {}) {
       refreshSpeakHint();
       clearTimeout(copyTimer);
       clearTimeout(speakTimer);
+      clearInterval(voiceTimer);
       clearTimeout(pressTimer);
       el.replaceChildren();
       el.classList.remove('message-bubble', `message-bubble--${state.role}`);

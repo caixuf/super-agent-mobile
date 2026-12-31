@@ -33,7 +33,8 @@ import {
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
 import { lineGen, pickRecentHook, hookLedger } from '../modules/line-gen.js';
-import { aliveHook } from '../modules/alive.js';
+import { aliveHook, lifeNowFor } from '../modules/alive.js';
+import { presenceLine } from '../modules/chat-friend.js';
 import { maybeAutoUpgradeTietie, activePluginPack } from '../modules/plugin-pack.js';
 import { outfitPrompt } from '../modules/wardrobe.js';
 import { createPhoneControl } from '../modules/phone-control.js';
@@ -1254,20 +1255,90 @@ export function createAssembly(ctx) {
     return { text: '这个动作我做不了。' };
   };
 
-  // 消息列表点形象行：切到她（独立聊天线）+ 清她的未读账 + 进聊天。
-  // 无效 id setPreset 抛错明说，不乱切不假装已打开。
-  function openConversation(personaId) {
-    try {
-      if (avatarStore.currentAssistant().presetId !== personaId) {
-        avatarStore.setPreset(personaId);
-      }
-    } catch (e) {
-      toast(`这个形象打不开：${e?.message || e}`, { type: 'error' });
+  // 多好友兼容层（chat-friend.js 约定）：按 friendId 解析好友，
+  // 进聊天不切全局当前形象；线 A 好友模型接入时只换这里。
+  function resolveFriend(friendId) {
+    const a = (friendId && avatarStore.assistantById(friendId))
+      || avatarStore.currentAssistant();
+    return {
+      ...a, id: a.presetId,
+      personaPrompt: avatarStore.personaPromptFor(a.presetId),
+      intimacy: avatarStore.getIntimacy(a.presetId),
+    };
+  }
+  function friendsList() {
+    const cur = avatarStore.currentAssistant();
+    return [
+      ...ASSISTANT_PRESETS.map((preset) => ({
+        id: preset.id, name: preset.name,
+        avatarSrc: preset.id === cur.presetId && cur.src ? cur.src : preset.avatarSrc,
+      })),
+      ...customPersonaStore.list().map((c) => ({
+        id: c.id, name: c.name, avatarSrc: c.image || '',
+      })),
+    ];
+  }
+  // 聊天顶栏在线态同步：她+状态随 friend/忙碌/主题/在线变化。
+  function syncChatPresence() {
+    const s = store.get();
+    if (s.route !== 'chat') return;
+    const friend = resolveFriend(s.chatFriendId);
+    const chatFriend = {
+      id: friend.presetId, name: friend.name, initial: friend.initial,
+      avatarSrc: friend.src, sub: friend.sub, subOff: friend.subOff,
+    };
+    let lifeLine = '';
+    try { lifeLine = lifeNowFor(friend.presetId).statusLine || ''; } catch { /* 作息读不到不编 */ }
+    const chatPresence = presenceLine({
+      online: s.online !== false, busy: !!s.chatBusy,
+      delegateRunning: s.avatarState === 'busy',
+      theme: s.theme, lifeLine, fallbackSub: friend.sub,
+    });
+    if (JSON.stringify(s.chatFriend) !== JSON.stringify(chatFriend)
+      || s.chatPresence !== chatPresence) {
+      store.set({ chatFriend, chatPresence });
+    }
+  }
+  // 消息列表点好友行：带 friendId 进她的聊天（独立记录）+ 清未读。
+  // 无效 id 明说，不乱切不假装已打开；全局当前形象不动。
+  function openConversation(friendId) {
+    const friend = friendId ? avatarStore.assistantById(friendId) : null;
+    if (friendId && !friend) {
+      toast('这个好友打不开：形象数据不在了', { type: 'error' });
       return;
     }
-    proactive.clearUnread?.(personaId);
+    const id = friend ? friend.presetId : avatarStore.currentAssistant().presetId;
+    proactive.clearUnread?.(id);
     refreshCounts();
-    getShell().navigate('chat');
+    getShell().navigate('chat', { friendId: id });
+    syncChatPresence();
+  }
+  // 聊天顶栏电话/…：电话开语音（真桥/说明页同 voice-ui 入口），
+  // …给她的信息与本线操作（清空只清与她的记录）。
+  async function onChatAction(action) {
+    const s = store.get();
+    const friend = resolveFriend(s.chatFriendId);
+    if (action === 'voice-call') {
+      if (voiceHandle?.open) { voiceHandle.open(); return; }
+      document.querySelector('.voice-mic')?.click();
+      if (!document.querySelector('.voice-mic')) {
+        toast('语音通话要 App 内语音桥，网页版先打字聊', { type: 'error' });
+      }
+      return;
+    }
+    if (action === 'more') {
+      const ok = await confirmDialog({
+        title: friend.name,
+        body: `${friend.tag || ''}\n只清与${friend.name}的对话记录，记忆和其它好友的记录不受影响。`,
+        okLabel: `清空与${friend.name}的对话`, cancelLabel: '先不',
+        danger: true,
+      });
+      if (!ok) return;
+      const chat = handles.chat || (await ensureComponent('chat'));
+      chat?.clear?.();
+      refreshCounts();
+      toast(`与${friend.name}的对话已清空`);
+    }
   }
 
   const propsFor = createProps({
@@ -1281,6 +1352,7 @@ export function createAssembly(ctx) {
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
     chatTool: handleChatTool, personaDraftAction, moments: momentsApi, openConversation,
+    resolveFriend, friendsList,
     touch: {
       tietieActive: () => { try { return activePluginPack(localStorage)?.id === 'tietie'; } catch { return false; } },
       generateLine,
@@ -1566,8 +1638,9 @@ export function createAssembly(ctx) {
       composerHandle = mod.mountComposer(mountEl, {
         theme: store.get().theme, busy: store.get().chatBusy,
         placeholder: composerPlaceholder(),
-        onSend: (text, images) => sendText(text, images),
+        onSend: (text, images, opts) => sendText(text, images, opts),
         onAttachError: (msg) => toast(msg),
+        onVoiceCall: () => { void onChatAction('voice-call'); },
         visionNote: (() => { const eff = llm.effectiveCfg || {}; const vs = visionSupport(eff.providerId, eff.model);
           return vs.supported === true ? `图片只存手机本地，发送时发给 ${eff.model || '你配置的模型'} 识图`
             : vs.supported === false ? vs.note
@@ -1613,7 +1686,8 @@ export function createAssembly(ctx) {
           assistantName: store.get().assistant?.name || '',
           isPrivateMode: () => !!(llm.privateMode || llm.privateModeUnknown),
           isBusy: () => store.get().chatBusy,
-          onTranscript: async text => sendText(text),
+          onTranscript: async (text, opts) => sendText(text, [],
+            opts?.durationSec ? { voice: { durationSec: opts.durationSec } } : {}),
         };
         if (bridge) {
           voiceHandle = mountVoiceUi(document.querySelector('#voiceMount'), voiceProps);
@@ -1658,8 +1732,9 @@ export function createAssembly(ctx) {
 
   function composerPlaceholder() {
     const s = store.get();
-    return s.assistant?.name
-      ? `和${s.assistant.name}说点什么…` : themeMeta(s.theme).composerPh;
+    const name = s.route === 'chat' && s.chatFriend?.name
+      ? s.chatFriend.name : s.assistant?.name;
+    return name ? `和${name}说点什么…` : themeMeta(s.theme).composerPh;
   }
   function updateComposer() {
     const s = store.get();
@@ -1822,30 +1897,37 @@ export function createAssembly(ctx) {
     maybeGreet('foreground');
   }
 
+  document.addEventListener('sa:voice-reply', (e) => {
+    const { text, durationSec } = e.detail || {};
+    if (text) handles.chat?.appendVoiceReply?.(text, durationSec);
+  });
   // 返回本轮回复正文（语音 onTranscript 朗读用）；无回复回 null。
-  async function sendText(text, images = []) {
+  async function sendText(text, images = [], opts = {}) {
     const value = String(text || '').trim();
     if (!value && !images.length) return null;
     if (store.get().chatBusy) {
       if (images.length) { toast('正在生成中，图片等这条回完再发', { type: 'error' }); return null; }
-      getShell().navigate('chat');
+      getShell().navigate('chat', { friendId: store.get().chatFriendId });
       const chat = handles.chat || (await ensureComponent('chat'));
       if (chat?.steerOrQueue?.(value)) return null;
       toast('正在生成中，这条没发出去，等这条回完再发', { type: 'error' });
       return null;
     }
+    const friendId = store.get().chatFriendId
+      || avatarStore.currentAssistant().presetId;
     if (!llm.privateMode && !llm.privateModeUnknown) {
-      proactive.noteChat(Date.now(), avatarStore.currentAssistant().presetId);
-      proactive.clearUnread?.(avatarStore.currentAssistant().presetId);
+      proactive.noteChat(Date.now(), friendId);
+      proactive.clearUnread?.(friendId);
       refreshCounts();
       void scheduleCareWake().catch(() => {});
     }
-    getShell().navigate('chat');
+    getShell().navigate('chat', { friendId });
+    syncChatPresence();
     const chat = handles.chat || (await ensureComponent('chat'));
     if (chat && typeof chat.send === 'function') {
       store.set({ chatBusy: true });
       try {
-        const reply = await chat.send(value, images);
+        const reply = await chat.send(value, images, opts);
         return typeof reply === 'string' && reply.trim() ? reply : null;
       } catch (e) {
         getShell().showError(`发送失败：${e?.message || e}。可以重试。`);
@@ -1916,16 +1998,21 @@ export function createAssembly(ctx) {
 
   // store 变化 -> 选择性更新（M3）；路由变化装配/补脏；composer 只跟 theme/busy。
   function onStoreChange(s, changed) {
-    if (changed.includes('route')) {
+    if (changed.includes('route') || changed.includes('chatFriendId')) {
       refreshEnv(); ensureComponent(s.route);
       if (s.route === 'chat') {
-        proactive.clearUnread?.(avatarStore.currentAssistant().presetId);
+        proactive.clearUnread?.(s.chatFriendId
+          || avatarStore.currentAssistant().presetId);
         refreshCounts();
+        syncChatPresence();
       }
       if (s.route === 'home') refreshCounts();
     }
     router.notify(changed);
-    if (changed.includes('theme') || changed.includes('chatBusy')) updateComposer();
+    if (changed.some(k => ['theme', 'chatBusy', 'online', 'avatarState',
+      'chatFriendId', 'route'].includes(k))) syncChatPresence();
+    if (changed.includes('theme') || changed.includes('chatBusy')
+      || changed.includes('chatFriend') || changed.includes('route')) updateComposer();
     if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();
     if (changed.includes('theme') || changed.includes('assistant')) {
       voiceHandle?.update?.({ assistantName: s.assistant?.name || '' });
@@ -1966,7 +2053,7 @@ export function createAssembly(ctx) {
 
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,
-    sendText, onMenuAction, onStoreChange, onFocusOut,
+    sendText, onMenuAction, onChatAction, onStoreChange, onFocusOut,
     clearTraces, drainSecretaryNow, maybeGovernNow, onForeground, maybeGreet,
     evaluateCare, drainCareWake, scheduleCareWake, pauseProactiveToday,
     setProactivePaused, consumeCareDeepLink,

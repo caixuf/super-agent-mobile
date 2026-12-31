@@ -46,7 +46,9 @@ import { readContext, contextGuidance } from '../modules/context-signals.js';
 import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
-import { loadThread, saveThread, clearAllThreads, appendProactiveMessage } from '../modules/chat-threads.js';
+import { loadThread, saveThread, appendProactiveMessage } from '../modules/chat-threads.js';
+import { capsuleCardModel, imageGenProgress } from '../modules/chat-friend.js';
+import { toast as statesToast } from './states.js';
 const MAX_MESSAGES = 100;
 const MAX_INPUT = 2000;
 
@@ -161,6 +163,14 @@ export function mountChatStream(el, props = {}) {
     // 本地小模型离线兜底已开启（armed）：离线/未配云端时放行
     // 到传输层路由走本地，不再死在离线错误气泡。私密闸不变。
     localLlmEnabled: !!props.localLlmEnabled,
+    // 多好友：friendId 是线程键（缺省回落 presetId 旧口径）
+    friendId: props.friendId || props.assistant?.presetId || '',
+    friends: Array.isArray(props.friends) ? props.friends : [],
+  };
+  const threadId = () => state.friendId || state.presetId;
+  const notify = (msg, opts) => {
+    if (typeof props.toast === 'function') props.toast(msg, opts);
+    else statesToast(msg, opts);
   };
   let { onNeedSettings, onCountsChange, onBusyChange, onGotoMemory, onPhaseChange, onTurnEnd, onAvatarEvent, onExpression } = props;
 
@@ -217,12 +227,26 @@ export function mountChatStream(el, props = {}) {
   stopBtn.textContent = '停止生成';
   stopBtn.hidden = true;
 
-  el.append(scroller, downBtn, stopBtn);
+  // 离线横幅（屏 33）：网络不太稳，她先把话记在本地，好了自动发
+  const offlineBar = document.createElement('div');
+  offlineBar.className = 'chat-stream__offline';
+  offlineBar.setAttribute('role', 'status');
+  const offlineTx = document.createElement('span');
+  offlineTx.innerHTML = primIcon('wifi-off', { size: 16 });
+  const offlineLabel = document.createElement('span');
+  offlineLabel.textContent = '网络不太稳，她先把话记在本地，好了自动发';
+  const offlineRetry = document.createElement('button');
+  offlineRetry.type = 'button';
+  offlineRetry.textContent = '重试';
+  offlineRetry.addEventListener('click', () => { void drainOfflineQueue(true); });
+  offlineBar.append(offlineTx, offlineLabel, offlineRetry);
+  offlineBar.hidden = state.online;
+  el.append(offlineBar, scroller, downBtn, stopBtn);
 
   // ---- 持久化 ----
-  function loadMessages(personaId = state.presetId) {
+  function loadMessages(personaId = threadId()) {
     try {
-      const arr = loadThread(localStorage, personaId, state.presetId);
+      const arr = loadThread(localStorage, personaId, threadId());
       return arr
         .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
         .slice(-MAX_MESSAGES)
@@ -246,6 +270,16 @@ export function mountChatStream(el, props = {}) {
           retryImageIds: Array.isArray(m.retryImageIds) ? m.retryImageIds.filter((x) => typeof x === 'string') : [],
           personaDraftId: typeof m.personaDraftId === 'string' ? m.personaDraftId : '',
           personaDraftDone: m.personaDraftDone === true,
+          quote: m.quote && typeof m.quote.text === 'string'
+            ? { name: String(m.quote.name || ''), text: m.quote.text } : null,
+          voice: m.voice && Number.isFinite(m.voice.durationSec)
+            ? { durationSec: m.voice.durationSec,
+                transcript: String(m.voice.transcript || ''),
+                unread: m.voice.unread === true } : null,
+          kind: typeof m.kind === 'string' ? m.kind : '',
+          sendState: typeof m.sendState === 'string' ? m.sendState : '',
+          failKind: typeof m.failKind === 'string' ? m.failKind : '',
+          capsuleSteps: Array.isArray(m.capsuleSteps) ? m.capsuleSteps : [],
         }));
     } catch {
       return [];
@@ -255,11 +289,11 @@ export function mountChatStream(el, props = {}) {
   function save(immediate = false) {
     const write = () => {
       try {
-        saveThread(localStorage, state.presetId, messages.slice(-MAX_MESSAGES));
+        saveThread(localStorage, threadId(), messages.slice(-MAX_MESSAGES));
       } catch {
         // 配额不足：砍半重试一次，仍失败明说（console），不假装已持久化。
         try {
-          saveThread(localStorage, state.presetId, messages.slice(-50));
+          saveThread(localStorage, threadId(), messages.slice(-50));
         } catch (e) {
           console.warn('[chat-stream] 对话持久化失败', e);
         }
@@ -384,6 +418,20 @@ export function mountChatStream(el, props = {}) {
       avatarAlt: m.role === 'user'
         ? (state.userName || '我').charAt(0) : meta().initial,
       capsulePhase: m.capsulePhase || '',
+      quote: m.quote || null,
+      voice: m.voice || null,
+      kind: m.kind || '',
+      progress: m.kind === 'image-gen' && m.genStartedAt
+        ? imageGenProgress(m.genStartedAt) : null,
+      capsuleCard: m.capsuleId ? capsuleCardModel({
+        phase: m.capsulePhase, line: m.capsuleLine || m.text,
+        stepLines: m.capsuleSteps || [],
+      }) : null,
+      sendState: m.sendState || '',
+      onLongPress: m.kind === 'image-gen' ? undefined
+        : () => openMessageMenu(m),
+      onSendRetry: m.sendState === 'failed'
+        ? () => { void retryFailedUser(m.id); } : undefined,
       onRetry: m.status === 'error' && m.retryText ? () => { void retry(m.id); } : undefined,
       onFootnote: m.capsulePhase === 'queued' && deps.toolLayer
         ? () => {
@@ -433,6 +481,26 @@ export function mountChatStream(el, props = {}) {
     const row = document.createElement('div');
     if (!animate) row.style.animation = 'none';
     list.append(row);
+    if (m.kind === 'system') {
+      // 居中系统注胶囊（屏 02 记住注 / 07 生成中注 / 33 模型注）
+      row.className = 'chat-stream__sysnote';
+      const pill = document.createElement('span');
+      pill.textContent = m.text;
+      row.append(pill);
+      const sysView = {
+        update(next = {}) {
+          if (next.text !== undefined) { m.text = next.text; pill.textContent = next.text; }
+        },
+        destroy() { row.replaceChildren(); },
+      };
+      views.set(m.id, sysView);
+      const actions = document.createElement('div');
+      actions.className = 'chat-stream__capsule-actions';
+      actions.style.display = 'none';
+      row.append(actions);
+      capsuleActionEls.set(m.id, actions);
+      return sysView;
+    }
     const view = mountMessageBubble(row, bubbleProps(m));
     if (!animate) row.style.removeProperty('animation');
     views.set(m.id, view);
@@ -488,6 +556,36 @@ export function mountChatStream(el, props = {}) {
         btn.textContent = m.personaDraftBusy ? '处理中…' : label;
         btn.disabled = !!m.personaDraftBusy;
         btn.addEventListener('click', () => { void doPersonaDraftAction(m, action); });
+        elx.append(btn);
+      }
+      return;
+    }
+    // 失败重试 chips（屏 33）：重试 / 换个描述 / 先不生了
+    if (m.status === 'error' && m.retryText && !m.capsuleId) {
+      elx.replaceChildren();
+      elx.style.display = 'flex';
+      const isGen = m.failKind === 'image-gen';
+      const defs = [
+        ['retry', isGen ? '重试生图' : '重试'],
+        ['rephrase', isGen ? '换个描述' : '换个说法'],
+        ['dismiss', isGen ? '先不生了' : '先不发了'],
+      ];
+      for (const [action, label] of defs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-stream__chip chat-stream__chip--retry';
+        btn.dataset.failAction = action;
+        btn.textContent = label;
+        btn.addEventListener('click', () => {
+          if (action === 'retry') void retry(m.id);
+          else if (action === 'dismiss') removeMessage(m.id);
+          else {
+            // 换个描述：原文填回输入栏待编辑，不冒充已发送
+            try { document.dispatchEvent(new CustomEvent('sa:composer-prefill',
+              { detail: { text: m.retryText } })); } catch { /* 通道不可用 */ }
+            removeMessage(m.id);
+          }
+        });
         elx.append(btn);
       }
       return;
@@ -679,6 +777,211 @@ export function mountChatStream(el, props = {}) {
     save(true);
   }
 
+  // ---- 长按菜单（屏 10）：复制 / 引用回复 / 让她记住这句 /
+  // 转发给好友 / 删除，底部 sheet + 取消 ----
+  let menuEl = null;
+  function closeMessageMenu() {
+    menuEl?.remove();
+    menuEl = null;
+  }
+  function openMessageMenu(m) {
+    closeMessageMenu();
+    const overlay = document.createElement('div');
+    overlay.className = 'chat-stream__menu-overlay';
+    const sheet = document.createElement('div');
+    sheet.className = 'chat-stream__menu';
+    sheet.setAttribute('role', 'menu');
+    sheet.setAttribute('aria-label', '消息操作');
+    const grip = document.createElement('div');
+    grip.className = 'chat-stream__menu-grip';
+    sheet.append(grip);
+    const item = (iconName, label, fn, danger = false) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `chat-stream__menu-item${danger ? ' is-danger' : ''}`;
+      btn.setAttribute('role', 'menuitem');
+      const ic = document.createElement('span');
+      ic.innerHTML = primIcon(iconName, { size: 20 });
+      const tx = document.createElement('span');
+      tx.textContent = label;
+      btn.append(ic, tx);
+      btn.addEventListener('click', () => { closeMessageMenu(); fn(); });
+      sheet.append(btn);
+      return btn;
+    };
+    const plainText = m.voice?.transcript || m.text || '';
+    item('copy', '复制', async () => {
+      let ok = false;
+      try { await navigator.clipboard.writeText(plainText); ok = true; }
+      catch { ok = false; }
+      notify(ok ? '已复制' : '复制失败，长按选中文字再复制',
+        ok ? { type: 'success' } : { type: 'error' });
+    });
+    item('reply', '引用回复', () => {
+      try {
+        document.dispatchEvent(new CustomEvent('sa:composer-quote', {
+          detail: {
+            name: m.role === 'user' ? (state.userName || '我') : meta().name,
+            text: plainText.slice(0, 120),
+          },
+        }));
+      } catch { /* 通道不可用 */ }
+    });
+    item('heart', '让她记住这句', async () => {
+      try {
+        const saved = await deps.memory.add(plainText, { source: '聊天' });
+        notify(saved ? '记对了，她下次会想起来' : '这句没存上，记忆写入可能暂停了',
+          saved ? { type: 'success' } : { type: 'error' });
+        if (saved && onCountsChange) onCountsChange();
+      } catch {
+        notify('这句没存上，再试一次', { type: 'error' });
+      }
+    });
+    const others = state.friends.filter((f) => f.id !== threadId());
+    if (others.length) {
+      const target = others[0];
+      item('forward', `转发给${target.name}`, () => forwardMessage(m, target));
+      if (others.length > 1) {
+        item('forward', '转发给其他好友…', () => openForwardPicker(m, others));
+      }
+    }
+    item('trash', '删除', () => {
+      const idx = messages.indexOf(m);
+      removeMessage(m.id);
+      notify('已删除这条', {
+        type: 'success', actionLabel: '撤销',
+        onAction: () => {
+          messages.splice(Math.min(idx, messages.length), 0, m);
+          renderAll(); save(true);
+        },
+      });
+    }, true);
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'chat-stream__menu-cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeMessageMenu);
+    sheet.append(cancel);
+    overlay.append(sheet);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closeMessageMenu();
+    });
+    el.append(overlay);
+    menuEl = overlay;
+    sheet.querySelector('.chat-stream__menu-item')?.focus?.();
+  }
+  function openForwardPicker(m, others) {
+    closeMessageMenu();
+    const overlay = document.createElement('div');
+    overlay.className = 'chat-stream__menu-overlay';
+    const sheet = document.createElement('div');
+    sheet.className = 'chat-stream__menu';
+    sheet.setAttribute('role', 'menu');
+    sheet.setAttribute('aria-label', '转发给好友');
+    const grip = document.createElement('div');
+    grip.className = 'chat-stream__menu-grip';
+    sheet.append(grip);
+    for (const f of others) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chat-stream__menu-item';
+      btn.setAttribute('role', 'menuitem');
+      if (f.avatarSrc) {
+        const img = document.createElement('img');
+        img.className = 'chat-stream__menu-av';
+        img.src = f.avatarSrc; img.alt = '';
+        btn.append(img);
+      }
+      const tx = document.createElement('span');
+      tx.textContent = f.name;
+      btn.append(tx);
+      btn.addEventListener('click', () => {
+        closeMessageMenu();
+        forwardMessage(m, f);
+      });
+      sheet.append(btn);
+    }
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'chat-stream__menu-cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeMessageMenu);
+    sheet.append(cancel);
+    overlay.append(sheet);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closeMessageMenu();
+    });
+    el.append(overlay);
+    menuEl = overlay;
+  }
+  // 转发：真落进对方好友的独立线程（她那边看得到），不串当前线。
+  function forwardMessage(m, target) {
+    try {
+      const thread = loadThread(localStorage, target.id, target.id);
+      thread.push({
+        id: uid(), role: 'user',
+        text: m.voice?.transcript || m.text || '',
+        at: Date.now(), status: 'done',
+        footnote: `转发自与${meta().name}的对话`,
+        sendState: 'sent',
+      });
+      saveThread(localStorage, target.id, thread.slice(-MAX_MESSAGES));
+      notify(`已转发给${target.name}`, { type: 'success' });
+    } catch {
+      notify(`没转发成，本地存储不可用`, { type: 'error' });
+    }
+  }
+  // 发送失败的用户气泡点重试（屏 33）：原地重跑回复段
+  async function retryFailedUser(id) {
+    if (busy || destroyed) return false;
+    const m = messages.find((x) => x.id === id);
+    if (!m) return false;
+    m.sendState = 'sent';
+    syncView(m); save(true);
+    setBusy(true);
+    lastReplyText = '';
+    try {
+      await runAssistant(m.text, { skipRules: true, imageIds: m.imageIds || [], userMsgId: m.id });
+      await drainPendingQueue();
+    } finally {
+      if (!destroyed) setBusy(false);
+    }
+    return true;
+  }
+  // 离线队列（屏 33）：话先存本地，联网自动发；手动重试明说状态
+  let drainingOffline = false;
+  async function drainOfflineQueue(manual = false) {
+    if (drainingOffline || busy || destroyed) return;
+    const queued = messages.filter((m) => m.role === 'user'
+      && m.sendState === 'queued');
+    if (!state.online) {
+      if (manual) notify('还没联网，话存本地，好了自动发', { type: 'error' });
+      return;
+    }
+    if (!queued.length) return;
+    drainingOffline = true;
+    setBusy(true);
+    try {
+      for (const m of queued) {
+        m.sendState = 'sent';
+        syncView(m); save(true);
+        await runAssistant(m.text, { skipRules: true, imageIds: m.imageIds || [], userMsgId: m.id });
+      }
+      await drainPendingQueue();
+    } finally {
+      drainingOffline = false;
+      if (!destroyed) setBusy(false);
+    }
+  }
+  function systemNote(text) {
+    const m = addMessage({
+      id: uid(), role: 'assistant', text, at: Date.now(),
+      status: 'done', footnote: '', retryText: '', kind: 'system',
+    });
+    maybeScroll(); save(true);
+    return m;
+  }
+
   // ---- 滚动策略 ----
   function nearBottom() {
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
@@ -715,9 +1018,9 @@ export function mountChatStream(el, props = {}) {
     if (onBusyChange) onBusyChange(busy);
   }
 
-  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [], personaDraftId = '', webWidgets = [] } = {}) {
+  function assistantReply(text, { footnote = '', status = 'done', retryText = '', retryImageIds = [], imageIds = [], personaDraftId = '', webWidgets = [], failKind = '', voice = null } = {}) {
     lastReplyText = String(text || '');
-    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds, personaDraftId, webWidgets: normalizeWidgets(webWidgets) });
+    const m = addMessage({ id: uid(), role: 'assistant', text, at: Date.now(), status, footnote, retryText, retryImageIds, imageIds, personaDraftId, failKind, voice, webWidgets: normalizeWidgets(webWidgets) });
     maybeScroll();
     save(true);
     return m;
@@ -916,7 +1219,27 @@ export function mountChatStream(el, props = {}) {
     }
   }
 
-  async function runAssistant(userText, { skipRules = false, imageIds = [] } = {}) {
+  function markUserRead(userText, userMsgId = '') {
+    const m = (userMsgId && messages.find((x) => x.id === userMsgId))
+      || [...messages].reverse()
+        .find((x) => x.role === 'user' && x.text === userText
+          && x.sendState !== 'failed');
+    if (m && m.sendState !== 'read') {
+      m.sendState = 'read';
+      syncView(m); save(true);
+    }
+  }
+  function markUserFailed(userText, userMsgId = '') {
+    const m = (userMsgId && messages.find((x) => x.id === userMsgId))
+      || [...messages].reverse()
+        .find((x) => x.role === 'user' && x.text === userText);
+    if (m) {
+      m.sendState = 'failed';
+      syncView(m); save(true);
+    }
+  }
+
+  async function runAssistant(userText, { skipRules = false, imageIds = [], userMsgId = '' } = {}) {
     const gen = generation;
     const alive = () => !destroyed && gen === generation;
 
@@ -939,10 +1262,29 @@ export function mountChatStream(el, props = {}) {
     if (!imageIds.length && deps.chatTool) {
       let receipt = null;
       const presetBefore = state.presetId;
+      // 生图进度卡（屏 07）：真等待计时 + 估算进度，好了换成图
+      const isImageGen = /拍一张|发(张|个)?(照片|自拍|图)|生图|画一(张|个)|生成.{0,6}(图|照片|形象)|看看你现在/.test(userText);
+      let genMsg = null;
+      let genTimer = 0;
+      if (isImageGen) {
+        genMsg = addMessage({
+          id: uid(), role: 'assistant', text: '正在生成', at: Date.now(),
+          status: 'typing', footnote: '', retryText: '', kind: 'image-gen',
+          genStartedAt: Date.now(),
+        });
+        systemNote('生成中可继续聊天，好了她会发过来');
+        maybeScroll();
+        genTimer = setInterval(() => {
+          if (!destroyed && messages.includes(genMsg)) syncView(genMsg);
+        }, 1000);
+      }
       try { receipt = await deps.chatTool(userText); }
       catch (e) {
         try { console.warn('[chat-stream] 本地指令失败', e); } catch { /* 同 friendlyError */ }
         receipt = '这条指令没执行成，界面没动，你再说一次试试。';
+      } finally {
+        clearInterval(genTimer);
+        if (genMsg) removeMessage(genMsg.id);
       }
       // 换形象指令经 store->router 延一帧才 update() 换线：回执若抢先
       // 落旧线，换线后就被藏起来（e2e 实锤）。等两帧让换线落定，
@@ -971,7 +1313,14 @@ export function mountChatStream(el, props = {}) {
           { imageIds, personaDraftId: receipt.personaDraft?.draftId || '', webWidgets: receipt.webWidgets || [] });
           return;
         }
-        assistantReply(String(receipt));
+        const receiptText = String(receipt);
+        const genFailed = isImageGen
+          && /没(生成|画|发)成|生成失败|生图失败|不支持生图|还没配|没配好|先不发|取消/.test(receiptText);
+        if (genFailed) {
+          assistantReply(receiptText, {
+            status: 'error', retryText: userText, failKind: 'image-gen',
+          });
+        } else assistantReply(receiptText);
         return;
       }
     }
@@ -1142,18 +1491,25 @@ export function mountChatStream(el, props = {}) {
         assistantReply(`${local.text}\n当前离线，这是从本地记忆里找的，联网后我能聊得更自然。`, { footnote: local.footnote });
         return;
       }
-      assistantReply(
-        writePaused
-          ? `这条没存上：${pause.reason || '记忆写入已暂停'}。${pause.recovery || ''}。现在还离线，联网后点重试我接着聊。`
-          : ruledSaved
-            ? savedLead() + '现在离线，聊天需要联网，联网后点重试我接着聊。'
-            : '现在离线，聊天需要联网；记忆我都本地存着，查记忆随时可以。联网后点重试。',
-        {
-          status: 'error', retryText: userText,
-          footnote: writePaused ? notSavedFootnote(pause)
-            : ruledSaved ? savedFootnote() : '',
-        },
-      );
+      // 离线队列（屏 33）：话先存本地待发送，联网自动发，不叠错误气泡。
+      // 规则已落盘的先回执记住，聊天段排队；写入暂停明说没存上。
+      const userMsg = [...messages].reverse()
+        .find((m) => m.role === 'user' && m.text === userText);
+      if (userMsg) {
+        userMsg.sendState = 'queued';
+        syncView(userMsg); save(true);
+      }
+      if (writePaused) {
+        assistantReply(
+          `这条没存上：${pause.reason || '记忆写入已暂停'}。${pause.recovery || ''}。话我先排队，联网后自动发。`,
+          { footnote: notSavedFootnote(pause) },
+        );
+      } else if (ruledSaved) {
+        assistantReply(savedLead() + '聊天这句先排队，联网后我接着聊。',
+          { footnote: savedFootnote() });
+      } else {
+        systemNote('话先存本地，联网后自动发');
+      }
       return;
     }
 
@@ -1250,7 +1606,12 @@ export function mountChatStream(el, props = {}) {
       .filter((m) => m.status === 'done' && m.text.trim() && !m.capsuleId
         && !queuedIds.has(m.id))
       .slice(-12)
-      .map((m) => ({ role: m.role, content: m.text })));
+      .map((m) => ({
+        role: m.role,
+        content: m.quote?.text
+          ? `（引用${m.quote.name || '她'}：${m.quote.text}）${m.text}`
+          : m.text,
+      })));
     // 追问带图：本轮没发图但最近用户消息带图时继续挂最近一张，连聊不断片
     let carryIds = imageIds;
     if (!carryIds.length) {
@@ -1463,6 +1824,7 @@ export function mountChatStream(el, props = {}) {
       // 定稿末句表情再对一次（清洗后文本为准，流式尾巴可能被剥）
       if (onExpression) onExpression(avatarStateForEmotion(latestEmotion(finalText)));
       out.status = 'done';
+      markUserRead(userText, userMsgId);
       if (onTurnEnd) onTurnEnd(true); // 真成功才开心，失败/中止不假阳性
       out.retryText = '';
       for (const seg of activeRun?.segments || [out]) {
@@ -1640,6 +2002,7 @@ export function mountChatStream(el, props = {}) {
         if (dispatchedNote) out.text = `${out.text}\n\n（${dispatchedNote}）`;
         out.status = 'error';
         out.retryText = userText;
+        markUserFailed(userText, userMsgId);
         // 失败后未注入插话转排队续跑，不静默丢
         for (const s of activeRun?.pendingSteers || []) {
           if (!s.injected) {
@@ -1669,11 +2032,11 @@ export function mountChatStream(el, props = {}) {
       item.msg.footnote = '';
       syncView(item.msg);
       save(true);
-      await runAssistant(item.text);
+      await runAssistant(item.text, { userMsgId: item.msg?.id || '' });
     }
   }
 
-  async function send(raw, images = []) {
+  async function send(raw, images = [], opts = {}) {
     const text = String(raw || '').trim().slice(0, MAX_INPUT);
     const dataUrls = (Array.isArray(images) ? images : []).filter((d) => parseDataUrl(d));
     if ((!text && !dataUrls.length) || busy || destroyed) return false;
@@ -1690,9 +2053,16 @@ export function mountChatStream(el, props = {}) {
         return false;
       }
     }
-    addMessage({
+    const userMsg = addMessage({
       id: uid(), role: 'user', text: text || '看看这张图', at: Date.now(),
       status: 'done', footnote: '', retryText: '', imageIds,
+      quote: opts.quote?.text
+        ? { name: String(opts.quote.name || ''), text: String(opts.quote.text) }
+        : null,
+      voice: opts.voice?.durationSec
+        ? { durationSec: opts.voice.durationSec,
+            transcript: text, unread: false } : null,
+      sendState: 'sent',
     });
     const evState = contentEventState(text);
     if (evState && onAvatarEvent && state.intimacyMode === 'companion') onAvatarEvent(evState); // 暧昧档才害羞/吃醋
@@ -1705,7 +2075,7 @@ export function mountChatStream(el, props = {}) {
     setBusy(true);
     lastReplyText = '';
     try {
-      await runAssistant(text || '看看这张图', { imageIds });
+      await runAssistant(text || '看看这张图', { imageIds, userMsgId: userMsg.id });
       await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
@@ -1730,7 +2100,7 @@ export function mountChatStream(el, props = {}) {
     lastReplyText = '';
     try {
       // 重试不重复规则落盘（首发已落盘，memory.add 同文去重但会涨 hits）。
-      await runAssistant(userText, { skipRules: true, imageIds });
+      await runAssistant(userText, { skipRules: true, imageIds, userMsgId: prevUser?.id || '' });
       await drainPendingQueue();
     } finally {
       if (!destroyed) setBusy(false);
@@ -1776,6 +2146,17 @@ export function mountChatStream(el, props = {}) {
         m.capsuleActionMode = '';
         syncView(m);
       }
+      // 真步骤才上清单（工具层回执带 steps/stepLines 时），无则只报阶段不编步数
+      const rawSteps = Array.isArray(cap.steps) ? cap.steps
+        : Array.isArray(cap.stepLines) ? cap.stepLines : null;
+      if (rawSteps) {
+        m.capsuleSteps = rawSteps
+          .filter((x) => x && typeof (x.label || x.text) === 'string')
+          .map((x) => ({
+            label: String(x.label || x.text).slice(0, 120),
+            state: ['done', 'running', 'todo'].includes(x.state) ? x.state : 'todo',
+          }));
+      }
       m.capsuleLine = cap.line;
       m.capsuleRaw = rawFull || m.capsuleRaw || '';
       m.capsuleExpanded = false;
@@ -1799,7 +2180,9 @@ export function mountChatStream(el, props = {}) {
   renderAll();
   reconcileFootnotes();
   // 恢复历史直接贴底（无动画），长对话打开即见最新一条。
-  requestAnimationFrame(() => scrollToBottom(false));
+  // 双 rAF + 延时兜底：头像/图片晚到撑高时仍贴底。
+  requestAnimationFrame(() => requestAnimationFrame(() => scrollToBottom(false)));
+  setTimeout(() => scrollToBottom(false), 350);
 
   return {
     send,
@@ -1814,7 +2197,8 @@ export function mountChatStream(el, props = {}) {
       downBtn.hidden = true;
       renderAll();
       clearTimeout(saveTimer);
-      try { clearAllThreads(localStorage); } catch { /* 清痕层另有验证 */ }
+      // 只清当前好友的线（多好友独立记录）；全清痕走装配层后端
+      try { saveThread(localStorage, threadId(), []); } catch { /* 清痕层另有验证 */ }
     },
     update(next = {}) {
       if (destroyed) return;
@@ -1829,7 +2213,11 @@ export function mountChatStream(el, props = {}) {
         state.avatarSrc = next.avatarSrc || '';
         avatarDirty = true;
       }
-      const nextPersona = next.assistant?.presetId || next.emotionPersonaId;
+      if (Array.isArray(next.friends)) state.friends = next.friends;
+      // friendId 切换在下方换线块统一处理：先 save 旧线再改键，
+      // 提前改键会把旧线消息写进新好友线程（串话）。
+      const nextPersona = next.friendId || next.assistant?.presetId
+        || next.emotionPersonaId;
       if (nextPersona && nextPersona !== state.presetId) {
         // 换人聊天：旧线先落盘，在飞的流作废，载入新形象自己的线。
         save(true);
@@ -1840,6 +2228,7 @@ export function mountChatStream(el, props = {}) {
         pendingQueue = [];
         if (busy) { busy = false; onBusyChange?.(false); }
         state.presetId = nextPersona;
+        state.friendId = nextPersona;
         messages = loadMessages(nextPersona);
         stick = true;
         downBtn.hidden = true;
@@ -1869,7 +2258,9 @@ export function mountChatStream(el, props = {}) {
       }
       if (next.online !== undefined && !!next.online !== state.online) {
         state.online = !!next.online;
+        offlineBar.hidden = state.online;
         guideDirty = true;
+        if (state.online) void drainOfflineQueue();
       }
       if (next.localLlmEnabled !== undefined
         && !!next.localLlmEnabled !== state.localLlmEnabled) {
@@ -1932,11 +2323,34 @@ export function mountChatStream(el, props = {}) {
     },
     // busy 插话：pi 循环在跑走 steering/follow-up 下一轮生效并
     // 切段，无循环排队回完续跑；非 busy 返回 false 走正常 send。
+    // 语音回复落语音条（屏 02/08）：真 TTS 时长由语音层回传
+    appendVoiceReply(text, durationSec) {
+      const body = String(text || '').trim();
+      if (!body || destroyed) return null;
+      const m = [...messages].reverse()
+        .find((x) => x.role === 'assistant' && x.text === body);
+      if (m) {
+        m.voice = {
+          durationSec: Math.max(1, Math.round(durationSec || 1)),
+          transcript: body, unread: true,
+        };
+        syncView(m); save(true);
+        return m;
+      }
+      return assistantReply(body, {
+        voice: {
+          durationSec: Math.max(1, Math.round(durationSec || 1)),
+          transcript: body, unread: true,
+        },
+      });
+    },
+    systemNote,
     steerOrQueue,
     steer: (text) => steerOrQueue(text, 'steer'),
     followUp: (text) => steerOrQueue(text, 'followUp'),
     destroy() {
       destroyed = true;
+      clearInterval(heartbeat);
       if (unsubTools) unsubTools();
       generation += 1;
       if (abortCtl) abortCtl.abort();

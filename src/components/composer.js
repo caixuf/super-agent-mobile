@@ -15,16 +15,26 @@ import { fileToVisionDataUrl, VISION_ACCEPT, VISION_MAX_IMAGES_PER_MESSAGE } fro
 const ICON_PLUS = primIcon('plus', { size: 22 });
 const ICON_SEND = primIcon('send', { size: 21 });
 const ICON_IMAGE = primIcon('image', { size: 22 });
+const ICON_MIC = primIcon('mic', { size: 23 });
+const ICON_SMILE = primIcon('smile', { size: 24 });
+const ICON_KEYBOARD = primIcon('keyboard', { size: 23 });
 
 // 快捷指令：prefill 只填入待编辑（不冒充已发送），send 立即发送完整文案（禁止正则剥字）。
 // attach：微信式习惯点 ＋ 找发图的人也能找到（2026-12-22 真机「不支持发图吗」——
 // 发图钮曾是全栏唯一灰色无底图标，看着像禁用/装饰，用户根本没认出能点）。
+// 加号面板八宫格（屏 09）：每格真动作或预填待编辑，不假装已办。
 const QUICK_ACTIONS = [
-  { kind: 'attach', title: '发图片', desc: '相册选图或拍照，她能看图' },
-  { kind: 'prefill', title: '记住我喜欢…', desc: '填入后补全，存进本地记忆', value: '记住我喜欢' },
-  { kind: 'send', title: '你记得我什么', desc: '查看本地记住的全部内容', value: '你记得我什么' },
-  { kind: 'send', title: '我喜欢喝什么？', desc: '用本地找到的相关记忆回答', value: '我喜欢喝什么？' },
+  { kind: 'album', icon: 'image', title: '相册' },
+  { kind: 'camera', icon: 'camera', title: '拍摄' },
+  { kind: 'send', icon: 'wand', title: '让她生图', value: '拍一张你现在的样子给我看' },
+  { kind: 'voice-call', icon: 'phone', title: '语音通话' },
+  { kind: 'prefill', icon: 'zap', title: '借能力干活', value: '帮我' },
+  { kind: 'location', icon: 'pin', title: '发位置' },
+  { kind: 'prefill', icon: 'calendar', title: '加日程', value: '提醒我' },
+  { kind: 'prefill', icon: 'heart', title: '让她记住', value: '记住我喜欢' },
 ];
+const EMOJIS = ['😊', '🥰', '😂', '🥺', '😘', '🫶', '❤️', '🌹',
+  '😴', '🤔', '👍', '🙏', '🎉', '☕', '🍰', '🌙'];
 
 const PLACEHOLDERS = {
   xiaotao: '和小桃说点什么…',
@@ -40,6 +50,9 @@ export function mountComposer(el, props = {}) {
   };
   let onSend = props.onSend;
   let onAttachError = props.onAttachError;
+  let onVoiceCall = props.onVoiceCall;
+  let quote = null; // 引用回复（屏 02/10）
+  let voiceMode = false; // 按住说话栏（屏 08）
   let attachments = []; // dataURL[]，发送时随 onSend(text, attachments) 交出
   let visionNote = props.visionNote || '';
   let composing = false;
@@ -86,7 +99,8 @@ export function mountComposer(el, props = {}) {
   sendBtn.type = 'submit';
   sendBtn.className = 'composer__send';
   sendBtn.setAttribute('aria-label', '发送');
-  sendBtn.innerHTML = `${ICON_SEND}<span class="composer__spinner" aria-hidden="true"></span>`
+  sendBtn.innerHTML = '<span class="composer__send-label">发送</span>'
+    + '<span class="composer__spinner" aria-hidden="true"></span>'
     + '<span class="composer__steer-tag" aria-hidden="true">插话</span>';
 
   const attachBtn = document.createElement('button');
@@ -222,28 +236,116 @@ export function mountComposer(el, props = {}) {
     if (attachPop.hidden) openAttach(); else closeAttach();
   }, { signal });
 
-  form.append(plusBtn, attachBtn, fieldWrap, sendBtn);
+  const micBtn = document.createElement('button');
+  micBtn.type = 'button';
+  micBtn.className = 'composer__mic';
+  micBtn.innerHTML = ICON_MIC;
+  micBtn.setAttribute('aria-label', '切换语音输入');
+  const emojiBtn = document.createElement('button');
+  emojiBtn.type = 'button';
+  emojiBtn.className = 'composer__emoji';
+  emojiBtn.innerHTML = ICON_SMILE;
+  emojiBtn.setAttribute('aria-label', '表情');
+  emojiBtn.setAttribute('aria-expanded', 'false');
+  const holdBtn = document.createElement('button');
+  holdBtn.type = 'button';
+  holdBtn.className = 'composer__hold';
+  holdBtn.textContent = '按住 说话';
+  holdBtn.hidden = true;
+  // 按住说话转发给语音层真录音钮（voice-mic 隐藏注入，见 voice-ui）
+  const forwardHold = (type) => (e) => {
+    const target = document.querySelector('.voice-mic');
+    if (!target) {
+      onAttachError?.('语音要 App 内语音桥，网页版先打字聊');
+      return;
+    }
+    target.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerId: e.pointerId || 1,
+      clientX: e.clientX, clientY: e.clientY, isPrimary: true, button: 0,
+    }));
+  };
+  holdBtn.addEventListener('pointerdown', forwardHold('pointerdown'), { signal });
+  holdBtn.addEventListener('pointerup', forwardHold('pointerup'), { signal });
+  holdBtn.addEventListener('pointercancel', forwardHold('pointercancel'), { signal });
+  holdBtn.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
+  micBtn.addEventListener('click', () => {
+    voiceMode = !voiceMode;
+    micBtn.innerHTML = voiceMode ? ICON_KEYBOARD : ICON_MIC;
+    micBtn.setAttribute('aria-label', voiceMode ? '切换键盘输入' : '切换语音输入');
+    fieldWrap.hidden = voiceMode;
+    holdBtn.hidden = !voiceMode;
+    closePop(); closeEmoji();
+    if (!voiceMode) textarea.focus();
+  }, { signal });
+  // 引用条（屏 02）：引用谁+原话，可取消
+  const quoteBar = document.createElement('div');
+  quoteBar.className = 'composer__quote';
+  quoteBar.hidden = true;
+  const quoteTx = document.createElement('span');
+  const quoteClose = document.createElement('button');
+  quoteClose.type = 'button';
+  quoteClose.className = 'composer__quote-close';
+  quoteClose.textContent = '×';
+  quoteClose.setAttribute('aria-label', '取消引用');
+  quoteClose.addEventListener('click', () => setQuote(null), { signal });
+  quoteBar.append(quoteTx, quoteClose);
+  function setQuote(next) {
+    quote = next?.text ? next : null;
+    quoteBar.hidden = !quote;
+    if (quote) quoteTx.textContent = `引用 ${quote.name || '她'}：${quote.text}`;
+  }
+  document.addEventListener('sa:composer-quote', (e) => {
+    setQuote(e.detail);
+    if (voiceMode) micBtn.click();
+    textarea.focus();
+  }, { signal });
+  document.addEventListener('sa:composer-prefill', (e) => {
+    if (voiceMode) micBtn.click();
+    setValue(e.detail?.text || '');
+    textarea.focus();
+  }, { signal });
+  form.append(micBtn, fieldWrap, holdBtn, emojiBtn, plusBtn, sendBtn);
 
   const pop = document.createElement('div');
-  pop.className = 'composer__pop';
+  pop.className = 'composer__pop composer__grid';
   pop.setAttribute('role', 'menu');
-  pop.setAttribute('aria-label', '快捷指令');
+  pop.setAttribute('aria-label', '更多功能');
   pop.hidden = true;
   for (const action of QUICK_ACTIONS) {
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = 'composer__pop-item';
+    item.className = 'composer__grid-item';
     item.setAttribute('role', 'menuitem');
-    const title = document.createElement('b');
+    const tile = document.createElement('span');
+    tile.className = 'composer__grid-tile';
+    tile.innerHTML = primIcon(action.icon, { size: 25 });
+    const title = document.createElement('span');
     title.textContent = action.title;
-    const desc = document.createElement('small');
-    desc.textContent = action.desc;
-    item.append(title, desc);
+    item.append(tile, title);
     item.addEventListener('click', () => {
       closePop();
-      if (action.kind === 'attach') { openAttach(); return; }
+      if (action.kind === 'album') { fileInput.click(); return; }
+      if (action.kind === 'camera') { cameraInput.click(); return; }
+      if (action.kind === 'voice-call') {
+        if (onVoiceCall) onVoiceCall();
+        else { try { document.dispatchEvent(new CustomEvent('sa:voice-call')); } catch { /* 通道不可用 */ } }
+        return;
+      }
+      if (action.kind === 'location') {
+        if (!navigator.geolocation) {
+          onAttachError?.('这个设备拿不到位置，先打字告诉她在哪');
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos) => submit(
+            `我现在的位置：纬度 ${pos.coords.latitude.toFixed(5)}，经度 ${pos.coords.longitude.toFixed(5)}`),
+          () => onAttachError?.('位置没拿到，检查定位权限再试'),
+          { timeout: 8000 });
+        return;
+      }
       if (state.busy) return;
       if (action.kind === 'prefill') {
+        if (voiceMode) micBtn.click();
         setValue(action.value);
         textarea.focus();
         textarea.setSelectionRange(textarea.value.length, textarea.value.length);
@@ -253,8 +355,42 @@ export function mountComposer(el, props = {}) {
     }, { signal });
     pop.append(item);
   }
+  const popDots = document.createElement('div');
+  popDots.className = 'composer__grid-dots';
+  popDots.innerHTML = '<i class="is-on"></i><i></i>';
+  pop.append(popDots);
+  // 表情面板：真插入输入框
+  const emojiPop = document.createElement('div');
+  emojiPop.className = 'composer__emoji-pop';
+  emojiPop.hidden = true;
+  for (const emoji of EMOJIS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'composer__emoji-item';
+    btn.textContent = emoji;
+    btn.setAttribute('aria-label', `插入表情 ${emoji}`);
+    btn.addEventListener('click', () => {
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const next = textarea.value.slice(0, start) + emoji
+        + textarea.value.slice(textarea.selectionEnd ?? start);
+      setValue(next);
+      textarea.focus();
+      const pos = start + emoji.length;
+      textarea.setSelectionRange(pos, pos);
+    }, { signal });
+    emojiPop.append(btn);
+  }
+  function closeEmoji() {
+    emojiPop.hidden = true;
+    emojiBtn.setAttribute('aria-expanded', 'false');
+  }
+  emojiBtn.addEventListener('click', () => {
+    closePop(); closeAttach();
+    emojiPop.hidden = !emojiPop.hidden;
+    emojiBtn.setAttribute('aria-expanded', String(!emojiPop.hidden));
+  }, { signal });
 
-  el.append(pop, attachPop, preview, form, fileInput, cameraInput);
+  el.append(quoteBar, pop, emojiPop, attachPop, preview, form, fileInput, cameraInput);
 
   function placeholderText() {
     if (state.busy) return '生成中…插话一句，下一轮就听';
@@ -288,12 +424,16 @@ export function mountComposer(el, props = {}) {
     const hasText = textarea.value.trim().length > 0;
     const steer = state.busy && hasText;
     sendBtn.disabled = intaking || (!hasText && attachments.length === 0);
+    // 屏 02/09：无字显加号圈，有字换「发送」玫红钮
+    const showSend = hasText || attachments.length > 0 || state.busy;
+    sendBtn.hidden = !showSend;
+    plusBtn.hidden = showSend;
     sendBtn.classList.toggle('is-busy', state.busy && !hasText);
     sendBtn.classList.toggle('is-steer', steer);
     sendBtn.setAttribute('aria-label',
       steer ? '插话发送，下一轮生效' : state.busy ? '正在生成回复' : '发送');
     sendBtn.setAttribute('aria-busy', state.busy && !hasText ? 'true' : 'false');
-    plusBtn.disabled = state.busy;
+    plusBtn.disabled = false; // 生成中也能开面板选图/看功能（屏07）
     // 发图钮永不 disabled 静默死点：busy 可选图预览，intaking 点击明说。
     attachBtn.disabled = false;
     attachBtn.classList.toggle('is-intaking', intaking);
@@ -329,7 +469,10 @@ export function mountComposer(el, props = {}) {
     }
     // busy 时是插话：装配层据 chatBusy 转 steerOrQueue，composer
     // 不假装已生效，气泡/脚注由 chat-stream 明说排队状态。
-    if (onSend) onSend(text || '看看这张图', images, { busy: state.busy });
+    const sentQuote = raw === undefined ? quote : null;
+    if (raw === undefined) setQuote(null);
+    if (onSend) onSend(text || '看看这张图', images,
+      { busy: state.busy, quote: sentQuote });
     return true;
   }
 
@@ -342,7 +485,7 @@ export function mountComposer(el, props = {}) {
     plusBtn.setAttribute('aria-expanded', 'true');
     plusBtn.classList.add('is-open');
     // 菜单键盘模式（M9/M16）：打开即聚焦首项，方向键/Home/End 导航。
-    pop.querySelector('.composer__pop-item')?.focus();
+    pop.querySelector('.composer__grid-item')?.focus();
   }
   function closePop(returnFocus = false) {
     if (!popOpen) return;
@@ -355,7 +498,6 @@ export function mountComposer(el, props = {}) {
   }
 
   plusBtn.addEventListener('click', () => {
-    if (state.busy) return;
     closeAttach();
     if (popOpen) closePop();
     else openPop();
@@ -364,6 +506,7 @@ export function mountComposer(el, props = {}) {
   document.addEventListener('pointerdown', (e) => {
     if (popOpen && !el.contains(e.target)) closePop();
     if (!attachPop.hidden && !el.contains(e.target)) closeAttach();
+    if (!emojiPop.hidden && !el.contains(e.target)) closeEmoji();
   }, { signal, capture: true });
 
   el.addEventListener('keydown', (e) => {
@@ -377,7 +520,7 @@ export function mountComposer(el, props = {}) {
       return;
     }
     if (e.key === 'Tab') { closePop(); return; }
-    const items = [...pop.querySelectorAll('.composer__pop-item')]; // 只管快捷指令菜单，attach 弹层不串
+    const items = [...pop.querySelectorAll('.composer__grid-item')];
     const idx = items.indexOf(document.activeElement);
     let next = null;
     if (e.key === 'ArrowDown') next = items[(idx + 1) % items.length];
@@ -446,16 +589,17 @@ export function mountComposer(el, props = {}) {
       }
       if (next.busy !== undefined) {
         state.busy = !!next.busy;
-        if (state.busy) closePop();
       }
       if (next.placeholder !== undefined) state.placeholder = next.placeholder || '';
       if (next.onSend !== undefined) onSend = next.onSend;
       if (next.onAttachError !== undefined) onAttachError = next.onAttachError;
+      if (next.onVoiceCall !== undefined) onVoiceCall = next.onVoiceCall;
       if (next.visionNote !== undefined) { visionNote = next.visionNote || ''; renderPreview(); }
       render();
       autosize();
     },
     focus() { autosize(); textarea.focus(); },
+    setQuote,
     setValue,
     clear() { setValue(''); },
     destroy() {

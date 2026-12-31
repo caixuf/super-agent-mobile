@@ -29,6 +29,7 @@ const store = createStore({
   counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0, momentsUnread: 0 },
   conversations: [], searchIndex: [], // 消息列表真源，assembly.refreshCounts 填充
   chatBusy: false, avatarState: 'idle', // 工具层形象联动（A 方案）
+  chatFriendId: null, chatFriend: null, chatPresence: '', // 多好友聊天兼容层（chat-friend.js）
   animationEnabled: localStorage.getItem('sa_animation_v1') !== 'off',
 });
 function applyTheme(theme) {
@@ -66,6 +67,7 @@ shell = mountAppShell(document.querySelector('#phone'), {
   onThemeToggle: () => applyTheme(store.get().theme === 'nova' ? 'xiaotao' : 'nova'),
   onMenuAction: assembly.onMenuAction,
   onAsk: text => assembly.sendText(text), // 抽屉快捷提问（首页 B 版）
+  onChatAction: action => assembly.onChatAction(action), // 聊天顶栏电话/…
 });
 applyTheme(store.get().theme);
 try { memory.promoteAutoCandidates(); } catch (e) { console.error('[app] 自动记住存量转正失败', e); }

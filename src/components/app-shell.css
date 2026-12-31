@@ -557,3 +557,24 @@ button.app-shell__mode-seg{color:color-mix(in srgb,var(--accent-text) 88%,var(--
 }
 .app-shell__drawer{background:var(--surface);box-shadow:var(--shadow-l)}
 .app-shell__drawer-chip{background:var(--surface-2);border-color:transparent}
+
+/* ===== 聊天顶栏（屏 02/36）：< 她+在线态 电话 …，无 tabbar ===== */
+.app-shell__chatbtn{display:none}
+.app-shell__topbar.is-chat .app-shell__chatbtn{display:inline-flex}
+.app-shell__topbar.is-chat .app-shell__drawerbtn,
+.app-shell__topbar.is-chat .app-shell__avatar,
+.app-shell__topbar.is-chat .app-shell__pagetitle,
+.app-shell__topbar.is-chat .app-shell__themebtn{display:none}
+.app-shell__topbar.is-chat{gap:2px;padding-left:6px;padding-right:10px;min-height:56px}
+.app-shell__topbar.is-chat .app-shell__who{margin-left:2px}
+.app-shell__topbar.is-chat .app-shell__name{font-size:1.0625rem}
+.app-shell__topbar.is-chat .app-shell__vbadge{display:none}
+.app-shell__topbar.is-chat .app-shell__chatbtn{
+  background:transparent;border:0;box-shadow:none;color:var(--text);
+}
+.app-shell__topbar.is-chat .app-shell__chatbtn svg{width:23px;height:23px}
+.phone.is-chat .app-shell__tabbar{display:none}
+.phone.is-chat #footerMount{padding-top:0}
+/* 微信聊天顶栏：平底、发丝线、标题 17 */
+.app-shell__topbar.is-chat{background:var(--bg);border-bottom:1px solid var(--border);
+  backdrop-filter:none;box-shadow:none}

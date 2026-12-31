@@ -453,3 +453,105 @@
   border-radius:var(--radius-m);box-shadow:var(--shadow-s);
   font-size:var(--fs-m);
 }
+
+/* ===== 线 B 对稿形态（屏 02/07/08/11/33/36）===== */
+.message-bubble__avatar-fallback.is-initial{
+  font-size:var(--fs-m);font-weight:var(--fw-semibold);color:var(--bg);
+}
+.message-bubble__quote{
+  border-left:3px solid var(--brand);
+  padding:2px 0 2px 9px;margin-bottom:7px;
+  color:var(--muted);font-size:var(--fs-s);line-height:1.5;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.message-bubble--user .message-bubble__quote{
+  border-left-color:color-mix(in srgb,var(--bubble-me-text) 45%,transparent);
+  color:color-mix(in srgb,var(--bubble-me-text) 72%,transparent);
+}
+.message-bubble__quote-name{font-weight:var(--fw-medium)}
+.message-bubble__read{
+  border:0;background:transparent;padding:2px 2px;min-height:28px;
+  font:inherit;font-size:var(--fs-xs);color:var(--muted);cursor:default;
+  -webkit-tap-highlight-color:transparent;
+}
+.message-bubble__read.is-failed{color:var(--danger);font-weight:var(--fw-semibold);cursor:pointer;min-height:var(--tap)}
+/* 语音条 */
+.message-bubble__voice{
+  display:inline-flex;align-items:center;gap:10px;min-height:var(--tap);
+  border:0;background:transparent;padding:2px 2px;cursor:pointer;
+  color:var(--text);font:inherit;-webkit-tap-highlight-color:transparent;
+}
+.message-bubble--user .message-bubble__voice{color:var(--bubble-me-text)}
+.message-bubble__voice-ic{display:grid;place-items:center}
+.message-bubble__voice-wave{display:inline-flex;align-items:center;gap:3px;height:22px}
+.message-bubble__voice-wave i{
+  width:3px;border-radius:2px;background:var(--text);opacity:.75;display:block;
+}
+.message-bubble--user .message-bubble__voice-wave i{background:var(--bubble-me-text)}
+.message-bubble__voice-wave i.is-played{background:var(--accent);opacity:1}
+.message-bubble__voice-dur{font-size:var(--fs-m);font-variant-numeric:tabular-nums}
+.message-bubble__voice-dot{
+  width:8px;height:8px;border-radius:50%;background:var(--badge-bg);flex:none;
+}
+/* 生图进度卡 */
+.message-bubble__body.is-gen{
+  background:var(--accent-soft);min-width:min(240px,62vw);
+  padding:34px 18px;text-align:center;
+}
+.message-bubble__gen-bar{
+  height:5px;border-radius:99px;overflow:hidden;
+  background:color-mix(in srgb,var(--accent) 22%,transparent);margin:0 6px;
+}
+.message-bubble__gen-bar i{
+  display:block;height:100%;border-radius:99px;background:var(--accent);
+  transition:width 600ms var(--ease-out);
+}
+.message-bubble__gen-main{margin-top:14px;font-size:var(--fs-m);color:var(--text)}
+.message-bubble__gen-sub{margin-top:5px;font-size:var(--fs-s);color:var(--muted)}
+/* 借能力结构卡 */
+.message-bubble--capsule .message-bubble__body{min-width:min(272px,68vw)}
+.message-bubble__capsule-head{display:flex;align-items:center;gap:9px}
+.message-bubble__capsule-badge{
+  width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;
+  background:var(--accent);color:var(--on-accent);
+}
+.message-bubble__capsule-head b{font-size:var(--fs-m);font-weight:var(--fw-semibold);flex:1;min-width:0}
+.message-bubble__capsule-phase{font-size:var(--fs-s);color:var(--accent-text);font-weight:var(--fw-medium);flex:none}
+.message-bubble__capsule-steps{list-style:none;margin:13px 0 0;padding:0;display:grid;gap:9px}
+.message-bubble__capsule-steps li{display:flex;align-items:center;gap:9px;font-size:var(--fs-m);color:var(--text)}
+.message-bubble__capsule-step-ic{
+  width:18px;height:18px;flex:none;display:grid;place-items:center;color:var(--ok);
+}
+.message-bubble__capsule-steps li[data-state="running"] .message-bubble__capsule-step-ic{
+  border:2px solid color-mix(in srgb,var(--accent) 30%,transparent);
+  border-top-color:var(--accent);border-radius:50%;
+  animation:m-spin 800ms linear infinite;
+}
+.message-bubble__capsule-steps li[data-state="todo"]{color:var(--muted)}
+.message-bubble__capsule-body{margin:10px 0 0;font-size:var(--fs-m);line-height:1.55}
+.message-bubble__capsule-foot{
+  margin-top:13px;padding-top:10px;border-top:1px solid var(--border);
+  font-size:var(--fs-s);color:var(--muted);
+}
+/* 记忆脚注：灰胶囊（屏 02/36 居中系统注的近似，贴气泡下） */
+.message-bubble__footnote{
+  border:0;background:color-mix(in srgb,var(--text) 7%,transparent);
+  color:var(--muted);font-weight:var(--fw-normal);min-height:32px;
+  padding:5px 13px;border-radius:8px;
+}
+.message-bubble__footnote svg{display:none}
+@media (prefers-reduced-motion: reduce){
+  .message-bubble__gen-bar i{transition:none}
+  .message-bubble__capsule-steps li[data-state="running"] .message-bubble__capsule-step-ic{animation:none}
+}
+
+/* 微信密度层级（2026-12-31 定版）：小圆角、紧行距、宽气泡，
+   只换桃白配色；亲密度等游戏化信息不上聊天表面。 */
+.message-bubble{gap:10px}
+.message-bubble__avatar{width:40px;height:40px;border-radius:6px}
+.message-bubble__col{max-width:74%}
+.message-bubble__body{padding:10px 12px;line-height:1.5;font-size:var(--fs-chat)}
+.message-bubble--assistant .message-bubble__body{
+  border-radius:4px 8px 8px 8px;box-shadow:none;border-color:transparent}
+.message-bubble--user .message-bubble__body{
+  border-radius:8px 4px 8px 8px;box-shadow:none}

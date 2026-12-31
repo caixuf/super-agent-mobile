@@ -397,3 +397,39 @@
   outline-offset: 2px;
 }
 .voice-tts-voice { font-size: var(--fs-s, 0.8125rem); color: var(--muted); }
+
+/* ===== 线 B 语音对稿（屏 08）：录音深色卡 + 粉波形 + 计时 ===== */
+/* 输入栏麦钮是唯一入口，语音层注入钮隐藏只作手势转发目标 */
+.composer__form .voice-mic{display:none}
+.voice-sheet[data-state="listening"]{
+  margin:0 14px calc(14px + var(--safe-b));
+  border-radius:22px;border:0;
+  background:color-mix(in srgb,var(--text) 88%,var(--bg));
+  color:var(--bg);padding:30px 22px 26px;gap:10px;
+}
+.voice-sheet[data-state="listening"]::before{display:none}
+.voice-sheet[data-state="listening"] .voice-orb-wrap,
+.voice-sheet[data-state="listening"] .voice-close,
+.voice-sheet[data-state="listening"] .voice-tts-row,
+.voice-sheet[data-state="listening"] .voice-actions{display:none}
+.voice-sheet[data-state="listening"] .voice-wave{order:1;height:44px}
+.voice-sheet[data-state="listening"] .voice-bar{
+  background:var(--brand);width:4px;border-radius:3px;
+}
+.voice-sheet[data-state="listening"] .voice-record-meta{
+  order:2;color:var(--bg);font-size:var(--fs-l);font-weight:var(--fw-semibold);
+  font-variant-numeric:tabular-nums;
+}
+.voice-sheet[data-state="listening"] .voice-status{
+  order:3;color:color-mix(in srgb,var(--bg) 72%,transparent);
+  font-size:var(--fs-s);font-weight:var(--fw-normal);
+}
+.voice-sheet[data-state="listening"] .voice-transcript{
+  order:4;color:color-mix(in srgb,var(--bg) 82%,transparent);font-size:var(--fs-m);
+}
+.voice-sheet[data-state="listening"] .voice-hint{
+  order:5;color:color-mix(in srgb,var(--bg) 62%,transparent);font-size:var(--fs-s);
+}
+.voice-overlay:has(.voice-sheet[data-state="listening"]) .voice-scrim{
+  background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;
+}

@@ -303,8 +303,14 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
     },
     subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
 
-    currentAssistant() {
-      const custom = isCustomPersonaId(state.presetId) ? customPersonaStore.get(state.presetId) : null;
+    currentAssistant() { return api.assistantById(state.presetId); },
+
+    // 按 id 取好友形象（多好友聊天兼容层）：不切全局当前形象；
+    // 自定义/生成图只属于当前形象，别的预设好友用她自己的预设图。
+    // 无效 id 返回 null，调用方明说不乱切。
+    assistantById(presetId) {
+      const custom = isCustomPersonaId(presetId) ? customPersonaStore.get(presetId) : null;
+      if (isCustomPersonaId(presetId) && !custom) return null;
       if (custom) {
         return {
           kind: 'custom-persona', presetId: custom.id, name: custom.name,
@@ -320,24 +326,26 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
           voiceStyle: custom.voiceStyle,
         };
       }
-      const preset = presetById(state.presetId) || ASSISTANT_PRESETS[0];
+      const preset = presetById(presetId);
+      if (!preset) return null;
+      const isCurrent = preset.id === state.presetId;
       let src = preset.avatarSrc;
       let heroSrc = preset.heroSrc;
-      if (state.assistantKind === 'custom' && state.customSrc) {
+      if (isCurrent && state.assistantKind === 'custom' && state.customSrc) {
         src = state.customSrc; heroSrc = state.customSrc;
-      } else if (state.assistantKind === 'generated') {
+      } else if (isCurrent && state.assistantKind === 'generated') {
         const g = state.generated.find(x => x.id === state.generatedId);
         if (g) { src = g.src; heroSrc = g.src; }
       }
-      const activeGen = state.assistantKind === 'generated'
+      const activeGen = isCurrent && state.assistantKind === 'generated'
         ? state.generated.find(x => x.id === state.generatedId) : null;
       return {
-        kind: state.assistantKind, presetId: preset.id, name: preset.name,
-        aiGenerated: state.assistantKind === 'generated',
+        kind: isCurrent ? state.assistantKind : 'preset', presetId: preset.id, name: preset.name,
+        aiGenerated: isCurrent && state.assistantKind === 'generated',
         photoGenerated: activeGen?.origin === 'photo',
         tag: preset.tag, theme: preset.theme, src, heroSrc,
         sub: preset.sub, subOff: preset.subOff, initial: preset.initial,
-        liveSrc: state.assistantKind === 'preset' ? (preset.liveSrc || '') : '',
+        liveSrc: (!isCurrent || state.assistantKind === 'preset') ? (preset.liveSrc || '') : '',
         homeSub: preset.homeSub, persona: preset.persona, genPrompt: preset.genPrompt,
         personaId: preset.id, personaText: state.personaTexts[preset.id] || '',
         greeting: lineGen.microLine(preset.id, modeFor(preset.id),
@@ -357,8 +365,11 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
     },
 
     // system prompt 人设段单源：形象人设 + 亲密程度语气 + 用户称呼。
-    personaPrompt() {
-      const a = api.currentAssistant();
+    personaPrompt() { return api.personaPromptFor(state.presetId); },
+    // 按好友取人设 prompt（多好友聊天：与谁聊用谁的人设，
+    // 不依赖全局当前形象）；无效 id 回落当前形象。
+    personaPromptFor(presetId) {
+      const a = api.assistantById(presetId) || api.currentAssistant();
       // 每形象独立人设包（persona.js 单源）：切换形象即切换提示词；
       // 自定义形象可编辑人设覆盖（personaText），空则跟随预设包。
       const view = createIntimacy({ storage: store }).get(a.presetId);
