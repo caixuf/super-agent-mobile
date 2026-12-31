@@ -3,53 +3,269 @@
    硬线：不碰主界面消息列表（#screen-home / home.css 零覆盖）、不碰聊天气泡。
    口径：微信密度、桃白精致克制、毛玻璃顶栏、方圆角、按压态、表面无亲密度。 */
 /* 子页画布与顶栏 */
-#screen-me,#screen-memory,#screen-tasks,#screen-discover,#screen-moments,#screen-avatar,#screen-connect,#screen-secretary{background:var(--bg,#f3f1f0)}
-.settings__page-head,.avatar-picker__head{backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border-bottom:.5px solid rgba(27,21,24,.07)}
+#screen-me,#screen-memory,#screen-tasks,#screen-discover,#screen-moments,#screen-avatar,#screen-connect,#screen-secretary{background:var(--bg)}
+.settings__page-head,.avatar-picker__head{backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border-bottom:.5px solid var(--hairline)}
 .settings__page-title{font-size:17px;font-weight:600;letter-spacing:.01em}
 .settings__page-back,.avatar-picker__back{width:44px;height:44px;border-radius:12px;display:grid;place-items:center}
-.settings__page-back:active,.avatar-picker__back:active{background:rgba(27,21,24,.06)}
+.settings__page-back:active,.avatar-picker__back:active{background:var(--press-bg)}
 /* 卡片与行：白面、细边、柔影、微信密度 */
-.settings__menu,.settings__entries,.settings__model-panel,.avatar-picker__rows,.avatar-picker__section{background:var(--surface,#fff);border:.5px solid rgba(27,21,24,.05);border-radius:18px;box-shadow:0 1px 2px rgba(60,35,40,.04),0 8px 24px -18px rgba(60,35,40,.25);overflow:hidden}
+.settings__menu,.settings__entries,.settings__model-panel,.avatar-picker__rows,.avatar-picker__section{background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);overflow:hidden}
 .settings__menu-row,.settings__entry-row,.avatar-picker__row,.avatar-picker__menu-row{min-height:56px;padding:10px 16px;gap:12px;position:relative}
-.settings__menu-row:active,.settings__entry-row:active,.avatar-picker__row:active,.avatar-picker__menu-row:active{background:rgba(194,67,95,.05)}
-.settings__menu-row+.settings__menu-row,.settings__entry-row+.settings__entry-row,.avatar-picker__row+.avatar-picker__row{border-top:.5px solid rgba(27,21,24,.055)}
+.settings__menu-row:active,.settings__entry-row:active,.avatar-picker__row:active,.avatar-picker__menu-row:active{background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
+.settings__menu-row+.settings__menu-row,.settings__entry-row+.settings__entry-row,.avatar-picker__row+.avatar-picker__row{border-top:.5px solid var(--hairline)}
 .settings__chev,.avatar-picker__chev{opacity:.32;font-size:15px}
-.settings__icon,.avatar-picker__row-ic,.avatar-picker__fn-ic{border-radius:10px;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.25)}
+.settings__icon,.avatar-picker__row-ic,.avatar-picker__fn-ic{border-radius:10px;box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--surface) 35%,transparent)}
 /* 模型页：hero 深棕卡 + 服务商行 */
-.settings__hero{border-radius:22px;box-shadow:0 16px 36px -20px rgba(80,35,40,.55)}
+.settings__hero{border-radius:22px;box-shadow:var(--shadow-m)}
 .settings__model-list{gap:0}
 .settings__preset-row{min-height:58px;padding:10px 16px;border-radius:0}
-.settings__preset-row:active{background:rgba(194,67,95,.05)}
+.settings__preset-row:active{background:color-mix(in srgb,var(--accent) 6%,var(--surface))}
 .settings__preset-badge{border-radius:99px;font-size:11px;padding:2px 8px}
-.settings__field input,.settings__field textarea{border-radius:12px;border:.5px solid rgba(27,21,24,.09);background:rgba(27,21,24,.025);padding:12px 14px;font-size:15px}
-.settings__field input:focus,.settings__field textarea:focus{outline:2px solid rgba(194,67,95,.35);outline-offset:0;border-color:transparent}
+.settings__field input,.settings__field textarea{border-radius:12px;border:.5px solid var(--hairline);background:var(--surface-2);padding:12px 14px;font-size:15px}
+.settings__field input:focus,.settings__field textarea:focus{outline:2px solid color-mix(in srgb,var(--accent) 38%,transparent);outline-offset:0;border-color:transparent}
 /* 按钮：主行动陶土玫、次行动白面细边 */
-.settings__btn--primary,.settings__cta,.avatar-picker__send-btn{border-radius:14px;min-height:50px;font-weight:600;box-shadow:0 10px 24px -14px rgba(194,67,95,.7)}
+.settings__btn--primary,.settings__cta,.avatar-picker__send-btn{border-radius:14px;min-height:50px;font-weight:600;box-shadow:0 10px 24px -14px color-mix(in srgb,var(--accent) 72%,transparent)}
 .settings__btn--primary:active,.settings__cta:active,.avatar-picker__send-btn:active{transform:scale(.985)}
-.settings__btn--ghost{border-radius:14px;min-height:50px;border:.5px solid rgba(27,21,24,.1);background:var(--surface,#fff)}
-.settings__btn--danger,.avatar-picker__delete-friend{color:#c2435f}
+.settings__btn--ghost{border-radius:14px;min-height:50px;border:.5px solid var(--hairline);background:var(--surface)}
+.settings__btn--danger,.avatar-picker__delete-friend{color:var(--accent-text)}
 /* 好友资料：封面 + 方圆角头像 + 双按钮 */
 .avatar-picker__profile-hero{border-radius:0 0 24px 24px;overflow:hidden}
-.avatar-picker__profile-avatar{border-radius:16px;box-shadow:0 8px 24px -10px rgba(60,35,40,.45);border:2px solid #fff}
+.avatar-picker__profile-avatar{border-radius:16px;box-shadow:var(--shadow-m);border:2px solid var(--surface)}
 .avatar-picker__profile-name{font-size:21px;font-weight:700;letter-spacing:.01em}
 .avatar-picker__profile-actions{gap:12px}
 .avatar-picker__call-btn,.avatar-picker__call-btn2{border-radius:14px;min-height:50px;font-weight:600}
 /* 通讯录/搜索：微信密度、字母索引 */
 .avatar-picker__friend-row{min-height:60px;padding:8px 16px}
 .avatar-picker__friend-avatar{border-radius:10px}
-.avatar-picker__search-row{border-radius:12px;background:rgba(27,21,24,.045);min-height:38px}
+.avatar-picker__search-row{border-radius:12px;background:var(--surface-2);min-height:38px}
 .avatar-picker__index-letter{font-size:11px;opacity:.55}
 .avatar-picker__group-head{font-size:12px;letter-spacing:.06em;opacity:.6;padding:14px 16px 6px}
 /* 加好友/生成新朋友 */
-.avatar-picker__create-name,.avatar-picker__name-input,.avatar-picker__persona-input{border-radius:14px;border:.5px solid rgba(27,21,24,.09);padding:13px 15px;font-size:15px;background:var(--surface,#fff)}
-.avatar-picker__gen-cell,.avatar-picker__pick-tile{border-radius:16px;overflow:hidden;box-shadow:0 6px 18px -12px rgba(60,35,40,.4)}
+.avatar-picker__create-name,.avatar-picker__name-input,.avatar-picker__persona-input{border-radius:14px;border:.5px solid var(--hairline);padding:13px 15px;font-size:15px;background:var(--surface)}
+.avatar-picker__gen-cell,.avatar-picker__pick-tile{border-radius:16px;overflow:hidden;box-shadow:var(--shadow-m)}
 .avatar-picker__chip{border-radius:99px;padding:12px 14px;min-height:44px;display:inline-flex;align-items:center}
 /* 表面隐藏游戏化信息（资料深处除外由组件控制） */
 .avatar-picker__friend-tag,.avatar-picker__intimacy-bar{display:none!important}
 /* 开关与分段 */
 .settings__flow-chip,.settings__card-chip,.settings__entry-chip{border-radius:99px}
-input[type="checkbox"][role="switch"]{accent-color:#c2435f}
+input[type="checkbox"][role="switch"]{accent-color:var(--accent-text)}
 /* 深色主题同色相收紧 */
-body[data-theme="nova"] .settings__card,body[data-theme="nova"] .settings__menu,body[data-theme="nova"] .avatar-picker__rows{border-color:rgba(255,255,255,.07);box-shadow:none}
-body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color:rgba(255,255,255,.07)}
+body[data-theme="nova"] .settings__card,body[data-theme="nova"] .settings__menu,body[data-theme="nova"] .avatar-picker__rows{border-color:var(--hairline);box-shadow:none}
+body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color:var(--hairline)}
 @media (prefers-reduced-motion:reduce){.settings__btn--primary:active{transform:none}}
+
+/* ===== 子界面精致化 v2 波2 P1（2026-12-31 设计稿 06-12）=====
+   范围：日程 / 记忆 / 加好友 / 生成新朋友 / 搜索 / 朋友圈 / 发现。
+   硬线：主界面消息列表零覆盖（搜索只限 .is-searching 作用域，
+   不写 .home-row）；表面零亲密度/心动/分数；颜色全走 token，
+   深色（nova）/浅色（xiaotao）同规则自动跟随，不写主题分支。
+   口径：桃白画布 + 内嵌白卡（14px 边距/18 圆角/发丝边/柔影）、
+   微信密度行高、单顶栏、44px 返回钮与按压态。 */
+
+/* 单顶栏：返回钮/顶栏钮统一 44 热区 + 12 圆角按压块 */
+.app-shell__backbtn,.app-shell__addfriendbtn{width:44px;height:44px;min-width:44px;min-height:44px;border-radius:12px}
+.app-shell__backbtn:active,.app-shell__addfriendbtn:active{background:var(--press-bg)}
+/* 通讯录内组件自带头与壳顶栏重复（双顶栏）：只留壳一层，
+   搜索行在通讯录本体、加好友在壳顶栏，入口一个不少 */
+#screen-avatar .avatar-picker__head{display:none}
+/* 表面零游戏化：朋友圈封面心动/标签、记忆召回分数不上表面 */
+.moments-cover__beat,.moments-cover__tag,.mem-item__score{display:none!important}
+
+/* ---- 12 发现：分组内嵌卡 + 微信密度行 ---- */
+#phone>main#screen-discover{padding:12px 12px 28px;background:var(--bg)}
+.discover-group{background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);overflow:hidden;margin-bottom:12px}
+.discover-row{min-height:58px;padding:10px 14px;gap:12px}
+.discover-row:active{background:var(--press-bg)}
+.discover-row+.discover-row::before{left:64px;background:var(--hairline)}
+.discover-row__ic{width:38px;height:38px;border-radius:11px}
+.discover-row__label{font-size:15.5px;font-weight:500}
+.discover-row__dot{box-shadow:0 0 0 3px color-mix(in srgb,var(--badge-bg) 18%,transparent)}
+.discover-row__chev{opacity:.45}
+
+/* ---- 06 日程：进度 hero 卡 + 时间轴式待办行 ---- */
+.tasks{gap:12px;padding:12px 12px 32px}
+.tasks__head{padding:2px 4px 0}
+.tasks__title{font-size:17px}
+.tasks__date{font-size:12.5px;color:var(--placeholder)}
+.tasks__notice{margin:0;border-radius:12px;padding:10px 12px}
+.tasks__progress,.tasks__need,.tasks__local,.tasks__host,.tasks__save-note{background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);overflow:hidden}
+.tasks__progress{padding:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--name-plum) 16%,var(--surface)),color-mix(in srgb,var(--accent) 10%,var(--surface)) 58%,var(--surface))}
+.tasks__ring-wrap{width:60px;height:60px}
+.tasks__progress-h{font-size:12px;letter-spacing:.06em;color:var(--placeholder)}
+.tasks__progress-main{font-size:19px}
+.tasks__progress-sub{font-size:12.5px}
+.tasks__need,.tasks__local,.tasks__host{padding:14px 16px 16px}
+.tasks__sec-h{font-size:15px}
+.tasks__need-calm{border-radius:12px;padding:11px 12px}
+.tasks__need-row{border-radius:12px;padding:12px 10px 12px 12px;min-height:44px}
+.tasks__item{min-height:58px;padding:10px 0;gap:10px}
+.tasks__item+.tasks__item{border-top:.5px solid var(--hairline)}
+.tasks__check-face{width:23px;height:23px;border-radius:8px}
+.tasks__time{width:50px;padding:5px 0;border-radius:8px;background:var(--surface-2);font-size:14px}
+.tasks__item.is-overdue .tasks__time{background:var(--danger-soft)}
+.tasks__item-title{font-size:15.5px}
+.tasks__item-meta{font-size:12.5px}
+.tasks__chip{border-radius:99px;padding:2px 8px}
+.tasks__empty{padding:26px 16px 10px}
+.tasks__empty-ic{border-radius:16px}
+.tasks__add{margin-top:14px;gap:10px}
+.tasks__field{min-height:48px;border:.5px solid var(--hairline);border-radius:12px;background:var(--surface-2);padding-left:14px}
+.tasks__input{min-height:48px;font-size:15px}
+.tasks__add-btn{min-height:48px;border-radius:12px;padding:0 20px;box-shadow:0 8px 18px -12px color-mix(in srgb,var(--accent) 80%,transparent)}
+.tasks__add-btn:active{transform:scale(.97)}
+.tasks__ghost-btn{border-radius:12px;min-height:48px}
+.tasks__edit-input{border-radius:10px;min-height:48px}
+.tasks__save-note{padding:16px;gap:12px}
+.tasks__save-ic{border-radius:13px}
+.tasks__save-cta{border-radius:10px;min-height:44px}
+.tasks__undo{margin:0;border-radius:14px}
+.tasks__skeleton{border-radius:0}
+.tasks__error{border-radius:12px;padding:12px 14px}
+
+/* ---- 07 记忆：健康 hero 卡 + 分段/搜索/条目卡 ---- */
+#phone>main#screen-memory{background:var(--bg)}
+.mem-panel{gap:12px}
+.mem-health{border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);padding:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 9%,var(--surface)),var(--surface) 62%)}
+.mem-health__title{font-size:15.5px}
+.mem-health__status{padding:4px 10px}
+.mem-health__note{font-size:12.5px;color:var(--placeholder)}
+.mem-health__metric{border-radius:12px;padding:12px 6px;background:color-mix(in srgb,var(--surface-2) 72%,var(--surface))}
+.mem-health__value{font-size:17px}
+.mem-health__label{font-size:11.5px;color:var(--placeholder)}
+.mem-health__cta{border-radius:12px;min-height:48px;background:var(--accent);box-shadow:none}
+.mem-panel__seg .prim-seg{border-radius:12px;padding:3px;background:var(--surface-3)}
+.mem-panel__seg .prim-seg__item{border-radius:9px;min-height:44px}
+.mem-panel__seg .prim-seg__item.is-on{background:var(--surface);box-shadow:var(--shadow-s)}
+.mem-panel__chips .prim-chip{border-radius:99px;min-height:44px;border-color:var(--hairline);background:var(--surface)}
+.mem-panel__field-row{gap:10px}
+.mem-panel .prim-field__box{height:48px;min-height:48px;border:.5px solid var(--hairline);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-s)}
+.mem-panel__pill{height:48px;min-height:48px;min-width:66px;border-radius:12px;background:var(--accent);box-shadow:0 8px 18px -12px color-mix(in srgb,var(--accent) 80%,transparent)}
+.mem-panel__pill:active{transform:scale(.97);background:var(--accent-2)}
+.mem-panel__pill--ghost{background:var(--surface);color:var(--accent-text);border:.5px solid var(--hairline);box-shadow:none}
+.mem-panel__meta{font-size:12px;color:var(--placeholder);padding:0 4px}
+.mem-panel__list{gap:10px}
+.mem-item{border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);padding:14px 16px}
+.mem-item__badge{border-radius:99px;padding:3px 9px;font-size:11.5px}
+.mem-item__text{font-size:15px;line-height:1.62}
+.mem-item__meta{font-size:12px;color:var(--placeholder)}
+.mem-item__ops{gap:10px}
+.mem-item__btn{min-height:44px;min-width:76px;border-radius:12px}
+.mem-item__btn--primary{background:var(--accent)}
+.mem-item__btn--ghost{background:var(--surface);border:.5px solid var(--hairline)}
+.mem-item__textarea{border:.5px solid var(--hairline);border-radius:12px;background:var(--surface-2);padding:12px 14px}
+.mem-item__confirm{border-radius:14px}
+.mem-panel__empty{border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s)}
+.mem-panel__more{min-height:48px;border-radius:12px;border:.5px solid var(--hairline);color:var(--accent-text)}
+
+/* ---- 08 加好友：搜索卡 + 入口/可能认识分组卡 ---- */
+.avatar-picker__add-view{padding-top:12px}
+.avatar-picker__add-search{margin:0 12px 12px;height:48px;padding:0 14px;gap:8px;background:var(--surface);border:.5px solid var(--hairline);border-radius:12px;box-shadow:var(--shadow-s)}
+.avatar-picker__add-search .avatar-picker__search-input{text-align:left;font-size:15px}
+.avatar-picker__add-list{margin:0 12px;background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);overflow:hidden}
+.avatar-picker__add-list .avatar-picker__friend-row{min-height:62px;padding:10px 14px;gap:12px}
+.avatar-picker__add-list .avatar-picker__friend-row::after{left:66px}
+.avatar-picker__add-list .avatar-picker__friend-row:last-child::after{display:none}
+.avatar-picker__add-list .avatar-picker__fn-ic{width:40px;height:40px;border-radius:11px}
+.avatar-picker__add-list .avatar-picker__friend-avatar{width:42px;height:42px;border-radius:10px}
+.avatar-picker__add-view .avatar-picker__group-head{padding:16px 16px 8px;font-size:12px;letter-spacing:.06em;background:transparent}
+.avatar-picker__add-view .avatar-picker__friend-name{font-size:15.5px}
+.avatar-picker__add-view .avatar-picker__friend-sub{font-size:12.5px;color:var(--placeholder)}
+
+/* ---- 09 生成新朋友：步骤丸 + 描述卡 + 性格/声音/行动 ---- */
+.avatar-picker__create-view{padding:14px 14px 36px}
+.avatar-picker__steps{padding-top:2px}
+.avatar-picker__steps-title{font-size:19px;text-align:left;margin-bottom:12px}
+.avatar-picker__steps-row{gap:8px;margin-bottom:18px}
+.avatar-picker__step{padding:6px 11px;border-radius:99px;background:var(--surface-2);color:var(--placeholder);font-size:12.5px}
+.avatar-picker__step[data-on="true"]{background:var(--accent-soft);color:var(--accent-text)}
+.avatar-picker__step[data-done="true"]{background:var(--ok-soft);color:var(--on-ok-soft,var(--ok))}
+.avatar-picker__step-line{background:var(--hairline)}
+.avatar-picker__create-name{width:100%;min-height:54px;margin-bottom:10px;padding:13px 16px;border:.5px solid var(--hairline);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-s);font-size:17px}
+.avatar-picker__create-desc{width:100%;min-height:112px;padding:14px 16px;border:.5px solid var(--hairline);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-s);font-size:15px;line-height:1.65}
+.avatar-picker__create-name:focus,.avatar-picker__create-desc:focus{outline:2px solid color-mix(in srgb,var(--accent) 38%,transparent);outline-offset:0;border-color:transparent}
+.avatar-picker__create-view .avatar-picker__hint{font-size:12.5px;color:var(--placeholder);line-height:1.6}
+.avatar-picker__create-label{margin:20px 2px 10px;font-size:12px;font-weight:700;letter-spacing:.07em;color:var(--placeholder)}
+.avatar-picker__chips{gap:9px}
+.avatar-picker__chip{min-height:44px;padding:0 16px;border:.5px solid var(--hairline);border-radius:99px;background:var(--surface);font-size:14px}
+.avatar-picker__chip[data-on="true"]{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.avatar-picker__voices{background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);overflow:hidden}
+.avatar-picker__voice-row{border-bottom:.5px solid var(--hairline);padding:0 14px;gap:8px}
+.avatar-picker__voice-row:last-child{border-bottom:0}
+.avatar-picker__voice-pick{min-height:54px;font-size:15px}
+.avatar-picker__voice-pick[data-on="true"]{color:var(--accent-text)}
+.avatar-picker__voice-try{min-height:44px;min-width:52px;border-radius:10px;color:var(--accent-text)}
+.avatar-picker__voice-try:active{background:var(--press-bg)}
+.avatar-picker__fee{margin-top:16px;padding:11px 13px;border-radius:12px;background:var(--gold-soft);color:var(--on-gold-soft);font-size:12.5px;line-height:1.6}
+.avatar-picker__gen-btn{min-height:52px;margin-top:14px;border:0;border-radius:14px;background:var(--accent);box-shadow:0 10px 22px -14px color-mix(in srgb,var(--accent) 85%,transparent);font-size:16px;font-weight:600}
+.avatar-picker__gen-btn:active{background:var(--accent-2)}
+.avatar-picker__photo-btn{min-height:50px;margin-top:10px;border:.5px solid var(--hairline);border-radius:14px;background:var(--surface);font-size:15px}
+.avatar-picker__photo-btn:active{background:var(--press-bg)}
+.avatar-picker__pick-tile,.avatar-picker__pick-skeleton{border-radius:16px}
+.avatar-picker__pick-actions{gap:10px;margin-top:16px}
+.avatar-picker__pick-link{flex:1;min-height:48px;border:.5px solid var(--hairline);border-radius:12px;background:var(--surface);color:var(--text);font-size:15px}
+.avatar-picker__pick-link--main{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.avatar-picker__done-hero{margin:0;border-radius:20px;overflow:hidden;box-shadow:var(--shadow-m)}
+.avatar-picker__done-bubble{border:.5px solid var(--hairline);border-radius:16px;border-bottom-left-radius:6px;box-shadow:var(--shadow-s)}
+.avatar-picker__done-actions{gap:10px}
+.avatar-picker__import-view{padding:14px 14px 36px}
+
+/* ---- 10 搜索：仅搜索面（.is-searching），消息列表零覆盖 ---- */
+.home-msg.is-searching{background:var(--bg);min-height:100%}
+.home-msg.is-searching .home-search__bar{padding:12px 12px 10px;background:transparent;border-bottom:0;gap:8px}
+.home-msg.is-searching .home-msg__search{height:44px;padding:0 13px;gap:8px;background:var(--surface);border:.5px solid var(--hairline);border-radius:12px;box-shadow:var(--shadow-s)}
+.home-msg.is-searching .home-msg__search-in{text-align:left;font-size:16px}
+.home-msg.is-searching .home-search__cancel{min-width:44px;min-height:44px;padding:0 4px;font-size:15px;border-radius:10px}
+.home-msg.is-searching .home-search__cancel:active{background:var(--press-bg)}
+.home-msg.is-searching .home-msg__results{margin:2px 12px 24px;background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);overflow:hidden}
+.home-msg.is-searching .home-hit__group{padding:15px 16px 6px;font-size:12px;font-weight:700;letter-spacing:.07em;color:var(--placeholder);background:var(--surface)}
+.home-msg.is-searching .home-hit{min-height:62px;padding:10px 16px;gap:12px}
+.home-msg.is-searching .home-hit:active{background:var(--press-bg)}
+.home-msg.is-searching .home-hit::after{left:16px;background:var(--hairline)}
+.home-msg.is-searching .home-hit__av{width:42px;height:42px;border-radius:10px}
+.home-msg.is-searching .home-hit__title{font-size:15.5px}
+.home-msg.is-searching .home-hit__text{font-size:13px;color:var(--placeholder)}
+.home-msg.is-searching .home-msg__empty{margin:2px 12px;padding:30px 20px;background:var(--surface);border:.5px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-s);color:var(--placeholder);font-size:14px;line-height:1.65}
+
+/* ---- 11 朋友圈：封面收高 + 微信帖密度 + 赞评灰盒 ---- */
+.moments{background:var(--surface)}
+.moments-cover{height:274px}
+.moments-cover__hero{height:234px}
+.moments-cover__meta{right:16px;bottom:20px;gap:12px}
+.moments-cover__ava{width:64px;height:64px;border-radius:14px;border:2px solid var(--surface);box-shadow:var(--shadow-m)}
+.moments-cover__name{font-size:17px}
+.moments-warn{margin:12px;border-radius:12px;padding:12px 14px}
+.moments-post{padding:18px 16px 6px;gap:12px}
+.moments-post__ava{width:42px;height:42px;border-radius:10px}
+.moments-post__name{font-size:15.5px}
+.moments-post__text{margin:5px 0 9px;font-size:15px;line-height:1.62}
+.moments-post__scene{font-size:12px;color:var(--placeholder)}
+.moments-post__photo{width:min(244px,78%);border-radius:10px}
+.moments-post__foot{margin-top:10px}
+.moments-post__time{font-size:12.5px;color:var(--placeholder)}
+.moments-post__acts{gap:4px}
+.moments-act{min-height:44px;padding:0 10px;border-radius:10px;font-size:13px}
+.moments-act:active{background:var(--press-bg)}
+.moments-comments{margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--surface-2)}
+.moments-comment{font-size:14px;line-height:1.55}
+.moments-comment-form{gap:9px;margin-top:10px}
+.moments-comment-input{min-height:46px;border:.5px solid var(--hairline);border-radius:12px;background:var(--surface-2);padding:0 14px;font-size:15px}
+.moments-comment-send{min-height:46px;padding:0 19px;border-radius:12px;background:var(--accent);box-shadow:none}
+.moments-hr{margin:15px 0 0 70px;background:var(--hairline)}
+.moments-empty{padding:64px 32px}
+.moments-empty__title{font-size:16px}
+.moments-empty__sub{color:var(--placeholder);line-height:1.65}
+.moments-switch__track{width:46px;height:28px}
+.moments-switch__input:checked+.moments-switch__track{background:var(--accent)}
+
+@media (max-width:380px){
+  .tasks{padding-inline:10px}
+  #phone>main#screen-discover{padding-inline:10px}
+  .avatar-picker__add-search,.avatar-picker__add-list{margin-inline:10px}
+  .home-msg.is-searching .home-msg__results,.home-msg.is-searching .home-msg__empty{margin-inline:10px}
+  .tasks__time{width:46px}
+}
+@media (prefers-reduced-motion:reduce){
+  .tasks__add-btn:active,.mem-panel__pill:active{transform:none}
+}
+.moments-cover__who{align-self:flex-end;padding:5px 12px;border-radius:99px;background:color-mix(in srgb,var(--surface) 78%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.moments-cover__name{color:var(--text);text-shadow:none;padding-bottom:0}
