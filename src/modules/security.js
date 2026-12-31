@@ -1044,7 +1044,12 @@ export function wipeLegacyPlaintext(keys) {
 // 数据流向清单（透明）、私密模式策略闸（即时生效）、清痕（见 createSecureStore.clearTraces）。
 
 /** 清痕目标登记（键名清单，供安全席核账；新增落盘键须同步登记，否则清痕漏项）。 */
-export const SESSION_LOCAL_KEYS = Object.freeze(['sa_chat_v1', 'sa_vision_images_v1']);
+// sa_friend_model_v1 含聊天副本、backup 含旧键原文：会话清痕一并删，
+// 否则清完聊天从好友模型里复活（线 E W3 登记）。
+export const SESSION_LOCAL_KEYS = Object.freeze([
+  'sa_chat_v1', 'sa_vision_images_v1',
+  'sa_friend_model_v1', 'sa_friend_model_backup_v1',
+]);
 export const ALL_LOCAL_KEYS = Object.freeze([
   'sa_chat_v1', 'sa_tasks_v1', 'sa_theme', 'sa_private_v1', 'sa_device_id',
   'sa_mem_v1', 'sa_mem_v1_backup', 'sa_mem_v2', 'sa_mem_v2_bak', 'sa_mem_v2_quarantine',
@@ -1052,6 +1057,7 @@ export const ALL_LOCAL_KEYS = Object.freeze([
   'sa_llm_v1', 'sa_sync_v1', 'sa_emotion_v1', 'sa_moments_v1', 'sa_local_llm_v1',
   'sa_proactive_v1', 'sa_proactive_state_v1', 'sa_greeting_v1', 'sa_greeting_state_v1', 'sa_jealousy_v1',
   'sa_linegen_v1', 'sa_hook_v1', 'sa_care_toast_v1', 'sa_plugin_packs_v1',
+  'sa_friend_model_v1', 'sa_friend_model_backup_v1',
 ]);
 
 /**

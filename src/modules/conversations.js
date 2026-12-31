@@ -52,45 +52,88 @@ function lastMessage(thread) {
 }
 
 /**
- * 多形象会话行。personas: [{id,name,avatarSrc,lv?}]（预设+自定义，
- * 装配层组装）；threads: {[personaId]: messages[]}；
- * unreadByBot: {[personaId]: n}。
- * 排序：当前形象置顶，其余有消息按最后时间倒序，无消息按传入序垫后。
+ * 多好友会话行（W4 会话机制）。personas: [{id,name,avatarSrc,lv?}]；
+ * threads: {[friendId]: messages[]}；unreadByBot: 主动未读账；
+ * conversationMeta: friend-model conversationMeta()（置顶/免打扰/
+ * 草稿/归档/标未读），缺省空=旧口径。
+ * 排序：置顶区在上（后置顶的在前），其余按最后消息时间倒序，
+ * 无消息垫后；currentId 仅旧口径兼容（砍切换后装配层不再传）。
+ * 草稿预览红字优先于最后消息（previewKind='draft'，UI 染红）；
+ * 免打扰未读角标变灰点（badge='dot'）；归档默认不进列表。
  */
 export function buildConversations({
   personas = [], threads = {}, unreadByBot = {}, currentId = '',
+  conversationMeta = {}, includeArchived = false,
   privateMode = false, now = new Date(),
 } = {}) {
   const rows = personas
     .filter((p) => p && p.id && p.name)
     .map((p, idx) => {
+      const meta = conversationMeta[p.id] || {};
       const last = lastMessage(threads[p.id]);
       const at = last && Number.isFinite(Number(last.at)) && Number(last.at) > 0
-        ? Number(last.at) : 0;
-      const unread = Math.max(0, Math.floor(Number(unreadByBot[p.id]) || 0));
+        ? Number(last.at) : (Number(meta.lastMsgAt) > 0 ? Number(meta.lastMsgAt) : 0);
+      const markedUnread = meta.markedUnread === true;
+      const unread = Math.max(
+        Math.max(0, Math.floor(Number(unreadByBot[p.id]) || 0)),
+        Math.max(0, Math.floor(Number(meta.unread) || 0)),
+        markedUnread ? 1 : 0,
+      );
+      const draft = !privateMode && typeof meta.draft === 'string'
+        ? meta.draft.trim() : '';
+      const muted = meta.muted === true;
       return {
         id: p.id,
+        friendId: p.id,
         name: p.name,
         avatarSrc: p.avatarSrc || '',
         lv: p.lv || '',
         current: p.id === currentId,
         hasMessages: !!last,
         preview: privateMode
-          ? (last ? '私密模式 · 点开查看' : '')
-          : previewText(last),
+          ? (last || draft ? '私密模式 · 点开查看' : '')
+          : draft ? `[草稿] ${draft}` : previewText(last),
+        previewKind: draft ? 'draft' : last ? 'message' : 'empty',
+        draft: draft || '',
+        hasDraft: !!draft,
         lastAt: at,
         timeLabel: at ? formatMessageTime(at, now) : '',
         unread,
+        markedUnread,
+        pinned: meta.pinned === true,
+        pinnedAt: Number(meta.pinnedAt) || 0,
+        muted,
+        badge: unread > 0 ? (muted ? 'dot' : 'count') : 'none',
+        archived: meta.archived === true,
         _idx: idx,
       };
-    });
+    })
+    .filter((r) => includeArchived || !r.archived);
   rows.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.pinned && b.pinned && a.pinnedAt !== b.pinnedAt) {
+      return b.pinnedAt - a.pinnedAt;
+    }
     if (a.current !== b.current) return a.current ? -1 : 1;
     if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
     if (a.lastAt !== b.lastAt) return b.lastAt - a.lastAt;
     return a._idx - b._idx;
   });
   return rows.map(({ _idx, ...r }) => r);
+}
+
+/** 命中高亮区间（UI 染陶土红/加粗用）：大小写不敏感全部出现位置。 */
+export function highlightRanges(text, query) {
+  const hay = String(text || '').toLowerCase();
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return [];
+  const out = [];
+  let i = hay.indexOf(q);
+  while (i >= 0 && out.length < 20) {
+    out.push({ start: i, end: i + q.length });
+    i = hay.indexOf(q, i + q.length);
+  }
+  return out;
 }
 
 /**
@@ -106,22 +149,27 @@ export function buildSearchIndex({
   const out = [];
   for (const [personaId, thread] of Object.entries(threads || {})) {
     if (!nameOf.has(personaId) || !Array.isArray(thread)) continue;
-    for (const m of thread) {
+    thread.forEach((m, messageIndex) => {
       const text = previewText(m);
-      if (!text) continue;
+      if (!text) return;
+      const messageId = typeof m.id === 'string' && m.id ? m.id : '';
       out.push({
-        kind: 'chat', personaId, goto: 'chat',
+        kind: 'chat', personaId, friendId: personaId, goto: 'chat',
         title: nameOf.get(personaId), text,
         at: Number(m.at) > 0 ? Number(m.at) : 0,
+        // 搜索定位：点命中直达她会话并滚到这条（下标兜底无 id 旧消息）
+        messageId, messageIndex,
+        locate: { friendId: personaId, messageId, index: messageIndex },
       });
-    }
+    });
   }
   for (const item of memories || []) {
     const text = String(item?.text || '').trim();
     if (!text) continue;
     out.push({
       kind: 'memory', goto: 'memory', title: '记忆', text,
-      at: Number(item.created) > 0 ? Number(item.created) : 0,
+      friendId: item.friendId || item.personaId || null,
+      at: Number(item.created ?? item.ts) > 0 ? Number(item.created ?? item.ts) : 0,
     });
   }
   for (const t of tasks || []) {
@@ -144,10 +192,15 @@ export function searchIndex(index, query, limit = 30) {
     .filter((e) => e && (`${e.title} ${e.text}`).toLowerCase().includes(q))
     .sort((a, b) => (b.at || 0) - (a.at || 0))
     .filter((e) => {
-      const key = `${e.kind}|${e.personaId || ''}|${e.text}`;
+      // 有 messageId 的聊天命中逐条定位不去重（同文两条是两个位置）；
+      // 无 id 的旧条目仍同文去重防刷屏。
+      const key = e.messageId
+        ? `${e.kind}|${e.personaId || ''}|${e.messageId}`
+        : `${e.kind}|${e.personaId || ''}|${e.text}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     })
-    .slice(0, limit);
+    .slice(0, limit)
+    .map((e) => ({ ...e, highlights: highlightRanges(e.text, q) }));
 }

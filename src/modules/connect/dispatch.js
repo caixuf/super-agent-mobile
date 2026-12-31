@@ -80,6 +80,7 @@ export function createDispatch(ctx) {
    */
   async function dispatch({
     text, messages, conversationId, model, onEvent, signal,
+    friendId, friendName, purpose,
     timeoutMs = DISPATCH_DEFAULT_TIMEOUT_MS, idleTimeoutMs = 120_000,
   } = {}) {
     ctx.gateConfigured();
@@ -109,10 +110,25 @@ export function createDispatch(ctx) {
     let conversation_id = typeof conversationId === 'string' && conversationId
       ? conversationId : '';
     const useModel = typeof model === 'string' && model ? model : ctx.getCfg().model;
+    // 借能力带 friendId 上下文（线 E W5）：谁在借、为何事走
+    // metadata，后端 bot 身份不变、不串好友记忆；旧主机忽略未知
+    // 字段，结果回哪位好友会话由本机 friend-connect 按 friendId 路由。
+    const cleanFriendId = typeof friendId === 'string'
+      && /^[a-zA-Z0-9_-]{1,64}$/.test(friendId) ? friendId : '';
     const body = {
       ...(conversation_id ? { conversation_id } : {}),
       messages: msgs.map((m) => ({ role: m.role, content: m.content })),
       ...(useModel ? { model: useModel } : {}), // 未知时省略，不发 null 赌主机容错
+      ...(cleanFriendId ? {
+        metadata: {
+          source: 'xiaotao-mobile',
+          friend_id: cleanFriendId,
+          ...(typeof friendName === 'string' && friendName.trim()
+            ? { friend_name: friendName.trim().slice(0, 32) } : {}),
+          ...(typeof purpose === 'string' && purpose.trim()
+            ? { purpose: purpose.trim().slice(0, 200) } : {}),
+        },
+      } : {}),
     };
     const gen = ctx.getGeneration();
     const ctl = new AbortController();
@@ -370,6 +386,7 @@ export function createDispatch(ctx) {
       ctx.noteSuccess(gen, { latency: ttfb, version: versionOf(res, null) });
       return {
         text: accText, conversation_id, cards: [...cards.values()],
+        ...(cleanFriendId ? { friend_id: cleanFriendId } : {}),
         cards_dropped: cardsDropped,
         cards_id_truncated: cardsIdTruncated,
         events: eventCount, truncated, listener_errors: listenerErrorCount,

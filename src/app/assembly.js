@@ -26,6 +26,7 @@ import { createProactive } from '../modules/proactive.js';
 import { createGreeting, formatGreetingLedger, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
 import { loadJealousy, loadThread, loadThreads, appendProactiveMessage } from '../modules/chat-threads.js';
 import { buildConversations, buildSearchIndex } from '../modules/conversations.js';
+import { createFriendStore } from '../modules/friend-model.js';
 import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
@@ -187,13 +188,17 @@ export function createAssembly(ctx) {
   // 复查私密/暂停（evaluate 已查生成后状态，这里防投递瞬间变化）。
   const proactive = ctx.proactive || createProactive({
     generateLine,
-    deliver: async ({ id, signal, title, body, personaId }) => {
+    deliver: async ({ id, signal, title, body, personaId, friendId, muted }) => {
       if (isPrivate()) throw new Error('私密模式，主动通知不发');
       if (proactive.isPausedToday()) throw new Error('今天已暂停主动');
       const native = globalThis.Capacitor?.Plugins?.Secretary;
       if (native?.postCare) {
-        // 唯一 id：多条主动通知不互相覆盖（旧版 id=signal 单槽）
-        const r = await native.postCare({ id: id || signal, title, body, personaId });
+        // 唯一 id：多条主动通知不互相覆盖（旧版 id=signal 单槽）；
+        // friendId/muted 随行（原生旧版忽略未知字段，深链仍靠 personaId）
+        const r = await native.postCare({
+          id: id || signal, title, body, personaId,
+          friendId: friendId || personaId, muted: muted === true,
+        });
         if (r && r.posted === false) throw new Error('通知权限未授予');
         return 'native';
       }
@@ -1373,8 +1378,14 @@ export function createAssembly(ctx) {
       let unreadByBot = {};
       try { unreadByBot = proactive.unreadCounts().byBot || {}; } catch { /* 读不到不编未读 */ }
       const privateMode = isPrivate();
+      // W4 会话机制真源：已迁移才有置顶/草稿/归档 meta，未迁移空表旧口径
+      let conversationMeta = {};
+      try {
+        const friendStore = createFriendStore({ storage: localStorage });
+        if (friendStore.isMigrated()) conversationMeta = friendStore.conversationMeta();
+      } catch { /* meta 读不到列表照常，不编置顶/草稿 */ }
       const conversations = buildConversations({
-        personas, threads, unreadByBot,
+        personas, threads, unreadByBot, conversationMeta,
         currentId: current.presetId, privateMode,
       });
       let memories = [];

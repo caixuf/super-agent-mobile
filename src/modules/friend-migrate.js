@@ -1,0 +1,498 @@
+// friend-migrate —— 旧 persona 模型 -> 多好友六表迁移（线 E W3）
+// 保数据纪律（研究报告第 3 节）：
+//   1. 迁移前整份旧键备份（sa_friend_model_backup_v1）+ 导出 JSON
+//      文本交调用方保存/分享；备份写不下就中止，不动任何数据。
+//   2. 现有 persona 逐行变 friend（预设八位 + 自定义形象 + 聊天/
+//      亲密度/动态里出现的未知 id 建 orphan 好友，消息一条不丢）；
+//      聊天按线程 persona_id 回填 friendId，无归属旧聊天归小桃；
+//      currentPersona（sa_avatar_v1.presetId）只用于迁移后首次
+//      置顶她，随后新模型不再有「当前形象」概念（旧键保留回滚）。
+//   3. 迁移后对账：好友数/消息总数+逐好友/亲密度逐好友/动态数
+//      与迁移前一致才算过；落盘回读再对一次。
+//   4. 任一步失败自动回滚：新模型键恢复迁移前原文（或删除），
+//      旧键全程只读不写，回滚后旧 App 照常读旧数据。
+//   5. 贴贴包 v2.3.0 兼容读 = 批量加好友：同 id 冲突先出合并
+//      计划、确认后才合并，不覆盖现有聊天（见 plan/applyTietie）。
+// 记忆表：记忆真源在加密信封（storage.js），本模块不直读信封；
+// 调用方注入 memoryItems（memory.list）才迁记忆行并对账，没注入
+// 明说 memorySkipped，不假装迁了。
+
+import {
+  FRIEND_MODEL_KEY, FRIEND_BACKUP_KEY, DEFAULT_FRIEND_ID, isFriendId,
+  emptyFriendModel, sanitizeFriend, sanitizeConversation, sanitizeMessage,
+  sanitizeMemoryRow, sanitizeIntimacy, sanitizeMoment, sanitizeFriendModel,
+  friendModelCounts, createFriendStore,
+} from './friend-model.js';
+import { PERSONA_IDS, PERSONAS } from './persona.js';
+import { parseThreads, CHAT_THREADS_KEY } from './chat-threads.js';
+import { validatePluginPack } from './plugin-pack.js';
+
+export const LEGACY_KEYS = Object.freeze([
+  CHAT_THREADS_KEY, // sa_chat_v1
+  'sa_custom_personas_v1',
+  'sa_avatar_v1',
+  'sa_intimacy_v1',
+  'sa_intimacy_mode',
+  'sa_moments_v1',
+  'sa_proactive_v1',
+  'sa_proactive_state_v1',
+  'sa_plugin_packs_v1',
+  'sa_system_prompt_v1',
+]);
+
+function adaptStorage(storage) {
+  if (storage && typeof storage.getItem === 'function') return storage;
+  if (storage && typeof storage.get === 'function') {
+    return {
+      getItem: (k) => storage.get(k),
+      setItem: (k, v) => storage.set(k, v),
+      removeItem: (k) => (typeof storage.remove === 'function'
+        ? storage.remove(k) : storage.set(k, null)),
+    };
+  }
+  try { if (globalThis.localStorage) return globalThis.localStorage; } catch { /* 内存 */ }
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  };
+}
+
+const readJson = (kv, key) => {
+  try {
+    const raw = kv.getItem(key);
+    return typeof raw === 'string' && raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+};
+const checksum = (s) => {
+  let h = 5381;
+  const str = String(s || '');
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return h.toString(16).padStart(8, '0');
+};
+
+/** 迁移前备份：旧键原文快照 + 导出 JSON。头像大图键只记校验和
+ *  不整份复制（配额纪律；旧键本身不删，回滚靠旧键原文还在）。 */
+export function snapshotLegacy(storage, now = Date.now()) {
+  const kv = adaptStorage(storage);
+  const legacy = {};
+  const checksums = {};
+  for (const key of LEGACY_KEYS) {
+    let raw = null;
+    try { raw = kv.getItem(key); } catch { raw = null; }
+    checksums[key] = raw ? checksum(raw) : '';
+    legacy[key] = key === 'sa_avatar_v1' ? null : raw;
+  }
+  const backup = {
+    v: 1, kind: 'xiaotao.friend-migration-backup', at: now,
+    legacy, checksums,
+    note: 'sa_avatar_v1 只记校验和（大图不复制）；旧键迁移全程只读保留',
+  };
+  return {
+    backup,
+    exportJson: `${JSON.stringify(backup, null, 2)}\n`,
+    filename: `xiaotao-friend-migration-backup-${new Date(now).toISOString().slice(0, 10)}.json`,
+  };
+}
+
+/**
+ * 读旧数据组装六表模型（纯组装不落盘，合成数据测试直测）。
+ * presets: [{id,name,avatarSrc,tag,persona,genPrompt}]（装配层传
+ * ASSISTANT_PRESETS；缺省用 PERSONAS 名单，头像留空不编）。
+ * memoryItems: memory.list() 行或 null（null=没注入，明说跳过）。
+ */
+export function buildModelFromLegacy(storage, {
+  presets = null, memoryItems = null, now = Date.now(),
+} = {}) {
+  const kv = adaptStorage(storage);
+  const avatar = readJson(kv, 'sa_avatar_v1');
+  const currentId = isFriendId(avatar?.presetId) ? avatar.presetId : DEFAULT_FRIEND_ID;
+  const customRaw = readJson(kv, 'sa_custom_personas_v1');
+  const customs = Array.isArray(customRaw?.personas) ? customRaw.personas : [];
+  const intimacyRaw = readJson(kv, 'sa_intimacy_v1')?.personas || {};
+  const modeRaw = (() => {
+    try {
+      const raw = kv.getItem('sa_intimacy_mode');
+      if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+        return JSON.parse(raw)?.modes || {};
+      }
+      return raw === 'assistant' || raw === 'companion'
+        ? { [DEFAULT_FRIEND_ID]: raw } : {};
+    } catch { return {}; }
+  })();
+  const momentsRaw = readJson(kv, 'sa_moments_v1');
+  const posts = Array.isArray(momentsRaw?.posts) ? momentsRaw.posts : [];
+  const proactiveState = readJson(kv, 'sa_proactive_state_v1');
+  const unreadByBot = (proactiveState && typeof proactiveState.unread === 'object')
+    ? proactiveState.unread : {};
+  const promptOverrides = (() => {
+    try {
+      const raw = kv.getItem('sa_system_prompt_v1');
+      if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+        return JSON.parse(raw)?.overrides || {};
+      }
+      return typeof raw === 'string' && raw.trim()
+        ? { [DEFAULT_FRIEND_ID]: raw } : {};
+    } catch { return {}; }
+  })();
+
+  const model = emptyFriendModel(now);
+  model.migratedAt = now;
+  model.source = 'legacy-persona-v1';
+  const friendById = new Map();
+  const ensureFriend = (raw) => {
+    const clean = sanitizeFriend(raw);
+    if (!clean) return null;
+    if (!friendById.has(clean.id)) {
+      friendById.set(clean.id, clean);
+      model.friend.push(clean);
+      model.conversation[clean.id] = sanitizeConversation(clean.id, null);
+    }
+    return friendById.get(clean.id);
+  };
+
+  const presetList = Array.isArray(presets) && presets.length ? presets
+    : PERSONA_IDS.map((id) => ({ id, name: PERSONAS[id].name }));
+  for (const p of presetList) {
+    ensureFriend({
+      id: p.id, name: p.name, avatar: p.avatarSrc || p.avatar || '',
+      anchor: p.genPrompt || p.anchor || '', voice: p.voice || p.id,
+      persona: promptOverrides[p.id] || avatar?.personaTexts?.[p.id] || p.persona || '',
+      tagline: p.tag || p.tagline || '', kind: 'preset',
+    });
+  }
+  for (const c of customs) {
+    ensureFriend({
+      id: c.id, name: c.name, avatar: c.image || '',
+      anchor: c.appearance || '', voice: c.voiceStyle || '',
+      persona: promptOverrides[c.id] || c.personaText || '',
+      tagline: c.concept || '', kind: 'custom',
+      createdAt: Number(c.createdAt) || 0,
+    });
+  }
+  if (!friendById.has(DEFAULT_FRIEND_ID)) {
+    ensureFriend({ id: DEFAULT_FRIEND_ID, name: '小桃', kind: 'preset' });
+  }
+
+  // 聊天：v2 分线按 persona_id 回填；v1 无归属归小桃（parseThreads
+  // 的 legacy 归属参数传小桃，不归当前形象——研究报告口径）。
+  let chatRaw = null;
+  try { chatRaw = kv.getItem(CHAT_THREADS_KEY); } catch { chatRaw = null; }
+  const { threads, migrated: legacyChat } = parseThreads(chatRaw, DEFAULT_FRIEND_ID);
+  let invalidMessages = 0;
+  for (const [personaId, arr] of Object.entries(threads)) {
+    const friendId = isFriendId(personaId) ? personaId : DEFAULT_FRIEND_ID;
+    if (!friendById.has(friendId)) {
+      ensureFriend({ id: friendId, name: friendId, kind: 'orphan' });
+    }
+    arr.forEach((m, i) => {
+      const msg = sanitizeMessage({
+        ...m, friendId,
+        id: m.id || `legacy-${friendId}-${i}-${Number(m.at) || 0}`,
+      }, friendId);
+      if (!msg) { invalidMessages++; return; }
+      model.message.push(msg);
+    });
+  }
+
+  // 亲密度 + 相处模式逐好友
+  const intimacyIds = new Set([
+    ...Object.keys(intimacyRaw), ...Object.keys(modeRaw),
+    ...model.friend.map((f) => f.id),
+  ]);
+  for (const fid of intimacyIds) {
+    if (!isFriendId(fid)) continue;
+    if (!friendById.has(fid)) ensureFriend({ id: fid, name: fid, kind: 'orphan' });
+    model.intimacy[fid] = sanitizeIntimacy({
+      ...(intimacyRaw[fid] || {}), mode: modeRaw[fid],
+    });
+  }
+
+  // 动态
+  for (const post of posts) {
+    const fid = isFriendId(post?.personaId) ? post.personaId : DEFAULT_FRIEND_ID;
+    if (!friendById.has(fid)) ensureFriend({ id: fid, name: fid, kind: 'orphan' });
+    const moment = sanitizeMoment({ ...post, friendId: fid }, fid);
+    if (moment) model.moment.push(moment);
+  }
+
+  // 记忆（注入才迁；无 friendId/personaId 的是共享用户事实）
+  let memorySkipped = false;
+  if (Array.isArray(memoryItems)) {
+    for (const item of memoryItems) {
+      const row = sanitizeMemoryRow(item);
+      if (row) model.memory.push(row);
+    }
+  } else memorySkipped = true;
+
+  // 会话行：最后消息/预览/未读 + 首次置顶当前她（其后无当前概念）
+  for (const f of model.friend) {
+    const mine = model.message.filter((m) => m.friendId === f.id);
+    const last = mine.length ? mine.reduce((a, b) => (b.ts >= a.ts ? b : a)) : null;
+    const conv = model.conversation[f.id];
+    conv.lastMsgAt = last?.ts || 0;
+    conv.lastPreview = last ? last.body.slice(0, 200) : '';
+    conv.unread = Math.max(0, Math.floor(Number(unreadByBot[f.id]) || 0));
+  }
+  const pinId = friendById.has(currentId) ? currentId : DEFAULT_FRIEND_ID;
+  model.conversation[pinId].pinned = true;
+  model.conversation[pinId].pinnedAt = now;
+
+  const legacyCounts = {
+    friends: model.friend.length,
+    messages: Object.values(threads).reduce((n, a) => n + a.length, 0),
+    messagesByFriend: Object.fromEntries(Object.entries(threads)
+      .map(([id, a]) => [isFriendId(id) ? id : DEFAULT_FRIEND_ID, a.length])),
+    intimacyByFriend: Object.fromEntries(Object.entries(intimacyRaw)
+      .filter(([id]) => isFriendId(id))
+      .map(([id, e]) => [id, Math.min(999, Math.max(0,
+        Math.floor(Number(e?.score) || 0)))])),
+    moments: posts.length,
+    memories: Array.isArray(memoryItems) ? memoryItems.length : null,
+  };
+  return {
+    model, legacyCounts, currentId, pinnedFriendId: pinId,
+    legacyChat, invalidMessages, memorySkipped,
+  };
+}
+
+/** 对账：好友数/消息总数+逐好友/亲密度/动态/记忆（注入时）。 */
+export function reconcileCounts(legacyCounts, model) {
+  const counts = friendModelCounts(model);
+  const diffs = [];
+  if (counts.friends !== legacyCounts.friends) {
+    diffs.push(`好友数 ${legacyCounts.friends} -> ${counts.friends}`);
+  }
+  if (counts.messages !== legacyCounts.messages) {
+    diffs.push(`消息总数 ${legacyCounts.messages} -> ${counts.messages}`);
+  }
+  for (const [fid, n] of Object.entries(legacyCounts.messagesByFriend || {})) {
+    if ((counts.messagesByFriend[fid] || 0) !== n) {
+      diffs.push(`${fid} 消息 ${n} -> ${counts.messagesByFriend[fid] || 0}`);
+    }
+  }
+  for (const [fid, score] of Object.entries(legacyCounts.intimacyByFriend || {})) {
+    if ((counts.intimacyByFriend[fid] ?? 0) !== score) {
+      diffs.push(`${fid} 亲密度 ${score} -> ${counts.intimacyByFriend[fid] ?? 0}`);
+    }
+  }
+  // 动态：旧 posts 里坏行（无正文）sanitize 会丢，对账只要求不增且
+  // 差额在报告里明说（droppedMoments），不拿坏行卡死迁移。
+  const droppedMoments = Math.max(0, legacyCounts.moments - counts.moments);
+  if (counts.moments > legacyCounts.moments) {
+    diffs.push(`动态数 ${legacyCounts.moments} -> ${counts.moments}（不应变多）`);
+  }
+  let droppedMemories = 0;
+  if (legacyCounts.memories !== null && legacyCounts.memories !== undefined) {
+    droppedMemories = Math.max(0, legacyCounts.memories - counts.memories);
+    if (counts.memories > legacyCounts.memories) {
+      diffs.push(`记忆数 ${legacyCounts.memories} -> ${counts.memories}（不应变多）`);
+    }
+  }
+  return { ok: diffs.length === 0, diffs, counts, droppedMoments, droppedMemories };
+}
+
+/**
+ * 执行迁移。已迁移且非 force 直接回 already（幂等，重启不重迁）。
+ * 失败自动回滚新模型键，旧键不动；报告带备份导出文本供 UI 保存。
+ */
+export function migrateFriends({
+  storage, presets = null, memoryItems = null,
+  now = () => Date.now(), force = false,
+} = {}) {
+  const kv = adaptStorage(storage);
+  const at = now();
+  const store = createFriendStore({ storage: kv, now });
+  if (!force && store.isMigrated()) {
+    return { ok: true, already: true, counts: store.counts() };
+  }
+  let prevModelRaw = null;
+  try { prevModelRaw = kv.getItem(FRIEND_MODEL_KEY); } catch { prevModelRaw = null; }
+  const rollback = (error, extra = {}) => {
+    try {
+      if (prevModelRaw === null || prevModelRaw === undefined) {
+        kv.removeItem(FRIEND_MODEL_KEY);
+      } else kv.setItem(FRIEND_MODEL_KEY, prevModelRaw);
+    } catch { /* 回滚写失败也明说在 error 里 */ }
+    return { ok: false, rolledBack: true, error, ...extra };
+  };
+
+  const { backup, exportJson, filename } = snapshotLegacy(kv, at);
+  try {
+    kv.setItem(FRIEND_BACKUP_KEY, JSON.stringify(backup));
+  } catch (e) {
+    return {
+      ok: false, rolledBack: false, stage: 'backup',
+      error: `迁移前备份没存上（存储可能满了），已中止迁移、数据原样未动：${e?.message || e}。先导出备份/清空间再重试`,
+      exportJson, filename,
+    };
+  }
+
+  const built = buildModelFromLegacy(kv, { presets, memoryItems, now: at });
+  const pre = reconcileCounts(built.legacyCounts, built.model);
+  if (!pre.ok) {
+    return rollback(`迁移对账没过，已回滚：${pre.diffs.join('；')}`,
+      { stage: 'reconcile', report: pre, exportJson, filename });
+  }
+  const saved = store.save(built.model);
+  if (!saved.ok) {
+    return rollback(saved.error, { stage: 'save', exportJson, filename });
+  }
+  const back = store.load();
+  const post = reconcileCounts(built.legacyCounts, back.model);
+  if (!back.migrated || !post.ok) {
+    return rollback(
+      `迁移落盘回读对账没过，已回滚：${post.diffs.join('；') || '回读不是已迁移状态'}`,
+      { stage: 'readback', report: post, exportJson, filename });
+  }
+  return {
+    ok: true, already: false,
+    counts: post.counts,
+    legacyCounts: built.legacyCounts,
+    pinnedFriendId: built.pinnedFriendId,
+    legacyChat: built.legacyChat,
+    invalidMessages: built.invalidMessages,
+    memorySkipped: built.memorySkipped,
+    droppedMoments: post.droppedMoments,
+    droppedMemories: post.droppedMemories,
+    backupKey: FRIEND_BACKUP_KEY,
+    exportJson, filename,
+    notice: built.memorySkipped
+      ? '好友/聊天/亲密度/动态已迁移对账一致；记忆表没注入 memoryItems，本次未迁记忆行（记忆真源未动）'
+      : '好友/聊天/亲密度/动态/记忆已迁移并对账一致，旧数据备份保留可回滚',
+  };
+}
+
+/** 显式回滚：删新模型、按备份恢复旧键（avatar 大图键未备份不动）。
+ *  注意会覆盖迁移后写进旧键的新数据，只许用户确认后调用。 */
+export function rollbackFriendMigration({ storage } = {}) {
+  const kv = adaptStorage(storage);
+  const backup = readJson(kv, FRIEND_BACKUP_KEY);
+  if (!backup?.legacy) {
+    return { ok: false, error: '没有迁移备份，无法回滚（新模型未动）' };
+  }
+  const restored = [];
+  try {
+    for (const [key, raw] of Object.entries(backup.legacy)) {
+      if (raw === null || raw === undefined) continue;
+      kv.setItem(key, raw);
+      restored.push(key);
+    }
+    kv.removeItem(FRIEND_MODEL_KEY);
+  } catch (e) {
+    return { ok: false, error: `回滚没写完：${e?.message || e}`, restored };
+  }
+  return { ok: true, restored, notice: '已回滚到迁移前旧数据，新好友模型已删除' };
+}
+
+// ---------------------------------------------------------------- 贴贴包
+/** 包 -> 好友清单：有 friends[] 用它；旧包（≤2.2.7）按八预设展开，
+ *  亲密度/模式取包 persona（导入=批量加好友同口径）。 */
+export function tietieFriendsOf(pack) {
+  if (Array.isArray(pack.friends) && pack.friends.length) return pack.friends;
+  return PERSONA_IDS.map((id) => ({
+    id, friendId: id, name: PERSONAS[id].name, tagline: '', voice: id,
+    persona: '', anchor: '',
+    mode: pack.persona.mode, intimacyScore: pack.persona.intimacyScore,
+  }));
+}
+
+/** 合并计划（不落盘）：新好友/同 id 冲突/种子数，UI 先给用户看。 */
+export function planTietieFriendImport(packInput, { storage } = {}) {
+  const pack = validatePluginPack(packInput);
+  const store = createFriendStore({ storage });
+  const { model, migrated } = store.load();
+  const existing = new Map(model.friend.map((f) => [f.id, f]));
+  const friends = tietieFriendsOf(pack);
+  const newFriends = friends.filter((f) => !existing.has(f.id));
+  const conflicts = friends.filter((f) => existing.has(f.id)).map((f) => ({
+    id: f.id, name: existing.get(f.id).name,
+    existingIntimacy: model.intimacy[f.id]?.score ?? 0,
+    packIntimacy: f.intimacyScore,
+    existingMessages: model.message.filter((m) => m.friendId === f.id).length,
+  }));
+  return {
+    pack, migrated,
+    newFriends: newFriends.map((f) => ({ id: f.id, name: f.name })),
+    conflicts,
+    memorySeeds: pack.memorySeeds.length,
+    requiresConfirmation: conflicts.length > 0,
+    notice: conflicts.length
+      ? `有 ${conflicts.length} 位好友已存在（同 id），合并会保留现有聊天、亲密度取较高值，需要你确认`
+      : `将新增 ${newFriends.length} 位好友`,
+  };
+}
+
+/**
+ * 应用贴贴包好友层：冲突未确认整批不写；确认后合并（聊天不动、
+ * 亲密度取大、模式切包模式、资料只补缺），新好友直接加。
+ * 记忆种子进 memory 表按 文本+friendId 去重；无 friendId 的种子
+ * 是共享用户事实（friendId=null）。人设深度/主动/语音仍走
+ * installPluginPack，本函数只管好友六表，两步都做才算导入完成。
+ */
+export function applyTietieFriendImport({
+  storage, pack: packInput, confirmMerge = false, now = () => Date.now(),
+} = {}) {
+  const plan = planTietieFriendImport(packInput, { storage });
+  if (!plan.migrated) {
+    return { ok: false, reason: 'not-migrated', plan,
+      error: '好友数据还没迁移，先跑 migrateFriends 再导入贴贴包' };
+  }
+  if (plan.requiresConfirmation && confirmMerge !== true) {
+    return { ok: false, reason: 'merge-confirmation-required', plan,
+      error: plan.notice };
+  }
+  const kv = adaptStorage(storage);
+  const store = createFriendStore({ storage: kv, now });
+  const { model } = store.load();
+  const at = now();
+  let added = 0; let merged = 0;
+  for (const f of tietieFriendsOf(plan.pack)) {
+    const existing = model.friend.find((x) => x.id === f.id);
+    if (!existing) {
+      const clean = sanitizeFriend({
+        id: f.id, name: f.name, tagline: f.tagline, voice: f.voice,
+        persona: f.persona, anchor: f.anchor, kind: 'imported', createdAt: at,
+      });
+      model.friend.push(clean);
+      model.conversation[f.id] = sanitizeConversation(f.id, null);
+      added++;
+    } else {
+      existing.tagline = existing.tagline || f.tagline;
+      existing.voice = existing.voice || f.voice;
+      existing.persona = existing.persona || f.persona;
+      existing.anchor = existing.anchor || f.anchor;
+      merged++;
+    }
+    const cur = sanitizeIntimacy(model.intimacy[f.id]);
+    model.intimacy[f.id] = sanitizeIntimacy({
+      ...cur,
+      score: Math.max(cur.score, f.intimacyScore),
+      mode: f.mode, updatedAt: at,
+    });
+  }
+  const seedKeys = new Set(model.memory.map((m) => `${m.friendId || ''}|${m.body}`));
+  let seedsAdded = 0; let seedsDeduped = 0;
+  for (const seed of plan.pack.memorySeeds) {
+    const row = sanitizeMemoryRow({
+      id: `tietie-${plan.pack.version}-${checksum(seed.text)}`,
+      friendId: seed.friendId || null,
+      body: seed.text, source: 'tietie-pack', kind: seed.kind, ts: at,
+    });
+    const key = `${row.friendId || ''}|${row.body}`;
+    if (seedKeys.has(key)) { seedsDeduped++; continue; }
+    seedKeys.add(key);
+    model.memory.push(row);
+    seedsAdded++;
+  }
+  const saved = store.save(model);
+  if (!saved.ok) return { ok: false, reason: 'persist-failed', error: saved.error, plan };
+  return {
+    ok: true, added, merged, seedsAdded, seedsDeduped,
+    counts: friendModelCounts(saved.model), plan,
+    notice: `贴贴包好友层已导入：新增 ${added} 位、合并 ${merged} 位（现有聊天保留）、记忆种子新增 ${seedsAdded} 条`,
+  };
+}
+
+export { sanitizeFriendModel };
