@@ -33,6 +33,11 @@ import { resolveOutboundFetch } from '../modules/native-http.js';
 import { mountInlineConfirm } from './states.js';
 import { avatarStore } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
+import { ASSISTANT_PRESETS } from '../modules/persona.js';
+import { customPersonaStore } from '../modules/custom-persona.js';
+import { createMoments } from '../modules/moments.js';
+import { mountCompanionSettings } from './companion-settings.js';
+import { readTtsMode } from '../modules/greeting.js';
 import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
 import {
   HARD_LINES, defaultSystemPrompt,
@@ -208,7 +213,7 @@ export function mountSettings(root, props) {
   // ---------- 主题选择 ----------
   const themeCard = makeCard({
     iconName: 'spark', title: '主题装扮',
-    desc: '切换立即生效，记忆与配置不受影响。',
+    desc: '皮肤只换 App 颜色，不换好友：她还是她，聊天和记忆都不动。切换立即生效。',
   });
   themeCard.badge.remove();
   const themeGroup = el('div', 'settings__theme-pick');
@@ -804,15 +809,31 @@ export function mountSettings(root, props) {
 
   const entries = el('nav', 'settings__entries');
   entries.setAttribute('aria-label', '核心入口');
-  const entryAvatar = entryRow('sparkles', '形象', () => goto('avatar'));
-  const entryMoments = entryRow('image', '朋友圈', () => goto('moments'));
-  entryMoments.sub.textContent = '她发的日常，只属于你们俩';
-  const entryMemory = entryRow('brain', '记忆', () => goto('memory'));
+  const entryAvatar = entryRow('user', '好友', () => goto('avatar'));
+  const entryMoments = entryRow('image', '好友动态', () => goto('moments'));
+  const entrySecretary = entryRow('bell', '贴身秘书', () => goto('secretary'));
+  entrySecretary.sub.textContent = '提醒与待办';
+  const entryHost = entryRow('sync', '连接主机', () => showView('host', 'me'));
+  entryHost.sub.textContent = '可选增强';
+  const entryModel = entryRow('key', '模型 API', () => showView('model', 'me'));
+  const entryDark = entryRow('moon', '深色模式', () => showView('theme', 'me'));
+  const entryPrivacy = entryRow('shield', '数据与私密', () => showView('privacy', 'me'));
   const entrySettings = entryRow('sliders', '设置', () => showView('settings', 'me'));
-  entrySettings.sub.textContent = '主题 · 模型 · 连接 · 私密';
-  entries.append(entryAvatar.btn, entryMoments.btn, entryMemory.btn, entrySettings.btn);
-
-  meView.append(profile, intimacyBtn, alertLine, entries);
+  const entryAbout = entryRow('info', '关于小桃',
+    () => { updateSection.refresh(); showView('update', 'me'); });
+  const entryMemory = entryRow('brain', '记忆', () => goto('memory'));
+  const group = (rows, label) => {
+    const nav = el('nav', 'settings__entries');
+    nav.setAttribute('aria-label', label);
+    for (const r of rows) nav.append(r.btn);
+    return nav;
+  };
+  entries.append(entryAvatar.btn, entryMoments.btn, entrySecretary.btn);
+  // 表面像微信「我」：资料行 + 分组入口；亲密度不在表面，
+  // 只在好友资料深处与设置「她的心情」里（intimacyBtn 不上屏）。
+  meView.append(profile, alertLine, entries,
+    group([entryHost, entryModel, entryDark], '连接与外观'),
+    group([entryPrivacy, entrySettings, entryAbout], '数据与关于'));
 
   // ---- 设置二级页：菜单列表，每项再进详情页 ----
   const settingsView = el('section', 'settings__view settings__settings-page');
@@ -822,27 +843,46 @@ export function mountSettings(root, props) {
   const settingsMenu = el('nav', 'settings__entries');
   settingsMenu.setAttribute('aria-label', '设置菜单');
   const setRows = [
-    entryRow('sparkles', '主题装扮', () => showView('theme')),
+    entryRow('user', '账号与资料', () => goto('user-avatar')),
+    entryRow('heart', '陪伴设置', () => showView('companion')),
+    entryRow('bell', '通知', () => goto('secretary')),
+    entryRow('moon', '深色模式', () => showView('theme')),
+    entryRow('sparkles', '主题皮肤', () => showView('theme')),
+    entryRow('mic', '声音', () => showView('voice')),
     entryRow('key', '模型 API', () => showView('model')),
-    entryRow('wifi-off', '本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
     entryRow('sync', '连接主机', () => showView('host')),
     entryRow('shield', '数据与私密', () => showView('privacy')),
+    entryRow('refresh', '检查更新', () => { updateSection.refresh(); showView('update'); }),
+    entryRow('info', '关于小桃', () => { updateSection.refresh(); showView('update'); }),
+    entryRow('wifi-off', '本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
     entryRow('bell', '贴身秘书与权限', () => goto('secretary')),
     entryRow('smartphone', '操控手机', () => showView('phone')),
     entryRow('heart', '她的心情', () => showView('emotion', 'settings')),
     entryRow('image', 'App 图标', () => showView('app-icon')),
     entryRow('pencil', '系统提示词', () => showView('prompt')),
     entryRow('storage', '本地数据', () => { renderStorage(); showView('storage'); }),
-    entryRow('refresh', '版本与更新', () => { updateSection.refresh(); showView('update'); }),
   ];
-  const setSubs = ['桃白 · 夜桃 · 不换形象', '供应商 · Key · 模型名', '离线兜底 · 下载后断网也能聊',
-    '可选增强 · 连接中心配对',
-    '私密模式 · 备份 · 清痕', '提醒 · 权限 · 主动惦记', '无障碍代操作 · 审计',
+  const setSubs = ['头像 · 昵称', '主动找你 · 皮肤与好友解耦', '秘书提醒',
+    '桃白 / 夜桃', '只换颜色，不换好友',
+    '', '自备账号 · Key 只存本机', '可选增强 · 连接中心配对',
+    '记忆在本机 · 私密模式', '查新版', '版本与更新',
+    '离线兜底', '提醒 · 权限 · 主动惦记', '无障碍代操作 · 审计',
     '情绪 · 好感度 · 可重置', '桌面图标四款任选', '全文可见 · 可编辑',
-    '记忆与对话都在这台手机', '查新版 · 直接下载安装'];
-  setRows.forEach((row, i) => { row.sub.textContent = setSubs[i]; settingsMenu.append(row.btn); });
+    '记忆与对话都在这台手机'];
+  setRows.forEach((row, i) => { row.sub.textContent = setSubs[i]; });
   storageSubEl = setRows[setRows.length - 1].sub;
-  settingsView.append(pageHead('设置', 'me', 'settings'), settingsMenu, cta);
+  const menuGroup = (rows, label) => {
+    const nav = el('nav', 'settings__entries');
+    nav.setAttribute('aria-label', label);
+    for (const r of rows) nav.append(r.btn);
+    return nav;
+  };
+  settingsView.append(pageHead('设置', 'me', 'settings'),
+    menuGroup(setRows.slice(0, 3), '账号与陪伴'),
+    menuGroup(setRows.slice(3, 6), '外观与声音'),
+    menuGroup(setRows.slice(6, 9), '连接与数据'),
+    menuGroup(setRows.slice(9, 11), '关于'),
+    menuGroup(setRows.slice(11), '更多设置'), cta);
 
   // ---------- App 图标（v1.1 可换图标） ----------
   const iconSection = el('section', 'settings__icon-section');
@@ -996,6 +1036,55 @@ export function mountSettings(root, props) {
   // 版本与更新（app-update）：当前版本 + 查 GitHub Release 自升级。
   const updateSection = mountUpdateSection({ toast: p.toast });
   const updatePage = subPage('update', '版本与更新', [updateSection.el]);
+  // 陪伴设置：主动开关共享一份（好友页同账）+ 皮肤解耦说明
+  const companionStatus = el('p', 'settings__hint');
+  companionStatus.setAttribute('role', 'status');
+  const companionMount = mountCompanionSettings({
+    store: avatarStore,
+    say: (msg) => { companionStatus.textContent = msg || ''; },
+  });
+  const companionSkinRow = entryRow('sparkles', '主题皮肤',
+    () => showView('theme', 'companion'));
+  companionSkinRow.sub.textContent = '只换 App 颜色，不换好友';
+  const companionPage = subPage('companion', '陪伴设置',
+    [companionMount.el, companionStatus, companionSkinRow.btn]);
+  // 声音页：自动朗读真开关 + 真试听
+  const voiceStatus = el('p', 'settings__hint');
+  voiceStatus.setAttribute('role', 'status');
+  const voiceAutoRow = el('button', 'avatar-picker__care-row m-press-soft');
+  voiceAutoRow.type = 'button';
+  voiceAutoRow.setAttribute('role', 'switch');
+  voiceAutoRow.setAttribute('aria-label', '自动朗读她的回复');
+  const voiceAutoTx = el('span', 'avatar-picker__care-text');
+  voiceAutoTx.append(el('b', '', '自动朗读她的回复'),
+    el('small', '', '她回消息就念给你听；关掉后点朗读才念'));
+  voiceAutoRow.append(voiceAutoTx, el('span', 'avatar-picker__care-switch'));
+  const paintVoice = () => voiceAutoRow.setAttribute(
+    'aria-checked', String(readTtsMode() === 'auto'));
+  voiceAutoRow.addEventListener('click', () => {
+    const next = readTtsMode() === 'auto' ? 'manual' : 'auto';
+    try {
+      localStorage.setItem('sa_voice_tts_mode_v1', next);
+      voiceStatus.textContent = next === 'auto' ? '自动朗读开' : '自动朗读关，点朗读才念';
+    } catch { voiceStatus.textContent = '本地存储写不上，朗读设置没存成'; }
+    paintVoice();
+  }, { signal });
+  const voiceTry = el('button', 'settings__cta m-press', '试听她的声音');
+  voiceTry.type = 'button';
+  voiceTry.addEventListener('click', async () => {
+    const speak = globalThis.__saVoice?.speak;
+    if (typeof speak !== 'function') {
+      voiceStatus.textContent = '这个安装包还没有语音引擎，试听不了';
+      return;
+    }
+    try { await speak('是我。以后就用这个声音，陪你说话。'); voiceStatus.textContent = '念完了'; }
+    catch (e) { voiceStatus.textContent = e?.message || '没念出来'; }
+  }, { signal });
+  paintVoice();
+  const voicePage = subPage('voice', '声音', [
+    el('p', 'settings__hint', '她的声音优先走 MiniMax 云端合成，断网本地兜底。每位好友的音色在她的资料页看。'),
+    voiceAutoRow, voiceTry, voiceStatus,
+  ]);
 
   function paintProfile() {
     const u = avatarStore.currentUser();
@@ -1018,7 +1107,16 @@ export function mountSettings(root, props) {
       scoreTx.textContent = companion ? '亲密度 —' : '好感度 —';
       intimacyFill.style.width = '0%';
     }
-    entryAvatar.sub.textContent = `${a.name} · ${a.tag}`;
+    entryAvatar.sub.textContent = `${ASSISTANT_PRESETS.length + customPersonaStore.list().length} 位好友`;
+    try {
+      const pending = createMoments().list().filter((post) => post.pending).length;
+      entryMoments.sub.textContent = pending ? `${pending} 条待点头` : '她们的日常';
+    } catch { entryMoments.sub.textContent = '她们的日常'; }
+    entryModel.sub.textContent = llmStoreRef.cfg?.model || '未配置';
+    entryDark.sub.textContent = THEMES[theme]?.label || '';
+    entryPrivacy.sub.textContent = privateMode ? '私密模式开' : '记忆在本机';
+    setRows[5].sub.textContent = readTtsMode() === 'auto' ? '自动朗读' : '点播朗读';
+    companionMount.refresh();
     const c = p.counts;
     entryMemory.sub.textContent = c && Number.isFinite(c.memoryActive)
       ? `已记住 ${c.memoryActive} 条` + (c.memoryCandidate ? ` · 待确认 ${c.memoryCandidate} 条` : '')
@@ -1045,7 +1143,7 @@ export function mountSettings(root, props) {
   // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
   // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
   root.append(meView, settingsView, themePage, modelPage, localLlmPage, hostPage,
-    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, hero);
+    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, companionPage, voicePage, hero);
   root.dataset.meView = 'me';
 
   function goto(route) {

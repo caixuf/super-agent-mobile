@@ -402,3 +402,31 @@ export function hideErrBar() {
   errBarEl?.remove();
   errBarEl = null;
 }
+
+// ---------------------------------------------------------------- 多好友空态预设（线 D）
+// 表面不放亲密度/当前：空态只说人话 + 真下一步。
+export const EMPTY_PRESETS = {
+  messages: { icon: 'chat', title: '还没有消息', body: '去好友里找一位，聊一句就有了' },
+  moments: { icon: 'image', title: '她还没发过动态', body: '聊多了，她会把日常发在这里' },
+  memory: { icon: 'brain', title: '她还什么都没记住', body: '聊起来，她会慢慢记住你的事' },
+  friends: { icon: 'user', title: '还没有好友', body: '加一位新好友，她会先跟你打招呼', ctaLabel: '加好友' },
+};
+
+/** 她在等你（全幅引导）：真图 + 一句话 + 双按钮，回调由装配层接。 */
+export function renderWelcome(el, { imgSrc = '', name = '小桃', onStart, onBrowse } = {}) {
+  el.innerHTML = `
+    <section class="states-welcome" aria-label="${esc(name)}在等你">
+      ${imgSrc ? `<img class="states-welcome__img" src="${esc(imgSrc)}" alt="">` : ''}
+      <div class="states-welcome__tx">
+        <h2 class="states-welcome__title">${esc(name)}在等你</h2>
+        <p class="states-welcome__body">不用想好说什么，随便一句就行。</p>
+        <div class="states-welcome__actions">
+          <button type="button" class="states-welcome__start" data-action="start">开始聊天</button>
+          <button type="button" class="states-welcome__browse" data-action="browse">先逛逛好友</button>
+        </div>
+      </div>
+    </section>`;
+  el.querySelector('[data-action="start"]')?.addEventListener('click', () => onStart?.());
+  el.querySelector('[data-action="browse"]')?.addEventListener('click', () => onBrowse?.());
+  return { destroy() { el.innerHTML = ''; } };
+}
