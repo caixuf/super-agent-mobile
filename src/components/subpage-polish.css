@@ -1,0 +1,55 @@
+/* 子界面精致化 v2（2026-12-31 设计稿落地波1-3）
+   范围：模型/主题/好友资料/聊天设置/日程/记忆/加好友/搜索/朋友圈/发现/我/设置/贴贴包/语音生图
+   硬线：不碰主界面消息列表（#screen-home / home.css 零覆盖）、不碰聊天气泡。
+   口径：微信密度、桃白精致克制、毛玻璃顶栏、方圆角、按压态、表面无亲密度。 */
+/* 子页画布与顶栏 */
+#screen-me,#screen-memory,#screen-tasks,#screen-discover,#screen-moments,#screen-avatar,#screen-connect,#screen-secretary{background:var(--bg,#f3f1f0)}
+.settings__page-head,.avatar-picker__head{backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border-bottom:.5px solid rgba(27,21,24,.07)}
+.settings__page-title{font-size:17px;font-weight:600;letter-spacing:.01em}
+.settings__page-back,.avatar-picker__back{width:44px;height:44px;border-radius:12px;display:grid;place-items:center}
+.settings__page-back:active,.avatar-picker__back:active{background:rgba(27,21,24,.06)}
+/* 卡片与行：白面、细边、柔影、微信密度 */
+.settings__menu,.settings__entries,.settings__model-panel,.avatar-picker__rows,.avatar-picker__section{background:var(--surface,#fff);border:.5px solid rgba(27,21,24,.05);border-radius:18px;box-shadow:0 1px 2px rgba(60,35,40,.04),0 8px 24px -18px rgba(60,35,40,.25);overflow:hidden}
+.settings__menu-row,.settings__entry-row,.avatar-picker__row,.avatar-picker__menu-row{min-height:56px;padding:10px 16px;gap:12px;position:relative}
+.settings__menu-row:active,.settings__entry-row:active,.avatar-picker__row:active,.avatar-picker__menu-row:active{background:rgba(194,67,95,.05)}
+.settings__menu-row+.settings__menu-row,.settings__entry-row+.settings__entry-row,.avatar-picker__row+.avatar-picker__row{border-top:.5px solid rgba(27,21,24,.055)}
+.settings__chev,.avatar-picker__chev{opacity:.32;font-size:15px}
+.settings__icon,.avatar-picker__row-ic,.avatar-picker__fn-ic{border-radius:10px;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.25)}
+/* 模型页：hero 深棕卡 + 服务商行 */
+.settings__hero{border-radius:22px;box-shadow:0 16px 36px -20px rgba(80,35,40,.55)}
+.settings__model-list{gap:0}
+.settings__preset-row{min-height:58px;padding:10px 16px;border-radius:0}
+.settings__preset-row:active{background:rgba(194,67,95,.05)}
+.settings__preset-badge{border-radius:99px;font-size:11px;padding:2px 8px}
+.settings__field input,.settings__field textarea{border-radius:12px;border:.5px solid rgba(27,21,24,.09);background:rgba(27,21,24,.025);padding:12px 14px;font-size:15px}
+.settings__field input:focus,.settings__field textarea:focus{outline:2px solid rgba(194,67,95,.35);outline-offset:0;border-color:transparent}
+/* 按钮：主行动陶土玫、次行动白面细边 */
+.settings__btn--primary,.settings__cta,.avatar-picker__send-btn{border-radius:14px;min-height:50px;font-weight:600;box-shadow:0 10px 24px -14px rgba(194,67,95,.7)}
+.settings__btn--primary:active,.settings__cta:active,.avatar-picker__send-btn:active{transform:scale(.985)}
+.settings__btn--ghost{border-radius:14px;min-height:50px;border:.5px solid rgba(27,21,24,.1);background:var(--surface,#fff)}
+.settings__btn--danger,.avatar-picker__delete-friend{color:#c2435f}
+/* 好友资料：封面 + 方圆角头像 + 双按钮 */
+.avatar-picker__profile-hero{border-radius:0 0 24px 24px;overflow:hidden}
+.avatar-picker__profile-avatar{border-radius:16px;box-shadow:0 8px 24px -10px rgba(60,35,40,.45);border:2px solid #fff}
+.avatar-picker__profile-name{font-size:21px;font-weight:700;letter-spacing:.01em}
+.avatar-picker__profile-actions{gap:12px}
+.avatar-picker__call-btn,.avatar-picker__call-btn2{border-radius:14px;min-height:50px;font-weight:600}
+/* 通讯录/搜索：微信密度、字母索引 */
+.avatar-picker__friend-row{min-height:60px;padding:8px 16px}
+.avatar-picker__friend-avatar{border-radius:10px}
+.avatar-picker__search-row{border-radius:12px;background:rgba(27,21,24,.045);min-height:38px}
+.avatar-picker__index-letter{font-size:11px;opacity:.55}
+.avatar-picker__group-head{font-size:12px;letter-spacing:.06em;opacity:.6;padding:14px 16px 6px}
+/* 加好友/生成新朋友 */
+.avatar-picker__create-name,.avatar-picker__name-input,.avatar-picker__persona-input{border-radius:14px;border:.5px solid rgba(27,21,24,.09);padding:13px 15px;font-size:15px;background:var(--surface,#fff)}
+.avatar-picker__gen-cell,.avatar-picker__pick-tile{border-radius:16px;overflow:hidden;box-shadow:0 6px 18px -12px rgba(60,35,40,.4)}
+.avatar-picker__chip{border-radius:99px;padding:12px 14px;min-height:44px;display:inline-flex;align-items:center}
+/* 表面隐藏游戏化信息（资料深处除外由组件控制） */
+.avatar-picker__friend-tag,.avatar-picker__intimacy-bar{display:none!important}
+/* 开关与分段 */
+.settings__flow-chip,.settings__card-chip,.settings__entry-chip{border-radius:99px}
+input[type="checkbox"][role="switch"]{accent-color:#c2435f}
+/* 深色主题同色相收紧 */
+body[data-theme="nova"] .settings__card,body[data-theme="nova"] .settings__menu,body[data-theme="nova"] .avatar-picker__rows{border-color:rgba(255,255,255,.07);box-shadow:none}
+body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color:rgba(255,255,255,.07)}
+@media (prefers-reduced-motion:reduce){.settings__btn--primary:active{transform:none}}
