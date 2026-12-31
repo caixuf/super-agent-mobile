@@ -49,39 +49,41 @@ const visibleViews = (root) => root.querySelectorAll('.settings__view')
 const visibleSubpage = (root) => root.querySelectorAll('.settings__subpage')
   .find((v) => !v.hidden);
 const entryByTitle = (root, title) => root.querySelectorAll('.settings__entry-row')
+  .filter((b) => !b.closest('.settings__view')?.hidden)
   .find((b) => b.querySelector('.settings__entry-title')?.textContent === title);
 
-test('首屏低密度：头像昵称+亲密度+四入口，正常态零技术提醒', () => {
+test('我的表面微信式：资料行+九入口分组，亲密度不上表面', () => {
   const { root, settings } = mountMe();
   assert.deepEqual(visibleViews(root), ['我的'], '只首屏可见，技术页全 hidden');
   const me = root.querySelector('.settings__me');
   const titles = me.querySelectorAll('.settings__entry-row .settings__entry-title')
     .map((e) => e.textContent);
-  assert.deepEqual(titles, ['形象', '朋友圈', '记忆', '设置']);
-  assert.match(me.querySelector('.settings__intimacy').textContent, /亲密度|好感度/);
-  assert.match(me.textContent, /已记住 12 条 · 待确认 2 条/);
+  assert.deepEqual(titles, ['好友', '好友动态', '贴身秘书', '连接主机', '模型 API', '深色模式', '数据与私密', '设置', '关于小桃']);
+  assert.equal(me.querySelector('.settings__intimacy'), null, '亲密度不许上我的表面');
+  assert.doesNotMatch(me.textContent, /亲密度|心动|专属/);
   assert.equal(me.querySelector('.settings__alert-line').hidden, true,
     '模型已配+非私密=正常态，异常提示零占屏');
-  assert.doesNotMatch(me.textContent, /供应商|API Key|连接主机|私密模式|主动惦记|系统提示词/,
-    '技术状态/供应商/连接/权限/主动惦记开关不进首屏');
+  assert.doesNotMatch(me.textContent, /供应商|API Key|主动惦记|系统提示词/,
+    '技术细节不进我的表面');
   assert.equal(root.querySelectorAll('.settings__me .settings__card').length, 0,
     '首屏无技术卡片');
   settings.destroy();
 });
 
-test('核心入口 goto：形象/朋友圈/记忆走路由，设置进二级页再进详情', () => {
+test('核心入口 goto：好友/动态/秘书走路由，设置进二级页再进详情', () => {
   const routes = [];
   const { root, settings } = mountMe({ onGoto: (r) => routes.push(r) });
-  entryByTitle(root, '形象').click();
-  entryByTitle(root, '朋友圈').click();
-  entryByTitle(root, '记忆').click();
-  assert.deepEqual(routes, ['avatar', 'moments', 'memory']);
+  entryByTitle(root, '好友').click();
+  entryByTitle(root, '好友动态').click();
+  entryByTitle(root, '贴身秘书').click();
+  assert.deepEqual(routes, ['avatar', 'moments', 'secretary']);
   entryByTitle(root, '设置').click();
   assert.deepEqual(visibleViews(root), ['设置']);
   const setTitles = root.querySelectorAll('.settings__settings-page .settings__entry-title')
     .map((e) => e.textContent);
-  assert.deepEqual(setTitles, ['主题装扮', '模型 API', '本地模型', '连接主机', '数据与私密',
-    '贴身秘书与权限', '操控手机', '她的心情', 'App 图标', '系统提示词', '本地数据', '版本与更新']);
+  assert.deepEqual(setTitles, ['账号与资料', '陪伴设置', '通知', '深色模式', '主题皮肤',
+    '声音', '模型 API', '连接主机', '数据与私密', '检查更新', '关于小桃', '本地模型',
+    '贴身秘书与权限', '操控手机', '她的心情', 'App 图标', '系统提示词', '本地数据']);
   // 本地模型下载入口：二级页双档目录+离线兜底口径（无桥明说 App 内下载）
   entryByTitle(root, '本地模型').click();
   assert.deepEqual(visibleViews(root), ['本地模型']);

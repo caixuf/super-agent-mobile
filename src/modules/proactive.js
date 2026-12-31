@@ -1070,6 +1070,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     },
     /** 未读主动账：noteUnread（问候卡落流）/ unreadCounts / clearUnread（读后清）。 */
     noteUnread(personaId) {
+      // friendIdOf 原样分账（含 custom_ 自定义好友，线 D 加好友招呼
+      // 未读不记到小桃头上；线 E 真源 superset D 的 custom_ 直通）。
       const id = friendIdOf(personaId);
       const s = loadState();
       s.unread = { ...(s.unread || {}), [id]: ((s.unread || {})[id] || 0) + 1 };

@@ -1,7 +1,8 @@
-// avatar-picker — 形象选择页 / 我的头像页（v1.1 线 A）
-// mode='assistant'：预设形象墙 + 上传方裁 + AI 生成（线 B
-//   image-gen，费用明示确认后才生成）+ 生成图集 + 亲密程度 +
-//   恢复默认。选好后经 modules/avatar.js 单源同步全 App。
+// avatar-picker — 好友通讯录/资料/创建/导入（线 D 多好友）+ 我的头像页
+// mode='assistant'：微信通讯录式好友列表（方头像+名字+一句话，
+//   表面不放亲密度/当前标记，亲密度只在资料页深处）+ 点行进
+//   资料页 + 创建=加好友三步（完成第一条招呼进线程+未读+1）+
+//   导入记录生成人设 + 通话浮层 + 形象工具 + 陪伴开关共享。
 // mode='user'：昵称 + 渐变字预设头像 + 上传 + AI 生成 + 恢复默认。
 // 去面板化（用户口径）：沉浸式大预览 + 形象图墙 + 列表行 +
 // 发丝分隔线，零卡片堆叠；暧昧靠光晕色温，不露骨。
@@ -20,13 +21,18 @@ import {
   estimateAvatarSetCost as defaultEstimate,
   imageGenCapability as defaultCapability,
 } from '../modules/image-gen.js';
-import { mountAvatarStage } from './avatar-stage.js';
-import { createProactive, formatProactiveLedger } from '../modules/proactive.js';
-import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
-import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
+import { createProactive } from '../modules/proactive.js';
 import { composeIdentityPrompt } from '../modules/identity-anchor.js';
 import { applyImagePreset } from '../modules/image-preset.js';
-import { customPersonaStore } from '../modules/custom-persona.js';
+import {
+  customPersonaStore, greetingForCustom,
+} from '../modules/custom-persona.js';
+import { friendPrefs } from '../modules/friend-prefs.js';
+import { parseChatRecord, personaDraftFromRecord } from '../modules/chat-import.js';
+import { appendProactiveMessage } from '../modules/chat-threads.js';
+import { createIntimacy } from '../modules/persona.js';
+import { createMoments } from '../modules/moments.js';
+import { mountCompanionSettings } from './companion-settings.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -49,19 +55,65 @@ export function mountAvatarPicker(root, props = {}) {
   root.classList.add('avatar-picker');
   root.replaceChildren();
 
-  // ---------- 头部 ----------
+  // ---------- 头部 + 子视图（通讯录/资料/创建/导入） ----------
   const head = el('div', 'avatar-picker__head');
   const backBtn = el('button', 'avatar-picker__back m-press-icon');
   backBtn.type = 'button';
   backBtn.setAttribute('aria-label', '返回我的');
   backBtn.append(iconEl('arrow-left'));
+  const headTitle = el('h1', 'avatar-picker__title',
+    mode === 'user' ? '我的头像' : '好友');
+  const headSearchBtn = el('button', 'avatar-picker__head-btn m-press-icon');
+  headSearchBtn.type = 'button';
+  headSearchBtn.setAttribute('aria-label', '搜索好友');
+  headSearchBtn.append(iconEl('search'));
+  const headAddBtn = el('button', 'avatar-picker__head-btn m-press-icon');
+  headAddBtn.type = 'button';
+  headAddBtn.setAttribute('aria-label', '加好友');
+  headAddBtn.append(iconEl('plus'));
+  if (mode === 'assistant') head.append(backBtn, headTitle, headSearchBtn, headAddBtn);
+  else head.append(backBtn, headTitle);
+  root.append(head);
+
+  const wallView = el('div', 'avatar-picker__view avatar-picker__wall-view');
+  const profileView = el('div', 'avatar-picker__view avatar-picker__profile-view');
+  const createView = el('div', 'avatar-picker__view avatar-picker__create-view');
+  const importView = el('div', 'avatar-picker__view avatar-picker__import-view');
+  profileView.hidden = true; createView.hidden = true; importView.hidden = true;
+  const bodyRoot = mode === 'assistant' ? wallView : root;
+  let currentView = 'wall';
+  const VIEW_TITLES = { wall: '好友', profile: '好友资料', create: '加好友', import: '导入记录生成人设' };
+  function showView(name) {
+    currentView = name;
+    wallView.hidden = name !== 'wall';
+    profileView.hidden = name !== 'profile';
+    createView.hidden = name !== 'create';
+    importView.hidden = name !== 'import';
+    headTitle.textContent = VIEW_TITLES[name] || '好友';
+    headSearchBtn.hidden = name !== 'wall';
+    headAddBtn.hidden = name !== 'wall';
+    backBtn.setAttribute('aria-label', name === 'wall' ? '返回我的' : '返回好友列表');
+    root.scrollTop = 0;
+  }
   backBtn.addEventListener('click', () => {
+    if (mode === 'assistant' && currentView !== 'wall') { showView('wall'); return; }
     if (typeof props.onBack === 'function') props.onBack();
     else if (typeof props.onGoto === 'function') props.onGoto('me');
   });
-  head.append(backBtn, el('h1', 'avatar-picker__title',
-    mode === 'user' ? '我的头像' : '换个形象'));
-  root.append(head);
+  headAddBtn.addEventListener('click', () => openCreate());
+  headSearchBtn.addEventListener('click', () => {
+    searchRow.hidden = !searchRow.hidden;
+    if (!searchRow.hidden) searchInput.focus({ preventScroll: true });
+    else { searchInput.value = ''; renderWall(); }
+  });
+  const searchRow = el('div', 'avatar-picker__search-row');
+  searchRow.hidden = true;
+  const searchInput = el('input', 'avatar-picker__search-input');
+  searchInput.type = 'search';
+  searchInput.placeholder = '搜索';
+  searchInput.setAttribute('aria-label', '搜索好友');
+  searchInput.addEventListener('input', () => renderWall());
+  searchRow.append(searchInput);
 
   // ---------- 沉浸预览 ----------
   const preview = el('section', 'avatar-picker__preview');
@@ -71,21 +123,10 @@ export function mountAvatarPicker(root, props = {}) {
   const previewName = el('p', 'avatar-picker__preview-name');
   const previewTag = el('p', 'avatar-picker__preview-tag');
   preview.append(stageWrap, previewName, previewTag);
-  root.append(preview);
+  if (mode === 'user') root.append(preview);
+  else preview.hidden = true; // 助理模式无沉浸预览，元素保留给状态文案
   let stageHandle = null;
-  if (mode === 'assistant') {
-    try {
-      stageHandle = mountAvatarStage(stageWrap, {
-        src: store.currentAssistant().src, state: 'idle', animate: true, alt: '',
-        videoSrc: store.currentAssistant().liveSrc || '',
-      });
-    } catch (e) {
-      console.error('[avatar-picker] stage 装配失败，回落静态图', e);
-      stageWrap.append(previewImg);
-    }
-  } else {
-    stageWrap.append(previewImg);
-  }
+  stageWrap.append(previewImg);
 
   const status = el('p', 'avatar-picker__status');
   status.setAttribute('role', 'status');
@@ -132,7 +173,7 @@ export function mountAvatarPicker(root, props = {}) {
       say(e?.message || '图片没处理成，换一张试试', 'error');
     }
   });
-  root.append(fileInput);
+  bodyRoot.append(fileInput);
 
   // ---------- AI 生成区（共用，费用确认后才调用线 B） ----------
   const genSection = el('section', 'avatar-picker__gen');
@@ -156,7 +197,7 @@ export function mountAvatarPicker(root, props = {}) {
   const refLabel = el('label', 'avatar-picker__ref');
   const refCheck = el('input');
   refCheck.type = 'checkbox';
-  refLabel.append(refCheck, el('span', '', '用当前形象作参考（保持长相一致）'));
+  refLabel.append(refCheck, el('span', '', '用她现在的样子作参考（保持长相一致）'));
   const feeLine = el('p', 'avatar-picker__fee');
   const genBtn = el('button', 'avatar-picker__gen-btn m-press');
   genBtn.type = 'button';
@@ -268,7 +309,7 @@ export function mountAvatarPicker(root, props = {}) {
     }
   });
 
-  // ---------- 照片生成专属形象（v1.1 追加口径，assistant 专属） ----------
+  // ---------- 照片生成她的形象（v1.1 追加口径，assistant 专属） ----------
   // 同意硬闸三层：①未勾选同意，上传/生成按钮禁用；②点击生成时
   // 代码复查勾选；③store.setPhotoSource 无 consent:true 拒绝入账。
   // 不提供绕过入口。原图与生成图只存手机本地；生成那一刻照片作
@@ -292,7 +333,7 @@ export function mountAvatarPicker(root, props = {}) {
   const photoSection = el('section', 'avatar-picker__gen avatar-picker__photo');
   photoSection.hidden = true;
   const photoIntro = el('p', 'avatar-picker__photo-intro',
-    '上传一张照片，生成只属于你的专属助理形象：多状态图（待机/思考/说话/开心）'
+    '上传一张照片，生成只属于你的助理形象：多状态图（待机/思考/说话/开心）'
     + ' + 活形象动效，生成图会标注「AI 生成」。原图与生成图只存手机本地，'
     + '不上传我们的服务器；生成时照片会作为参考图发给你自己配置的模型供应商。'
     + '随时可一键彻底删除原图与生成图。');
@@ -468,7 +509,7 @@ export function mountAvatarPicker(root, props = {}) {
           + '已停下、后面的状态没有继续调用计费，可稍后重新生成补齐'
           + `${totalCost ? `，本次约 ¥${totalCost}` : ''}`, 'error');
       } else {
-        say(`已生成 ${srcs.length} 张专属形象并启用（AI 生成，活形象动效已开）`
+        say(`已生成 ${srcs.length} 张她的形象并启用（AI 生成，活形象动效已开）`
           + `${totalCost ? `，约 ¥${totalCost}` : ''}`, 'ok');
       }
     } catch (e) {
@@ -490,331 +531,108 @@ export function mountAvatarPicker(root, props = {}) {
   });
 
 
-  // ---------- 助理模式主体 ----------
-  const presetBtns = new Map();
   let generatedWrap = null;
-  let intimacyBtns = new Map();
-  let personaInputEl = null; // 自定义人设输入框（按 bot 分账，切 bot 换她的那份）
-  let personaForId = '';
-  if (mode === 'assistant') {
-    // 未读主动角标数据源（proactive 未读账，读后清归装配层进聊天时）
-    const careEarly = props.proactive || createProactive();
+  // ---------- 好友通讯录（微信式列表，表面无亲密度/当前标记） ----------
+  let companionHandle = null;
+  const VOICE_LABEL = {
+    sweet: '甜妹音', gentle: '温柔姐姐音', mature: '御姐音',
+    cool: '清冷音', soft: '软糯音',
+  };
+  const PRESET_VOICE = {
+    xiaotao: '甜妹音', lanjie: '御姐音', 'tu-er': '软糯音',
+    'xiao-emo': '御姐音', qingchun: '温柔姐姐音', tangtang: '甜妹音',
+    shuangxu: '清冷音', nuanjie: '温柔姐姐音',
+  };
+  function friendList() {
+    const customs = customPersonaStore.list().map((c) => ({
+      id: c.id, name: c.name, tag: c.personality || c.concept,
+      img: c.image, custom: true, voice: VOICE_LABEL[c.voiceStyle] || '甜妹音',
+      concept: c.concept, createdAt: c.createdAt || 0,
+    }));
+    const presets = ASSISTANT_PRESETS.map((preset) => ({
+      id: preset.id, name: preset.name, tag: preset.tag,
+      img: preset.avatarSrc, custom: false,
+      voice: PRESET_VOICE[preset.id] || '甜妹音', concept: preset.tag,
+      createdAt: 0,
+    }));
+    return [...presets, ...customs];
+  }
+  function intimacyOf(id) {
+    try { return createIntimacy().get(id); } catch { return null; }
+  }
+  const wallList = el('div', 'avatar-picker__friend-list');
+  wallList.setAttribute('aria-label', '好友列表');
+  const wallEmpty = el('p', 'avatar-picker__hint avatar-picker__wall-empty');
+  wallEmpty.hidden = true;
+  function renderWall() {
+    if (mode !== 'assistant') return;
+    const q = searchInput.value.trim().toLowerCase();
+    const care = props.proactive || createProactive();
     let unreadByBot = {};
-    try { unreadByBot = careEarly.unreadCounts().byBot; } catch { unreadByBot = {}; }
-    root.append(sectionTitle('预设形象'));
-    const grid = el('div', 'avatar-picker__grid');
-    grid.setAttribute('role', 'radiogroup');
-    grid.setAttribute('aria-label', '选择预设形象');
-    for (const preset of ASSISTANT_PRESETS) {
-      const b = el('button', 'avatar-picker__tile m-press-soft');
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.dataset.preset = preset.id;
-      const img = el('img', 'avatar-picker__tile-img');
-      img.src = preset.heroSrc;
-      img.alt = '';
-      img.loading = 'lazy';
-      const check = el('span', 'avatar-picker__tile-mark');
-      check.append(iconEl('check'));
-      b.append(img, check,
-        el('span', 'avatar-picker__tile-name', preset.name),
-        el('small', 'avatar-picker__tile-tag', preset.tag));
-      const unread = unreadByBot[preset.id] || 0;
-      if (unread > 0) {
-        const badge = el('i', 'avatar-picker__tile-badge', unread > 99 ? '99+' : String(unread));
-        badge.setAttribute('aria-hidden', 'true');
-        b.append(badge);
-        b.setAttribute('aria-label', `${preset.name}，她主动找了你 ${unread} 次还没看`);
-      }
-      b.addEventListener('click', () => {
-        try {
-          store.setPreset(preset.id);
-          promptInput.value = preset.genPrompt;
-          say(`已换成${preset.name}，人设语气同步切换`, 'ok');
-        } catch (e) { say(e?.message || '没换成', 'error'); }
+    try { unreadByBot = care.unreadCounts().byBot; } catch { unreadByBot = {}; }
+    const prefs = friendPrefs.all();
+    const friends = friendList()
+      .filter((f) => !q || f.name.toLowerCase().includes(q)
+        || String(f.tag || '').toLowerCase().includes(q))
+      .sort((a, b) => {
+        const pa = prefs[a.id] || {}; const pb = prefs[b.id] || {};
+        if (!!pa.pinned !== !!pb.pinned) return pa.pinned ? -1 : 1;
+        return (pb.addedAt || b.createdAt || 0) - (pa.addedAt || a.createdAt || 0);
       });
-      presetBtns.set(preset.id, b);
-      grid.append(b);
-    }
-    root.append(grid);
-    root.append(el('p', 'avatar-picker__hint',
-      '选好后首页、聊天头像、抽屉全 App 同步；人设语气随形象切换。上传/生成的图只换长相，名字与人设跟随当前预设。'));
-
-    generatedWrap = el('div', 'avatar-picker__generated');
-    root.append(generatedWrap);
-
-    // 亲密程度（D 线契约 sa_intimacy_mode，默认普通助理）
-    root.append(sectionTitle('相处模式'));
-    const seg = el('div', 'avatar-picker__modes');
-    seg.setAttribute('role', 'radiogroup');
-    seg.setAttribute('aria-label', '亲密程度');
-    for (const [value, label, sub] of [
-      ['assistant', '普通助理', '专业可靠'],
-      ['companion', '暧昧陪伴', '亲近撩人，有分寸'],
-    ]) {
-      const b = el('button', 'avatar-picker__mode-btn m-press-soft');
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.dataset.intimacy = value;
-      b.append(el('b', '', label), el('small', '', sub));
-      b.addEventListener('click', () => {
-        try {
-          store.setIntimacy(value);
-          say(value === 'companion' ? '暧昧陪伴已开，语气会更亲近' : '已切回普通助理', 'ok');
-        } catch (e) { say(e?.message || '没切成', 'error'); }
-      });
-      intimacyBtns.set(value, b);
-      seg.append(b);
-    }
-    root.append(seg);
-
-    // 主动关怀（P0-③）：默认关，用户主动开；分信号可关；
-    // 深夜 23:00–07:00 静默、每天最多 3 条、间隔至少 2 小时（proactive 闸门）。
-    root.append(sectionTitle('主动惦记'));
-    const care = careEarly;
-    const careRows = el('div', 'avatar-picker__care');
-    const careToggle = (label, sub, get, set) => {
-      const row = el('button', 'avatar-picker__care-row m-press-soft');
+    wallList.replaceChildren();
+    for (const f of friends) {
+      const pref = prefs[f.id] || {};
+      const row = el('button',
+        `avatar-picker__friend-row m-press-soft${pref.pinned ? ' avatar-picker__friend-row--pinned' : ''}`);
       row.type = 'button';
-      row.setAttribute('role', 'switch');
-      const paint = () => row.setAttribute('aria-checked', get() ? 'true' : 'false');
-      row.append(el('span', 'avatar-picker__care-text',
-        ''), el('span', 'avatar-picker__care-switch'));
-      row.firstChild.append(el('b', '', label), el('small', '', sub));
-      row.addEventListener('click', async () => { await set(!get()); paint(); });
-      paint();
-      return row;
-    };
-    const requestCarePerm = async (id) => {
-      const native = globalThis.Capacitor?.Plugins?.Secretary;
-      if (!native?.requestPermission) { say('这台设备不支持读本地数据', 'error'); return false; }
-      try {
-        const r = await native.requestPermission({ id });
-        return !r?.status || r.status === 'granted';
-      } catch { return false; }
-    };
-    const greeting = props.greeting || createGreeting();
-    careRows.append(
-      careToggle('进 App 主动问候', '打开 App 或切回来时她先开口，结合时段/日程/天气；同日每时段至多一次',
-        () => greeting.settings().enabled,
-        (on) => {
-          greeting.updateSettings({ enabled: on });
-          say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
-        }),
-      careToggle('沉默时她先开口', '在 App 里 25 分钟没跟她说话她先开口；亲密度心动档 15 分钟、专属档 10 分钟；深夜 23 点后静默',
-        () => greeting.settings().silence,
-        (on) => {
-          greeting.updateSettings({ silence: on });
-          say(on ? '好，冷场了她会先开口' : '已关，沉默时她不再主动开口', 'ok');
-        }),
-      careToggle('情绪高点主动发', '她开心、低落或紧绷时主动跟你说一句（App 内卡片，不发通知）',
-        () => greeting.settings().emotion,
-        (on) => {
-          greeting.updateSettings({ emotion: on });
-          say(on ? '好，她情绪上来会主动找你' : '已关，她不再因情绪主动开口', 'ok');
-        }),
-      careToggle('饭点下班关心你', '午饭/晚饭/下班等时段到点，她主动关心一句（App 内卡片）',
-        () => greeting.settings().timeContext,
-        (on) => {
-          greeting.updateSettings({ timeContext: on });
-          say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
-        }),
-      careToggle('主动开口时出声', '默认关；只在 App 前台出声（后台只发通知不出声），需自动朗读开着（手动档不出声，卡片会明说）、深夜静默不出声；打开先试听一句',
-        () => greeting.settings().speak,
-        async (on) => {
-          greeting.updateSettings({ speak: on });
-          if (!on) { say('已关，她主动开口只出文字', 'ok'); return; }
-          // 试听一句：出声链路当场验证，模型没下好等失败明说不假装能念
-          const speak = globalThis.__saVoice?.speak;
-          if (typeof speak !== 'function') {
-            say('开关开了，但这个安装包还没有语音，她主动开口时只出文字；更新 App 后能出声', 'error');
-            return;
-          }
-          try {
-            await speak('是我，主动找你的时候，我就这样叫你');
-            // 试听是手动点播照念；ttsMode fail-closed 同口径
-            // （I线 P2）：手动档/读不出来（垃圾值/读失败）时她
-            // 主动开口不出声，明说不误导，不许读不到按自动。
-            const ttsMode = readTtsMode(localStorage);
-            say(ttsMode === 'manual'
-              ? '试听念出来了；但自动朗读现在是手动档，她主动开口时只出文字（卡片会明说），切到自动朗读才会念'
-              : ttsMode === 'unknown'
-                ? '试听念出来了；但朗读模式读不出来（设置可能损坏），她主动开口时先只出文字，去语音里点自动朗读开关重新选一下才会念'
-                : '好，她主动开口时会这样出声叫你（只在 App 前台）',
-            ttsMode === 'auto' ? 'ok' : 'error');
-          } catch (e) {
-            say(`开关开了，但刚才没念出来：${e?.message || '语音没准备好'}。她主动开口时先出文字`, 'error');
-          }
-        }),
-      careToggle('吃醋联动', '每位形象独立聊天线；开后你切去找别人，她可能在朋友圈吃醋发一条（不看你们的私聊）',
-        () => loadJealousy(localStorage).enabled,
-        (on) => {
-          saveJealousy(localStorage, on);
-          say(on ? '吃醋联动开啦，她们会互相惦记' : '已关，各聊各的互不打扰', 'ok');
-        }),
-      careToggle('让她主动惦记我', '久未聊、提醒、日程、重要短信、天气变化时轻轻叫你',
-        () => care.settings().enabled,
-        async (on) => {
-          if (on) {
-            // 开启先要通知权限，没权限明说不假装开着
-            const native = globalThis.Capacitor?.Plugins?.Secretary;
-            if (native?.requestPermission) {
-              try {
-                const r = await native.requestPermission({ id: 'notifications' });
-                if (r?.status && r.status !== 'granted') {
-                  say('通知权限没给，她叫不到你；去系统设置开通知再来', 'error');
-                  return;
-                }
-              } catch { /* 权限桥异常不拦开启，投递时会明说 */ }
-            }
-          }
-          care.updateSettings({ enabled: on });
-          say(on ? '好，她会惦记你了：深夜静默、每天最多 3 条' : '已关，她不会主动打扰', 'ok');
-        }),
-      careToggle('被冷落的她也会惦记你', '久未聊的非当前形象偶尔主动找你（至少 12 小时没聊），通知点开直达她、未读角标攒在她头像上；和当前形象共用每天上限，不刷屏',
-        () => care.settings().haremIdle,
-        (on) => {
-          care.updateSettings({ haremIdle: on });
-          say(on ? '好，被冷落的她久了也会惦记你（共用每天上限）' : '已关，只有当前形象会主动找你', 'ok');
-        }),
-      careToggle('久未聊想念', '超过 8 小时没聊问候一句；亲密度心动档 5 小时、专属档 4 小时就惦记',
-        () => care.settings().signals.idle,
-        (on) => care.updateSettings({ signals: { idle: on } })),
-      careToggle('提醒与任务报信', '提醒到点、后台任务办完时报信',
-        () => care.settings().signals.reminder && care.settings().signals.task,
-        (on) => care.updateSettings({ signals: { reminder: on, task: on } })),
-      careToggle('深夜催睡', '22:30 后还聊着时催你休息，23 点后静默',
-        () => care.settings().signals['late-night'],
-        (on) => care.updateSettings({ signals: { 'late-night': on } })),
-      careToggle('情绪高点发通知', '不在 App 里时，她开心/低落/紧绷也发一条通知找你（需先开主动惦记）',
-        () => care.settings().signals.emotion,
-        (on) => care.updateSettings({ signals: { emotion: on } })),
-      careToggle('饭点下班发通知', '不在 App 里时，饭点/下班时段发通知关心你（需先开主动惦记）',
-        () => care.settings().signals['time-context'],
-        (on) => care.updateSettings({ signals: { 'time-context': on } })),
-      // 本地情境四路：逐项开关，开启时才申请对应权限；拒绝明说降级。
-      careToggle('知道我的日程', '读本地日历提前预告下一场；日程标题会告诉她（发给你的模型）',
-        () => care.settings().signals.calendar,
-        async (on) => {
-          if (on && !(await requestCarePerm('calendar'))) {
-            say('日历权限没给，她看不到日程；可去系统设置 > 权限里开，其余照常', 'error'); return;
-          }
-          care.updateSettings({ signals: { calendar: on } });
-          say(on ? '好，下一场日程会提前叫你' : '已关，她不再看日程', 'ok');
-        }),
-      careToggle('帮我留意重要短信', '本地识别快递/账单/重要短信提醒你看，正文和验证码永不上传',
-        () => care.settings().signals.sms,
-        async (on) => {
-          if (on && !(await requestCarePerm('sms'))) {
-            say('短信权限没给，她不会读短信；可去系统设置 > 权限里开，其余照常', 'error'); return;
-          }
-          care.updateSettings({ signals: { sms: on } });
-          say(on ? '好，有快递或重要短信我提醒你' : '已关，她不再看短信', 'ok');
-        }),
-      careToggle('出门前说天气', '需要位置权限：用公里级粗位置查天气，下雨降温提前说',
-        () => care.settings().signals.weather,
-        async (on) => {
-          if (on && !(await requestCarePerm('location'))) {
-            say('位置权限没给，查不了你那边的天气；可去系统设置 > 权限里开，其余照常', 'error'); return;
-          }
-          care.updateSettings({ signals: { weather: on } });
-          say(on ? '好，下雨降温我提前说' : '已关，不再报天气', 'ok');
-        }),
-      careToggle('到家跟我打招呼', '用你设的位置提醒围栏判断到家/出门，不记轨迹',
-        () => care.settings().signals.place,
-        (on) => {
-          care.updateSettings({ signals: { place: on } });
-          say(on ? '好，到家出门我招呼你（先在秘书里设好位置提醒）' : '已关', 'ok');
-        }),
-    );
-    // 暂停/恢复 + 频率账提关怀区顶部（先看到能不能停、今天几次，
-    // 再往下是分项开关）。暂停走装配层同一通路事件：世代作废在途
-    // 生成/预约 + 原生预约立即取消；装配层不在场时本地直达原生取消。
-    const ledgerLine = el('p', 'avatar-picker__ledger');
-    const pauseBtn = el('button', 'avatar-picker__pause-today m-press-soft');
-    pauseBtn.type = 'button';
-    const paintLedger = () => {
-      const pid = store.currentAssistant().presetId;
-      const gl = greeting.ledger(pid);
-      const pl = care.ledger();
-      // 两本账拆行（J线 P2）：问候账一行、通知账一行，不挤
-      // 一行分号串；静默时段只报一遍——问候账已报则通知账
-      // 省静默段，问候关着没报静默时通知账照报。
-      const greetLine = formatGreetingLedger(gl);
-      const careLine = pl.enabled
-        ? formatProactiveLedger(pl, Date.now(), { quiet: !greetLine.includes('静默') })
-        : '';
-      ledgerLine.textContent = [greetLine, careLine].filter(Boolean).join('\n');
-      const paused = gl.pausedToday || pl.pausedToday;
-      pauseBtn.textContent = paused ? '恢复今天的主动' : '暂停今天的主动';
-      pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
-    };
-    pauseBtn.addEventListener('click', async () => {
-      const pid = store.currentAssistant().presetId;
-      const paused = greeting.ledger(pid).pausedToday || care.ledger().pausedToday;
-      const wantPause = !paused;
-      // 同步段：先落暂停态+刷 UI（不让用户等原生往返才看到生效）
-      const detail = { paused: wantPause, handled: false, resultPromise: null };
-      try {
-        const ev = new Event('sa:proactive-pause');
-        ev.detail = detail;
-        (globalThis.window || globalThis).dispatchEvent?.(ev);
-      } catch { /* 事件通路不可用走本地直达 */ }
-      let result;
-      if (detail.handled && detail.resultPromise) {
-        paintLedger();
-        result = await detail.resultPromise;
-      } else {
-        // 装配层不在场：本地落盘 + 直达原生预约取消，不等下轮评估
-        const g = wantPause ? greeting.pauseToday() : greeting.resumeToday();
-        const c = wantPause ? care.pauseToday() : care.resumeToday();
-        paintLedger();
-        let nativeOk = true;
-        // 明日预约保留账时不取消原生（与装配层同口径，I线 P1）
-        if (wantPause && !c?.retainedWake) {
-          const native = globalThis.Capacitor?.Plugins?.Secretary;
-          if (native?.scheduleCare) {
-            try { await native.scheduleCare({ fireAt: 0 }); }
-            catch { nativeOk = false; }
-          }
-        }
-        result = { ok: g?.ok !== false && c?.ok !== false, nativeOk };
+      if (f.custom) row.dataset.customPersona = f.id;
+      else row.dataset.preset = f.id;
+      row.dataset.friendId = f.id;
+      const unread = unreadByBot[f.id] || 0;
+      row.setAttribute('aria-label',
+        `${f.name}的资料${unread ? `，${unread} 条未读` : ''}${pref.muted ? '，免打扰' : ''}`);
+      const avWrap = el('span', 'avatar-picker__friend-avwrap');
+      const img = el('img', 'avatar-picker__friend-avatar');
+      img.src = f.img; img.alt = ''; img.loading = 'lazy';
+      avWrap.append(img);
+      if (unread > 0) {
+        const badge = el('i',
+          `avatar-picker__tile-badge${pref.muted ? ' avatar-picker__tile-badge--muted' : ''}`,
+          pref.muted ? '' : (unread > 99 ? '99+' : String(unread)));
+        badge.setAttribute('aria-hidden', 'true');
+        avWrap.append(badge);
       }
-      paintLedger();
-      if (!result?.ok) {
-        say(wantPause
-          ? '暂停没存上（存储可能满了），她今天可能还会主动找你，再点一次试试'
-          : '恢复没存上，再点一次试试', 'error');
-      } else if (wantPause && result.nativeOk === false) {
-        say('今天的主动已暂停，但系统里那条预约没取消成，关掉 App 后可能还会收到一条；打开 App 后会再清', 'error');
-      } else {
-        say(wantPause ? '好，今天她不再主动找你了，明天自动恢复'
-          : '好，今天她又会主动惦记你了', 'ok');
+      const tx = el('span', 'avatar-picker__friend-tx');
+      tx.append(el('b', 'avatar-picker__friend-name', f.name),
+        el('small', 'avatar-picker__friend-tag', f.tag || ''));
+      row.append(avWrap, tx);
+      if (pref.muted) {
+        row.append(iconEl('bell', { className: 'avatar-picker__friend-muted-ic' }));
       }
+      row.addEventListener('click', () => openProfile(f.id));
+      wallList.append(row);
+    }
+    wallEmpty.hidden = friends.length > 0;
+    wallEmpty.textContent = q ? `没找到叫「${searchInput.value.trim()}」的好友` : '';
+  }
+  if (mode === 'assistant') {
+    bodyRoot.append(preview, searchRow, wallList, wallEmpty);
+    generatedWrap = el('div', 'avatar-picker__generated');
+    bodyRoot.append(generatedWrap);
+    // 陪伴开关默认收起（表面列表不堆开关），点开才展开；设置页同账
+    companionHandle = mountCompanionSettings({
+      store, proactive: props.proactive, greeting: props.greeting, say,
     });
-    paintLedger();
-    root.append(pauseBtn, ledgerLine, careRows);
-    root.append(el('p', 'avatar-picker__hint',
-      '进 App 问候、沉默开场、情绪与时段关心默认开（App 内卡片，不发通知，每位形象每天最多 6 次、深夜 23:00–07:00 静默）；主动通知默认关，开启后深夜静默，全形象合计每天最多 3 条（被冷落形象的惦记也算在内，提醒/日程这类要紧事最多多发 2 条）、间隔至少 2 小时，触发时刻带一点随机不踩整点。短信正文永不上传；日程标题会告诉她；天气只用公里级粗位置。'));
-    // 自定义人设（空=跟随所选形象独立人设包；填了按你的来）
-    root.append(sectionTitle('她的人设'));
-    root.append(el('p', 'avatar-picker__hint',
-      '每个形象是独立的她：人设、相处模式、聊天、亲密度、心情、朋友圈都各记各的。这里写的是当前形象的专属人设，只对她生效；清空恢复跟随她的人设包。'));
-    const personaInput = el('textarea', 'avatar-picker__persona-input');
-    personaInputEl = personaInput;
-    personaForId = store.currentAssistant().presetId;
-    personaInput.rows = 4; personaInput.maxLength = 2000;
-    personaInput.placeholder = '留空跟随形象人设；或写你想要的她：性格、语气、怎么称呼你…';
-    personaInput.setAttribute('aria-label', '自定义人设');
-    personaInput.value = store.getState().personaText || '';
-    const personaSave = el('button', 'avatar-picker__name-save m-press', '保存人设');
-    personaSave.type = 'button';
-    personaSave.addEventListener('click', () => {
-      try { store.setPersonaText(personaInput.value);
-        say(personaInput.value.trim() ? '人设已保存，她按这个来' : '已恢复跟随形象人设', 'ok');
-      } catch (e) { say(e?.message || '人设没存上', 'error'); }
-    });
-    root.append(personaInput, personaSave);
+    companionHandle.el.hidden = true;
+    const companionEntry = actionRow('heart', '陪伴与主动',
+      '她主动找你的节奏，点开调整', () => {
+        companionHandle.el.hidden = !companionHandle.el.hidden;
+        if (!companionHandle.el.hidden) companionHandle.refresh();
+      });
+    bodyRoot.append(companionEntry, companionHandle.el);
+    bodyRoot.append(sectionTitle('形象工具'));
+    bodyRoot.append(el('p', 'avatar-picker__hint',
+      '下面三件作用于正在聊的好友：换她的长相，不换她的人设和聊天记录。'));
   }
 
   // ---------- 用户模式主体 ----------
@@ -870,7 +688,7 @@ export function mountAvatarPicker(root, props = {}) {
   rows.setAttribute('aria-label', mode === 'user' ? '头像操作' : '形象操作');
   rows.append(
     actionRow('image', '上传图片', '方裁压缩后只存手机本地', () => fileInput.click()),
-    actionRow('sparkles', 'AI 生成专属形象', '用你的模型 API，费用确认后才生成', () => {
+    actionRow('sparkles', 'AI 生成她的形象', '用你的模型 API，费用确认后才生成', () => {
       genSection.hidden = !genSection.hidden;
       if (!genSection.hidden) {
         if (!promptInput.value.trim()) {
@@ -882,11 +700,15 @@ export function mountAvatarPicker(root, props = {}) {
         promptInput.focus({ preventScroll: true });
       }
     }),
-    ...(mode === 'assistant' ? [actionRow('camera', '照片生成专属形象',
-      '上传照片生成多状态形象，须本人或已获肖像本人同意', () => {
-        photoSection.hidden = !photoSection.hidden;
-        if (!photoSection.hidden) paintPhoto();
-      })] : []),
+    ...(mode === 'assistant' ? [
+      actionRow('camera', '照片生成她的形象',
+        '上传照片生成多状态形象，须本人或已获肖像本人同意', () => {
+          photoSection.hidden = !photoSection.hidden;
+          if (!photoSection.hidden) paintPhoto();
+        }),
+      actionRow('chat', '导入聊天记录生成好友',
+        '微信/QQ 记录本地解析，提炼她的人设', () => openImport()),
+    ] : []),
     actionRow('undo', '恢复默认', mode === 'user' ? '昵称与头像回到默认' : '回到主题默认形象', () => {
       try {
         if (mode === 'user') { store.resetUser(); nameInput.value = ''; }
@@ -895,7 +717,681 @@ export function mountAvatarPicker(root, props = {}) {
       } catch (e) { say(e?.message || '没恢复成', 'error'); }
     }),
   );
-  root.append(rows, genSection, ...(mode === 'assistant' ? [photoSection] : []), status);
+  bodyRoot.append(rows, genSection, ...(mode === 'assistant' ? [photoSection] : []));
+  if (mode === 'assistant') root.append(wallView, profileView, createView, importView, status);
+  else root.append(status);
+
+  // ---------- 好友资料页 + 通话浮层 ----------
+  // 表面像微信资料页：头像/名字/一句话 + 动作 + 列表行；
+  // 亲密度只放在页面深处（开关与人设之后），不进表面层级。
+  let profileFriendId = '';
+  function gotoRoute(route) {
+    if (typeof props.onGoto === 'function') props.onGoto(route);
+    else location.hash = `#/${route}`;
+  }
+  function openChatWith(id) {
+    try { store.setPreset(id); } catch (e) { say(e?.message || '没切换成', 'error'); return; }
+    gotoRoute('chat');
+  }
+  function switchRow(label, sub, on, onToggle) {
+    const row = el('button', 'avatar-picker__care-row m-press-soft');
+    row.type = 'button';
+    row.setAttribute('role', 'switch');
+    row.setAttribute('aria-checked', String(on));
+    row.setAttribute('aria-label', label);
+    const tx = el('span', 'avatar-picker__care-text');
+    tx.append(el('b', '', label), el('small', '', sub));
+    row.append(tx, el('span', 'avatar-picker__care-switch'));
+    row.addEventListener('click', () => onToggle(!on));
+    return row;
+  }
+  function openProfile(id) {
+    profileFriendId = id;
+    renderProfile(id);
+    showView('profile');
+  }
+  function renderProfile(id, { keepScroll = false } = {}) {
+    const f = friendList().find((x) => x.id === id);
+    if (!f) { showView('wall'); return; }
+    const pref = friendPrefs.get(id);
+    const scroll = keepScroll ? root.scrollTop : 0;
+    profileView.replaceChildren();
+    const hero = el('section', 'avatar-picker__profile-hero');
+    const heroImg = el('img', 'avatar-picker__profile-hero-img');
+    heroImg.src = f.custom ? f.img
+      : (ASSISTANT_PRESETS.find((x) => x.id === id)?.heroSrc || f.img);
+    heroImg.alt = '';
+    const touchChip = el('button', 'avatar-picker__touch-chip m-press-soft');
+    touchChip.type = 'button';
+    touchChip.append(iconEl('hand'), el('span', '', '摸摸她试试'));
+    touchChip.addEventListener('click', () => {
+      try { store.setPreset(id); } catch { /* 切不过也去互动页 */ }
+      gotoRoute('touch');
+    });
+    const heroTx = el('div', 'avatar-picker__profile-hero-tx');
+    heroTx.append(el('h2', 'avatar-picker__profile-name', f.name),
+      el('p', 'avatar-picker__profile-tag', f.tag || ''));
+    hero.append(heroImg, touchChip, heroTx);
+    profileView.append(hero);
+    const actions = el('div', 'avatar-picker__profile-actions');
+    const act = (icon, label, fn) => {
+      const b = el('button', 'avatar-picker__profile-act m-press-soft');
+      b.type = 'button';
+      b.append(iconEl(icon), el('span', '', label));
+      b.addEventListener('click', fn);
+      return b;
+    };
+    actions.append(
+      act('chat', '聊天', () => openChatWith(id)),
+      act('mic', '语音通话', () => openCall(f)),
+      act('sparkles', '换装生图', () => {
+        try { store.setPreset(id); } catch { /* 工具区明说 */ }
+        showView('wall');
+        genSection.hidden = false;
+        if (!promptInput.value.trim()) promptInput.value = store.currentAssistant().genPrompt;
+        paintGen();
+        genSection.scrollIntoView?.({ block: 'start' });
+      }),
+      act('image', '她的动态', () => {
+        try { store.setPreset(id); } catch { /* 动态页按当前好友筛 */ }
+        gotoRoute('moments');
+      }),
+    );
+    profileView.append(actions);
+    let momentCount = 0; let latestMoment = '';
+    try {
+      const posts = createMoments().list().filter((post) => post.personaId === id);
+      momentCount = posts.length;
+      latestMoment = posts[0]?.text || '';
+    } catch { momentCount = 0; }
+    profileView.append(actionRow('image', '她的动态',
+      momentCount ? `${momentCount} 条 · ${latestMoment.slice(0, 24)}` : '她还没发过动态',
+      () => { try { store.setPreset(id); } catch { /* 同上 */ } gotoRoute('moments'); }));
+    const voiceRow = el('div', 'avatar-picker__row avatar-picker__row--static');
+    const voiceTx = el('span', 'avatar-picker__row-tx');
+    voiceTx.append(el('b', '', '她的声音'),
+      el('small', '', `${f.voice} · 聊天里点朗读就是这个声音`));
+    voiceRow.append(iconEl('mic', { className: 'avatar-picker__row-ic' }), voiceTx);
+    profileView.append(voiceRow);
+    profileView.append(sectionTitle('相处模式'));
+    const seg = el('div', 'avatar-picker__modes');
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', `${f.name}的相处模式`);
+    for (const [value, label, sub] of [
+      ['assistant', '普通助理', '专业可靠'],
+      ['companion', '暧昧陪伴', '亲近撩人，有分寸'],
+    ]) {
+      const b = el('button', 'avatar-picker__mode-btn m-press-soft');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.dataset.intimacy = value;
+      const on = store.getIntimacy(id) === value;
+      b.setAttribute('aria-checked', String(on));
+      b.dataset.on = String(on);
+      b.append(el('b', '', label), el('small', '', sub));
+      b.addEventListener('click', () => {
+        try {
+          store.setIntimacy(value, id);
+          say(value === 'companion' ? `${f.name}切到暧昧陪伴了` : `${f.name}切回普通助理`, 'ok');
+          renderProfile(id, { keepScroll: true });
+        } catch (e) { say(e?.message || '没切成', 'error'); }
+      });
+      seg.append(b);
+    }
+    profileView.append(seg);
+    profileView.append(
+      switchRow('置顶好友', '她会排在消息列表最前面', pref.pinned, (on) => {
+        try { friendPrefs.setPinned(id, on); } catch (e) { say(e.message, 'error'); return; }
+        say(on ? `已置顶${f.name}` : `已取消置顶${f.name}`, 'ok');
+        renderProfile(id, { keepScroll: true }); renderWall();
+      }),
+      switchRow('消息免打扰', '她找你时不弹通知，未读只留灰点', pref.muted, (on) => {
+        try { friendPrefs.setMuted(id, on); } catch (e) { say(e.message, 'error'); return; }
+        say(on ? `${f.name}已免打扰` : `${f.name}恢复提醒`, 'ok');
+        renderProfile(id, { keepScroll: true }); renderWall();
+      }),
+    );
+    profileView.append(sectionTitle('她的人设'));
+    profileView.append(el('p', 'avatar-picker__hint',
+      `这里写的是${f.name}的人设，只对她生效；清空恢复跟随她的人设包。`));
+    const personaInput = el('textarea', 'avatar-picker__persona-input');
+    personaInput.rows = 4; personaInput.maxLength = 2000;
+    personaInput.dataset.personaEdit = '1';
+    personaInput.placeholder = '留空跟随她的人设；或写你想要的她：性格、语气、怎么称呼你…';
+    personaInput.setAttribute('aria-label', `${f.name}的自定义人设`);
+    personaInput.value = store.getState().personaTexts?.[id] || '';
+    const personaSave = el('button', 'avatar-picker__name-save m-press', '保存人设');
+    personaSave.type = 'button';
+    personaSave.addEventListener('click', () => {
+      try {
+        store.setPersonaText(personaInput.value, id);
+        say(personaInput.value.trim() ? '人设已保存，她按这个来' : '已恢复跟随她的人设', 'ok');
+      } catch (e) { say(e?.message || '人设没存上', 'error'); }
+    });
+    profileView.append(personaInput, personaSave);
+    // 亲密度深处区：只在资料页底部，不进任何表面列表
+    const iv = intimacyOf(id);
+    const deep = el('section', 'avatar-picker__profile-deep');
+    deep.append(sectionTitle('你们的相处'));
+    const bar = el('span', 'avatar-picker__intimacy-bar');
+    const fill = el('span', 'avatar-picker__intimacy-fill');
+    fill.style.width = `${iv ? Math.round((iv.score / 999) * 100) : 0}%`;
+    bar.append(fill);
+    deep.append(
+      el('p', 'avatar-picker__hint', iv
+        ? `亲密度 ${iv.score} · ${iv.levelName} · 聊过 ${iv.turns} 轮 · 她记住你 ${iv.facts} 件事`
+        : '还没开始聊，慢慢来'),
+      bar);
+    profileView.append(deep);
+    const danger = el('section', 'avatar-picker__profile-danger');
+    if (f.custom) {
+      const delBtn = el('button', 'avatar-picker__delete-friend m-press-soft', '删除好友');
+      delBtn.type = 'button';
+      const confirm = el('div', 'avatar-picker__confirm');
+      confirm.hidden = true;
+      const confirmTx = el('p', 'avatar-picker__confirm-tx',
+        `删掉${f.name}？她的形象和人设包会删掉，聊天记录保留在本地但不再出现在列表里。这个操作不可恢复。`);
+      const yes = el('button', 'avatar-picker__confirm-yes m-press', '确认删除');
+      yes.type = 'button';
+      const no = el('button', 'avatar-picker__confirm-no m-press-soft', '取消');
+      no.type = 'button';
+      confirm.append(confirmTx, yes, no);
+      delBtn.addEventListener('click', () => {
+        confirm.hidden = false;
+        no.focus({ preventScroll: true });
+      });
+      no.addEventListener('click', () => { confirm.hidden = true; delBtn.focus(); });
+      yes.addEventListener('click', () => {
+        try {
+          customPersonaStore.remove(id);
+          friendPrefs.remove(id);
+          if (store.getState().presetId === id) store.setPreset('xiaotao');
+          say(`已删除好友${f.name}`, 'ok');
+          profileFriendId = '';
+          showView('wall');
+          renderWall();
+        } catch (e) { say(e?.message || '没删掉', 'error'); }
+      });
+      danger.append(delBtn, confirm);
+    } else {
+      danger.append(el('p', 'avatar-picker__hint',
+        `${f.name}是内置好友，不能删除；不想被打扰可以开上面的免打扰。`));
+    }
+    profileView.append(danger);
+    if (keepScroll) root.scrollTop = scroll;
+  }
+
+  // 通话浮层：真计时 + 真 TTS 招呼 + 挂断停播；双工循环未做不假装。
+  let callTimer = null;
+  function openCall(f) {
+    closeCall();
+    const overlay = el('section', 'avatar-picker__call');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-label', `和${f.name}语音通话`);
+    const img = el('img', 'avatar-picker__call-img');
+    img.src = f.custom ? f.img
+      : (ASSISTANT_PRESETS.find((x) => x.id === f.id)?.heroSrc || f.img);
+    img.alt = '';
+    const name = el('h2', 'avatar-picker__call-name', f.name);
+    const state = el('p', 'avatar-picker__call-state', '正在接通…');
+    const quote = el('p', 'avatar-picker__call-quote',
+      `“${f.custom ? '是我，刚来到你身边，声音先认一下。' : '是我。先听听我的声音，想聊什么慢慢说。'}”`);
+    const btns = el('div', 'avatar-picker__call-btns');
+    let muted = false;
+    const mkBtn = (icon, label, fn, cls = '') => {
+      const b = el('button', `avatar-picker__call-btn m-press-soft ${cls}`);
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      b.append(iconEl(icon), el('small', '', label));
+      b.addEventListener('click', () => fn(b));
+      return b;
+    };
+    const muteBtn = mkBtn('mic', '静音', (b) => {
+      muted = !muted;
+      b.dataset.on = String(muted);
+      b.querySelector('small').textContent = muted ? '已静音' : '静音';
+      if (muted) globalThis.__saVoice?.stopSpeaking?.();
+      state.textContent = muted ? '已静音，她听不到你这边' : '通话中';
+    });
+    const speakerBtn = mkBtn('bell', '扬声器', (b) => {
+      const on = b.dataset.on !== 'true';
+      b.dataset.on = String(on);
+      state.textContent = on ? '扬声器已开' : '通话中';
+    });
+    speakerBtn.dataset.on = 'true';
+    const hangBtn = mkBtn('x', '挂断', () => closeCall(), 'avatar-picker__call-btn--hang');
+    const videoBtn = mkBtn('camera', '视频', () => {
+      state.textContent = '视频通话还没开通，先语音陪你';
+    });
+    btns.append(muteBtn, speakerBtn, hangBtn, videoBtn);
+    overlay.append(img, name, state, quote, btns);
+    root.append(overlay);
+    overlay.dataset.callOverlay = '1';
+    const startedAt = Date.now();
+    const tick = () => {
+      const sec = Math.floor((Date.now() - startedAt) / 1000);
+      if (!muted) {
+        state.textContent = `通话中 · ${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+      }
+    };
+    setTimeout(() => {
+      if (!overlay.isConnected) return;
+      tick();
+      callTimer = setInterval(tick, 1000);
+      const speak = globalThis.__saVoice?.speak;
+      if (typeof speak === 'function') {
+        speak(`是我，${f.name}。想聊什么，慢慢说，我听着呢。`).catch(() => {
+          if (overlay.isConnected) state.textContent = '通话中 · 语音没念出来，先打字聊也行';
+        });
+      } else {
+        state.textContent = '通话中 · 这个安装包还没语音引擎，她先用文字陪你';
+      }
+    }, 600);
+    hangBtn.focus({ preventScroll: true });
+  }
+  function closeCall() {
+    if (callTimer) { clearInterval(callTimer); callTimer = null; }
+    globalThis.__saVoice?.stopSpeaking?.();
+    root.querySelector('[data-call-overlay="1"]')?.remove();
+  }
+
+  // ---------- 创建好友（描述 → 选图 → 她来了） ----------
+  const PERSONALITY_CHIPS = ['温柔', '有主见', '会撒娇', '御姐', '清纯', '粘人', '毒舌', '治愈'];
+  const createState = {
+    step: 1, name: '', desc: '', chips: new Set(), voiceStyle: 'gentle',
+    candidates: [], selected: 0, generating: false, feeArmed: false,
+    persona: null, greeting: '',
+  };
+  function openCreate(prefill = {}) {
+    createState.step = 1;
+    createState.candidates = [];
+    createState.selected = 0;
+    createState.feeArmed = false;
+    createState.persona = null;
+    if (prefill.desc) createState.desc = prefill.desc;
+    if (prefill.name) createState.name = prefill.name;
+    renderCreate();
+    showView('create');
+  }
+  function stepsHead(step, title) {
+    const wrap = el('div', 'avatar-picker__steps');
+    wrap.append(el('h2', 'avatar-picker__steps-title', title));
+    const row = el('div', 'avatar-picker__steps-row');
+    ['1 描述她', '2 生成候选', '3 定版'].forEach((label, i) => {
+      const s = el('span', 'avatar-picker__step', label);
+      s.dataset.on = String(i + 1 === step);
+      s.dataset.done = String(i + 1 < step);
+      row.append(s);
+      if (i < 2) row.append(el('i', 'avatar-picker__step-line'));
+    });
+    wrap.append(row);
+    return wrap;
+  }
+  function renderCreate() {
+    createView.replaceChildren();
+    if (createState.step === 1) renderCreateDescribe();
+    else if (createState.step === 2) renderCreatePick();
+    else renderCreateDone();
+  }
+  function renderCreateDescribe() {
+    createView.append(stepsHead(1, '加一位新好友'));
+    const nameInput = el('input', 'avatar-picker__create-name');
+    nameInput.type = 'text'; nameInput.maxLength = 12;
+    nameInput.placeholder = '给她起个名字（可留空）';
+    nameInput.setAttribute('aria-label', '新好友名字');
+    nameInput.value = createState.name;
+    nameInput.addEventListener('input', () => { createState.name = nameInput.value; });
+    const desc = el('textarea', 'avatar-picker__create-desc');
+    desc.rows = 3; desc.maxLength = 200;
+    desc.placeholder = '江南水乡的姐姐，温柔但有主见，笑起来眼睛弯弯的，喜欢穿素色裙子';
+    desc.setAttribute('aria-label', '描述她');
+    desc.value = createState.desc;
+    desc.addEventListener('input', () => { createState.desc = desc.value; });
+    createView.append(nameInput, desc,
+      el('p', 'avatar-picker__hint', '描述越具体，她越像你想的那个人。'));
+    createView.append(el('h3', 'avatar-picker__create-label', '性格（多选）'));
+    const chips = el('div', 'avatar-picker__chips');
+    for (const chip of PERSONALITY_CHIPS) {
+      const b = el('button', 'avatar-picker__chip m-press-soft', chip);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(createState.chips.has(chip)));
+      b.dataset.on = String(createState.chips.has(chip));
+      b.addEventListener('click', () => {
+        if (createState.chips.has(chip)) createState.chips.delete(chip);
+        else createState.chips.add(chip);
+        b.dataset.on = String(createState.chips.has(chip));
+        b.setAttribute('aria-pressed', String(createState.chips.has(chip)));
+      });
+      chips.append(b);
+    }
+    createView.append(chips);
+    createView.append(el('h3', 'avatar-picker__create-label', '声音'));
+    const voices = el('div', 'avatar-picker__voices');
+    voices.setAttribute('role', 'radiogroup');
+    voices.setAttribute('aria-label', '选择声音');
+    for (const [style, label] of [['gentle', '温柔姐姐音'], ['sweet', '甜妹音'],
+      ['mature', '御姐音'], ['cool', '清冷音'], ['soft', '软糯音']]) {
+      const row = el('div', 'avatar-picker__voice-row');
+      const pick = el('button', 'avatar-picker__voice-pick m-press-soft');
+      pick.type = 'button';
+      pick.setAttribute('role', 'radio');
+      pick.setAttribute('aria-checked', String(createState.voiceStyle === style));
+      pick.dataset.on = String(createState.voiceStyle === style);
+      pick.append(iconEl('mic', { className: 'avatar-picker__row-ic' }),
+        el('span', '', label));
+      pick.addEventListener('click', () => {
+        createState.voiceStyle = style;
+        renderCreate();
+      });
+      const tryBtn = el('button', 'avatar-picker__voice-try m-press-soft', '试听');
+      tryBtn.type = 'button';
+      tryBtn.setAttribute('aria-label', `试听${label}`);
+      tryBtn.addEventListener('click', async () => {
+        const speak = globalThis.__saVoice?.speak;
+        if (typeof speak !== 'function') {
+          say('这个安装包还没有语音引擎，试听不了；她入驻后聊天里能朗读', 'error');
+          return;
+        }
+        try { await speak('你好呀，以后就用这个声音陪你说话。'); }
+        catch (e) { say(e?.message || '没念出来，语音还没准备好', 'error'); }
+      });
+      row.append(pick, tryBtn);
+      voices.append(row);
+    }
+    createView.append(voices);
+    const cap = capability();
+    const fee = el('p', 'avatar-picker__fee');
+    fee.textContent = cap.supported
+      ? `生成 4 张候选图，${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '按供应商计费'}，确认后才调用。也可以从相册选一张，不花钱。`
+      : `${cap.reason || '当前供应商不支持生图'} 可以从相册选一张当她的样子，不花钱。`;
+    const goBtn = el('button', 'avatar-picker__gen-btn m-press',
+      createState.feeArmed ? '确认费用，生成候选图' : '让她生成候选图');
+    goBtn.type = 'button';
+    goBtn.disabled = !cap.supported || createState.generating;
+    goBtn.addEventListener('click', async () => {
+      if (!createState.desc.trim()) { say('先描述一下她是什么样的人', 'error'); desc.focus(); return; }
+      if (!createState.feeArmed) {
+        createState.feeArmed = true;
+        renderCreate();
+        say('费用在上面，确认后再点一次就生成', 'busy');
+        return;
+      }
+      await generateCandidates();
+    });
+    const uploadBtn = el('button', 'avatar-picker__photo-btn m-press-soft', '从相册选一张');
+    uploadBtn.type = 'button';
+    const uploadInput = el('input');
+    uploadInput.type = 'file'; uploadInput.accept = 'image/*'; uploadInput.hidden = true;
+    uploadInput.setAttribute('aria-label', '从相册选一张当新好友的样子');
+    uploadBtn.addEventListener('click', () => {
+      if (!createState.desc.trim()) { say('先描述一下她，再选图', 'error'); desc.focus(); return; }
+      uploadInput.click();
+    });
+    uploadInput.addEventListener('change', async () => {
+      const file = uploadInput.files?.[0];
+      uploadInput.value = '';
+      if (!file) return;
+      try {
+        const src = await deps.fileToSquare(file);
+        createState.candidates = [src];
+        createState.selected = 0;
+        createState.step = 2;
+        renderCreate();
+      } catch (e) { say(e?.message || '图片没处理成，换一张试试', 'error'); }
+    });
+    const importBtn = el('button', 'avatar-picker__photo-btn m-press-soft',
+      '导入聊天记录生成她');
+    importBtn.type = 'button';
+    importBtn.addEventListener('click', () => openImport());
+    createView.append(fee, goBtn, uploadBtn, uploadInput, importBtn,
+      el('p', 'avatar-picker__hint',
+        '也可以直接在聊天里跟小桃说「给我变个新姐姐」，她会在聊天里生成。'));
+  }
+  async function generateCandidates() {
+    createState.generating = true;
+    createState.step = 2;
+    createState.candidates = [];
+    renderCreate();
+    say('正在生成她的候选图…', 'busy');
+    try {
+      const prompt = applyImagePreset(
+        `${createState.desc.trim()}，成年女性，正面看镜头，半身像，干净背景，柔和光线，精致写真质感`);
+      const result = await deps.generate({
+        cfg: imageGenCfg(), prompt, referenceImages: [], count: 4,
+      });
+      const images = Array.isArray(result) ? result
+        : Array.isArray(result?.images) ? result.images : [];
+      const srcs = [];
+      for (const img of images) {
+        const raw = typeof img === 'string' ? img : img?.dataUrl || img?.src || img?.url || '';
+        if (raw) srcs.push(await compressGenerated(raw));
+      }
+      if (!srcs.length) throw new Error('供应商没返回图片，她还没来成');
+      createState.candidates = srcs;
+      createState.selected = 0;
+      say(`生成了 ${srcs.length} 张，选一张最像她的`, 'ok');
+    } catch (e) {
+      say(e?.message || '生成失败，可改描述或从相册选一张', 'error');
+      createState.step = 1;
+      createState.feeArmed = false;
+    } finally {
+      createState.generating = false;
+      if (!destroyed) renderCreate();
+    }
+  }
+  function renderCreatePick() {
+    createView.append(stepsHead(2, '选一张最像她的'));
+    const grid = el('div', 'avatar-picker__grid avatar-picker__pick-grid');
+    if (createState.generating || !createState.candidates.length) {
+      for (let i = 0; i < 4; i++) {
+        const cell = el('div', 'avatar-picker__pick-skeleton');
+        cell.append(el('span', '', i === 3 ? '生成中…' : ''));
+        grid.append(cell);
+      }
+    } else {
+      createState.candidates.forEach((src, i) => {
+        const b = el('button', 'avatar-picker__tile avatar-picker__pick-tile m-press-soft');
+        b.type = 'button';
+        b.dataset.on = String(i === createState.selected);
+        b.setAttribute('aria-label', `候选图 ${i + 1}${i === createState.selected ? '，已选' : ''}`);
+        const img = el('img', 'avatar-picker__tile-img');
+        img.src = src; img.alt = '';
+        const check = el('span', 'avatar-picker__tile-mark');
+        check.append(iconEl('check'));
+        b.append(img, check);
+        b.addEventListener('click', () => {
+          createState.selected = i;
+          renderCreate();
+        });
+        grid.append(b);
+      });
+    }
+    createView.append(grid);
+    const row = el('div', 'avatar-picker__pick-actions');
+    const again = el('button', 'avatar-picker__pick-link m-press-soft', '换一批');
+    again.type = 'button';
+    again.disabled = createState.generating || !capability().supported;
+    again.addEventListener('click', () => { void generateCandidates(); });
+    const edit = el('button', 'avatar-picker__pick-link m-press-soft', '改描述');
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      createState.step = 1; createState.feeArmed = false; renderCreate();
+    });
+    const use = el('button', 'avatar-picker__pick-link avatar-picker__pick-link--main m-press',
+      '就用这张');
+    use.type = 'button';
+    use.disabled = createState.generating || !createState.candidates.length;
+    use.addEventListener('click', () => commitNewFriend());
+    row.append(again, edit, use);
+    createView.append(row,
+      el('p', 'avatar-picker__hint', '同一张脸、不同姿态；不像就换，绝不将就。'));
+  }
+  function commitNewFriend() {
+    const image = createState.candidates[createState.selected];
+    if (!image) { say('先选一张她的样子', 'error'); return; }
+    try {
+      const draft = customPersonaStore.createDraft({
+        concept: createState.desc.trim(),
+        name: createState.name.trim(),
+        appearance: createState.desc.trim(),
+        personality: [...createState.chips].join('、'),
+        voice_style: createState.voiceStyle,
+      }, { creatorId: 'line-d-create' });
+      customPersonaStore.updateDraft(draft.id, { status: 'preview_ready', image });
+      const token = customPersonaStore.issueCommitToken(draft.id);
+      const persona = customPersonaStore.commitDraft(draft.id, token);
+      const at = Date.now();
+      friendPrefs.markAdded(persona.id, at);
+      const greeting = greetingForCustom(persona);
+      const priv = props.llm?.privateMode === true;
+      let greeted = false;
+      if (!priv) {
+        const r = appendProactiveMessage(localStorage, persona.id, {
+          id: `friend-added-${persona.id}`, text: greeting, at,
+          footnote: '她刚来到你身边', kind: 'friend-added',
+        }, { allowPersist: true });
+        greeted = r.added === true;
+        if (greeted) {
+          try { (props.proactive || createProactive()).noteUnread(persona.id); }
+          catch { /* 未读账写不上不拦加好友 */ }
+        }
+      }
+      createState.persona = persona;
+      createState.greeting = greeting;
+      createState.step = 3;
+      renderCreate();
+      renderWall();
+      say(priv
+        ? `${persona.name}已加入好友；私密模式开着，第一条招呼没落进聊天记录`
+        : `${persona.name}已加入好友，她的第一条招呼在消息列表顶部等你`, 'ok');
+      try {
+        const ev = new Event('sa:friend-added');
+        ev.detail = { personaId: persona.id, name: persona.name, greeting, at, greeted };
+        (globalThis.window || globalThis).dispatchEvent?.(ev);
+      } catch { /* 事件通路不可用不拦完成态 */ }
+      if (typeof props.onFriendAdded === 'function') {
+        props.onFriendAdded({ personaId: persona.id, name: persona.name, greeting, at });
+      }
+    } catch (e) {
+      say(e?.message || '她没加入成，再试一次', 'error');
+    }
+  }
+  function renderCreateDone() {
+    const persona = createState.persona;
+    createView.append(stepsHead(3, '她来了'));
+    if (!persona) {
+      createView.append(el('p', 'avatar-picker__hint', '她还没定版，回上一步选一张图。'));
+      return;
+    }
+    const hero = el('section', 'avatar-picker__done-hero');
+    const img = el('img', 'avatar-picker__done-img');
+    img.src = persona.image; img.alt = '';
+    const ok = el('span', 'avatar-picker__done-check');
+    ok.append(iconEl('check'));
+    hero.append(img, ok);
+    createView.append(hero);
+    const nameRow = el('div', 'avatar-picker__done-name-row');
+    nameRow.append(el('h2', 'avatar-picker__profile-name', persona.name),
+      el('small', 'avatar-picker__friend-flag', '新好友'));
+    createView.append(nameRow,
+      el('p', 'avatar-picker__hint',
+        `${persona.concept}。锚点已锁定，以后生图都是这张脸。`));
+    createView.append(el('p', 'avatar-picker__done-bubble',
+      `“${createState.greeting}”`));
+    const row = el('div', 'avatar-picker__done-actions');
+    const later = el('button', 'avatar-picker__photo-btn m-press-soft', '先逛逛');
+    later.type = 'button';
+    later.addEventListener('click', () => { showView('wall'); renderWall(); });
+    const chat = el('button', 'avatar-picker__gen-btn m-press', '去和她聊天');
+    chat.type = 'button';
+    chat.addEventListener('click', () => openChatWith(persona.id));
+    row.append(later, chat);
+    createView.append(row);
+  }
+
+  // ---------- 导入记录生成人设 ----------
+  const importState = { stats: null, draft: null, fileName: '' };
+  function openImport() {
+    renderImport();
+    showView('import');
+  }
+  function renderImport() {
+    importView.replaceChildren();
+    importView.append(el('p', 'avatar-picker__hint',
+      '把微信/QQ 导出的聊天记录文件选进来，她的说话风格会在本机提炼成新好友人设。记录不出手机，解析完原文即弃。'));
+    const fileInput2 = el('input');
+    fileInput2.type = 'file';
+    fileInput2.accept = '.txt,.html,.htm,text/plain,text/html';
+    fileInput2.hidden = true;
+    fileInput2.setAttribute('aria-label', '选择聊天记录文件');
+    const pickFile = () => fileInput2.click();
+    importView.append(
+      actionRow('chat', '微信聊天记录', '先在微信里导出为文件，再选进来', pickFile),
+      actionRow('chat', 'QQ 聊天记录', '先在 QQ 里导出 txt/html，再选进来', pickFile),
+      actionRow('image', '从文件导入',
+        importState.fileName ? `已选 · ${importState.fileName}` : 'txt / html',
+        pickFile),
+      fileInput2,
+    );
+    fileInput2.addEventListener('change', async () => {
+      const file = fileInput2.files?.[0];
+      fileInput2.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const stats = parseChatRecord(text);
+        const draft = personaDraftFromRecord(stats);
+        if (!draft.ok) { say(draft.error, 'error'); return; }
+        importState.stats = stats;
+        importState.draft = draft;
+        importState.fileName = file.name;
+        say(`读完了：${draft.summary}，人设草稿在下面，可改`, 'ok');
+        renderImport();
+      } catch (e) {
+        say(e?.message || '这份记录没读成，换导出的 txt/html 再试', 'error');
+      }
+    });
+    if (importState.draft) {
+      const box = el('section', 'avatar-picker__import-draft');
+      box.append(el('h3', 'avatar-picker__create-label', '她提炼出的人设 · 待确认'));
+      const draftText = el('textarea', 'avatar-picker__create-desc');
+      draftText.rows = 3; draftText.maxLength = 200;
+      draftText.setAttribute('aria-label', '提炼出的人设草稿');
+      draftText.value = importState.draft.concept;
+      box.append(el('p', 'avatar-picker__hint', importState.draft.summary),
+        draftText,
+        el('p', 'avatar-picker__hint', '本地解析 · 记录不出手机 · 可逐条删改'));
+      const row = el('div', 'avatar-picker__done-actions');
+      const redo = el('button', 'avatar-picker__photo-btn m-press-soft', '不对，重来');
+      redo.type = 'button';
+      redo.addEventListener('click', () => {
+        importState.stats = null; importState.draft = null; importState.fileName = '';
+        renderImport();
+      });
+      const go = el('button', 'avatar-picker__gen-btn m-press', '就像她，生成形象');
+      go.type = 'button';
+      go.addEventListener('click', () => {
+        openCreate({
+          desc: draftText.value.trim() || importState.draft.concept,
+          name: importState.draft.name || '',
+        });
+      });
+      row.append(redo, go);
+      box.append(row);
+      importView.append(box);
+    }
+    importView.append(
+      actionRow('shield', '隐私说明', '只在本机解析，不上传、不落盘原文', () => {
+        say('记录只在这台手机内存里解析，关掉这页就没了；人设草稿你确认后才保存', 'ok');
+      }),
+      actionRow('trash', '删除导入记录',
+        importState.draft ? '清掉已解析的草稿' : '解析后自动删原文', () => {
+          importState.stats = null; importState.draft = null; importState.fileName = '';
+          say('导入记录已清掉', 'ok');
+          renderImport();
+        }),
+    );
+  }
 
   // ---------- 绘制（订阅单源，输入框内容不被重建冲掉） ----------
   function paint() {
@@ -903,60 +1399,12 @@ export function mountAvatarPicker(root, props = {}) {
     const state = store.getState();
     if (mode === 'assistant') {
       const a = store.currentAssistant();
-      if (stageHandle) stageHandle.update({ src: a.src, state: 'idle', videoSrc: a.liveSrc || '' });
-      else if (previewImg.getAttribute('src') !== a.src) previewImg.src = a.src;
       previewName.textContent = a.name;
-      previewTag.textContent = a.kind === 'custom-persona' ? a.tag
-        : a.kind === 'preset' ? a.tag
-        : a.kind === 'custom' ? `${a.tag} · 自定义图`
-          : a.photoGenerated ? `${a.tag} · 照片生成 · AI 生成` : `${a.tag} · AI 生成图`;
-      for (const [id, b] of presetBtns) {
-        const on = state.assistantKind === 'preset' && state.presetId === id;
-        b.setAttribute('aria-checked', String(on));
-        b.dataset.on = String(on);
-      }
-      // 自定义形象（聊天内生成入库，独立的人）
+      previewTag.textContent = a.photoGenerated ? 'AI 生成 · 照片生成她的形象'
+        : a.kind === 'generated' ? 'AI 生成' : a.tag || '';
+      renderWall();
+      companionHandle?.refresh();
       generatedWrap.replaceChildren();
-      const customs = customPersonaStore.list();
-      if (customs.length) {
-        generatedWrap.append(sectionTitle('我的新形象 · AI 生成'));
-        const grid = el('div', 'avatar-picker__grid avatar-picker__grid--gen');
-        for (const c of customs) {
-          const cell = el('div', 'avatar-picker__gen-cell');
-          const b = el('button', 'avatar-picker__tile m-press-soft');
-          b.type = 'button';
-          b.dataset.customPersona = c.id;
-          const on = state.presetId === c.id;
-          b.dataset.on = String(on);
-          b.setAttribute('aria-label', on ? `当前形象${c.name}` : `切换到${c.name}`);
-          const img = el('img', 'avatar-picker__tile-img');
-          img.src = c.image; img.alt = ''; img.loading = 'lazy';
-          const check = el('span', 'avatar-picker__tile-mark');
-          check.append(iconEl('check'));
-          b.append(img, check, el('span', 'avatar-picker__tile-name', on ? `${c.name} · 使用中` : c.name));
-          b.addEventListener('click', () => {
-            try { store.setPreset(c.id); say(`切换到${c.name}了，皮肤不变`, 'ok'); }
-            catch (e) { say(e?.message || '没切换成', 'error'); }
-          });
-          const del = el('button', 'avatar-picker__gen-del m-press-icon');
-          del.type = 'button';
-          del.setAttribute('aria-label', `删除形象${c.name}`);
-          del.append(iconEl('trash'));
-          let armed = false;
-          del.addEventListener('click', () => {
-            if (!armed) { armed = true; say(`再点一次删除「${c.name}」：形象图和人设包会删掉，聊天线保留在本地`, 'error'); return; }
-            try {
-              customPersonaStore.remove(c.id);
-              if (store.getState().presetId === c.id) store.setPreset('xiaotao');
-              say(`已删除「${c.name}」`, 'ok'); paint();
-            } catch (e) { say(e?.message || '没删掉', 'error'); }
-          });
-          cell.append(b, del);
-          grid.append(cell);
-        }
-        generatedWrap.append(grid);
-      }
-      // 生成图集
       if (state.generated.length) {
         generatedWrap.append(sectionTitle('我的生成图'));
         const grid = el('div', 'avatar-picker__grid avatar-picker__grid--gen');
@@ -967,17 +1415,15 @@ export function mountAvatarPicker(root, props = {}) {
           b.dataset.generated = g.id;
           const on = state.assistantKind === 'generated' && state.generatedId === g.id;
           b.dataset.on = String(on);
-          b.setAttribute('aria-label', on ? '当前生成形象' : '启用这张生成形象');
+          b.setAttribute('aria-label', on ? '正在用的生成图' : '启用这张生成图');
           const img = el('img', 'avatar-picker__tile-img');
-          img.src = g.src;
-          img.alt = '';
-          img.loading = 'lazy';
+          img.src = g.src; img.alt = ''; img.loading = 'lazy';
           const check = el('span', 'avatar-picker__tile-mark');
           check.append(iconEl('check'));
           b.append(img, check, el('span', 'avatar-picker__tile-name',
             on ? '使用中' : g.origin === 'photo' ? 'AI 生成 · 点选启用' : '点选启用'));
           b.addEventListener('click', () => {
-            try { store.selectGenerated(g.id); say('已启用这张生成形象', 'ok'); }
+            try { store.selectGenerated(g.id); say('已启用这张生成图', 'ok'); }
             catch (e) { say(e?.message || '没启用成', 'error'); }
           });
           const del = el('button', 'avatar-picker__gen-del m-press-icon');
@@ -993,17 +1439,9 @@ export function mountAvatarPicker(root, props = {}) {
         }
         generatedWrap.append(grid);
       }
-      // 切 bot 后人设框换成她的那份（编辑中不冲掉未保存内容）
-      if (personaInputEl && personaForId !== a.presetId
-        && document.activeElement !== personaInputEl) {
-        personaForId = a.presetId;
-        personaInputEl.value = state.personaText || '';
-      }
-      const intimacy = store.getIntimacy();
-      for (const [value, b] of intimacyBtns) {
-        const on = intimacy === value;
-        b.setAttribute('aria-checked', String(on));
-        b.dataset.on = String(on);
+      if (currentView === 'profile' && profileFriendId
+        && document.activeElement?.dataset?.personaEdit !== '1') {
+        renderProfile(profileFriendId, { keepScroll: true });
       }
     } else {
       const u = store.currentUser();
@@ -1030,11 +1468,17 @@ export function mountAvatarPicker(root, props = {}) {
       if (destroyed) return;
       if (next.theme) theme = next.theme === 'nova' ? 'nova' : 'xiaotao';
       if (next.llm) props.llm = next.llm;
+      if (next.proactive) props.proactive = next.proactive;
       paint();
+      if (mode === 'assistant' && next.openProfileId
+        && next.openProfileId !== profileFriendId) {
+        openProfile(next.openProfileId);
+      }
     },
     destroy() {
       destroyed = true;
       unsubscribe();
+      closeCall();
       stageHandle?.destroy?.();
       root.replaceChildren();
       root.classList.remove('avatar-picker');
