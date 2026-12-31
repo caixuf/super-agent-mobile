@@ -52,21 +52,22 @@ function lastMessage(thread) {
 }
 
 /**
- * 多好友会话行（W4 会话机制）。personas: [{id,name,avatarSrc,lv?}]；
- * threads: {[friendId]: messages[]}；unreadByBot: 主动未读账；
- * conversationMeta: friend-model conversationMeta()（置顶/免打扰/
- * 草稿/归档/标未读），缺省空=旧口径。
- * 排序：置顶区在上（后置顶的在前），其余按最后消息时间倒序，
- * 无消息垫后；currentId 仅旧口径兼容（砍切换后装配层不再传）。
+ * 多好友会话行（W4 会话机制，线A friendId 化）。friends/personas:
+ * [{id,name,avatarSrc,addedAt?}]；threads: {[friendId]: messages[]}；
+ * unreadByBot: 主动未读账；conversationMeta: friend-model
+ * conversationMeta()（置顶/免打扰/草稿/归档/标未读），缺省空。
+ * 排序：置顶区在上（后置顶的在前），其余按 last_msg_at 倒序，
+ * 无消息按 addedAt 垫后。无 currentPersona/current/lv 字段：
+ * 点谁聊谁，亲密度等游戏化信息不上列表表面（用户定版）。
  * 草稿预览红字优先于最后消息（previewKind='draft'，UI 染红）；
  * 免打扰未读角标变灰点（badge='dot'）；归档默认不进列表。
  */
 export function buildConversations({
-  personas = [], threads = {}, unreadByBot = {}, currentId = '',
+  friends = null, personas = [], threads = {}, unreadByBot = {},
   conversationMeta = {}, includeArchived = false,
   privateMode = false, now = new Date(),
 } = {}) {
-  const rows = personas
+  const rows = (friends || personas)
     .filter((p) => p && p.id && p.name)
     .map((p, idx) => {
       const meta = conversationMeta[p.id] || {};
@@ -87,8 +88,6 @@ export function buildConversations({
         friendId: p.id,
         name: p.name,
         avatarSrc: p.avatarSrc || '',
-        lv: p.lv || '',
-        current: p.id === currentId,
         hasMessages: !!last,
         preview: privateMode
           ? (last || draft ? '私密模式 · 点开查看' : '')
@@ -105,6 +104,7 @@ export function buildConversations({
         muted,
         badge: unread > 0 ? (muted ? 'dot' : 'count') : 'none',
         archived: meta.archived === true,
+        _sortAt: at || (Number(p.addedAt) > 0 ? Number(p.addedAt) : 0),
         _idx: idx,
       };
     })
@@ -114,12 +114,19 @@ export function buildConversations({
     if (a.pinned && b.pinned && a.pinnedAt !== b.pinnedAt) {
       return b.pinnedAt - a.pinnedAt;
     }
-    if (a.current !== b.current) return a.current ? -1 : 1;
     if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
-    if (a.lastAt !== b.lastAt) return b.lastAt - a.lastAt;
+    if (a._sortAt !== b._sortAt) return b._sortAt - a._sortAt;
     return a._idx - b._idx;
   });
-  return rows.map(({ _idx, ...r }) => r);
+  return rows.map(({ _idx, _sortAt, ...r }) => r);
+}
+
+/** 总未读（顶栏标题/底栏角标）：免打扰与归档不计入（微信口径，
+ * 免打扰只在行内留灰点）。入参为 buildConversations 行。 */
+export function totalUnread(rows = []) {
+  return (Array.isArray(rows) ? rows : []).reduce(
+    (sum, r) => sum + (r && !r.muted && !r.archived
+      ? Math.max(0, Math.floor(Number(r.unread) || 0)) : 0), 0);
 }
 
 /** 命中高亮区间（UI 染陶土红/加粗用）：大小写不敏感全部出现位置。 */

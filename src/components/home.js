@@ -134,6 +134,8 @@ function normalize(props) {
     searchEntries: Array.isArray(p.searchIndex) ? p.searchIndex : [],
     privateMode: !!p.privateMode,
     onOpenConversation: typeof p.onOpenConversation === 'function' ? p.onOpenConversation : null,
+    onConversationAction: typeof p.onConversationAction === 'function' ? p.onConversationAction : null,
+    onAddFriend: typeof p.onAddFriend === 'function' ? p.onAddFriend : null,
   };
 }
 
@@ -373,11 +375,11 @@ export function mountHome(root, props) {
   }
 
 
-  // 桃白屏 01 消息列表：多形象会话行（当前置顶，其余按真最后消息
-  // 时间倒序；预览=真最后一条、时间=真 at、未读=主动账真计数，
-  // 装配层 conversations 真源）+ 服务行（记忆/日程/动态/秘书/主机，
-  // 图标单色相陶土玫浅底）。搜索真搜聊天正文/记忆/日程索引，
-  // 私密模式索引为空、只筛行名并明说。
+  // 消息列表（线A friendId 化）：好友会话行只留头像/名字/预览/
+  // 时间/未读/免打扰/置顶灰底——亲密度/心动/专属/当前/在线等
+  // 游戏化信息不上表面（用户定版）。排序/未读/草稿/归档逻辑在
+  // modules/conversations，装配层喂真源；表面像素等新设计稿对稿。
+  // 服务行去留等新稿，本轮保留入口不磨。
   function messageList() {
     const wrap = el('div', 'home-msg');
     const search = el('label', 'home-msg__search');
@@ -389,30 +391,31 @@ export function mountHome(root, props) {
       ? '私密模式，搜索只按名字筛选，不搜聊天与记忆正文'
       : '搜索聊天记录、记忆与日程');
     search.append(input);
+    if (p.onAddFriend) {
+      const add = el('button', 'home-msg__add m-press-icon');
+      add.type = 'button';
+      add.dataset.action = 'add-friend';
+      add.setAttribute('aria-label', '添加好友');
+      add.append(icon('plus', 'home-msg__add-ic'));
+      search.append(add);
+    }
     wrap.append(search);
 
     const list = el('div', 'home-msg__list');
     list.setAttribute('role', 'list');
-    const summary = summaryParts(p).map(t => typeof t === 'string' ? t : (t.num || t.keep || '')).join('');
-    const life = p.assistantId
-      ? `${lifeNowFor(p.assistantId).statusLine} · 今天${dailyMoodFor(p.assistantId).label}` : '';
-    // 会话行：有真源用真源；无真源（旧装配/单测）回落当前形象一行，
-    // 预览用今日总结，不编最后消息/时间/未读。
+    // 会话行：有真源用真源；无真源（旧装配/单测）回落单行，
+    // 预览留空不编最后消息/时间/未读（去假预览）。
     const convRows = p.conversations.length ? p.conversations.map((c) => ({
-      key: `chat-${c.id}`, goto: 'chat', personaId: c.id, pin: !!c.current,
-      avatar: c.avatarSrc || p.avatarSrc, name: c.name,
-      lv: c.lv || (c.current && p.intimacyMode === 'companion' && p.intimacyView
-        ? `${p.intimacyView.levelName} ${p.intimacyView.score}` : ''),
-      prev: c.preview || (c.current ? summary : '还没聊过，点开跟她说句话'),
-      sub: c.current ? life : '',
+      key: `chat-${c.friendId || c.id}`, goto: 'chat',
+      friendId: c.friendId || c.id, pin: !!c.pinned, muted: !!c.muted,
+      avatar: c.avatarSrc || '', name: c.name,
+      prev: c.preview || '', previewKind: c.previewKind || 'empty',
       time: c.timeLabel || '', badge: c.unread || 0,
-      presence: c.current ? p.online : null,
+      badgeKind: c.badge || (c.unread > 0 ? 'count' : 'none'),
     })) : [{
-      key: 'chat', goto: 'chat', personaId: p.assistantId || '', pin: true,
-      avatar: p.avatarSrc, name: p.copy.name,
-      lv: p.intimacyMode === 'companion' && p.intimacyView
-        ? `${p.intimacyView.levelName} ${p.intimacyView.score}` : '',
-      prev: summary, sub: life, time: '', badge: 0, presence: p.online,
+      key: 'chat', goto: 'chat', friendId: p.assistantId || '', pin: false,
+      muted: false, avatar: p.avatarSrc, name: p.copy.name,
+      prev: '', previewKind: 'empty', time: '', badge: 0, badgeKind: 'none',
     }];
     const rows = [
       ...convRows,
@@ -440,22 +443,23 @@ export function mountHome(root, props) {
       b.dataset.action = 'goto';
       b.dataset.goto = r.goto;
       b.dataset.key = r.key;
-      if (r.personaId) b.dataset.personaId = r.personaId;
+      if (r.friendId) b.dataset.friendId = r.friendId;
       b.dataset.search = `${r.name} ${r.prev}`;
       b.setAttribute('role', 'listitem');
       b.setAttribute('aria-label',
-        `${r.name}，${r.prev}${r.time ? `，${r.time}` : ''}${r.badge > 0 ? `，${r.badge} 条未读` : ''}`);
+        `${r.name}${r.prev ? `，${r.prev}` : ''}${r.time ? `，${r.time}` : ''}${r.badge > 0 ? `，${r.badge} 条未读` : ''}${r.muted ? '，已免打扰' : ''}${r.pin ? '，已置顶' : ''}`);
       if (r.avatar) {
         const aw = el('span', 'home-row__avwrap');
         const img = el('img', 'home-row__av');
         img.src = r.avatar; img.alt = ''; img.decoding = 'async';
         img.addEventListener('error', () => img.remove(), { once: true });
         aw.append(img);
-        if (r.presence != null) {
-          aw.append(el('i', `home-row__presence${r.presence ? '' : ' is-off'}`));
-        }
-        if (r.badge > 0 && r.personaId) {
+        if (r.badgeKind === 'count' && r.badge > 0) {
           aw.append(el('span', 'home-row__avbadge', String(Math.min(r.badge, 99))));
+        } else if (r.badgeKind === 'dot') {
+          const dot = el('span', 'home-row__avdot');
+          dot.setAttribute('aria-hidden', 'true');
+          aw.append(dot);
         }
         b.append(aw);
       } else {
@@ -466,23 +470,76 @@ export function mountHome(root, props) {
       const mid = el('span', 'home-row__mid');
       const nameRow = el('span', 'home-row__name');
       nameRow.append(el('span', '', r.name));
-      if (r.lv) nameRow.append(el('span', 'home-row__lv', r.lv));
-      if (r.pin && p.conversations.length > 1) {
-        nameRow.append(el('span', 'home-row__cur', '当前'));
-      }
       mid.append(nameRow);
-      mid.append(el('span', `home-row__prev${r.badge > 0 && r.personaId ? ' is-unread' : ''}`, r.prev));
-      if (r.sub) mid.append(el('span', 'home-row__sub', r.sub));
+      mid.append(el('span',
+        `home-row__prev${r.badge > 0 && r.friendId ? ' is-unread' : ''}${r.previewKind === 'draft' ? ' is-draft' : ''}`,
+        r.prev));
       b.append(mid);
       const meta = el('span', 'home-row__meta');
       if (r.time) meta.append(el('span', 'home-row__time', r.time));
-      if (r.badge > 0 && !r.personaId) {
+      if (r.muted) {
+        const bell = icon('bell-off', 'home-row__mute');
+        bell.setAttribute('aria-hidden', 'true');
+        meta.append(bell);
+      }
+      if (r.badge > 0 && !r.friendId) {
         meta.append(el('span', 'home-row__badge', String(Math.min(r.badge, 99))));
       }
       b.append(meta);
       list.append(b);
     }
-    // 真搜索结果区：命中聊天正文/记忆/日程，点进对应屏（聊天切形象）。
+    // 长按/右键会话菜单：置顶/免打扰/标为未读/归档，动作上抛
+    // 装配层写 friend-model 会话账。菜单 DOM 本轮极简，表面待新稿。
+    if (p.onConversationAction) {
+      const menu = el('div', 'home-msg__menu');
+      menu.setAttribute('role', 'menu');
+      menu.hidden = true;
+      wrap.append(menu);
+      let pressTimer = null;
+      const closeMenu = () => { menu.hidden = true; menu.replaceChildren(); };
+      const openMenu = (row) => {
+        const fid = row.dataset.friendId;
+        const conv = p.conversations.find((c) => (c.friendId || c.id) === fid);
+        if (!conv) return;
+        const items = [
+          ['pin', conv.pinned ? '取消置顶' : '置顶聊天'],
+          ['mute', conv.muted ? '取消免打扰' : '消息免打扰'],
+          ['mark-unread', '标为未读'],
+          ['archive', '归档聊天'],
+        ];
+        menu.replaceChildren(...items.map(([action, label]) => {
+          const item = el('button', 'home-msg__menu-item m-press-soft', label);
+          item.type = 'button';
+          item.setAttribute('role', 'menuitem');
+          item.addEventListener('click', () => {
+            closeMenu();
+            p.onConversationAction(fid, action);
+          });
+          return item;
+        }));
+        menu.hidden = false;
+        menu.querySelector('button')?.focus({ preventScroll: true });
+      };
+      list.addEventListener('contextmenu', (e) => {
+        const row = e.target.closest('.home-row[data-friend-id]');
+        if (!row) return;
+        e.preventDefault();
+        openMenu(row);
+      });
+      list.addEventListener('pointerdown', (e) => {
+        const row = e.target.closest('.home-row[data-friend-id]');
+        if (!row) return;
+        clearTimeout(pressTimer);
+        pressTimer = setTimeout(() => openMenu(row), 550);
+      });
+      for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
+        list.addEventListener(ev, () => clearTimeout(pressTimer));
+      }
+      wrap.addEventListener('click', (e) => {
+        if (!menu.hidden && !menu.contains(e.target)) closeMenu();
+      });
+    }
+    // 真搜索结果区：命中聊天正文/记忆/日程，点进对应屏（聊天带 friendId+定位）。
     const results = el('div', 'home-msg__results');
     results.setAttribute('role', 'list');
     results.hidden = true;
@@ -504,8 +561,9 @@ export function mountHome(root, props) {
           b.type = 'button';
           b.dataset.action = 'goto';
           b.dataset.goto = h.goto;
-          b.dataset.key = `hit-${h.kind}-${h.personaId || h.goto}`;
-          if (h.personaId) b.dataset.personaId = h.personaId;
+          b.dataset.key = `hit-${h.kind}-${h.friendId || h.personaId || h.goto}`;
+          if (h.friendId || h.personaId) b.dataset.friendId = h.friendId || h.personaId;
+          if (h.locate) b.dataset.locate = JSON.stringify(h.locate);
           b.setAttribute('role', 'listitem');
           b.setAttribute('aria-label', `${KIND_LABEL[h.kind] || ''}，${h.title}，${h.text}`);
           b.append(el('span', 'home-hit__tag', KIND_LABEL[h.kind] || ''));
@@ -578,10 +636,13 @@ export function mountHome(root, props) {
     const b = e.target.closest('button[data-action]');
     if (!b || !root.contains(b)) return;
     if (b.dataset.action === 'retry') { p.onRetry?.(); return; }
-    // 会话行/搜索命中带 personaId：切到她再进聊天（装配层清未读）；
-    // 无回调时回落普通跳转，不丢点击。
-    if (b.dataset.personaId && p.onOpenConversation) {
-      p.onOpenConversation(b.dataset.personaId);
+    if (b.dataset.action === 'add-friend') { p.onAddFriend?.(); return; }
+    // 会话行/搜索命中带 friendId：点谁聊谁（装配层清未读，
+    // 搜索命中另带 locate 定位到那条）；无回调回落普通跳转。
+    if (b.dataset.friendId && p.onOpenConversation) {
+      let locate = null;
+      try { locate = b.dataset.locate ? JSON.parse(b.dataset.locate) : null; } catch { locate = null; }
+      p.onOpenConversation(b.dataset.friendId, locate);
       return;
     }
     if (b.dataset.goto) p.onGoto(b.dataset.goto);
@@ -612,7 +673,9 @@ export function mountHome(root, props) {
       });
       if (sig(next) === sig(prev)
         && next.onGoto === prev.onGoto && next.onRetry === prev.onRetry
-        && next.onOpenConversation === prev.onOpenConversation) return;
+        && next.onOpenConversation === prev.onOpenConversation
+        && next.onConversationAction === prev.onConversationAction
+        && next.onAddFriend === prev.onAddFriend) return;
       // 只变形象状态：原地 update 舞台，动画不重启、视频不重载
       const sigNoState = (x) => sig({ ...x, stageState: '', stageSpeaking: false });
       if (stageHandle && sigNoState(next) === sigNoState(prev)) {

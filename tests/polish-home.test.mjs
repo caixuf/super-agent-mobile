@@ -44,7 +44,9 @@ test('L6/L7/L8 双档类+亲密度语义+今天0件压缩类，update 切档重�
     assistant: { name: '小桃', greeting: '这么晚还不睡，是在想我吗？我也在想你。', intimacyView: view },
   });
   assert.ok(screen.classList.contains('home--companion'));
-  assert.match(screen.querySelector('.home-row__lv').textContent, /心动 128/);
+  // 用户定版：亲密度/心动不上消息列表表面（只作后台/资料页深处）
+  assert.equal(screen.querySelector('.home-row__lv'), null);
+  assert.doesNotMatch(screen.textContent, /心动 128/);
   assert.match(screen.textContent, /今天没有待办/, '0 件人话');
   home.update({ intimacy: 'assistant' });
   assert.ok(screen.classList.contains('home--assistant'), '切档 update 不被签名早退吞掉');

@@ -113,7 +113,7 @@ test('R9C 英文名空格 home/secretary 同口径', () => {
     });
     // 桃白消息列表无 hero 标题：名字口径落在会话行名 + 页脚问候，
     // 英文名空格规则仍由 secretary hero 守（同口径单源）。
-    const rowName = homeRoot.querySelector('.home-row--pin .home-row__name').textContent;
+    const rowName = homeRoot.querySelector('.home-row .home-row__name').textContent;
     assert.match(rowName, theme === 'nova' ? /澜姐/ : /小桃/,
       `home ${theme} 会话行名字`);
     assert.doesNotMatch(rowName, / (澜姐|小桃)/, '中文名前不留空格');

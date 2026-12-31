@@ -25,7 +25,8 @@ import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
 import { createGreeting, formatGreetingLedger, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
 import { loadJealousy, loadThread, loadThreads, appendProactiveMessage } from '../modules/chat-threads.js';
-import { buildConversations, buildSearchIndex } from '../modules/conversations.js';
+import { buildConversations, buildSearchIndex, totalUnread } from '../modules/conversations.js';
+import { migrateFriends } from '../modules/friend-migrate.js';
 import { createFriendStore } from '../modules/friend-model.js';
 import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
@@ -1259,21 +1260,50 @@ export function createAssembly(ctx) {
     return { text: '这个动作我做不了。' };
   };
 
-  // 消息列表点形象行：切到她（独立聊天线）+ 清她的未读账 + 进聊天。
-  // 无效 id setPreset 抛错明说，不乱切不假装已打开。
-  function openConversation(personaId) {
+  // 线A friendId 导航：点谁聊谁。activeFriendId 是导航真相，
+  // setPreset 仅为聊天线兼容层同步（线B 接 friendId 后可删），
+  // 列表排序/表面不再依赖 currentPersona。清未读双账：
+  // proactive 主动账 + friend-model 会话账（标未读一并清）。
+  function friendStore() { return createFriendStore({ storage: localStorage }); }
+  function openConversation(friendId, locate = null) {
     try {
-      if (avatarStore.currentAssistant().presetId !== personaId) {
-        avatarStore.setPreset(personaId);
+      if (avatarStore.currentAssistant().presetId !== friendId) {
+        avatarStore.setPreset(friendId);
       }
     } catch (e) {
-      toast(`这个形象打不开：${e?.message || e}`, { type: 'error' });
+      toast(`这位好友打不开：${e?.message || e}`, { type: 'error' });
       return;
     }
-    proactive.clearUnread?.(personaId);
+    proactive.clearUnread?.(friendId);
+    try {
+      const fs = friendStore();
+      if (fs.isMigrated()) fs.markRead(friendId);
+    } catch { /* 会话账清失败不挡进聊天，列表刷新会再对账 */ }
+    store.set({ activeFriendId: friendId, searchLocate: locate || null });
     refreshCounts();
     getShell().navigate('chat');
   }
+  // 长按菜单动作（置顶/免打扰/标未读/归档）：写 friend-model
+  // 会话账后刷新列表；未迁移先跑迁移，失败明说不假装已置顶。
+  function conversationAction(friendId, action) {
+    try {
+      ensureFriendMigrated();
+      const fs = friendStore();
+      if (!fs.isMigrated()) throw new Error('好友数据还没迁移好');
+      const meta = fs.conversationMeta()[friendId] || {};
+      if (action === 'pin') fs.setPinned(friendId, !meta.pinned);
+      else if (action === 'mute') fs.setMuted(friendId, !meta.muted);
+      else if (action === 'mark-unread') fs.markUnread(friendId);
+      else if (action === 'archive') fs.archiveConversation(friendId);
+      else return;
+    } catch (e) {
+      toast(`操作没完成：${e?.message || e}`, { type: 'error' });
+      return;
+    }
+    refreshConversations();
+  }
+  // 加好友入口：去好友墙/创建（线D 21-24 屏），列表不自造创建流。
+  function addFriend() { getShell().navigate('avatar'); }
 
   const propsFor = createProps({
     store,
@@ -1286,6 +1316,7 @@ export function createAssembly(ctx) {
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
     chatTool: handleChatTool, personaDraftAction, moments: momentsApi, openConversation,
+    conversationAction, addFriend,
     touch: {
       tietieActive: () => { try { return activePluginPack(localStorage)?.id === 'tietie'; } catch { return false; } },
       generateLine,
@@ -1353,53 +1384,86 @@ export function createAssembly(ctx) {
   // 消息列表真源刷新：多形象行（真最后一条/时间/未读）+ 真搜索索引。
   // 与计数同节奏（refreshAll/主动落流/切形象都经 refreshCounts）；
   // 签名没变不 set，避免无谓重渲染。私密模式预览与索引不带正文。
+  // 启动迁移调用点（线E 未接线项，线A 装配）：首渲染前跑一次，
+  // 幂等；失败 toast 明说原因、旧键未动，列表回落预设+自定义行。
+  let friendMigrateTried = false;
+  function ensureFriendMigrated() {
+    if (friendMigrateTried) return;
+    friendMigrateTried = true;
+    try {
+      if (friendStore().isMigrated()) return;
+      let memoryItems = [];
+      try {
+        memoryItems = [...(memory.list('active') || []), ...(memory.list('candidate') || [])];
+      } catch { /* 记忆读不到迁移明说 memorySkipped，不编 */ }
+      const r = migrateFriends({
+        storage: localStorage, presets: ASSISTANT_PRESETS, memoryItems,
+      });
+      if (!r.ok) {
+        toast(`好友数据迁移没完成，聊天记录原样保留：${r.error || '未知原因'}`,
+          { type: 'error' });
+      }
+    } catch (e) {
+      toast(`好友数据迁移没完成，聊天记录原样保留：${e?.message || e}`,
+        { type: 'error' });
+    }
+  }
   function refreshConversations() {
     try {
+      ensureFriendMigrated();
       const current = avatarStore.currentAssistant();
-      const lvOf = (id) => {
-        try {
-          if (avatarStore.getIntimacy(id) !== 'companion') return '';
-          const v = createIntimacy({}).get(id);
-          return `${v.levelName} ${v.score}`;
-        } catch { return ''; }
-      };
-      const personas = [
-        ...ASSISTANT_PRESETS.map((preset) => ({
-          id: preset.id, name: preset.name,
-          avatarSrc: preset.id === current.presetId && current.src
-            ? current.src : preset.avatarSrc,
-          lv: lvOf(preset.id),
-        })),
-        ...customPersonaStore.list().map((c) => ({
-          id: c.id, name: c.name, avatarSrc: c.image || '', lv: lvOf(c.id),
-        })),
-      ];
+      // 好友行真源：已迁移用 friend 表（头像缺省回落预设/自定义图），
+      // 未迁移回落预设+自定义。不带 lv/亲密度（不上列表表面）。
+      let friends = null;
+      let conversationMeta = {};
+      try {
+        const fs = friendStore();
+        if (fs.isMigrated()) {
+          conversationMeta = fs.conversationMeta();
+          const presetAvatar = new Map(ASSISTANT_PRESETS.map((x) => [x.id, x.avatarSrc]));
+          const customAvatar = new Map(customPersonaStore.list().map((c) => [c.id, c.image || '']));
+          friends = fs.listFriends().map((f) => ({
+            id: f.id, name: f.name,
+            avatarSrc: f.avatar || f.avatarSrc || f.image
+              || (f.id === current.presetId && current.src ? current.src : '')
+              || presetAvatar.get(f.id) || customAvatar.get(f.id) || '',
+            addedAt: f.addedAt || f.createdAt || 0,
+          }));
+        }
+      } catch { friends = null; conversationMeta = {}; }
+      if (!friends || !friends.length) {
+        friends = [
+          ...ASSISTANT_PRESETS.map((preset) => ({
+            id: preset.id, name: preset.name,
+            avatarSrc: preset.id === current.presetId && current.src
+              ? current.src : preset.avatarSrc,
+          })),
+          ...customPersonaStore.list().map((c) => ({
+            id: c.id, name: c.name, avatarSrc: c.image || '',
+          })),
+        ];
+      }
       const { threads } = loadThreads(localStorage, current.presetId);
       let unreadByBot = {};
       try { unreadByBot = proactive.unreadCounts().byBot || {}; } catch { /* 读不到不编未读 */ }
       const privateMode = isPrivate();
-      // W4 会话机制真源：已迁移才有置顶/草稿/归档 meta，未迁移空表旧口径
-      let conversationMeta = {};
-      try {
-        const friendStore = createFriendStore({ storage: localStorage });
-        if (friendStore.isMigrated()) conversationMeta = friendStore.conversationMeta();
-      } catch { /* meta 读不到列表照常，不编置顶/草稿 */ }
       const conversations = buildConversations({
-        personas, threads, unreadByBot, conversationMeta,
-        currentId: current.presetId, privateMode,
+        friends, threads, unreadByBot, conversationMeta, privateMode,
       });
       let memories = [];
       try {
         memories = [...(memory.list('active') || []), ...(memory.list('candidate') || [])];
       } catch { /* 记忆读不到搜索只剩聊天/日程，不编 */ }
       const searchIndex = buildSearchIndex({
-        personas, threads, memories,
+        personas: friends, threads, memories,
         tasks: readLocalTasks(localStorage), privateMode,
       });
+      const unreadTotal = totalUnread(conversations);
       const prev = store.get();
       if (JSON.stringify(prev.conversations || []) !== JSON.stringify(conversations)
-        || JSON.stringify(prev.searchIndex || []) !== JSON.stringify(searchIndex)) {
-        store.set({ conversations, searchIndex });
+        || JSON.stringify(prev.searchIndex || []) !== JSON.stringify(searchIndex)
+        || prev.unreadTotal !== unreadTotal) {
+        store.set({ conversations, searchIndex, unreadTotal });
       }
     } catch (e) {
       console.warn('[app] 消息列表真源刷新失败', e?.message || e);
