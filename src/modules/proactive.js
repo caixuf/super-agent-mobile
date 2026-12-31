@@ -25,6 +25,13 @@
 // 不索取、不阻止离开；用户随时可关总开关/分信号，清痕删两键。
 // 纯逻辑 + 注入 storage/now，Node 可测；通知投递注入 deliver。
 import { normalizeMode, proactiveLine, resolvePersona } from './persona.js';
+
+// 多好友（线 E W5）：好友 id 原样分账（自定义/导入好友不塌回小桃），
+// 只有非法 id 才回落小桃。resolvePersona 只管预设人设文案。
+export const friendIdOf = (id) => (typeof id === 'string'
+  && /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id
+  : (id && typeof id === 'object' && typeof id.id === 'string'
+    && /^[a-zA-Z0-9_-]{1,64}$/.test(id.id) ? id.id : 'xiaotao'));
 import {
   emotionPeak, inQuietHours, nextTimeContextWindow, timeContext,
 } from './context-signals.js';
@@ -66,6 +73,9 @@ export const PROACTIVE_DEFAULTS = Object.freeze({
   // 间隔/静默/暂停/私密闸；总开关默认关仍是主闸，设置可单独关。
   // 吃醋联动不强制开（独立开关，默认关）。
   haremIdle: true,
+  // 每好友独立主动（W5）：friends:{[friendId]:{enabled,dailyCap,muted}}
+  // 缺省 enabled=true、dailyCap=null（只受全局上限）、muted=false。
+  friends: Object.freeze({}),
 });
 
 function adaptStorage(storage) {
@@ -86,6 +96,22 @@ function adaptStorage(storage) {
 
 function clampHour(v, fallback) {
   return Number.isFinite(v) ? ((Math.floor(v) % 24) + 24) % 24 : fallback;
+}
+
+/** 每好友主动设置归一：非法 id/字段丢弃明说靠计数外，值钳制。 */
+export function normalizeFriendSettings(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [id, f] of Object.entries(raw)) {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !f || typeof f !== 'object') continue;
+    out[id] = {
+      enabled: f.enabled !== false,
+      dailyCap: Number.isFinite(f.dailyCap)
+        ? Math.min(10, Math.max(0, Math.floor(f.dailyCap))) : null,
+      muted: f.muted === true,
+    };
+  }
+  return out;
 }
 
 export function normalizeSettings(raw) {
@@ -109,6 +135,7 @@ export function normalizeSettings(raw) {
     idleAfterMs: Number.isFinite(s.idleAfterMs) && s.idleAfterMs > 0
       ? s.idleAfterMs : PROACTIVE_DEFAULTS.idleAfterMs,
     haremIdle: s.haremIdle !== false,
+    friends: normalizeFriendSettings(s.friends),
   };
 }
 
@@ -150,7 +177,9 @@ function copyFor(signal, ctx) {
   const p = resolvePersona(ctx.persona);
   const mode = normalizeMode(ctx.mode);
   const seed = ctx.seed ?? new Date(ctx.now).getDate();
-  const name = p.name;
+  // 通知标题带她名字：自定义/导入好友传 personaName，不塌回小桃
+  const name = (typeof ctx.personaName === 'string' && ctx.personaName.trim())
+    ? ctx.personaName.trim().slice(0, 32) : p.name;
   switch (signal) {
     case 'idle': {
       const line = proactiveLine(p.id, mode, new Date(ctx.now).getHours(), seed)
@@ -396,12 +425,14 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
   }
   // 状态 v2：全局防打扰账 {sentDate,sentToday,lastSentAt,sentKeys(共享信号),
   // pendingTasks} + bots:{[personaId]:{lastChatAt,idleStreak,sentKeys,log}}
-  const emptyBot = () => ({ lastChatAt: 0, idleStreak: 0, sentKeys: [], log: [] });
+  const emptyBot = () => ({ lastChatAt: 0, idleStreak: 0, sentKeys: [], log: [], sentDate: '', sentToday: 0 });
   const normBot = (b) => (b && typeof b === 'object' ? {
     lastChatAt: Number.isFinite(b.lastChatAt) ? b.lastChatAt : 0,
     idleStreak: Number.isFinite(b.idleStreak) ? b.idleStreak : 0,
     sentKeys: Array.isArray(b.sentKeys) ? b.sentKeys.filter((k) => typeof k === 'string') : [],
     log: Array.isArray(b.log) ? b.log.slice(-50) : [],
+    sentDate: typeof b.sentDate === 'string' ? b.sentDate : '',
+    sentToday: Number.isFinite(b.sentToday) ? Math.max(0, Math.floor(b.sentToday)) : 0,
   } : emptyBot());
   const BOT_KEY_SIGNALS = new Set(['idle', 'late-night', 'emotion', 'time-context']); // bot 自有信号，去重归 bot
   function loadState() {
@@ -430,7 +461,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           && Number.isFinite(pw.fireAt) && typeof pw.body === 'string' && pw.body
           ? { id: String(pw.id || ''), signal: String(pw.signal || ''),
               fireAt: pw.fireAt, title: String(pw.title || ''), body: pw.body,
-              personaId: resolvePersona(pw.personaId).id }
+              personaId: friendIdOf(pw.personaId) }
           : null;
         if (s.bots && typeof s.bots === 'object') {
           for (const [id, b] of Object.entries(s.bots)) base.bots[id] = normBot(b);
@@ -447,16 +478,26 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
   }
   function saveState(s) { return kv.set(PROACTIVE_STATE_KEY, JSON.stringify(s)); }
   const botOf = (state, personaId) => {
-    const id = resolvePersona(personaId).id;
+    const id = friendIdOf(personaId);
     if (!state.bots[id]) state.bots[id] = emptyBot();
     return { id, bot: state.bots[id] };
   };
 
   return {
     settings: loadSettings,
+    /** 某好友主动设置（缺省 enabled/无单独上限/未免打扰）。 */
+    friendSettings(friendId) {
+      const f = loadSettings().friends[friendIdOf(friendId)];
+      return f || { enabled: true, dailyCap: null, muted: false };
+    },
     updateSettings(patch) {
-      const next = normalizeSettings({ ...loadSettings(), ...(patch || {}),
-        signals: { ...loadSettings().signals, ...(patch?.signals || {}) } });
+      const cur = loadSettings();
+      const friends = { ...cur.friends };
+      for (const [fid, f] of Object.entries(patch?.friends || {})) {
+        friends[fid] = { ...(friends[fid] || {}), ...(f || {}) };
+      }
+      const next = normalizeSettings({ ...cur, ...(patch || {}), friends,
+        signals: { ...cur.signals, ...(patch?.signals || {}) } });
       kv.set(PROACTIVE_SETTINGS_KEY, JSON.stringify(next));
       return next;
     },
@@ -471,7 +512,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     /** 某 bot 视图：她的 lastChatAt/idleStreak/log + 全局防打扰账。 */
     state(personaId = 'xiaotao') {
       const s = loadState();
-      const bot = normBot(s.bots[resolvePersona(personaId).id]);
+      const bot = normBot(s.bots[friendIdOf(personaId)]);
       return { ...s, ...bot,
         sentKeys: [...s.sentKeys, ...bot.sentKeys] };
     },
@@ -502,6 +543,20 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         for (const b of Object.values(state.bots)) b.sentKeys = [];
       }
 
+      // 每好友独立主动（W5）：她关了/免打扰/她今日上限先于信号审议；
+      // 全局每日上限仍在下方统一闸（防八个人一起吵）。
+      const friendCfg = settings.friends[botId]
+        || { enabled: true, dailyCap: null, muted: false };
+      const friendMuted = friendCfg.muted || input.muted === true;
+      if (!friendCfg.enabled) return { send: false, reason: 'friend-disabled', friendId: botId };
+      if (bot.sentDate !== today) { bot.sentDate = today; bot.sentToday = 0; }
+      const friendCap = Number.isFinite(input.friendDailyCap)
+        ? Math.max(0, Math.floor(input.friendDailyCap)) : friendCfg.dailyCap;
+      if (friendCap !== null && friendCap !== undefined
+        && bot.sentToday >= friendCap) {
+        return { send: false, reason: 'friend-daily-cap', friendId: botId,
+          friendSentToday: bot.sentToday, friendDailyCap: friendCap };
+      }
       const queuedTask = state.pendingTasks.length
         ? { id: state.pendingTasks.map((t) => t.id).join('+'),
             title: state.pendingTasks.length > 1
@@ -536,6 +591,11 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       // 高价值信号（提醒/日历）不被低价值的间隔/配额顶掉：
       // 豁免 min-gap，每日上限放宽 +2（仍受静默与去重约束）。
       const highValue = pick.signal === 'reminder' || pick.signal === 'calendar';
+      // 免打扰：普通主动不发通知；提醒/日程这类要紧事照发但带
+      // muted 标记给投递层静默（原生不支持静默时装配层明说）。
+      if (friendMuted && !highValue) {
+        return { send: false, reason: 'muted-friend', signal: pick.signal, friendId: botId };
+      }
       if (state.sentToday >= settings.dailyCap + (highValue ? 2 : 0)) {
         return { send: false, reason: 'daily-cap', signal: pick.signal };
       }
@@ -544,7 +604,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       }
 
       const copyCtx = {
-        persona: input.persona, mode: input.mode, now: at,
+        persona: input.persona, personaName: input.friendName || input.personaName,
+        mode: input.mode, now: at,
         idleHours: bot.lastChatAt ? (at - bot.lastChatAt) / 3600e3 : null,
         reminder: pick.reminder, task: pick.task, seed: input.seed,
         calendar: pick.calendar, sms: pick.sms, weather: pick.weather, place: pick.place,
@@ -592,7 +653,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       const msgId = `care-${botId}-${pick.signal}-${at}`;
       let delivered = 'none';
       if (deliver) {
-        try { delivered = await deliver({ id: msgId, signal: pick.signal, title, body, personaId: botId }) || 'ok'; }
+        try { delivered = await deliver({ id: msgId, signal: pick.signal, title, body, personaId: botId, friendId: botId, friendName: title, muted: friendMuted, deepLink: `xiaotao://chat/${botId}` }) || 'ok'; }
         catch { return { send: false, reason: 'deliver-failed', signal: pick.signal }; }
       }
       // 投递后复查（G线 P1）：deliver await 期间用户点暂停/开
@@ -621,6 +682,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         fresh.sentKeys = [...new Set([...(fresh.sentDate === today ? fresh.sentKeys : []), ...state.sentKeys, pick.key])];
       }
       fresh.lastSentAt = at;
+      if (freshBot.sentDate !== today) { freshBot.sentDate = today; freshBot.sentToday = 0; }
+      freshBot.sentToday = Math.max(freshBot.sentToday, bot.sentToday) + 1;
       freshBot.lastChatAt = Math.max(freshBot.lastChatAt, bot.lastChatAt);
       if (pick.signal === 'task') fresh.pendingTasks = [];
       if (pick.signal === 'idle') freshBot.idleStreak = (freshBot.idleStreak || 0) + 1;
@@ -651,7 +714,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
             : '这条主动刚要发，但记账没存上（存储可能满了），已经拦下，没发也没记账',
         };
       }
-      return { send: true, id: msgId, personaId: botId, at, harem,
+      return { send: true, id: msgId, personaId: botId, friendId: botId,
+        deepLink: `xiaotao://chat/${botId}`, muted: friendMuted, at, harem,
         signal: pick.signal, title, body, delivered, source, reason: 'sent' };
     },
     /**
@@ -677,13 +741,13 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       // guard-unknown/private/paused/quiet/cap/min-gap/投递失败
       // 等一律不双投递——黑名单漏一个 reason 就双发，白名单兜底。
       if (!['no-signal', 'deduped'].includes(first.reason)) return first;
-      const currentId = resolvePersona(input.persona).id;
+      const currentId = friendIdOf(input.persona);
       const state = loadState();
       const candidates = (Array.isArray(input.harem) ? input.harem : [])
         .map((c) => (typeof c === 'string' ? { personaId: c } : c))
-        .filter((c) => c?.personaId && resolvePersona(c.personaId).id !== currentId)
-        .map((c) => ({ ...c, personaId: resolvePersona(c.personaId).id,
-          lastChatAt: state.bots[resolvePersona(c.personaId).id]?.lastChatAt || 0 }))
+        .filter((c) => c?.personaId && friendIdOf(c.personaId) !== currentId)
+        .map((c) => ({ ...c, personaId: friendIdOf(c.personaId),
+          lastChatAt: state.bots[friendIdOf(c.personaId)]?.lastChatAt || 0 }))
         .filter((c) => c.lastChatAt > 0) // 从没聊过的她不凭空主动
         .sort((a, b) => a.lastChatAt - b.lastChatAt); // 冷落最久的先
       for (const cand of candidates) {
@@ -695,6 +759,8 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           // 不许串给她；候选自带才用自带的，没有就空着不编。
           emotion: cand.emotion ?? null,
           emotionMood: cand.emotionMood ?? null,
+          friendName: cand.friendName || cand.name, muted: cand.muted,
+          friendDailyCap: cand.friendDailyCap,
         }, { harem: true });
         if (r.send) return r;
         if (!['no-signal', 'deduped'].includes(r.reason)) return r;
@@ -714,6 +780,11 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (state.pausedDate === dateKey(at)) return null;
       const { id: currentId, bot } = botOf(state, input.persona);
       if (state.sentDate === dateKey(at) && state.sentToday >= settings.dailyCap) return null;
+      const curCfg = settings.friends[currentId];
+      const curMuted = curCfg?.muted || input.muted === true;
+      const curOff = curCfg?.enabled === false || curMuted
+        || (curCfg?.dailyCap !== null && curCfg?.dailyCap !== undefined
+          && bot.sentDate === dateKey(at) && bot.sentToday >= curCfg.dailyCap);
       const options = [];
       // 触发时刻小抖动防背作息表；落进静默推到静默结束不丢预约，
       // 推迟后保留同一份抖动（I线 P2）：不许全挤在静默结束
@@ -723,7 +794,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         const pushed = pushOutOfQuiet(base + jitter, settings);
         return pushed === base + jitter ? pushed : pushed + jitter;
       };
-      if (settings.signals.idle && bot.lastChatAt > 0) {
+      if (!curOff && settings.signals.idle && bot.lastChatAt > 0) {
         const threshold = idleAfterForIntimacy(settings.idleAfterMs, input.intimacyLevel)
           * Math.min(3, 1 + bot.idleStreak);
         const base = Math.max(at + 60e3, bot.lastChatAt + threshold);
@@ -740,8 +811,10 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         for (const cand of (Array.isArray(input.harem) ? input.harem : [])) {
           const c = typeof cand === 'string' ? { personaId: cand } : cand;
           if (!c?.personaId) continue;
-          const pid = resolvePersona(c.personaId).id;
+          const pid = friendIdOf(c.personaId);
           if (pid === currentId) continue;
+          const herCfg = settings.friends[pid];
+          if (herCfg?.enabled === false || herCfg?.muted || c.muted === true) continue;
           const her = state.bots[pid];
           if (!her?.lastChatAt) continue;
           const threshold = haremIdleAfterMs(settings.idleAfterMs, c.intimacyLevel)
@@ -751,11 +824,12 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           if ((her.sentKeys || []).includes(`idle:${dateKey(fireAt)}`)) continue;
           // 她自己心情随候选走（J线 P2）：预约文案不串当前形象
           options.push({ signal: 'idle', fireAt, personaId: pid, harem: true,
+            friendName: c.friendName || c.name,
             mode: c.mode, intimacyLevel: c.intimacyLevel, hook: c.hook,
             emotion: c.emotion ?? null, emotionMood: c.emotionMood ?? null });
         }
       }
-      if (settings.signals['late-night'] && settings.quietStart > 0) {
+      if (!curOff && settings.signals['late-night'] && settings.quietStart > 0) {
         const d = new Date(at);
         const fire = new Date(d.getFullYear(), d.getMonth(), d.getDate(),
           settings.quietStart - 1, 30).getTime();
@@ -771,7 +845,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       }
       // 时段情境预约只作兜底：原生只有一个预约槽，idle/催睡优先，
       // 没有这两路时才预约下一个饭点/下班窗口（App 被杀也能关心）。
-      if (!options.length && settings.signals['time-context'] && bot.lastChatAt > 0) {
+      if (!curOff && !options.length && settings.signals['time-context'] && bot.lastChatAt > 0) {
         const win = nextTimeContextWindow(at);
         if (win) {
           const fireAt = settle(win.fireAt,
@@ -788,7 +862,9 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       if (!options.length) return null;
       const pick = options[0];
       const { title, body } = copyFor(pick.signal, {
-        persona: pick.personaId, mode: pick.mode, now: pick.fireAt,
+        persona: pick.personaId,
+        personaName: pick.friendName || input.friendName,
+        mode: pick.mode, now: pick.fireAt,
         timeKind: pick.timeKind,
       });
       return { ...pick, title, body };
@@ -804,7 +880,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
         return wake ? { ...wake, source: 'fallback' } : null;
       }
       const wakePersona = wake.personaId || input.persona;
-      const herBot = loadState().bots[resolvePersona(wakePersona).id];
+      const herBot = loadState().bots[friendIdOf(wakePersona)];
       const { facts, mustInclude } = factsFor(wake.signal, {
         timeKind: wake.timeKind, now: wake.fireAt,
         idleHours: herBot?.lastChatAt ? (wake.fireAt - herBot.lastChatAt) / 3600e3 : null,
@@ -825,7 +901,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
       // guard 抛错 fail-closed 同样作废。
       let guard = null;
       try {
-        guard = typeof input.guardExit === 'function' ? input.guardExit(resolvePersona(wakePersona).id) : null;
+        guard = typeof input.guardExit === 'function' ? input.guardExit(friendIdOf(wakePersona)) : null;
       } catch { return null; }
       if (guard && guard.ok === false) return null;
       if (!loadSettings().enabled || this.isPausedToday()) return null;
@@ -881,8 +957,17 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
           nextEarliestAt = pushOutOfQuiet(Math.max(at, earliest), settings);
         }
       }
+      const byFriend = {};
+      for (const [fid, b] of Object.entries(s.bots || {})) {
+        const cfg = settings.friends[fid]
+          || { enabled: true, dailyCap: null, muted: false };
+        byFriend[fid] = {
+          sentToday: b.sentDate === today ? (b.sentToday || 0) : 0,
+          dailyCap: cfg.dailyCap, enabled: cfg.enabled, muted: cfg.muted,
+        };
+      }
       return {
-        enabled: settings.enabled, pausedToday, sentToday,
+        enabled: settings.enabled, pausedToday, sentToday, byFriend,
         dailyCap: settings.dailyCap, capScope: 'all-bots', highValueExtra: 2,
         remaining: Math.max(0, settings.dailyCap - sentToday),
         lastSentAt: s.lastSentAt, nextEarliestAt,
@@ -898,7 +983,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     noteScheduledWake(wake, personaId) {
       if (!wake || !Number.isFinite(wake.fireAt) || !wake.body) return null;
       const s = loadState();
-      const pid = resolvePersona(wake.personaId || personaId).id;
+      const pid = friendIdOf(wake.personaId || personaId);
       s.pendingWake = {
         id: `care-wake-${pid}-${wake.signal}-${wake.fireAt}`,
         signal: wake.signal, fireAt: wake.fireAt,
@@ -985,7 +1070,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     },
     /** 未读主动账：noteUnread（问候卡落流）/ unreadCounts / clearUnread（读后清）。 */
     noteUnread(personaId) {
-      const id = resolvePersona(personaId).id;
+      const id = friendIdOf(personaId);
       const s = loadState();
       s.unread = { ...(s.unread || {}), [id]: ((s.unread || {})[id] || 0) + 1 };
       saveState(s);
@@ -998,7 +1083,7 @@ export function createProactive({ storage, now = () => Date.now(), deliver = nul
     clearUnread(personaId) {
       const s = loadState();
       if (!s.unread || !Object.keys(s.unread).length) return;
-      if (personaId) delete s.unread[resolvePersona(personaId).id];
+      if (personaId) delete s.unread[friendIdOf(personaId)];
       else s.unread = {};
       saveState(s);
     },

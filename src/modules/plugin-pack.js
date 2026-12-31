@@ -41,9 +41,13 @@ const LIMITS = Object.freeze({
   topic: 200, topics: 30, triggerHint: 200, triggers: 10, rhythm: 300,
 });
 const TOP_KEYS = new Set(['kind', 'schema', 'id', 'name', 'version', 'description',
-  'persona', 'memorySeeds', 'proactive', 'voice']);
+  'persona', 'memorySeeds', 'proactive', 'voice', 'friends']);
 const PERSONA_KEYS = new Set(['mode', 'intimacyScore', 'depth', 'relationship',
-  'callNames', 'likes', 'dislikes']);
+  'callNames', 'likes', 'dislikes', 'friendId']);
+// 贴贴包 v2.3.0 多好友兼容读（线 E W3）：friends[] 批量加好友，
+// 每项只认白名单字段（头像图/链接仍被 scanForbidden 整包拒）。
+const FRIEND_KEYS = new Set(['id', 'friendId', 'name', 'tagline', 'voice',
+  'persona', 'anchor', 'mode', 'intimacyScore']);
 const PROACTIVE_KEYS = new Set(['enabled', 'idleAfterMs', 'dailyCap', 'minGapMs',
   'quietStart', 'quietEnd', 'signals', 'topics', 'triggers']);
 const VOICE_KEYS = new Set(['ttsMode', 'rhythm']);
@@ -166,6 +170,8 @@ export function validatePluginPack(input) {
   const callNamesRaw = p.callNames ?? {};
   checkKeys(callNamesRaw, new Set(['user', 'self']), 'persona.callNames');
   const persona = {
+    ...(typeof p.friendId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.friendId)
+      ? { friendId: p.friendId } : {}),
     mode: normalizeMode(p.mode),
     intimacyScore: numIn(p.intimacyScore, 0, 999, 'persona.intimacyScore', 0),
     depth: str(p.depth, LIMITS.depth, 'persona.depth'),
@@ -183,10 +189,16 @@ export function validatePluginPack(input) {
   if (seedsRaw.length > LIMITS.seeds) fail(`记忆种子太多了（上限 ${LIMITS.seeds} 条）`);
   const memorySeeds = seedsRaw.map((s, i) => {
     const item = typeof s === 'string' ? { text: s } : s;
-    checkKeys(item, new Set(['text', 'kind']), `memorySeeds[${i}]`);
+    checkKeys(item, new Set(['text', 'kind', 'friendId']), `memorySeeds[${i}]`);
     const kind = item.kind === undefined ? 'fact' : item.kind;
     if (!SEED_KINDS.has(kind)) fail(`memorySeeds[${i}].kind 不认识（fact/preference/relationship）`);
-    return { text: str(item.text, LIMITS.seed, `memorySeeds[${i}].text`, { required: true }), kind };
+    const seedFriendId = typeof item.friendId === 'string'
+      && /^[a-zA-Z0-9_-]{1,64}$/.test(item.friendId) ? item.friendId : '';
+    if (item.friendId !== undefined && !seedFriendId) fail(`memorySeeds[${i}].friendId 格式不对`);
+    return {
+      text: str(item.text, LIMITS.seed, `memorySeeds[${i}].text`, { required: true }),
+      kind, ...(seedFriendId ? { friendId: seedFriendId } : {}),
+    };
   });
 
   const pr = raw.proactive ?? {};
@@ -236,12 +248,39 @@ export function validatePluginPack(input) {
     rhythm: str(vo.rhythm, LIMITS.rhythm, 'voice.rhythm'),
   };
 
+  const friendsRaw = raw.friends ?? [];
+  if (!Array.isArray(friendsRaw) || friendsRaw.length > 32) {
+    fail('「friends」必须是列表且最多 32 位好友');
+  }
+  const friendSeen = new Set();
+  const friends = friendsRaw.map((f, i) => {
+    checkKeys(f, FRIEND_KEYS, `friends[${i}]`);
+    const fid = f.friendId ?? f.id;
+    if (typeof fid !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(fid)) {
+      fail(`friends[${i}] 缺合法 id/friendId`);
+    }
+    if (friendSeen.has(fid)) fail(`friends 里 id「${fid}」重复`);
+    friendSeen.add(fid);
+    return {
+      id: fid, friendId: fid,
+      name: str(f.name, 32, `friends[${i}].name`, { required: true }),
+      tagline: str(f.tagline, 120, `friends[${i}].tagline`),
+      voice: str(f.voice, 64, `friends[${i}].voice`),
+      persona: str(f.persona, 4000, `friends[${i}].persona`),
+      anchor: str(f.anchor, 2000, `friends[${i}].anchor`),
+      mode: normalizeMode(f.mode ?? persona.mode),
+      intimacyScore: numIn(f.intimacyScore, 0, 999,
+        `friends[${i}].intimacyScore`, persona.intimacyScore),
+    };
+  });
+
   return {
     kind: PLUGIN_PACK_KIND, schema: PLUGIN_PACK_SCHEMA, id,
     name: str(raw.name, LIMITS.name, 'name', { required: true }),
     version,
     description: str(raw.description, LIMITS.description, 'description'),
     persona, memorySeeds, proactive, voice,
+    ...(friends.length ? { friends } : {}),
   };
 }
 
@@ -256,6 +295,7 @@ export function previewPluginPack(input) {
       mode: pack.persona.mode, intimacyScore: pack.persona.intimacyScore,
       relationshipRules: pack.persona.relationship.length,
       memorySeeds: pack.memorySeeds.length,
+      friends: (pack.friends || []).length,
       proactiveEnabled: pack.proactive.enabled,
       topics: pack.proactive.topics.length,
       triggers: pack.proactive.triggers.length,
