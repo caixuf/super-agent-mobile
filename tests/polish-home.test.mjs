@@ -63,7 +63,8 @@ test('L2-L5/L9/L11/L12 CSS 静态闸：版心不重叠、光晕渐隐、层级�
   const shell = read('src/components/app-shell.css');
   assert.match(shell, /\.app-shell__bow\{width:52px;height:52px;margin-top:-13px\}/);
   const chat = read('src/components/chat-stream.css');
-  assert.match(chat, /\.chat-stream__guide-card\{[^}]*box-shadow:none/);
+  // 模型横幅常驻去重（2026-12-31）：聊天面引导卡已删，只留壳 modeBar
+  assert.doesNotMatch(chat, /chat-stream__guide/);
   const stage = read('src/components/avatar-stage.css');
   assert.match(stage, /shape-arch \.avatar-stage__fade\{height:14%/);
 });

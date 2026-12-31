@@ -251,9 +251,10 @@ export function mountAppShell(root, props) {
   document.addEventListener('keydown', onDocKey);
 
   // ---------- 异常细提示条 modeBar（首页 B 版） ----------
-  // 正常状态（已接模型/语义就绪/同步已配置）不再常驻占屏，进抽屉
-  // 「状态」组；只有异常（离线/模型未配置或未生效/私密暂停/语义
-  // 降级）才在顶部出现一条细提示，正常时整条 hidden 零占屏。
+  // 模型/私密/离线异常横幅全 App 只此常驻一处（去重）：聊天面、
+  // 「我」页不再叠同文案第二条；正常状态（已接模型/语义就绪/
+  // 同步已配置）不占屏，进抽屉「状态」组；异常才出现细提示，
+  // 点按直达处理子页（meView 深链），正常时整条 hidden。
   const modebar = el('div', 'app-shell__modebar');
   modebar.hidden = true;
   modebar.setAttribute('role', 'status'); modebar.setAttribute('aria-live', 'polite');
@@ -276,7 +277,21 @@ export function mountAppShell(root, props) {
     const segNode = (seg) => {
       const node = el(seg.action ? 'button' : 'span',
         `app-shell__mode-seg ${seg.cls || ''}${seg.action ? ' m-press-soft' : ''}`.trim());
-      if (seg.action) { node.type = 'button'; node.addEventListener('click', () => navigate(seg.action)); }
+      if (seg.action) {
+        node.type = 'button';
+        node.addEventListener('click', () => {
+          // 横幅常驻一处、点按直达处理子页（模型/私密），不落
+          // 「我」根页再找入口。
+          if (seg.meView) {
+            globalThis.__saPendingMeView = { view: seg.meView, at: Date.now() };
+            navigate(seg.action);
+            // 已挂载走设置侧注册回调（消费 pending）；未挂载
+            // （懒装配）装配收尾消费 pending。此处删 pending
+            // 会让懒装配深链丢失。
+            globalThis.__saOpenMeView?.(seg.meView);
+          } else navigate(seg.action);
+        });
+      }
       node.append(icon(seg.ic), el('span', '', seg.tx));
       return node;
     };
@@ -328,7 +343,7 @@ export function mountAppShell(root, props) {
     if (privateSaved) {
       segs.push({
         ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me', short: '私密暂停远程与写入',
-        tx: `模型已配置 · 私密模式暂停远程与记忆写入${s.modelName ? `（${s.modelName}）` : ''}。`
+        meView: 'privacy', tx: `模型已配置 · 私密模式暂停远程与记忆写入${s.modelName ? `（${s.modelName}）` : ''}。`
           + `${pause?.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}。已有记忆照常可查，没有丢 · 点这里去处理`,
       });
     } else if (pause) {
@@ -337,7 +352,9 @@ export function mountAppShell(root, props) {
       const reason = pause.reason
         ? String(pause.reason).replace(/[，；]记忆写入已暂停$/, '') : '';
       segs.push({
-        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me', short: '记忆写入已暂停',
+        ic: 'alert-triangle', cls: 'is-warn is-long', action: 'me',
+        meView: pause.kind === 'private' ? 'privacy' : 'model',
+        short: '记忆写入已暂停',
         tx: reason
           ? `记忆写入已暂停：${reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢 · 点这里去处理`
           : '记忆写入已暂停，新的记不进去；已有记忆照常可查 · 点这里去检查私密模式与模型配置',
@@ -345,8 +362,8 @@ export function mountAppShell(root, props) {
     }
     if (!privateSaved && !s.llmConfigured) {
       if (s.llmSavedConfigured) {
-        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型没生效', tx: '模型配好了但没生效 · 点这里去看看', action: 'me' });
-      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型还没配好', tx: '模型还没配好 · 点这里陪我配好', action: 'me' });
+        segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型没生效', tx: '模型配好了但没生效 · 点这里去看看', action: 'me', meView: 'model' });
+      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型还没配好', tx: '模型还没配好 · 点这里陪我配好', action: 'me', meView: 'model' });
     }
     if (!s.online) segs.push({ ic: 'wifi-off', short: '现在没网', tx: '现在没网 · 本地记忆照常可用', cls: 'is-warn' });
     // 语义降级是内部状态（L1/2026-12-22 口径）：首屏不展示，

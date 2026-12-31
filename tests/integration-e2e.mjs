@@ -227,11 +227,11 @@ try {
   const modeText = await evaluate(`document.querySelector('.app-shell__modebar').innerText`);
   if (/未填模型|还没接/.test(modeText)) throw new Error('私密态 modeBar 假状态文案: ' + modeText);
   await goChat();
-  await waitFor('私密引导卡', `document.querySelector('#screen-chat').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
+  await waitFor('私密空态文案', `document.querySelector('#screen-chat').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
   const chatText = await evaluate(`document.querySelector('#screen-chat').innerText`);
   if (/还没接模型 API/.test(chatText)) throw new Error('私密态聊天引导卡假状态文案');
   await shot('xiaotao-chat-private-configured.png');
-  step('私密态已配置文案（modeBar+引导卡）');
+  step('私密态已配置文案（modeBar 常驻一处）');
   await click('#tab-me');
   await click('#screen-me [aria-label="私密模式"]');
   // B 版：正常态细提示整条 hidden 零占屏（已接模型进抽屉状态组）
@@ -249,12 +249,13 @@ try {
   await waitFor('私密冷启动 boot', `window.__saBooted === true`);
   await waitFor('冷启动私密态恢复', `document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')`);
   await click('#tab-me');
-  // 冷启动落低密度首屏，异常细提示明说私密暂停，点提示直达私密页
-  await waitFor('冷启动首屏异常提示明说暂停',
+  // 冷启动落低密度首屏；异常横幅只留壳 modeBar 常驻一处（去重，
+  // 「我」页不叠第二条），点横幅深链直达私密页。
+  await waitFor('冷启动横幅明说暂停',
     `!document.querySelector('#screen-me').hidden
-     && document.querySelector('#screen-me').innerText.includes('私密模式开着')
-     && document.querySelector('#screen-me').innerText.includes('暂停中')`);
-  await click('#screen-me .settings__alert-line');
+     && document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')
+     && !document.querySelector('#screen-me .settings__alert-line')`);
+  await click('.app-shell__modebar button');
   await waitFor('私密详情页明说已暂停',
     `document.querySelector('#screen-me').innerText.includes('已暂停')`);
   await meBack(); // 回首屏

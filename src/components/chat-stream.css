@@ -26,81 +26,6 @@
   height: 0;
 }
 
-/* 未填 key / 离线内联引导卡 */
-.chat-stream__guide {
-  display: grid;
-  gap: var(--space-2, 8px);
-  margin-bottom: var(--space-3, 12px);
-}
-.chat-stream__guide-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3, 12px);
-  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, var(--surface)));
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
-  border-radius: var(--radius-l, 20px);
-  padding: 12px 14px;
-  box-shadow: var(--shadow);
-}
-.chat-stream__guide-icon {
-  flex: none;
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
-  color: var(--on-accent-soft, var(--text));
-}
-.chat-stream__guide-icon svg {
-  width: 20px;
-  height: 20px;
-}
-.chat-stream__guide-text {
-  flex: 1;
-  min-width: 0;
-}
-.chat-stream__guide-text b {
-  display: block;
-  font-size: var(--fs-m, 0.9375rem);
-  color: var(--on-accent-soft, var(--text));
-}
-.chat-stream__guide-text p {
-  margin-top: 2px;
-  font-size: var(--fs-s, 0.8125rem);
-  line-height: 1.5;
-  color: var(--muted);
-}
-.chat-stream__guide-cta {
-  flex: none;
-  min-height: var(--tap, 44px);
-  border: 0;
-  border-radius: 99px;
-  padding: 0 18px;
-  font: inherit;
-  font-size: var(--fs-s, 0.8125rem);
-  font-weight: 700;
-  color: var(--on-accent);
-  background: var(--grad-accent, linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--accent) 82%, var(--mix-shade)),
-    color-mix(in srgb, var(--accent) 94%, var(--mix-shade))
-  ));
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  transition: transform 160ms ease;
-}
-.chat-stream__guide-cta:active {
-  transform: scale(0.95);
-}
-.chat-stream__guide-cta:focus-visible,
-.chat-stream__chip:focus-visible,
-.chat-stream__down:focus-visible,
-.chat-stream__stop:focus-visible {
-  outline: 2px solid var(--focus, var(--accent));
-  outline-offset: 2px;
-}
-
 /* 空状态（C12 states 落地后可迁入 renderEmpty，当前本地实现不假装已接） */
 .chat-stream__empty {
   display: flex;
@@ -159,15 +84,14 @@
 
 /* 消息列表与日期分隔。margin-top:auto 把短对话锚到输入栏上方(R1 P1:
    顶对齐时短对话下方约 40% 屏高空白); 长对话无剩余空间时 auto 归零,
-   不裁顶部(区别于 justify-content:flex-end 的溢出裁切)。引导卡仍在顶部。 */
+   不裁顶部(区别于 justify-content:flex-end 的溢出裁切)。异常横幅在壳层常驻一处。 */
 .chat-stream__list {
   display: flex;
   flex-direction: column;
   gap: var(--space-2, 8px);
   margin-top: auto;
 }
-.chat-stream__guide { flex: none; }
-.chat-stream__empty[hidden], .chat-stream__guide[hidden] { display: none; }
+.chat-stream__empty[hidden] { display: none; }
 .chat-stream__day {
   display: flex;
   justify-content: center;
@@ -233,15 +157,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .chat-stream__down { animation: none; }
-  .chat-stream__guide-cta,
   .chat-stream__chip { transition: none; }
 }
 
-/* polish-home 聊天页（L12）: 引导去面板化（无卡框/无影，细提示+人话入口）、
+/* polish-home 聊天页（L12）: 空状态去面板化、
    空状态形象 arch 沉浸、chips 去影、回底/停止避开输入区。 */
-.chat-stream__guide-card{background:color-mix(in srgb,var(--accent) 7%,transparent);
-  border:0;box-shadow:none;border-radius:var(--radius-l,20px);padding:10px 12px}
-.chat-stream__guide-icon{background:transparent;width:32px;height:32px;color:var(--accent-text,var(--accent))}
 .chat-stream__empty-img{width:92px;height:112px;border-radius:999px 999px 20px 20px;border:1px solid color-mix(in srgb,var(--accent) 22%,transparent)}
 .chat-stream__chip{box-shadow:none;background:color-mix(in srgb,var(--surface) 72%,transparent)}
 .chat-stream__scroll{padding-bottom:var(--space-5,20px)}
@@ -265,7 +185,6 @@
   background:var(--accent-soft);color:var(--on-accent-soft);border:0;
   border-radius:99px;font-weight:var(--fw-semibold);
 }
-.chat-stream__guide-card{background:var(--surface);box-shadow:var(--shadow-s);border:0}
 
 /* ===== 线 B 对稿（屏 02/10/33）===== */
 .chat-stream__offline{

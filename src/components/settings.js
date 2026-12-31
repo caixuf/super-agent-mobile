@@ -724,6 +724,18 @@ export function mountSettings(root, props) {
     const v = views.get(currentView);
     if (v) showView(v.backTo || 'me');
   }, { signal });
+  // 壳 modeBar 深链：横幅点按直达模型/私密子页，不落「我」根页
+  // 再找入口。设置屏懒装配时事件可能先到，壳另留一次性 pending，
+  // 本组件装配后（views 齐备时）消费，见下方 root.append 后。
+  const openMeView = (view) => {
+    if (globalThis.__saPendingMeView?.view === view) {
+      delete globalThis.__saPendingMeView;
+    }
+    if (typeof view === 'string' && views.has(view) && view !== 'me') {
+      showView(view, 'me');
+    }
+  };
+  globalThis.__saOpenMeView = openMeView;
   function pageHead(title, backTo, viewName) {
     const head = el('div', 'settings__page-head');
     // 子页自带返回钮兜底（真机反馈壳顶栏返回不可见）
@@ -805,17 +817,6 @@ export function mountSettings(root, props) {
   intimacyBar.append(intimacyFill);
   intimacyBtn.append(asstImg, intimacyTx, intimacyScore, intimacyBar);
   intimacyBtn.addEventListener('click', () => showView('emotion', 'me'), { signal });
-
-  // 异常细提示：正常态 hidden 零占屏；未配模型/私密暂停才出现，
-  // 一句人话直达处理页，不报技术状态。
-  const alertLine = el('button', 'settings__alert-line m-press-soft');
-  alertLine.type = 'button';
-  alertLine.hidden = true;
-  const alertTx = el('span', 'settings__status-line-tx');
-  alertLine.append(iconEl('sparkles', { className: 'settings__icon' }), alertTx,
-    iconEl('chev', { className: 'settings__icon settings__chev' }));
-  let alertTarget = 'model';
-  alertLine.addEventListener('click', () => showView(alertTarget, 'me'), { signal });
 
   const entries = el('nav', 'settings__entries');
   entries.setAttribute('aria-label', '核心入口');
@@ -1104,22 +1105,8 @@ export function mountSettings(root, props) {
       intimacyFill.style.width = '0%';
     }
     companionMount.refresh();
-    // 正常态零技术提醒：只有异常才留一条人话细提示直达处理页。
-    if (privateMode) {
-      alertTarget = 'privacy';
-      alertTx.textContent = '私密模式开着，聊天和记忆写入暂停中 · 点这里处理';
-      alertLine.hidden = false;
-    } else if (isPrivateModeUnknown()) {
-      alertTarget = 'privacy';
-      alertTx.textContent = '私密状态还没确认 · 点这里看看';
-      alertLine.hidden = false;
-    } else if (llmStateRef && !llmStateRef.configured) {
-      alertTarget = 'model';
-      alertTx.textContent = '模型还没配好 · 点这里陪我配好';
-      alertLine.hidden = false;
-    } else {
-      alertLine.hidden = true;
-    }
+    // 模型/私密异常横幅只留壳 modeBar 常驻一处（去重）：本页不再
+    // 叠第二条同文案提示；横幅点按经 __saOpenMeView 直达子页。
   }
   const unsubAvatar = avatarStore.subscribe(() => { paintProfile(); paintEmotion(); });
 
@@ -1215,9 +1202,14 @@ export function mountSettings(root, props) {
   applyTheme(theme, false);
   renderStorageSub();
   paintProfile();
-  // 进「我的」永远先落低密度首屏；未配模型/私密暂停靠首屏异常
-  // 细提示直达处理页，不再默认摊开技术卡（用户反馈太长）。
+  // 进「我的」先落低密度首屏，不默认摊开技术卡（用户反馈太长）；
+  // 例外：刚点壳 modeBar 横幅深链（pending 10 秒内）直达处理子页。
   showView('me');
+  if (globalThis.__saPendingMeView) {
+    const pending = globalThis.__saPendingMeView;
+    delete globalThis.__saPendingMeView;
+    if (Date.now() - (pending.at || 0) < 10000) openMeView(pending.view);
+  }
 
   return {
     update(nextProps) {
@@ -1246,6 +1238,7 @@ export function mountSettings(root, props) {
       paintProfile();
     },
     destroy() {
+      if (globalThis.__saOpenMeView === openMeView) delete globalThis.__saOpenMeView;
       localLlmSection?.destroy();
       unsubAvatar();
       llmKey.remask();

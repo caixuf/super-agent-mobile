@@ -715,18 +715,6 @@
   border-radius: 99px; background: var(--st-grad);
   transition: width .5s ease;
 }
-.settings__alert-line {
-  display: flex; align-items: center; gap: var(--space-3, .75rem);
-  width: 100%;
-  min-height: var(--tap, 2.75rem);
-  margin-top: var(--space-3, .75rem);
-  padding: var(--space-3, .75rem) var(--space-4, 1rem);
-  border: 0; border-radius: var(--radius-m, .875rem);
-  background: var(--st-warn-soft); color: var(--st-on-warn-soft);
-  text-align: left;
-  font-size: var(--fs-s, .875rem); font-weight: 600;
-}
-.settings__alert-line[hidden] { display: none; }
 .settings__entries { display: grid; margin-top: var(--space-6, 1.75rem); }
 .settings__entry-row {
   display: flex; align-items: center; gap: var(--space-3, .75rem);

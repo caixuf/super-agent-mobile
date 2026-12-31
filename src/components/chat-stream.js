@@ -54,7 +54,6 @@ const MAX_INPUT = 2000;
 
 // M4 收敛：图标走 C14 primitives 单份。
 const ICON_DOWN = primIcon('arrow-down', { size: 20 });
-const ICON_KEY = primIcon('key', { size: 20 });
 
 const THEME_META = {
   xiaotao: { name: '小桃', initial: '桃', emptyTitle: '和小桃聊聊吧', persona: '你是用户的个人助理小桃，甜美灵动、结论先行、活泼接话。用户开玩笑就顺着聊、机灵回嘴。' },
@@ -202,17 +201,13 @@ export function mountChatStream(el, props = {}) {
   scroller.setAttribute('role', 'log');
   scroller.setAttribute('aria-label', '对话记录');
 
-  const guide = document.createElement('section');
-  guide.className = 'chat-stream__guide';
-  guide.setAttribute('aria-label', '状态引导');
-
   const empty = document.createElement('section');
   empty.className = 'chat-stream__empty';
 
   const list = document.createElement('div');
   list.className = 'chat-stream__list';
 
-  scroller.append(guide, empty, list);
+  scroller.append(empty, list);
 
   const downBtn = document.createElement('button');
   downBtn.type = 'button';
@@ -321,61 +316,9 @@ export function mountChatStream(el, props = {}) {
     };
   }
 
-  function renderGuide() {
-    guide.replaceChildren();
-    const cards = [];
-    // 模型/私密异常只留壳 modeBar 一处，聊天面不再叠引导卡（微信式）
-    guide.hidden = true;
-    return;
-    if (!state.llmConfigured) {
-      const pause = pauseInfo();
-      const privateSaved = state.llmSavedConfigured
-        && (state.privateMode || pause.kind === 'private');
-      cards.push({
-        kind: 'setup',
-        icon: ICON_KEY,
-        title: privateSaved ? '模型已配置 · 私密模式暂停远程与记忆写入' : '模型还没配好',
-        // 写入暂停时不宣称记记忆正常（R3 P1 明说一致性）
-        body: privateSaved
-          ? `${pause.recovery || '关掉私密模式（我的 → 数据与私密）后就能记'}；已有记忆照常可查，记忆不出手机。配置没有丢，不用重新填 key。`
-          : pause.paused
-            ? `${String(pause.reason || '').replace(/[，；]记忆写入已暂停$/, '')}，记忆写入已暂停。${pause.recovery}；已有记忆照常可查，记忆不出手机。`
-            : state.localLlmEnabled
-              ? '云端还没配，不过本地小模型兜底开着，现在就能离线聊（回复短一些）；配好云端大模型会更聪明。'
-              : '配好就能真聊；现在记 / 查本地记忆都正常，记忆不出手机。',
-        cta: onNeedSettings ? (privateSaved ? '去处理' : '去设置') : '',
-        onCta: onNeedSettings,
-      });
-    }
-    // 离线提示只留壳层 modeBar 一处（R2 P1-4），聊天屏不再叠横幅；
-    // 离线发送的诚实回执仍在消息流里明说。
-    guide.hidden = cards.length === 0;
-    for (const card of cards) {
-      const row = document.createElement('div');
-      row.className = 'chat-stream__guide-card';
-      row.dataset.kind = card.kind;
-      const ic = document.createElement('span');
-      ic.className = 'chat-stream__guide-icon';
-      ic.innerHTML = card.icon;
-      const tx = document.createElement('div');
-      tx.className = 'chat-stream__guide-text';
-      const b = document.createElement('b');
-      b.textContent = card.title;
-      const p = document.createElement('p');
-      p.textContent = card.body;
-      tx.append(b, p);
-      row.append(ic, tx);
-      if (card.cta) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'chat-stream__guide-cta';
-        btn.textContent = card.cta;
-        btn.addEventListener('click', () => card.onCta && card.onCta());
-        row.append(btn);
-      }
-      guide.append(row);
-    }
-  }
+  // 模型/私密/离线异常横幅只留壳 modeBar 常驻一处（去重）：
+  // 聊天面不再叠引导卡/横幅，空态一句人话足够，发送失败回执
+  // 仍在消息流里明说。
 
   function renderEmpty() {
     empty.replaceChildren();
@@ -525,7 +468,6 @@ export function mountChatStream(el, props = {}) {
     capsuleActionEls.clear();
     list.replaceChildren();
     for (const m of messages) appendView(m, { animate: false });
-    renderGuide();
     renderEmpty();
   }
 
@@ -2206,11 +2148,11 @@ export function mountChatStream(el, props = {}) {
     update(next = {}) {
       if (destroyed) return;
       reconcileFootnotes(); // 面板确认后 counts 变化触发 update，胶囊同步
-      let guideDirty = false;
+      let emptyDirty = false;
       let avatarDirty = false;
       if (next.theme !== undefined) {
         const t = next.theme === 'nova' ? 'nova' : 'xiaotao';
-        if (t !== state.theme) { state.theme = t; guideDirty = true; avatarDirty = true; }
+        if (t !== state.theme) { state.theme = t; emptyDirty = true; avatarDirty = true; }
       }
       if (next.avatarSrc !== undefined && next.avatarSrc !== state.avatarSrc) {
         state.avatarSrc = next.avatarSrc || '';
@@ -2237,40 +2179,40 @@ export function mountChatStream(el, props = {}) {
         downBtn.hidden = true;
         renderAll();
         requestAnimationFrame(() => scrollToBottom(false));
-        guideDirty = true; avatarDirty = true;
+        emptyDirty = true; avatarDirty = true;
       }
       if (next.intimacy) state.intimacyMode = next.intimacy;
       for (const k of ['assistantName', 'assistantInitial', 'persona', 'userAvatarSrc', 'userName', 'emotionPersonaId']) {
         if (next[k] !== undefined && (next[k] || '') !== state[k]) {
           state[k] = next[k] || '';
-          avatarDirty = true; guideDirty = true;
+          avatarDirty = true; emptyDirty = true;
         }
       }
       if (next.llmConfigured !== undefined && !!next.llmConfigured !== state.llmConfigured) {
         state.llmConfigured = !!next.llmConfigured;
-        guideDirty = true;
+        emptyDirty = true;
       }
       if (next.llmSavedConfigured !== undefined
         && !!next.llmSavedConfigured !== state.llmSavedConfigured) {
         state.llmSavedConfigured = !!next.llmSavedConfigured;
-        guideDirty = true;
+        emptyDirty = true;
       }
       if (next.privateMode !== undefined && !!next.privateMode !== state.privateMode) {
         state.privateMode = !!next.privateMode;
-        guideDirty = true;
+        emptyDirty = true;
       }
       if (next.online !== undefined && !!next.online !== state.online) {
         state.online = !!next.online;
         offlineBar.hidden = state.online;
-        guideDirty = true;
+        emptyDirty = true;
         if (state.online) void drainOfflineQueue();
       }
       if (next.localLlmEnabled !== undefined
         && !!next.localLlmEnabled !== state.localLlmEnabled) {
         state.localLlmEnabled = !!next.localLlmEnabled;
-        guideDirty = true;
+        emptyDirty = true;
       }
-      if (next.onNeedSettings !== undefined) { onNeedSettings = next.onNeedSettings; guideDirty = true; }
+      if (next.onNeedSettings !== undefined) { onNeedSettings = next.onNeedSettings; emptyDirty = true; }
       if (next.onCountsChange !== undefined) onCountsChange = next.onCountsChange;
       if (next.onBusyChange !== undefined) onBusyChange = next.onBusyChange;
       if (next.onPhaseChange !== undefined) onPhaseChange = next.onPhaseChange;
@@ -2281,7 +2223,7 @@ export function mountChatStream(el, props = {}) {
         onGotoMemory = next.onGotoMemory;
         for (const m of messages) syncView(m);
       }
-      if (guideDirty) { renderGuide(); renderEmpty(); }
+      if (emptyDirty) renderEmpty();
       if (avatarDirty) {
         for (const m of messages) syncView(m); // 助理+用户头像全同步
         renderEmpty();

@@ -45,7 +45,7 @@ test('私密态已配置：modeBar 明说暂停远程，禁未填/还没接，�
   shell.destroy();
 });
 
-test('私密态已配置：聊天引导卡明说，发送回执不说还没接', async () => {
+test('私密态已配置：聊天面无引导卡（横幅只留壳一处），空态明说，发送回执不说还没接', async () => {
   const phone = freshPhone();
   const root = phone.querySelector('#screen-chat');
   const pause = {
@@ -68,7 +68,9 @@ test('私密态已配置：聊天引导卡明说，发送回执不说还没接',
       writePauseInfo: () => pause,
     },
   });
-  assert.match(root.textContent, /模型已配置 · 私密模式暂停远程与记忆写入/);
+  assert.equal(root.querySelector('.chat-stream__guide'), null,
+    '聊天面不叠引导卡，模型横幅只留壳 modeBar 常驻一处');
+  assert.match(root.textContent, /模型已配置，私密模式暂停远程与记忆写入/);
   assert.doesNotMatch(root.textContent, /还没接模型 API/);
   await chat.send('你好');
   assert.match(root.textContent, /配置没有丢/);

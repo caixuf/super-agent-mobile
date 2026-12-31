@@ -767,9 +767,19 @@
 .home-msg__menu{margin:8px var(--page-pad);border-color:var(--hairline);box-shadow:var(--shadow-m)}
 .home-msg__menu-item:active{background:var(--press-bg)}
 
-/* 复评 P0：预览满宽（时间绝对定位不占预览行）、密度收一档、头像扁平 */
-.home-row{min-height:68px;padding:10px var(--page-pad)}
-.home-row__meta{position:absolute;right:var(--page-pad);top:12px;padding-top:0}
+/* 复评 P0：预览满宽（时间绝对定位不占预览行）、头像扁平 */
+.home-row__meta{position:absolute;right:var(--page-pad);top:10px;padding-top:0}
 .home-row__name{padding-right:52px}
 .home-row__prev{width:100%}
 .home-row__av,.home-row__svc{box-shadow:none}
+/* 列表密度收档（2026-12-31 定版）：行 72→68→64px、头像/服务图标
+   48→46px、上下 padding 9px，名字 17/预览 14 不缩字号只收间距；
+   发丝线左缩进对齐新头像右缘（16+46+12=74）。搜索命中行同档 60px。
+   行高仍远超 44 热区，通讯录 60px 行与本档相邻不跳档。 */
+.home-row{min-height:64px;padding:9px var(--page-pad)}
+.home-row__avwrap{width:46px;height:46px}
+.home-row__av,.home-row__svc{width:46px;height:46px}
+.home-row::after{left:74px}
+.home-row__prev{margin-top:3px}
+.home-hit{min-height:60px;padding:9px var(--page-pad)}
+.home-hit__av{width:42px;height:42px}

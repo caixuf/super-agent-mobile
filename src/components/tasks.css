@@ -496,9 +496,88 @@ button.tasks__need-row:active { transform: scale(0.985); }
     transition: none !important;
   }
 }
-/* 服务号式扁平：去粉卡阴影、标题收小、按钮小圆角 */
-.tasks__title{font-size:1.25rem}
-.tasks__progress,.tasks__card,.tasks__empty,.tasks__notice{
-  border-radius:12px;box-shadow:none}
-.tasks__progress{background:var(--surface);border:1px solid var(--hairline)}
-.tasks__add-btn{box-shadow:none;border-radius:8px}
+/* ===== 日程精致化（2026-12-31，藏二级保留：仍是服务号式二级屏，
+   不进底栏；表面与消息/发现同档）=====
+   整幅白面分组 + 画布隔组 + 发丝线缩进，删渐变进度卡/左光带/
+   角落光晕/粉卡阴影；克制单色相，暖金只给日程图标底（与消息
+   列表日程服务行同色）。热区仍 ≥44，行密度与消息列表收档同级。 */
+#phone > main#screen-tasks{padding:0;background:var(--bg)}
+.tasks{gap:var(--space-3);padding:var(--space-3) 0 var(--space-6)}
+.tasks__head{padding:2px var(--page-pad) 0;align-items:baseline}
+.tasks__head-tx{display:flex;align-items:baseline;gap:var(--space-3)}
+.tasks__title{font-size:1.0625rem;font-weight:var(--fw-semibold)}
+.tasks__date{margin:0;font-size:var(--fs-s);color:var(--placeholder)}
+.tasks__head-ic{display:none} /* 顶栏已是「日程提醒」，页内不再挂大图标 */
+.tasks__notice{margin:0 var(--page-pad);border:0;border-radius:8px}
+/* 分组白面整幅（发现页同口径） */
+.tasks__progress,.tasks__need,.tasks__local,.tasks__host,.tasks__save-note{
+  background:var(--surface);border:0;border-radius:0;box-shadow:none;
+}
+.tasks__progress{padding:14px var(--page-pad);gap:var(--space-4)}
+.tasks__ring-wrap{width:3.5rem;height:3.5rem}
+.tasks__progress-h{font-size:var(--fs-s);color:var(--placeholder);letter-spacing:0}
+.tasks__progress-main{font-size:1.0625rem;font-weight:var(--fw-semibold)}
+.tasks__progress-sub{color:var(--placeholder)}
+.tasks__need,.tasks__local,.tasks__host{padding:14px var(--page-pad) 16px}
+.tasks__sec-head{margin-bottom:6px}
+.tasks__sec-h{font-size:0.9375rem;font-weight:var(--fw-semibold)}
+.tasks__sec-h .tasks__ic{color:var(--on-gold-soft)}
+/* 需要你：扁平行，警示只留浅底不描边不投影 */
+.tasks__need-calm{border:0;border-radius:8px;background:var(--surface-2);
+  padding:10px 12px;color:var(--placeholder)}
+.tasks__need-row{border:0;border-radius:8px;box-shadow:none;
+  padding:8px 8px 8px 12px;margin-bottom:8px}
+.tasks__need-row:last-child{margin-bottom:0}
+.tasks__need-tx b{font-size:0.9375rem;font-weight:500}
+.tasks__need-tx small{color:inherit;opacity:.75}
+/* 待办行：发丝线分隔、无卡框无光带，整行密度收档 */
+.tasks__list{gap:0}
+.tasks__item{
+  border:0;border-radius:0;box-shadow:none;background:transparent;
+  padding:9px 0;gap:var(--space-2);min-height:60px;
+}
+.tasks__item::before{display:none}
+.tasks__item + .tasks__item{border-top:1px solid var(--hairline)}
+.tasks__item.is-overdue{background:transparent}
+.tasks__item.is-editing{padding:12px 0}
+.tasks__check-face{width:1.375rem;height:1.375rem;border-radius:50%;
+  border-width:1.5px;background:transparent}
+.tasks__check-input:checked + .tasks__check-face{background:var(--accent)}
+.tasks__time{width:3rem;padding:0;background:transparent;
+  font-size:0.9375rem;font-weight:var(--fw-semibold);color:var(--muted)}
+.tasks__item.is-overdue .tasks__time{color:var(--danger)}
+.tasks__item-title{font-size:1rem;font-weight:400}
+.tasks__item-meta{font-size:0.8125rem;color:var(--placeholder)}
+.tasks__ops{opacity:.6}
+.tasks__done-head{margin:14px 0 2px;color:var(--placeholder);font-weight:400}
+/* 空态：去虚线框，居中人话 */
+.tasks__empty{border:0;border-radius:0;background:transparent;padding:28px 16px 8px}
+.tasks__empty-ic{width:3rem;height:3rem;background:var(--gold-soft);color:var(--on-gold-soft)}
+.tasks__empty-title{font-size:1rem;font-weight:500}
+.tasks__empty-sub{color:var(--placeholder)}
+/* 添加行：灰底小圆角（微信搜索框同族），主钮实色无光晕 */
+.tasks__add{margin-top:12px}
+.tasks__field{border:0;border-radius:8px;background:var(--surface-2)}
+.tasks__field:focus-within{box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 35%,transparent)}
+.tasks__add-btn{background:var(--accent);box-shadow:none;border-radius:8px;
+  padding:0 var(--space-4);font-weight:var(--fw-semibold)}
+.tasks__ghost-btn{border-color:var(--hairline);border-radius:8px}
+.tasks__edit-input{border-color:var(--hairline);border-radius:8px;background:var(--surface-2)}
+/* 主机/骨架/错误同扁平口径 */
+.tasks__host-ic{border-radius:var(--radius-av);background:var(--gold-soft);color:var(--on-gold-soft)}
+.tasks__skeleton{border:0;border-radius:0;padding:12px 0}
+.tasks__skeleton + .tasks__skeleton{border-top:1px solid var(--hairline)}
+.tasks__error{border:0;border-radius:8px}
+.tasks__src-tag{background:var(--surface-2);color:var(--placeholder)}
+/* 本地保存说明：普通分组行，不再渐变卡 */
+.tasks__save-note{padding:14px var(--page-pad);align-items:flex-start}
+.tasks__save-ic{width:2.5rem;height:2.5rem;border-radius:var(--radius-av);
+  background:var(--gold-soft);color:var(--on-gold-soft);box-shadow:none}
+.tasks__save-tx b{font-size:0.9375rem;font-weight:500}
+.tasks__save-tx small{color:var(--placeholder)}
+.tasks__save-cta{background:var(--surface-2);box-shadow:none;border-radius:8px}
+.tasks__undo{margin:0 var(--page-pad);border-color:var(--hairline)}
+@media (max-width:380px){
+  .tasks{padding-inline:0}
+  .tasks__time{width:2.625rem}
+}

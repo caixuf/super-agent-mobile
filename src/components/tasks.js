@@ -337,7 +337,7 @@ export function mountTasks(el, props = {}) {
   // ---- 渲染: 头部 / 进度 ----
   function renderHead(now) {
     refs.title.textContent = '今日待办';
-    refs.date.textContent = `${now.getMonth() + 1}月${now.getDate()}日 星期${'日一二三四五六'[now.getDay()]} · 本地待办`;
+    refs.date.textContent = `${now.getMonth() + 1}月${now.getDate()}日 星期${'日一二三四五六'[now.getDay()]}`;
   }
   function renderProgress(now) {
     const c = computeCounts(now);
