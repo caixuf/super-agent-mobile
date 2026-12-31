@@ -788,3 +788,41 @@
 /* ===== 桃白我的/设置（屏 06/26-30）：白面分组、克制 hero ===== */
 .settings__hero{background:var(--surface);box-shadow:none;border:0}
 .settings__pill,.settings__badge{background:var(--accent-soft);color:var(--on-accent-soft)}
+
+/* ===== 微信「我/设置」精致化（2026-12-31）===== */
+#phone > main#screen-me{padding:0;background:var(--bg)}
+.settings__me,.settings__settings-page{background:var(--bg);min-height:100%;padding-bottom:var(--space-6)}
+.settings__profile{background:var(--surface)}
+.settings__profile-row--user{
+  min-height:96px;padding:20px var(--page-pad);gap:16px;border-bottom:0;
+}
+.settings__profile-row--user:active{background:var(--press-bg)}
+.settings__profile-row--user .settings__profile-img{
+  width:64px;height:64px;border-radius:var(--radius-av);border:0;
+  box-shadow:0 2px 8px var(--shadow-ink-12);
+}
+.settings__profile-name--big{font-size:1.25rem;font-weight:var(--fw-semibold)}
+.settings__profile-sub{font-size:0.875rem;color:var(--muted)}
+.settings__entries{background:var(--surface);margin-top:var(--space-3);display:block}
+.settings__entry-row{
+  position:relative;min-height:56px;padding:8px var(--page-pad);
+  gap:12px;border-bottom:0;background:var(--surface);
+  transition:background-color var(--dur-1) var(--ease-out);
+}
+.settings__entry-row:active{background:var(--press-bg)}
+.settings__entry-row::after{
+  content:"";position:absolute;left:68px;right:0;bottom:0;height:1px;
+  background:var(--hairline);transform:scaleY(.5);transform-origin:bottom;
+}
+.settings__entry-row:last-child::after{display:none}
+.settings__settings-page .settings__entry-row{min-height:52px}
+.settings__settings-page .settings__entry-row::after{left:var(--page-pad)}
+.settings__entry-chip{
+  width:40px;height:40px;margin:0;border-radius:var(--radius-av);
+  background:var(--accent-soft);color:var(--accent-text);
+}
+.settings__entry-chip svg{width:22px;height:22px;stroke-width:1.7}
+.settings__entry-title{font-size:1rem;font-weight:400}
+.settings__chev{color:var(--placeholder);width:18px;height:18px}
+.settings__page-head[hidden]{display:none}
+.settings__subpage{background:var(--bg);min-height:100%;padding:0 var(--page-pad) var(--space-6)}

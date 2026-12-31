@@ -52,17 +52,17 @@ const entryByTitle = (root, title) => root.querySelectorAll('.settings__entry-ro
   .filter((b) => !b.closest('.settings__view')?.hidden)
   .find((b) => b.querySelector('.settings__entry-title')?.textContent === title);
 
-test('我的表面微信式：资料行+九入口分组，亲密度不上表面', () => {
+test('我的表面微信式：资料行+六入口分组，亲密度不上表面', () => {
   const { root, settings } = mountMe();
   assert.deepEqual(visibleViews(root), ['我的'], '只首屏可见，技术页全 hidden');
   const me = root.querySelector('.settings__me');
   const titles = me.querySelectorAll('.settings__entry-row .settings__entry-title')
     .map((e) => e.textContent);
-  assert.deepEqual(titles, ['好友', '好友动态', '贴身秘书', '连接主机', '模型 API', '深色模式', '数据与私密', '设置', '关于小桃']);
+  assert.deepEqual(titles, ['服务', '朋友圈', '收藏', '贴身秘书', '状态与快捷提问', '设置']);
   assert.equal(me.querySelector('.settings__intimacy'), null, '亲密度不许上我的表面');
   assert.doesNotMatch(me.textContent, /亲密度|心动|专属/);
-  assert.equal(me.querySelector('.settings__alert-line').hidden, true,
-    '模型已配+非私密=正常态，异常提示零占屏');
+  assert.equal(me.querySelector('.settings__alert-line'), null,
+    '异常提示只留壳 modeBar 一处，我的表面不叠横幅');
   assert.doesNotMatch(me.textContent, /供应商|API Key|主动惦记|系统提示词/,
     '技术细节不进我的表面');
   assert.equal(root.querySelectorAll('.settings__me .settings__card').length, 0,
@@ -70,58 +70,47 @@ test('我的表面微信式：资料行+九入口分组，亲密度不上表面'
   settings.destroy();
 });
 
-test('核心入口 goto：好友/动态/秘书走路由，设置进二级页再进详情', () => {
+test('核心入口 goto：朋友圈/收藏/秘书走路由，设置进二级页再进详情', () => {
   const routes = [];
   const { root, settings } = mountMe({ onGoto: (r) => routes.push(r) });
-  entryByTitle(root, '好友').click();
-  entryByTitle(root, '好友动态').click();
+  entryByTitle(root, '朋友圈').click();
+  entryByTitle(root, '收藏').click();
   entryByTitle(root, '贴身秘书').click();
-  assert.deepEqual(routes, ['avatar', 'moments', 'secretary']);
+  assert.deepEqual(routes, ['moments', 'memory', 'secretary']);
   entryByTitle(root, '设置').click();
   assert.deepEqual(visibleViews(root), ['设置']);
   const setTitles = root.querySelectorAll('.settings__settings-page .settings__entry-title')
     .map((e) => e.textContent);
-  assert.deepEqual(setTitles, ['账号与资料', '陪伴设置', '通知', '深色模式', '主题皮肤',
-    '声音', '模型 API', '连接主机', '数据与私密', '检查更新', '关于小桃', '本地模型',
-    '贴身秘书与权限', '操控手机', '她的心情', 'App 图标', '系统提示词', '本地数据']);
+  assert.deepEqual(setTitles, ['账号与安全', '新消息通知', '陪伴设置', '声音',
+    '深色模式', '模型 API', '连接主机', '数据与私密', '本地模型',
+    '操控手机', '她的心情', 'App 图标', '系统提示词', '本地数据', '关于小桃']);
   // 本地模型下载入口：二级页双档目录+离线兜底口径（无桥明说 App 内下载）
   entryByTitle(root, '本地模型').click();
   assert.deepEqual(visibleViews(root), ['本地模型']);
   assert.match(visibleSubpage(root).textContent, /离线兜底/);
   assert.match(visibleSubpage(root).textContent, /Gemma 3 1B/);
-  visibleSubpage(root).querySelector('.settings__page-back').click();
+  document.dispatchEvent({ type: 'sa:subview-back' });
   assert.deepEqual(visibleViews(root), ['设置']);
   entryByTitle(root, '模型 API').click();
   assert.deepEqual(visibleViews(root), ['模型 API']);
   assert.match(visibleSubpage(root).textContent,
     /用自己的模型 API/, '供应商表单只在模型详情页');
   // 返回链：详情 → 设置 → 我的
-  visibleSubpage(root).querySelector('.settings__page-back').click();
+  document.dispatchEvent({ type: 'sa:subview-back' });
   assert.deepEqual(visibleViews(root), ['设置']);
-  root.querySelector('.settings__settings-page .settings__page-back').click();
+  document.dispatchEvent({ type: 'sa:subview-back' });
   assert.deepEqual(visibleViews(root), ['我的']);
   settings.destroy();
 });
 
-test('异常细提示：未配模型/私密暂停各一条人话直达处理页', () => {
+test('异常提示只留壳一处：我的表面无横幅，设置内可直达处理页', () => {
   const unconfigured = mountMe({ llm: fakeLlm({}) });
-  let alert = unconfigured.root.querySelector('.settings__alert-line');
-  assert.equal(alert.hidden, false);
-  assert.match(alert.textContent, /模型还没配好 · 点这里陪我配好/);
-  alert.click();
+  assert.equal(unconfigured.root.querySelector('.settings__me .settings__alert-line'), null,
+    '未配模型也不在我的表面叠横幅（壳 modeBar 单行提示）');
+  entryByTitle(unconfigured.root, '设置').click();
+  entryByTitle(unconfigured.root, '模型 API').click();
   assert.deepEqual(visibleViews(unconfigured.root), ['模型 API']);
-  visibleSubpage(unconfigured.root).querySelector('.settings__page-back').click();
-  assert.deepEqual(visibleViews(unconfigured.root), ['我的'],
-    '异常提示直达的详情页返回首屏，不绕设置菜单');
   unconfigured.settings.destroy();
-
-  const priv = mountMe({ llm: fakeLlm({ ...CONFIGURED }, { privateMode: true }) });
-  alert = priv.root.querySelector('.settings__alert-line');
-  assert.equal(alert.hidden, false);
-  assert.match(alert.textContent, /私密模式开着/);
-  alert.click();
-  assert.deepEqual(visibleViews(priv.root), ['数据与私密']);
-  priv.settings.destroy();
 });
 
 test('根因静态闸：root 单次装配、无折叠组摊开、二级页 CSS 去面板化', () => {

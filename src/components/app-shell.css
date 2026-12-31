@@ -578,3 +578,82 @@ button.app-shell__mode-seg{color:color-mix(in srgb,var(--accent-text) 88%,var(--
 /* 微信聊天顶栏：平底、发丝线、标题 17 */
 .app-shell__topbar.is-chat{background:var(--bg);border-bottom:1px solid var(--border);
   backdrop-filter:none;box-shadow:none}
+
+/* ===== 微信式精致化（2026-12-31）：真毛玻璃顶/底栏、标题居中、
+   图标钮去圆圈底、按压整块变灰无缩放、二级页收底栏 ===== */
+.app-shell__topbar{
+  min-height:calc(var(--safe-t) + 52px);
+  padding:var(--safe-t) 6px 0;
+  gap:0;
+  background:var(--surface-glass);
+  backdrop-filter:blur(20px) saturate(1.5);
+  -webkit-backdrop-filter:blur(20px) saturate(1.5);
+  border-bottom:1px solid var(--hairline);
+}
+.app-shell__pagetitle{
+  display:block;flex:1;text-align:center;
+  font-size:1.0625rem;font-weight:var(--fw-semibold);letter-spacing:.01em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.app-shell__topspacer{width:var(--tap);flex:none}
+.app-shell__topspacer[hidden]{display:none}
+.app-shell__iconbtn{
+  background:transparent;border:0;box-shadow:none;color:var(--text);
+  border-radius:10px;transition:background-color var(--dur-1) var(--ease-out);
+}
+.app-shell__iconbtn:active{transform:none;background:var(--press-bg)}
+.app-shell__iconbtn svg{width:24px;height:24px;stroke-width:1.7}
+.app-shell__topbtn[hidden],.app-shell__chatbtn[hidden]{display:none}
+.app-shell__topbar .app-shell__avatar{display:none}
+.app-shell__who{display:none;flex:1;text-align:center;min-width:0}
+.app-shell__topbar.is-chat .app-shell__who{display:block}
+.app-shell__topbar.is-chat .app-shell__pagetitle{display:none}
+.app-shell__topbar.is-chat{background:var(--surface-glass);
+  backdrop-filter:blur(20px) saturate(1.5);-webkit-backdrop-filter:blur(20px) saturate(1.5)}
+.app-shell__name{justify-content:center;font-size:1.0625rem;font-weight:var(--fw-semibold)}
+.app-shell__sub{justify-content:center;font-size:0.6875rem}
+.app-shell__sub:empty{display:none}
+.app-shell__vbadge{display:none}
+#footerMount{
+  padding:0;background:transparent;border-top:0;
+}
+.app-shell__tabbar{
+  background:var(--tabbar-bg);
+  backdrop-filter:blur(20px) saturate(1.5);
+  -webkit-backdrop-filter:blur(20px) saturate(1.5);
+  border-top:1px solid var(--hairline);
+  padding:4px 6px calc(var(--safe-b) + 4px);
+  margin-top:0;
+}
+.app-shell__tab{min-height:50px;padding:4px 0 2px;gap:2px;border-radius:10px;
+  transition:color var(--dur-1) var(--ease-out),background-color var(--dur-1) var(--ease-out)}
+.app-shell__tab:active{transform:none;background:var(--press-bg)}
+.app-shell__tab svg{width:26px;height:26px;stroke-width:1.6}
+.app-shell__tab small{font-size:0.625rem;line-height:1.25}
+.app-shell__tab.is-on{color:var(--tab-active);font-weight:var(--fw-semibold)}
+.app-shell__badge{top:1px;right:calc(50% - 25px);border-color:var(--surface)}
+.app-shell__badge.is-dot{min-width:9px;width:9px;height:9px;padding:0;top:5px;right:calc(50% - 20px)}
+.phone.is-secondary .app-shell__tabbar{display:none}
+.phone.is-chat #footerMount{padding:0}
+.phone.is-kb-open .app-shell__tabbar{display:none}
+/* modeBar：一行人话低权重，不金棕横幅 */
+.app-shell__modebar{padding:4px var(--page-pad) 2px;background:var(--bg)}
+.app-shell__mode-seg{min-height:var(--tap);font-size:var(--fs-xs);color:var(--muted);font-weight:400}
+.app-shell__mode-seg.is-warn{color:var(--muted)}
+button.app-shell__mode-seg{color:var(--accent-text);font-weight:500}
+button.app-shell__mode-seg:active{transform:none;background:var(--press-bg)}
+.app-shell__drawer-chip:active{transform:none;background:var(--press-bg)}
+.app-shell__pagetitle{position:absolute;left:50%;transform:translateX(-50%);max-width:56%}
+.app-shell__topbar.is-chat .app-shell__who{text-align:left;margin-left:2px}
+.app-shell__topbar.is-chat .app-shell__name{justify-content:flex-start}
+.app-shell__topbar.is-chat .app-shell__sub{justify-content:flex-start}
+.app-shell__searchbtn,.app-shell__addfriendbtn,.app-shell__callbtn{margin-left:auto}
+.app-shell__sub:has(> span:empty){display:none}
+.app-shell__dot{display:none}
+
+.app-shell__mode-seg{min-height:var(--tap)}
+.app-shell__searchbtn,.app-shell__addfriendbtn,.app-shell__callbtn{min-width:var(--tap);min-height:var(--tap)}
+
+/* 复评 P0：底栏实色干净切断，不渐隐吃列表；选中实心感 */
+.app-shell__tabbar{background:var(--surface);backdrop-filter:none;-webkit-backdrop-filter:none}
+.app-shell__tab.is-on svg{fill:var(--accent-soft);stroke-width:1.9}

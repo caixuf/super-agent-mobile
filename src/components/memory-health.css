@@ -70,3 +70,4 @@
   .mem-health__cta { transition: none; }
   .mem-health__cta:active { transform: none; }
 }
+.mem-health{border-radius:12px;box-shadow:none;border:1px solid var(--hairline)}

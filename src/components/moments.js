@@ -20,6 +20,8 @@ function normalize(props) {
     moments: p.moments || null,
     personaMap: p.personaMap || {},
     currentId: asst.presetId || '',
+    userName: p.userName || '老李',
+    userAvatarSrc: p.userAvatarSrc || '',
     toast: typeof p.toast === 'function' ? p.toast : () => {},
     confirmDlg: typeof p.confirmDlg === 'function' ? p.confirmDlg : null,
     onCountsChange: typeof p.onCountsChange === 'function' ? p.onCountsChange : () => {},
@@ -45,25 +47,14 @@ export function mountMoments(root, props = {}) {
       sec.append(img);
     }
     const meta = el('div', 'moments-cover__meta');
-    if (p.avatarSrc) {
-      const ava = el('img', 'moments-cover__ava');
-      ava.src = p.avatarSrc; ava.alt = '';
-      meta.append(ava);
-    }
     const who = el('div', 'moments-cover__who');
-    who.append(el('h2', 'moments-cover__name', p.name));
-    who.append(el('p', 'moments-cover__tag',
-      `${p.tag ? `${p.tag.split('·')[0].trim()} · ` : ''}只属于你们俩`));
+    who.append(el('h2', 'moments-cover__name', p.userName));
     meta.append(who);
-    const v = p.intimacyView;
-    if (v) {
-      const beat = el('div', 'moments-cover__beat');
-      const top = el('span', 'moments-cover__beat-top');
-      top.append(iconEl('heart-fill', { size: 15 }));
-      top.append(el('span', '', String(v.score ?? 0)));
-      beat.append(top);
-      beat.append(el('small', '', `${v.levelName || ''} · 亲密度`));
-      meta.append(beat);
+    const coverAva = p.userAvatarSrc || p.avatarSrc;
+    if (coverAva) {
+      const ava = el('img', 'moments-cover__ava');
+      ava.src = coverAva; ava.alt = '';
+      meta.append(ava);
     }
     sec.append(meta);
     return sec;
@@ -80,16 +71,6 @@ export function mountMoments(root, props = {}) {
     label.append(input);
     label.append(el('span', 'moments-switch__track'));
     return label;
-  }
-  function autoBar(s) {
-    const bar = el('div', 'moments-bar');
-    bar.append(el('span', 'moments-bar__note',
-      p.privateMode ? '她的朋友圈 · 私密模式开着，她先不发'
-        : '她的朋友圈 · 她会自己发，场景配图自动生成（约 ¥0.143/张，可关）'));
-    bar.append(switchRow('auto-toggle', '自动发', s.auto, '自动发动态'));
-    bar.append(switchRow('scene-toggle', '场景生图', s.sceneImage !== false,
-      '场景生图，约每张 0.143 元'));
-    return bar;
   }
 
   function postRow(post) {
@@ -108,8 +89,6 @@ export function mountMoments(root, props = {}) {
     const body = el('div', 'moments-post__body');
     const head = el('div', 'moments-post__head');
     head.append(el('span', 'moments-post__name', authorName));
-    head.append(el('span', 'moments-post__badge', MOMENT_KIND_LABEL[post.kind] || '日常'));
-    head.append(el('span', 'moments-post__time', fmtWhen(post.createdAt) || ''));
     body.append(head);
     body.append(el('p', 'moments-post__text', post.text));
     // 文案来源明说：模型没连上/离线时的兜底文案不冒充她现写的
@@ -123,13 +102,14 @@ export function mountMoments(root, props = {}) {
       img.loading = 'lazy';
       body.append(img);
       const sceneLabel = MOMENT_SCENES[post.scene]?.label || '';
-      const statusTx = post.imageStatus === 'generated' ? `${sceneLabel} · AI 生成`
-        : post.imageStatus === 'generating' ? `${sceneLabel} · 场景图生成中…`
-          : post.imageStatus === 'fallback' ? `${sceneLabel} · 生图没成，先用预设图`
-            : '';
+      const statusTx = post.imageStatus === 'generating' ? '配图生成中…'
+        : post.imageStatus === 'fallback' ? '生图没成，先用预设图' : '';
       if (statusTx) body.append(el('p', 'moments-post__scene', statusTx));
     }
+    const foot = el('div', 'moments-post__foot');
+    foot.append(el('span', 'moments-post__time', fmtWhen(post.createdAt) || ''));
     const acts = el('div', 'moments-post__acts');
+    foot.append(acts);
     const like = el('button', `moments-act m-press${post.liked ? ' is-on' : ''}`);
     like.type = 'button';
     like.dataset.action = 'like';
@@ -137,7 +117,7 @@ export function mountMoments(root, props = {}) {
     like.setAttribute('aria-pressed', String(!!post.liked));
     like.setAttribute('aria-label', post.liked ? '取消点赞' : '点赞');
     like.append(iconEl(post.liked ? 'heart-fill' : 'heart', { size: 18 }));
-    like.append(el('span', '', post.liked ? '已赞' : '点赞'));
+    like.append(el('span', '', '赞'));
     acts.append(like);
     const cmt = el('button', 'moments-act m-press');
     cmt.type = 'button';
@@ -145,20 +125,18 @@ export function mountMoments(root, props = {}) {
     cmt.dataset.id = post.id;
     cmt.setAttribute('aria-label', '评论这条动态');
     cmt.append(iconEl('chat', { size: 18 }));
-    cmt.append(el('span', '', post.comments.length
-      ? `${post.comments.length} 条评论` : '评论'));
+    cmt.append(el('span', '', '评论'));
     acts.append(cmt);
-    const del = el('button', 'moments-act moments-act--del m-press');
-    del.type = 'button';
-    del.dataset.action = 'delete';
-    del.dataset.id = post.id;
-    del.setAttribute('aria-label', '删除这条动态');
-    del.append(iconEl('trash', { size: 17 }));
-    acts.append(del);
-    body.append(acts);
+    body.append(foot);
 
-    if (post.comments.length) {
+    if (post.liked || post.comments.length) {
       const box = el('div', 'moments-comments');
+      if (post.liked) {
+        const lr = el('p', 'moments-comment moments-comment--like');
+        lr.append(iconEl('heart', { size: 13 }));
+        lr.append(el('b', '', '老李'));
+        box.append(lr);
+      }
       for (const c of post.comments) {
         const row = el('p', 'moments-comment');
         row.append(el('b', '', c.author === 'her' ? authorName : '你'));
@@ -196,7 +174,7 @@ export function mountMoments(root, props = {}) {
       ? '私密模式开着，她先不发。关掉私密模式，她就会开始记录日常啦。'
       : snap().auto
         ? '她会自己发第一条，等等她，或者在聊天里让她发一条。'
-        : '自动发关着呢，打开上面的开关她就会自己发。'));
+        : '自动发关着呢，在陪伴设置里打开她就会自己发。'));
     return box;
   }
 
@@ -208,7 +186,7 @@ export function mountMoments(root, props = {}) {
     root.classList.add('moments');
     root.replaceChildren();
     const s = snap();
-    root.append(cover(), autoBar(s));
+    root.append(cover()); // 开关/价格不上朋友圈面
     if (s.corrupted) {
       root.append(el('p', 'moments-warn', '动态数据有点损坏，先按空的显示，旧数据没有被覆盖。'));
     }
@@ -230,7 +208,7 @@ export function mountMoments(root, props = {}) {
     const id = b.dataset.id;
     if (action === 'like') {
       const r = p.moments.toggleLike(id);
-      if (r.ok && r.gained) p.toast(`她心跳快了一点 · 亲密度 +${r.gained}`);
+      if (r.ok && r.gained) p.toast('她看见你点赞啦');
       render(); p.onCountsChange();
     } else if (action === 'comment-open') {
       openCommentId = openCommentId === id ? '' : id;
@@ -245,7 +223,7 @@ export function mountMoments(root, props = {}) {
       draft = ''; openCommentId = '';
       if (r.message) p.toast(r.message);
       else if (r.reply?.source === 'fallback') p.toast('她回你啦（模型没连上，这句是离线兜底文案）');
-      else if (r.gained) p.toast(`她回你啦 · 亲密度 +${r.gained}`);
+      else if (r.gained) p.toast('她回你啦');
       render(); p.onCountsChange();
     } else if (action === 'delete') {
       const ok = p.confirmDlg
@@ -276,7 +254,7 @@ export function mountMoments(root, props = {}) {
       render();
     } else if (e.target.dataset?.action === 'scene-toggle') {
       const on = p.moments.setSceneImage?.(e.target.checked);
-      p.toast(on ? '场景生图开啦，每张约 ¥0.143' : '场景生图关啦，配图用预设图不花钱');
+      p.toast(on ? '场景生图开啦' : '场景生图关啦，配图用预设图');
       render();
     }
   }

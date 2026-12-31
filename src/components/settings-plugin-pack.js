@@ -22,13 +22,13 @@ export function mountPluginPackSection(deps) {
   const desc = el('p', 'settings__hint',
     '插件包是纯数据：人设深度、关系规则、记忆种子、主动规则、语音偏好。'
     + '不带 API Key、不执行代码、不带链接，校验不过整包拒绝。'
-    + '导入会切到暧昧陪伴档并按包拉亲密度、开启包里的主动规则；卸载恢复导入前的样子并删掉包带的记忆种子。'
-    + '尺度由你选的模型定，包只负责把亲密度和主动性拉满。');
+    + '导入会切到暧昧陪伴档、开启包里的主动规则，她会像认识你很久一样亲近；卸载恢复导入前的样子并删掉包带的记忆种子。'
+    + '尺度由你选的模型定，包只负责把亲近感和主动性拉满。');
   const statusLine = el('p', 'settings__hint settings__pack-summary');
   statusLine.setAttribute('aria-live', 'polite');
 
   const btnRow = el('div', 'settings__btn-row');
-  const tietieBtn = el('button', 'settings__btn settings__btn--primary', '一键装贴贴包（满亲密度）');
+  const tietieBtn = el('button', 'settings__btn settings__btn--primary', '一键装贴贴包');
   tietieBtn.type = 'button';
   const importBtn = el('button', 'settings__btn settings__btn--ghost');
   importBtn.type = 'button';
@@ -103,7 +103,7 @@ export function mountPluginPackSection(deps) {
     const { active } = pluginPackStatus();
     statusLine.textContent = active
       ? `当前生效：${active.name} v${active.version}（记忆种子 ${active.seedMemoryCount} 条已记下）`
-      : '当前没有生效的插件包。装上贴贴包，亲密度直接拉满、主动招呼全开。';
+      : '当前没有生效的插件包。装上贴贴包，她直接像老熟人一样亲近、主动招呼全开。';
     exportBtn.disabled = !active;
     uninstallBtn.disabled = !active;
     const tietieCurrent = active?.id === TIETIE_PACK.id && active?.version === TIETIE_PACK.version;
@@ -112,7 +112,7 @@ export function mountPluginPackSection(deps) {
       ? '贴贴包已生效'
       : (active?.id === TIETIE_PACK.id
         ? `升级贴贴包到 v${TIETIE_PACK.version}（覆盖旧记忆）`
-        : '一键装贴贴包（满亲密度）');
+        : '一键装贴贴包');
   }
   function showPreview(input) {
     try {
@@ -120,7 +120,7 @@ export function mountPluginPackSection(deps) {
       pendingPack = pack;
       previewSummary.textContent =
         `「${summary.name}」v${summary.version}${summary.description ? `：${summary.description}` : ''} `
-        + `导入后：${summary.mode === 'companion' ? '暧昧陪伴档' : '普通助理档'}、亲密度 ${summary.intimacyScore}、`
+        + `导入后：${summary.mode === 'companion' ? '暧昧陪伴档' : '普通助理档'}、`
         + `关系规则 ${summary.relationshipRules} 条、记忆种子 ${summary.memorySeeds} 条、`
         + `主动${summary.proactiveEnabled ? '开' : '不开'}（话题 ${summary.topics} 类、触发 ${summary.triggers} 条）`
         + `${summary.ttsMode ? `、语音${summary.ttsMode === 'auto' ? '自动朗读' : '手动朗读'}` : ''}。`
@@ -147,7 +147,7 @@ export function mountPluginPackSection(deps) {
       setStatus(status, {
         kind: r.seedsFailed || r.seedsSkipped ? 'warn' : 'ok',
         title: `「${r.pack.name}」已生效`,
-        detail: `亲密度已拉到 ${r.pack.persona.intimacyScore}，主动规则已开，${seedTx}${r.overwrittenSeeds ? `，旧包记忆种子已覆盖清掉 ${r.overwrittenSeeds} 条不叠加` : ''}。去聊一句试试，她会主动贴过来。`,
+        detail: `她已经像认识你很久一样亲近了，主动规则已开，${seedTx}${r.overwrittenSeeds ? `，旧包记忆种子已覆盖清掉 ${r.overwrittenSeeds} 条不叠加` : ''}。去聊一句试试，她会主动贴过来。`,
       });
       onChanged?.();
     } catch (e) {
@@ -229,7 +229,7 @@ export function mountPluginPackSection(deps) {
       } else {
         setStatus(status, {
           kind: 'ok', title: `「${removed.name}」已卸载`,
-          detail: `相处模式、亲密度、主动和语音设置已恢复导入前，包带的记忆种子删掉 ${removed.forgottenSeeds}/${removed.seedTotal} 条。`,
+          detail: `相处模式、主动和语音设置已恢复导入前，包带的记忆种子删掉 ${removed.forgottenSeeds}/${removed.seedTotal} 条。`,
         });
         onChanged?.();
       }

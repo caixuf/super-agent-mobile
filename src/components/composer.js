@@ -12,7 +12,7 @@
 import { icon as primIcon } from './primitives.js';
 import { fileToVisionDataUrl, VISION_ACCEPT, VISION_MAX_IMAGES_PER_MESSAGE } from '../modules/vision.js';
 
-const ICON_PLUS = primIcon('plus', { size: 22 });
+const ICON_PLUS = primIcon('plus-circle', { size: 26, strokeWidth: 1.6 });
 const ICON_SEND = primIcon('send', { size: 21 });
 const ICON_IMAGE = primIcon('image', { size: 22 });
 const ICON_MIC = primIcon('mic', { size: 23 });
@@ -26,12 +26,12 @@ const ICON_KEYBOARD = primIcon('keyboard', { size: 23 });
 const QUICK_ACTIONS = [
   { kind: 'album', icon: 'image', title: '相册' },
   { kind: 'camera', icon: 'camera', title: '拍摄' },
-  { kind: 'send', icon: 'wand', title: '让她生图', value: '拍一张你现在的样子给我看' },
+  { kind: 'send', icon: 'wand', title: '生图', value: '拍一张你现在的样子给我看' },
   { kind: 'voice-call', icon: 'phone', title: '语音通话' },
-  { kind: 'prefill', icon: 'zap', title: '借能力干活', value: '帮我' },
+  { kind: 'prefill', icon: 'zap', title: '干活', value: '帮我' },
   { kind: 'location', icon: 'pin', title: '发位置' },
   { kind: 'prefill', icon: 'calendar', title: '加日程', value: '提醒我' },
-  { kind: 'prefill', icon: 'heart', title: '让她记住', value: '记住我喜欢' },
+  { kind: 'prefill', icon: 'heart', title: '记住', value: '记住我喜欢' },
 ];
 const EMOJIS = ['😊', '🥰', '😂', '🥺', '😘', '🫶', '❤️', '🌹',
   '😴', '🤔', '👍', '🙏', '🎉', '☕', '🍰', '🌙'];

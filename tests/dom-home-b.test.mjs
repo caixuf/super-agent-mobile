@@ -50,17 +50,17 @@ test('桃白消息列表：置顶她+服务行，真计数预览，无四宫格/
     theme: 'xiaotao', greeting: '晚上好', dateLabel: '12月21日 星期一',
     counts: { ...COUNTS }, onGoto: (r) => gotos.push(r),
   });
-  assert.match(screen.textContent, /晚上好/);
+  assert.doesNotMatch(screen.textContent, /晚上好|12月21日/,
+    '微信式消息列表无问候/日期横幅');
   assert.match(screen.textContent, /小桃/);
-  assert.match(screen.textContent, /12月21日 星期一/);
-  // 线A去假预览：好友行预览只认真最后消息，无真源留空；
-  // 需要你总数落在贴身秘书行，不再冒充她的消息。
-  assert.equal(screen.querySelector('.home-row .home-row__prev').textContent, '');
-  assert.match(screen.textContent, /3 件事需要你/);
+  // 去假预览：好友行预览只认真最后消息，无真源留空；
+  // 服务号只留记忆/日程两行混排，红字计数前缀。
+  assert.equal(screen.querySelector('.home-row .home-row__prev').textContent.trim(), '');
   const rows = screen.querySelectorAll('.home-row');
-  assert.equal(rows.length, 6, '置顶她+记忆/日程/动态/秘书/主机五行');
-  assert.match(rows[1].textContent, /2 条等你确认 · 已记住 128 件/);
-  assert.match(rows[2].textContent, /1 件已逾期 · 今日还剩 3 件/);
+  assert.equal(rows.length, 3, '她+记忆/日程两服务行');
+  assert.match(rows[1].textContent, /记忆\[2条待确认\]/);
+  assert.match(rows[2].textContent, /日程提醒\[1条通知\] 有 1 件已逾期，今日还剩 3 件/);
+  assert.doesNotMatch(screen.textContent, /贴身秘书|连接主机|她的动态|件事需要你/);
   // 旧密度元素全删
   assert.equal(screen.querySelector('.home-grid'), null);
   assert.equal(screen.querySelector('.home-chips'), null);
@@ -68,8 +68,8 @@ test('桃白消息列表：置顶她+服务行，真计数预览，无四宫格/
   assert.doesNotMatch(screen.textContent, /猜你想问|模型状态|我的记忆|不出手机/);
   dom.fire(rows[0], 'click', {});
   dom.fire(rows[1], 'click', {});
-  dom.fire(rows[3], 'click', {});
-  assert.deepEqual(gotos, ['chat', 'memory', 'moments']);
+  dom.fire(rows[2], 'click', {});
+  assert.deepEqual(gotos, ['chat', 'memory', 'tasks']);
   home.destroy();
 });
 
@@ -83,8 +83,8 @@ test('桃白消息预览变体 + 需要你分项差额明说 + 纯候选直达�
     onGoto: (r) => gotos.push(r),
   });
   assert.match(screen.textContent, /澜姐/);
-  assert.match(screen.textContent, /4 件事需要你/,
-    '差额明说，总数与分项对得上（秘书行报总数）');
+  assert.match(screen.textContent, /记忆\[2条待确认\]/,
+    '候选数落在记忆服务行红字前缀，不再报总数行');
   home.update({
     counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 2 },
   });
@@ -93,7 +93,7 @@ test('桃白消息预览变体 + 需要你分项差额明说 + 纯候选直达�
   home.update({
     counts: { memoryActive: 5, memoryCandidate: 0, tasksOpen: 2, tasksOverdue: 0, needYou: 0 },
   });
-  assert.match(screen.textContent, /提醒与捕获都安顿好了/);
+  assert.doesNotMatch(screen.textContent, /提醒与捕获都安顿好了/);
   assert.match(screen.textContent, /今日还剩 2 件/);
   home.update({
     counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },

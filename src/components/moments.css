@@ -122,3 +122,43 @@
 .moments{background:var(--surface);padding-bottom:var(--space-6)}
 .moments-cover{height:288px;border-radius:0;margin:0}
 .moments-cover__ava{border-radius:14px;border:2.5px solid var(--surface)}
+/* ===== 微信式朋友圈（2026-12-31）：全幅封面、右下名+方头像、
+   梅子名、时间+赞评、赞评灰盒、无计数无价格 ===== */
+.moments{background:var(--surface);padding-bottom:40px}
+.moments-cover{height:300px;border-radius:0;margin:0;overflow:visible}
+.moments-cover__hero{height:260px}
+.moments-cover::after{display:none}
+.moments-cover__meta{left:auto;right:16px;bottom:0;align-items:flex-start;gap:12px}
+.moments-cover__who{padding-top:10px}
+.moments-cover__name{font-size:1.125rem;font-weight:600;color:var(--text);
+  text-shadow:0 1px 8px var(--surface)}
+.moments-cover__ava{width:64px;height:64px;border-radius:var(--radius-av);border:0;
+  box-shadow:0 2px 8px var(--shadow-ink-18)}
+.moments-post{padding:16px 16px 4px;gap:10px}
+.moments-post__ava{width:40px;height:40px;border-radius:var(--radius-av);
+  box-shadow:0 1px 3px var(--shadow-ink-10)}
+.moments-post__name{font-size:0.9375rem;font-weight:600;color:var(--name-plum)}
+.moments-post__text{margin:4px 0 8px;font-size:0.9375rem;line-height:1.55;color:var(--text)}
+.moments-post__photo{width:min(220px,72%);max-height:260px;border-radius:4px}
+.moments-post__foot{display:flex;align-items:center;justify-content:space-between;margin-top:8px}
+.moments-post__time{font-size:0.8125rem;color:var(--placeholder)}
+.moments-post__acts{display:flex;gap:2px}
+.moments-act{border:0;background:transparent;color:var(--name-plum);font:inherit;
+  font-size:0.8125rem;display:inline-flex;align-items:center;gap:4px;
+  min-height:var(--tap);padding:0 8px;border-radius:6px;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.moments-act:active{background:var(--press-bg)}
+.moments-act.is-on{color:var(--accent-text)}
+.moments-comments{background:var(--surface-2);border-radius:4px;padding:7px 10px;margin-top:6px}
+.moments-comment{margin:0;font-size:0.875rem;line-height:1.5;color:var(--text)}
+.moments-comment b{color:var(--name-plum);font-weight:600}
+.moments-comment--like{display:flex;align-items:center;gap:5px;color:var(--name-plum)}
+.moments-hr{height:1px;background:var(--hairline);margin:12px 0 0 66px;
+  transform:scaleY(.5);transform-origin:top}
+.moments-empty{padding:56px 32px;text-align:center;color:var(--muted)}
+#screen-moments{padding:0}
+.moments-cover__meta{bottom:26px}
+.moments-cover__name{color:var(--on-cover);text-shadow:0 1px 6px var(--shadow-ink-45);padding-bottom:6px}
+.moments-cover__who{padding-top:0;align-self:flex-end}
+
+.moments-act{min-height:var(--tap)}

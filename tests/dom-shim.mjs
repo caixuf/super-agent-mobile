@@ -410,7 +410,7 @@ export function buildPhone(document) {
   };
   mk('header', 'topbarMount');
   mk('div', 'modeBarMount');
-  for (const route of ['home', 'chat', 'memory', 'tasks', 'me', 'secretary', 'connect', 'avatar', 'user-avatar', 'moments']) {
+  for (const route of ['home', 'chat', 'memory', 'tasks', 'discover', 'me', 'secretary', 'connect', 'avatar', 'user-avatar', 'moments']) {
     const main = mk('main', `screen-${route}`, 'screen');
     main.setAttribute('data-route', route);
     if (route !== 'home') main.hidden = true;

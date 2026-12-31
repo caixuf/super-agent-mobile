@@ -651,3 +651,137 @@
 }
 .avatar-picker__call-btn--hang svg { background: var(--danger); color: var(--on-danger); }
 .avatar-picker__care-row[aria-checked="true"] .avatar-picker__care-switch::before { background: var(--ok); }
+
+/* ===== 微信通讯录/资料/加好友精致化（2026-12-31）===== */
+#phone > main#screen-avatar{padding:0;background:var(--bg)}
+.avatar-picker__wall-view{background:var(--bg);min-height:100%;position:relative}
+.avatar-picker__search-row{
+  display:flex;align-items:center;gap:7px;margin:10px var(--page-pad);
+  height:40px;padding:0 12px;background:var(--surface);
+  border-radius:var(--radius-s);color:var(--placeholder);
+}
+.avatar-picker__search-ic{width:17px;height:17px;flex:none}
+.avatar-picker__search-input{
+  flex:1;min-width:0;border:0;background:transparent;outline:none;
+  font:inherit;font-size:1rem;color:var(--text);text-align:center;
+}
+.avatar-picker__search-input::placeholder{color:var(--placeholder)}
+.avatar-picker__friend-list{background:var(--surface);position:relative}
+.avatar-picker__friend-row{
+  display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  min-height:64px;padding:10px var(--page-pad);position:relative;
+  background:var(--surface);border:0;font:inherit;color:var(--text);cursor:pointer;
+}
+.avatar-picker__friend-row:active{background:var(--press-bg)}
+.avatar-picker__friend-row::after{
+  content:"";position:absolute;left:72px;right:0;bottom:0;height:1px;
+  background:var(--hairline);transform:scaleY(.5);transform-origin:bottom;
+}
+.avatar-picker__friend-avwrap{position:relative;flex:none;width:44px;height:44px}
+.avatar-picker__friend-avatar{
+  width:44px;height:44px;border-radius:var(--radius-av);object-fit:cover;display:block;
+  box-shadow:0 1px 3px var(--shadow-ink-10);background:var(--surface-2);
+}
+.avatar-picker__tile-badge{
+  position:absolute;right:-7px;top:-7px;min-width:18px;height:18px;padding:0 5px;
+  border-radius:99px;background:var(--badge-bg);color:var(--badge-text);
+  font-size:0.6875rem;font-style:normal;font-weight:var(--fw-semibold);
+  display:inline-flex;align-items:center;justify-content:center;
+  border:2px solid var(--surface);
+}
+.avatar-picker__tile-badge--muted{min-width:10px;width:10px;height:10px;padding:0;background:var(--placeholder)}
+.avatar-picker__friend-name{flex:1;font-size:1rem;font-weight:400;min-width:0}
+.avatar-picker__friend-tx{flex:1;min-width:0;display:flex;flex-direction:column}
+.avatar-picker__friend-sub{font-size:0.8125rem;color:var(--placeholder);margin-top:2px}
+.avatar-picker__friend-muted-ic{width:16px;height:16px;color:var(--placeholder);flex:none}
+.avatar-picker__fn-ic{
+  width:44px;height:44px;flex:none;border-radius:var(--radius-av);
+  display:inline-flex;align-items:center;justify-content:center;color:var(--on-accent);
+}
+.avatar-picker__fn-ic--gold{background:linear-gradient(135deg,var(--fn-gold-1),var(--fn-gold-2))}
+.avatar-picker__fn-ic--green{background:linear-gradient(135deg,var(--fn-green-1),var(--fn-green-2))}
+.avatar-picker__fn-ic--rose{background:linear-gradient(135deg,var(--accent),var(--accent-2))}
+.avatar-picker__group-head{
+  margin:0;padding:6px var(--page-pad);
+  font-size:var(--fs-s);color:var(--placeholder);background:var(--bg);
+}
+.avatar-picker__contacts-count{
+  margin:0;padding:16px;text-align:center;
+  font-size:var(--fs-s);color:var(--placeholder);background:var(--bg);
+}
+.avatar-picker__index-rail{
+  position:absolute;right:2px;top:120px;z-index:5;
+  display:flex;flex-direction:column;align-items:center;gap:1px;
+}
+.avatar-picker__index-letter{
+  width:44px;height:44px;margin:-11px 0;border:0;background:transparent;cursor:pointer;
+  font:inherit;font-size:0.6875rem;font-weight:var(--fw-semibold);color:var(--muted);
+  display:flex;align-items:center;justify-content:center;border-radius:99px;
+}
+.avatar-picker__index-letter:active{background:var(--accent-soft);color:var(--accent-text)}
+.avatar-picker__wall-empty{text-align:center;color:var(--muted);padding:28px 16px}
+/* 资料页 */
+.avatar-picker__profile-view,.avatar-picker__add-view,
+.avatar-picker__create-view,.avatar-picker__import-view{
+  background:var(--bg);min-height:100%;padding-bottom:var(--space-6);
+}
+.avatar-picker__profile-head{
+  display:flex;align-items:center;gap:16px;
+  padding:24px var(--page-pad) 20px;background:var(--surface);
+}
+.avatar-picker__profile-avatar{
+  width:64px;height:64px;border-radius:var(--radius-av);object-fit:cover;flex:none;
+  box-shadow:0 2px 8px var(--shadow-ink-12);background:var(--surface-2);
+}
+.avatar-picker__profile-name{margin:0;font-size:1.25rem;font-weight:var(--fw-semibold)}
+.avatar-picker__profile-status{margin:5px 0 0;font-size:0.875rem;color:var(--muted)}
+.avatar-picker__menu{background:var(--surface);margin-top:var(--space-3)}
+.avatar-picker__menu-row{
+  display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+  min-height:56px;padding:10px var(--page-pad);position:relative;
+  background:var(--surface);border:0;font:inherit;color:var(--text);cursor:pointer;
+}
+.avatar-picker__menu-row:active{background:var(--press-bg)}
+.avatar-picker__menu-row::after{
+  content:"";position:absolute;left:var(--page-pad);right:0;bottom:0;height:1px;
+  background:var(--hairline);transform:scaleY(.5);
+}
+.avatar-picker__menu-row:last-child::after{display:none}
+.avatar-picker__menu-label{flex:1;font-size:1rem}
+.avatar-picker__moment-thumbs{display:flex;gap:6px}
+.avatar-picker__moment-thumb{width:44px;height:44px;border-radius:6px;object-fit:cover}
+.avatar-picker__send-btn{
+  display:block;width:calc(100% - 32px);margin:var(--space-4) var(--page-pad) 0;
+  min-height:50px;border:0;border-radius:var(--radius-s);cursor:pointer;
+  background:var(--accent);color:var(--on-accent);
+  font:inherit;font-size:1.0625rem;font-weight:var(--fw-semibold);
+}
+.avatar-picker__send-btn:active{background:var(--accent-2)}
+.avatar-picker__call-btn2{
+  display:block;width:calc(100% - 32px);margin:10px var(--page-pad) 0;
+  min-height:50px;border:0;border-radius:var(--radius-s);cursor:pointer;
+  background:var(--surface);color:var(--accent-text);
+  font:inherit;font-size:1.0625rem;font-weight:var(--fw-medium);
+}
+.avatar-picker__call-btn2:active{background:var(--press-bg)}
+/* 添加朋友 */
+.avatar-picker__add-search{
+  display:flex;align-items:center;gap:7px;margin:10px var(--page-pad);
+  height:44px;padding:0 12px;background:var(--surface);
+  border-radius:var(--radius-s);color:var(--placeholder);
+}
+.avatar-picker__add-list{background:var(--surface)}
+.avatar-picker__chev{width:18px;height:18px;color:var(--placeholder);flex:none}
+#screen-avatar .avatar-picker__friend-list{margin:0}
+.avatar-picker__profile-view .avatar-picker__row,
+.avatar-picker__profile-view .avatar-picker__section,
+.avatar-picker__profile-view .avatar-picker__hint,
+.avatar-picker__profile-view .avatar-picker__modes,
+.avatar-picker__profile-view .avatar-picker__care-row,
+.avatar-picker__profile-view .avatar-picker__persona-input,
+.avatar-picker__profile-view .avatar-picker__profile-deep,
+.avatar-picker__profile-view .avatar-picker__profile-danger,
+.avatar-picker__tools{margin-left:var(--page-pad);margin-right:var(--page-pad)}
+.avatar-picker__create-view,.avatar-picker__import-view{padding-left:var(--page-pad);padding-right:var(--page-pad)}
+.avatar-picker .avatar-picker__send-btn{color:var(--on-accent);border-radius:8px}
+.avatar-picker .avatar-picker__call-btn2{color:var(--accent-text);border-radius:8px}

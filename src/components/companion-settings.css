@@ -1,0 +1,6 @@
+/* companion-settings — 陪伴开关区（屏 29 深处）。
+   行/开关样式复用 avatar-picker__care*（avatar-picker.css），
+   这里只管容器本身，避免深处页出现无样式裸区。 */
+.companion-settings {
+  display: block;
+}

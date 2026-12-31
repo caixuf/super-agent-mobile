@@ -458,3 +458,17 @@
 .composer__field textarea{min-height:var(--tap);padding:11px 10px}
 .composer__send{border-radius:6px;min-height:var(--tap);padding:0 16px}
 .composer__plus{border-radius:50%}
+/* 精致化：加号线性无圈、面板平灰、按压不变形、发送克制 */
+.composer__plus::before{display:none}
+.composer__plus:active:not(:disabled),.composer__mic:active,.composer__emoji:active,
+.composer__send:active:not(:disabled),.composer__attach:active{transform:none}
+.composer__plus:active,.composer__mic:active,.composer__emoji:active{background:var(--press-bg);border-radius:10px}
+.composer__grid-tile{width:60px;height:60px;border-radius:12px;box-shadow:none}
+.composer__grid-item:active .composer__grid-tile{background:var(--press-bg)}
+.composer__grid-dots{display:none}
+.composer__send{padding:0 15px}
+.composer{background:var(--surface-glass);backdrop-filter:blur(20px) saturate(1.5);
+  -webkit-backdrop-filter:blur(20px) saturate(1.5);border-top:1px solid var(--hairline)}
+.composer__field{box-shadow:inset 0 0 0 1px var(--hairline)}
+.composer__grid-item:focus{outline:none}
+.composer__grid-item:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:12px}

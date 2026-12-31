@@ -24,7 +24,7 @@ export function createProps(ctx) {
     memory, llm, sync, connect, secretary, parseCaptureIntent,
     getHostCache, resetHostCache, getSecretaryPerms, chatStream, chatTool, personaDraftAction, moments, touch = null,
     chatWithTools = null, toolLayer = null, localLlm = null, openConversation = null,
-    conversationAction = null, addFriend = null, onFriendAdded = null,
+    conversationAction = null, addFriend = null, onFriendAdded = null, onSearch = null,
     resolveFriend = null, friendsList = null,
   } = ctx;
   const goto = route => navigate(route);
@@ -371,7 +371,7 @@ export function createProps(ctx) {
         onGoodnight: cb.onGoodnight,
         // M7/M8：主题只抛回调由壳写；私密模式经后端 llm.setPrivateMode，
         // 清痕经装配层回调——settings 不再直写 sa_private_v1 / sa_chat_v1。
-        llm, sync, privateMode: !!llm.privateMode,
+        llm, sync, moments, privateMode: !!llm.privateMode,
         onPrivateModeChange: cb.onPrivateModeChange, onClearTraces: cb.onClearTraces,
         // 记忆备份导出/导入（R5 收工关键路径）：引擎 exportBackup/
         // importBackup 经 props 注入 settings，导入成功后 refreshAll
@@ -385,6 +385,7 @@ export function createProps(ctx) {
         ...base, mode: 'assistant', llm, onBack: () => goto('me'), onGoto: cb.goto,
         onFriendAdded,
       };
+      case 'discover': return { ...base, onGoto: cb.goto, onSearch };
       case 'moments': return {
         ...base, moments, personaMap: momentsPersonaMap(), toast: cb.toast, confirmDlg,
         privateMode: !!s.privateMode, onCountsChange: cb.refreshAll,
@@ -419,5 +420,6 @@ export const ROUTE_DEPS = {
   avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],
   'user-avatar': ['theme', 'user', 'llmConfigured', 'privateMode'],
   moments: ['theme', 'assistant', 'intimacy', 'privateMode'],
+  discover: ['theme', 'counts'],
   touch: ['theme', 'assistant', 'intimacy', 'privateMode'],
 };

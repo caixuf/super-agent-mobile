@@ -207,6 +207,7 @@ export function mountHome(root, props) {
   let p = normalize(props);
   let destroyed = false;
   let stageHandle = null;
+  let searchOpen = false;
 
   root.classList.add('home');
 
@@ -293,23 +294,6 @@ export function mountHome(root, props) {
       else summary.append(el('strong', 'home-hero__summary-num', tok.num));
     }
     text.append(summary);
-    if (p.intimacyMode === 'companion' && p.intimacyView) {
-      const v = p.intimacyView;
-      const pill = el('div', 'home-hero__heart-pill');
-      pill.setAttribute('aria-label', `亲密度 ${v.levelName} ${v.score}`);
-      pill.append(icon('heart', 'home-hero__heart-beat'));
-      pill.append(el('span', 'home-hero__heart-label', `亲密度 ${v.levelName} · ${v.score}`));
-      const bar = el('span', 'home-hero__heart-bar');
-      const fill = el('span', 'home-hero__heart-fill');
-      fill.style.width = `${Math.round((v.progress || 0) * 100)}%`;
-      bar.append(fill); pill.append(bar);
-      if (v.title && v.title !== '你') pill.append(el('span', 'home-hero__heart-title', `称呼「${v.title}」`));
-      sec.append(pill); // 独立锚 hero 左下，不压形象下沿（L6）
-      const hearts = el('div', 'home-hero__float-hearts');
-      hearts.setAttribute('aria-hidden', 'true');
-      for (let i = 0; i < 5; i++) hearts.append(icon('heart', `home-hero__float-heart fh${i}`));
-      sec.append(hearts);
-    }
     sec.append(text);
     return sec;
   }
@@ -381,25 +365,26 @@ export function mountHome(root, props) {
   // modules/conversations，装配层喂真源；表面像素等新设计稿对稿。
   // 服务行去留等新稿，本轮保留入口不磨。
   function messageList() {
-    const wrap = el('div', 'home-msg');
+    const wrap = el('div', `home-msg${searchOpen ? ' is-searching' : ''}`);
+    // 搜索面（设计稿 12）：顶栏搜索图标进，搜索框+取消，分组结果；
+    // 消息列表本体无搜索栏（微信式）。
+    const searchBar = el('div', 'home-search__bar');
     const search = el('label', 'home-msg__search');
     search.append(icon('search', 'home-msg__search-ic'));
     const input = el('input', 'home-msg__search-in');
     input.type = 'search';
-    input.placeholder = p.privateMode ? '私密模式 · 只按名字找' : '搜索她说过的话、记忆、日程';
+    input.placeholder = p.privateMode ? '私密模式 · 只按名字找' : '搜索';
     input.setAttribute('aria-label', p.privateMode
       ? '私密模式，搜索只按名字筛选，不搜聊天与记忆正文'
-      : '搜索聊天记录、记忆与日程');
+      : '搜索朋友、聊天记录、记忆与日程');
     search.append(input);
-    if (p.onAddFriend) {
-      const add = el('button', 'home-msg__add m-press-icon');
-      add.type = 'button';
-      add.dataset.action = 'add-friend';
-      add.setAttribute('aria-label', '添加好友');
-      add.append(icon('plus', 'home-msg__add-ic'));
-      search.append(add);
-    }
-    wrap.append(search);
+    const cancel = el('button', 'home-search__cancel m-press-soft', '取消');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => { searchOpen = false; render(); });
+    searchBar.append(search, cancel);
+    searchBar.hidden = !searchOpen;
+    wrap.append(searchBar);
+    if (searchOpen) requestAnimationFrame(() => input.focus({ preventScroll: true }));
 
     const list = el('div', 'home-msg__list');
     list.setAttribute('role', 'list');
@@ -408,11 +393,15 @@ export function mountHome(root, props) {
     // 系统信号行（线C 服务号式混排）：kind='system' 不进聊天，
     // goto 直达对应屏，图标按 systemKind；好友行照旧 friendId 导航。
     const SYS_ICON = { moments: 'image', memory: 'heart-fill', schedule: 'cal' };
-    const convRows = p.conversations.length ? p.conversations.map((c) => (
+    const convRows = p.conversations.length ? p.conversations
+      .filter((c) => !(c.kind === 'system' && c.systemKind === 'moments'))
+      .map((c) => (
       c.kind === 'system' ? {
         key: c.id, goto: c.goto || 'home', systemKind: c.systemKind || '',
         icon: SYS_ICON[c.systemKind] || 'bell', name: c.name,
         prev: c.preview || '', previewKind: 'message',
+        notice: c.unread > 0
+          ? (c.systemKind === 'memory' ? `[${c.unread}条待确认]` : `[${c.unread}条通知]`) : '',
         time: c.timeLabel || '', badge: c.unread || 0, badgeKind: 'count',
       } : {
         key: `chat-${c.friendId || c.id}`, goto: 'chat',
@@ -431,21 +420,16 @@ export function mountHome(root, props) {
       ...convRows,
       ...(sysKinds.has('memory') ? [] : [{ key: 'memory', goto: 'memory', icon: 'heart-fill', name: '记忆',
         prev: p.counts.memoryCandidate > 0
-          ? `${p.counts.memoryCandidate} 条等你确认 · 已记住 ${p.counts.memoryActive} 件`
-          : `已记住 ${p.counts.memoryActive} 件 · 都在本机`,
+          ? '她想确认一下，点开看看'
+          : p.counts.memoryActive > 0 ? `记住了 ${p.counts.memoryActive} 件小事，点开看看` : '她记下的事都在这里，点开看看',
+        notice: p.counts.memoryCandidate > 0 ? `[${p.counts.memoryCandidate}条待确认]` : '',
         badge: p.counts.memoryCandidate }]),
       ...(sysKinds.has('schedule') ? [] : [{ key: 'tasks', goto: 'tasks', icon: 'cal', name: '日程提醒',
         prev: p.counts.tasksOverdue > 0
-          ? `${p.counts.tasksOverdue} 件已逾期 · 今日还剩 ${p.counts.tasksOpen} 件`
+          ? `有 ${p.counts.tasksOverdue} 件已逾期，今日还剩 ${p.counts.tasksOpen} 件`
           : (p.counts.tasksOpen > 0 ? `今日还剩 ${p.counts.tasksOpen} 件` : '今天没有待办，安心'),
+        notice: p.counts.tasksOverdue > 0 ? `[${p.counts.tasksOverdue}条通知]` : '',
         badge: p.counts.tasksOverdue }]),
-      ...(sysKinds.has('moments') ? [] : [{ key: 'moments', goto: 'moments', icon: 'image', name: '她的动态',
-        prev: p.counts.momentsUnread > 0 ? `${p.counts.momentsUnread} 条新动态等你看` : '看看她今天的生活',
-        badge: p.counts.momentsUnread }]),
-      { key: 'secretary', goto: 'secretary', icon: 'bell', name: '贴身秘书',
-        prev: p.counts.needYou > 0 ? `${p.counts.needYou} 件事需要你` : '提醒与捕获都安顿好了', badge: 0 },
-      { key: 'connect', goto: 'connect', icon: 'sparkles', name: '连接主机',
-        prev: '借电脑的能力办重活 · 可选', badge: 0 },
     ];
     for (const r of rows) {
       const b = el('button', `home-row${r.pin ? ' home-row--pin' : ''} m-press-soft`);
@@ -473,17 +457,24 @@ export function mountHome(root, props) {
         }
         b.append(aw);
       } else {
-        const ic = el('span', 'home-row__svc');
+        const aw = el('span', 'home-row__avwrap');
+        const ic = el('span', `home-row__svc home-row__svc--${r.systemKind || r.key}`);
         ic.append(icon(r.icon, 'home-row__svc-ic'));
-        b.append(ic);
+        aw.append(ic);
+        if (r.badge > 0) {
+          aw.append(el('span', 'home-row__avbadge', String(Math.min(r.badge, 99))));
+        }
+        b.append(aw);
       }
       const mid = el('span', 'home-row__mid');
       const nameRow = el('span', 'home-row__name');
       nameRow.append(el('span', '', r.name));
       mid.append(nameRow);
-      mid.append(el('span',
-        `home-row__prev${r.badge > 0 && r.friendId ? ' is-unread' : ''}${r.previewKind === 'draft' ? ' is-draft' : ''}`,
-        r.prev));
+      const prev = el('span',
+        `home-row__prev${r.previewKind === 'draft' ? ' is-draft' : ''}`);
+      if (r.notice) prev.append(el('span', 'home-row__notice', `${r.notice} `));
+      prev.append(document.createTextNode(r.prev || ' '));
+      mid.append(prev);
       b.append(mid);
       const meta = el('span', 'home-row__meta');
       if (r.time) meta.append(el('span', 'home-row__time', r.time));
@@ -491,9 +482,6 @@ export function mountHome(root, props) {
         const bell = icon('bell-off', 'home-row__mute');
         bell.setAttribute('aria-hidden', 'true');
         meta.append(bell);
-      }
-      if (r.badge > 0 && !r.friendId) {
-        meta.append(el('span', 'home-row__badge', String(Math.min(r.badge, 99))));
       }
       b.append(meta);
       list.append(b);
@@ -549,24 +537,61 @@ export function mountHome(root, props) {
         if (!menu.hidden && !menu.contains(e.target)) closeMenu();
       });
     }
-    // 真搜索结果区：命中聊天正文/记忆/日程，点进对应屏（聊天带 friendId+定位）。
+    // 真搜索结果区（设计稿 12 分组：朋友/聊天记录/记忆/日程）
     const results = el('div', 'home-msg__results');
     results.setAttribute('role', 'list');
     results.hidden = true;
     const empty = el('p', 'home-msg__empty', '没找到，换个词试试');
     empty.hidden = true;
-    const KIND_LABEL = { chat: '聊天', memory: '记忆', task: '日程' };
+    const hint = el('p', 'home-msg__empty', '搜她说过的话、记忆和日程');
+    hint.hidden = !searchOpen;
+    if (searchOpen) list.hidden = true;
+    const KIND_LABEL = { chat: '聊天记录', memory: '记忆', task: '日程' };
     input.addEventListener('input', () => {
       const q = input.value.trim();
       if (!q) {
-        list.hidden = false; results.hidden = true; empty.hidden = true;
-        for (const row of list.querySelectorAll('.home-row')) row.hidden = false;
+        list.hidden = true; results.hidden = true; empty.hidden = true; hint.hidden = false;
         return;
       }
+      hint.hidden = true;
       const hits = runSearch(p.searchEntries, q);
-      if (hits.length) {
-        list.hidden = true; empty.hidden = true; results.hidden = false;
-        results.replaceChildren(...hits.map((h) => {
+      const friendHits = p.conversations.filter((c) => c.kind !== 'system'
+        && c.name && c.name.toLowerCase().includes(q.toLowerCase()));
+      if (!hits.length && !friendHits.length) {
+        list.hidden = true; results.hidden = true; empty.hidden = false;
+        return;
+      }
+      list.hidden = true; empty.hidden = true; results.hidden = false;
+      const nodes = [];
+      const groupHead = (label) => el('p', 'home-hit__group', label);
+      if (friendHits.length) {
+        nodes.push(groupHead('朋友'));
+        for (const c of friendHits) {
+          const b = el('button', 'home-hit m-press-soft');
+          b.type = 'button';
+          b.dataset.action = 'goto'; b.dataset.goto = 'chat';
+          b.dataset.key = `hit-friend-${c.friendId || c.id}`;
+          b.dataset.friendId = c.friendId || c.id;
+          b.setAttribute('role', 'listitem');
+          b.setAttribute('aria-label', `朋友，${c.name}`);
+          if (c.avatarSrc) {
+            const img = el('img', 'home-hit__av');
+            img.src = c.avatarSrc; img.alt = ''; img.decoding = 'async';
+            img.addEventListener('error', () => img.remove(), { once: true });
+            b.append(img);
+          }
+          const mid = el('span', 'home-hit__mid');
+          mid.append(el('span', 'home-hit__title', c.name));
+          if (c.preview) mid.append(el('span', 'home-hit__text', c.preview));
+          b.append(mid);
+          nodes.push(b);
+        }
+      }
+      for (const kind of ['chat', 'memory', 'task']) {
+        const group = hits.filter((h) => h.kind === kind);
+        if (!group.length) continue;
+        nodes.push(groupHead(KIND_LABEL[kind]));
+        for (const h of group) {
           const b = el('button', 'home-hit m-press-soft');
           b.type = 'button';
           b.dataset.action = 'goto';
@@ -576,32 +601,18 @@ export function mountHome(root, props) {
           if (h.locate) b.dataset.locate = JSON.stringify(h.locate);
           b.setAttribute('role', 'listitem');
           b.setAttribute('aria-label', `${KIND_LABEL[h.kind] || ''}，${h.title}，${h.text}`);
-          b.append(el('span', 'home-hit__tag', KIND_LABEL[h.kind] || ''));
           const mid = el('span', 'home-hit__mid');
           mid.append(el('span', 'home-hit__title', h.title));
           mid.append(el('span', 'home-hit__text', h.text));
           b.append(mid);
           const tl = h.at ? formatMessageTime(h.at) : '';
           if (tl) b.append(el('span', 'home-row__time', tl));
-          return b;
-        }));
-        return;
+          nodes.push(b);
+        }
       }
-      // 索引无命中：退回行名/预览筛选（服务行与形象名仍可找），
-      // 两边都空才明说没找到，不假装搜过正文。
-      results.hidden = true;
-      let shown = 0;
-      for (const row of list.querySelectorAll('.home-row')) {
-        const hit = row.dataset.search.toLowerCase().includes(q.toLowerCase());
-        row.hidden = !hit;
-        if (hit) shown++;
-      }
-      list.hidden = shown === 0;
-      empty.hidden = shown > 0;
+      results.replaceChildren(...nodes);
     });
-    wrap.append(list, results, empty);
-    wrap.append(el('p', 'home-msg__foot',
-      `${p.greeting} · ${p.dateLabel} · 记忆与待办只存在这台手机里`));
+    wrap.append(list, results, empty, hint);
     return wrap;
   }
 
@@ -662,6 +673,7 @@ export function mountHome(root, props) {
   render();
 
   return {
+    openSearch() { searchOpen = true; render(); },
     update(nextProps) {
       if (destroyed) return;
       const prev = p;

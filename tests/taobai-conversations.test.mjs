@@ -115,7 +115,7 @@ test('DOM：多形象行渲染真预览/时间/未读角标，点行切形象，
     onGoto: () => {}, onOpenConversation: (id) => opened.push(id),
   });
   const rows = screen.querySelectorAll('.home-row');
-  assert.equal(rows.length, 8, '3 形象行 + 5 服务行');
+  assert.equal(rows.length, 5, '3 好友行 + 2 服务号行（记忆/日程，微信式定版）');
   assert.match(rows[0].textContent, /小桃/);
   assert.doesNotMatch(rows[0].textContent, /当前|亲密度|专属/, '游戏化标签不上表面');
   assert.match(rows[0].textContent, /早呀，今天想吃什么？/);
@@ -123,7 +123,7 @@ test('DOM：多形象行渲染真预览/时间/未读角标，点行切形象，
   assert.match(rows[1].textContent, /澜姐/);
   assert.equal(rows[1].querySelector('.home-row__avbadge').textContent, '3');
   assert.match(rows[2].textContent, /糖糖/);
-  assert.equal(rows[2].querySelector('.home-row__prev').textContent, '', '无消息预览留空不编');
+  assert.equal(rows[2].querySelector('.home-row__prev').textContent.trim(), '', '无消息预览留空不编（nbsp 撑高）');
   dom.fire(rows[1], 'click', {});
   assert.deepEqual(opened, ['lanjie'], '点谁聊谁 friendId 导航');
   // 真搜索：搜记忆正文出命中行，点命中去记忆屏
@@ -138,7 +138,7 @@ test('DOM：多形象行渲染真预览/时间/未读角标，点行切形象，
   // 清空恢复列表
   input.value = '';
   dom.fire(input, 'input', {});
-  assert.equal(screen.querySelector('.home-msg__list').hidden, false);
+  assert.equal(screen.querySelector('.home-msg__list').hidden, true, '搜索面清空回提示，列表不抢回（微信式搜索页）');
   home.destroy();
 });
 

@@ -496,3 +496,9 @@ button.tasks__need-row:active { transform: scale(0.985); }
     transition: none !important;
   }
 }
+/* 服务号式扁平：去粉卡阴影、标题收小、按钮小圆角 */
+.tasks__title{font-size:1.25rem}
+.tasks__progress,.tasks__card,.tasks__empty,.tasks__notice{
+  border-radius:12px;box-shadow:none}
+.tasks__progress{background:var(--surface);border:1px solid var(--hairline)}
+.tasks__add-btn{box-shadow:none;border-radius:8px}

@@ -338,7 +338,7 @@ export function mountMessageBubble(el, props = {}) {
   // __time 的小字样式，不新增 CSS 文件改动面。
   const speakHintEl = document.createElement('span');
   speakHintEl.className = 'message-bubble__time message-bubble__speak-hint';
-  speakHintEl.textContent = '长按消息可复制 / 朗读';
+  speakHintEl.textContent = ''; // 教学文案不上聊天面（微信式）
   speakHintEl.hidden = true;
 
   const ops = document.createElement('span');
@@ -503,7 +503,7 @@ export function mountMessageBubble(el, props = {}) {
     // 提示资格与朗读钮同口径；refresh 保证只有最新一条显。
     const hintEntry = speakHintBubbles.get(bubbleId);
     if (hintEntry) {
-      const eligible = !speakBtn.hidden;
+      const eligible = false; // 教学文案不上聊天面
       if (hintEntry.eligible !== eligible) {
         hintEntry.eligible = eligible;
         refreshSpeakHint();

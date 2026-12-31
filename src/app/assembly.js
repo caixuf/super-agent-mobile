@@ -20,16 +20,17 @@ import { parseChatIntent, createChatToolExecutor } from '../modules/chat-tools.j
 import { customPersonaStore, greetingForCustom } from '../modules/custom-persona.js';
 import { createMoments, scenePrompt } from '../modules/moments.js';
 import { anchorCandidates } from '../modules/identity-anchor.js';
-import { createIntimacy, clearPersonaTraces } from '../modules/persona.js';
+import { createIntimacy, clearPersonaTraces, getPersona, greetingFor } from '../modules/persona.js';
 import { setAppIcon } from '../modules/app-icon.js';
 import { createProactive } from '../modules/proactive.js';
-import { createGreeting, formatGreetingLedger, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
+import { createGreeting, proactiveSpeakGate, readTtsMode, speakGateMessage } from '../modules/greeting.js';
 import { loadJealousy, loadThread, loadThreads, appendProactiveMessage } from '../modules/chat-threads.js';
 import { buildConversations, buildSearchIndex, totalUnread } from '../modules/conversations.js';
 import { migrateFriends } from '../modules/friend-migrate.js';
 import { createFriendStore } from '../modules/friend-model.js';
 import { buildSystemSignals, mergeConversationRows } from '../modules/friend-scope.js';
-import { showGreetingCard, dismissGreetingCard } from '../components/greeting-card.js';
+import { parseFriendDeepLink } from '../modules/friend-connect.js';
+import { dismissGreetingCard } from '../components/greeting-card.js';
 import { readContext } from '../modules/context-signals.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
@@ -56,6 +57,7 @@ const REGISTRY = {
   avatar: { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
   'user-avatar': { file: 'components/avatar-picker.js', mounts: ['mountAvatarPicker'] },
   moments: { file: 'components/moments.js', mounts: ['mountMoments'] },
+  discover: { file: 'components/discover.js', mounts: ['mountDiscover'] },
   touch: { file: 'components/touch-interact.js', mounts: ['mountTouchInteract'] },
 };
 
@@ -550,7 +552,7 @@ export function createAssembly(ctx) {
     consumingDeepLink = true;
     try {
       const r = await native.consumeCareTarget();
-      const personaId = r?.personaId;
+      const personaId = parseFriendDeepLink(r?.deepLink || r?.personaId)?.friendId || r?.personaId;
       if (!personaId) return null;
       if (avatarStore.currentAssistant().presetId !== personaId) {
         avatarStore.setPreset(personaId); // 无效 id 抛错走 catch 不乱切
@@ -572,12 +574,48 @@ export function createAssembly(ctx) {
       'careDeepLink', () => { void consumeCareDeepLink(); });
   } catch { /* 桥未就绪：启动/回前台消费兜底，暂存不丢 */ }
 
+
+  // 好友招呼种子（微信式消息页）：从没聊过的好友各发一条真招呼
+  // 落她聊天流，列表预览/时间/未读全真，不编假预览。只种一次，
+  // 私密/问候关时不种；已有聊天的好友不打扰。
+  function seedFriendGreetings() {
+    try {
+      if (localStorage.getItem('sa_friend_greet_seed_v1')) return;
+      const { threads } = loadThreads(localStorage);
+      const now = Date.now();
+      let i = 0;
+      for (const preset of ASSISTANT_PRESETS) {
+        if ((threads[preset.id] || []).length) continue;
+        const SEED_LINES = {
+          xiaotao: '哥哥，我在这儿呢，今天想先聊点什么？',
+          lanjie: '忙完了就歇会儿，剩下的交给我排。',
+          'tu-er': '呜，我刚把耳朵竖起来等你呢，快理我一下嘛。',
+          'xiao-emo': '哼，终于想起我了？今晚陪我聊两句再睡。',
+          qingchun: '今天天气不错，我刚去楼下转了一圈回来。',
+          tangtang: '我买了草莓蛋糕，给你留了一块哦。',
+          shuangxu: '夜里凉，记得把窗关好，我陪你一会儿。',
+          nuanjie: '累了一天吧，姐姐给你留了热汤，慢慢来。',
+        };
+        const text = SEED_LINES[preset.id]
+          || greetingFor(getPersona(preset.id), new Date(now).getHours(), avatarStore.getIntimacy());
+        if (!text) continue;
+        const r = persistProactive({
+          personaId: preset.id, id: `seed-greet-${preset.id}`,
+          text, at: now - (++i) * 37 * 60 * 1000, kind: 'friend-greet',
+        });
+        if (r?.added) noteProactiveUnread(preset.id);
+      }
+      localStorage.setItem('sa_friend_greet_seed_v1', '1');
+    } catch (e) { console.warn('[app] 好友招呼种子失败', e?.message || e); }
+  }
+
   let greetingEvaluating = false;
   async function maybeGreet(trigger = 'boot') {
     drainCareWake();
     void consumeCareDeepLink();
     if (greetingEvaluating || isPrivate()) return null;
     if (!greeting.settings().enabled) return null;
+    seedFriendGreetings();
     greetingEvaluating = true;
     const epoch = proactiveEpoch;
     try {
@@ -609,24 +647,12 @@ export function createAssembly(ctx) {
           text: decision.body, at: decision.at, kind: decision.triggerKind,
         });
         const persistFailed = persistFailedOf(persisted);
+        // 微信式：主动话走消息列表未读，不弹浮层卡压屏（2026-12-31 定版）
         if (!persistFailed) noteProactiveUnread(personaId);
-        const card = showGreetingCard({
-          name: decision.title, avatarSrc: a.src, body: decision.body,
-          chips: decision.chips,
-          foot: formatGreetingLedger(greeting.ledger(personaId), Date.now(), { short: true }),
-          note: persistFailed ? '这句没存进聊天记录（存储可能满了），关掉卡片就没了' : '',
-          onTap: () => {
-            proactive.clearUnread?.(personaId);
-            refreshCounts();
-            location.hash = '#/chat';
-          },
-          onPause: () => { void pauseProactiveToday(); },
-          onDismiss: () => { proactiveSpeakStop?.(); proactiveSpeakStop = null; },
-        });
         if (persistFailed) {
-          toast('她主动找你的话没存进聊天记录（存储可能满了），先看卡片这句', { type: 'error' });
+          toast(`她刚说：${String(decision.body || '').slice(0, 60)}（没存进聊天记录，存储可能满了）`, { type: 'error' });
         }
-        if (exitGuard(epoch, personaId).ok) maybeSpeakProactive(decision.body, card);
+        if (exitGuard(epoch, personaId).ok) maybeSpeakProactive(decision.body, null);
         refreshCounts();
       }
       return decision;
@@ -698,25 +724,9 @@ export function createAssembly(ctx) {
         refreshCounts();
         // 出声要有停止出口：闸过就出卡（正在说·停止），关卡停播；
         // 闸不过 maybeSpeakProactive 内部明说失败原因（无桥等）
-        let card = null;
-        // 非当前形象主动只走通知+未读角标，不抢当前陪伴出卡出声
-        if (decision.personaId === personaId && proactiveSpeakGateNow().speak) {
-          card = showGreetingCard({
-            name: decision.title, avatarSrc: avatarStore.currentAssistant().src,
-            body: decision.body, chips: [],
-            foot: formatGreetingLedger(greeting.ledger(personaId), Date.now(), { short: true }),
-            note: persistFailed ? '这句没存进聊天记录（存储可能满了）' : '',
-            onTap: () => {
-              proactive.clearUnread?.(decision.personaId);
-              refreshCounts();
-              location.hash = '#/chat';
-            },
-            onPause: () => { void pauseProactiveToday(); },
-            onDismiss: () => { proactiveSpeakStop?.(); proactiveSpeakStop = null; },
-          });
-        }
+        // 主动话走未读/通知，不出浮层卡（微信式，2026-12-31 定版）
         if (decision.personaId === personaId && exitGuard(epoch, personaId).ok) {
-          maybeSpeakProactive(decision.body, card);
+          maybeSpeakProactive(decision.body, null);
         }
       }
       void scheduleCareWake().catch(() => {});
@@ -1377,7 +1387,27 @@ export function createAssembly(ctx) {
     refreshConversations();
   }
   // 加好友入口：去好友墙/创建（线D 21-24 屏），列表不自造创建流。
-  function addFriend() { getShell().navigate('avatar'); }
+  function addFriend() {
+    getShell().navigate('avatar');
+    void ensureComponent('avatar').then((h) => h?.openAdd?.());
+  }
+  // 微信式顶栏右钮：搜索进搜索面、加号菜单、通讯录加朋友
+  async function onTopAction(action) {
+    if (action === 'search') {
+      getShell().navigate('home');
+      const h = await ensureComponent('home');
+      h?.openSearch?.();
+    } else if (action === 'add-friend') {
+      addFriend();
+    } else if (action === 'add-menu') {
+      const ok = await confirmDialog({
+        title: '添加',
+        body: '加一位新朋友，或去朋友圈看看她们今天的生活。',
+        okLabel: '添加朋友', cancelLabel: '朋友圈',
+      });
+      if (ok) addFriend(); else getShell().navigate('moments');
+    }
+  }
   // 加好友完成回调（线D commitNewFriend → props.onFriendAdded）：
   // 新好友入 E friend 表（消息列表/置顶免打扰真源），再刷列表让
   // 她的第一条招呼按 addedAt 顶到前面。未迁移先跑启动迁移；
@@ -1412,6 +1442,7 @@ export function createAssembly(ctx) {
     resetHostCache: () => { hostCache = { tasks: [], pending: [], at: 0 }; },
     getSecretaryPerms: () => secretaryPerms,
     chatTool: handleChatTool, personaDraftAction, moments: momentsApi, openConversation,
+    onSearch: () => { void onTopAction('search'); },
     conversationAction, addFriend, onFriendAdded, resolveFriend, friendsList,
     touch: {
       tietieActive: () => { try { return activePluginPack(localStorage)?.id === 'tietie'; } catch { return false; } },
@@ -2173,7 +2204,7 @@ export function createAssembly(ctx) {
 
   return {
     refreshAll, refreshHost, refreshSecretaryPerms, ensureComponent, ensureComposer,
-    sendText, onMenuAction, onChatAction, onStoreChange, onFocusOut,
+    sendText, onMenuAction, onChatAction, onTopAction, onStoreChange, onFocusOut,
     clearTraces, drainSecretaryNow, maybeGovernNow, onForeground, maybeGreet,
     evaluateCare, drainCareWake, scheduleCareWake, pauseProactiveToday,
     setProactivePaused, consumeCareDeepLink,

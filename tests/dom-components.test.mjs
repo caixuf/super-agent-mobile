@@ -33,15 +33,18 @@ test('app-shell mount/update/destroy + 角标 needYou 单口径展示', () => {
   const shell = mountAppShell(phone, { store });
   assert.ok(phone.querySelector('#tab-home'), 'tabbar 已渲染');
   assert.equal(phone.querySelector('#tab-home').tabIndex, 0);
-  store.set({ counts: { memoryActive: 3, memoryCandidate: 2, tasksOpen: 4, tasksOverdue: 1, needYou: 3 } });
-  const taskBadge = phone.querySelector('#tab-tasks .app-shell__badge');
-  assert.equal(taskBadge.hidden, false);
-  // 双角标根治：日程角标只数逾期(1)，候选(2)只挂记忆角标，不重复计数
-  assert.equal(taskBadge.textContent, '1');
-  assert.match(phone.querySelector('#tab-tasks').getAttribute('aria-label'), /1 件已逾期/);
-  const memBadge = phone.querySelector('#tab-memory .app-shell__badge');
-  assert.equal(memBadge.hidden, false);
-  assert.equal(memBadge.textContent, '2');
+  store.set({ unreadTotal: 3, counts: { memoryActive: 3, memoryCandidate: 2, tasksOpen: 4, tasksOverdue: 1, needYou: 3, momentsUnread: 1 } });
+  // 四格底栏：记忆/日程不再占 tab，未读只挂消息角标、发现红点
+  assert.equal(phone.querySelector('#tab-tasks'), null);
+  assert.equal(phone.querySelector('#tab-memory'), null);
+  assert.ok(phone.querySelector('#tab-avatar'), '通讯录升 tab');
+  assert.ok(phone.querySelector('#tab-discover'), '发现 tab');
+  const homeBadge = phone.querySelector('#tab-home .app-shell__badge');
+  assert.equal(homeBadge.hidden, false);
+  assert.equal(homeBadge.textContent, '3', '消息角标只数未读');
+  const dot = phone.querySelector('#tab-discover .app-shell__badge');
+  assert.equal(dot.hidden, false, '朋友圈未读发现红点');
+  assert.equal(dot.textContent, '', '发现只红点不计数');
   // store 冻结：外部改 counts 不生效（M16）
   assert.throws(() => { store.get().counts.needYou = 99; }, TypeError);
   shell.destroy();
@@ -53,15 +56,17 @@ test('二级屏 tablist 键盘可达：恰一个 tab 可 Tab，方向键可导�
   const phone = freshPhone();
   const store = makeStore();
   const shell = mountAppShell(phone, { store });
-  shell.navigate('tasks');
+  shell.navigate('avatar');
   shell.navigate('secretary'); // 二级屏
   const tabs = phone.querySelectorAll('.app-shell__tab');
   const reachable = tabs.filter(t => t.tabIndex === 0);
   assert.equal(reachable.length, 1, '二级屏时恰一个 tab 可聚焦');
-  assert.equal(reachable[0].id, 'tab-tasks', '保留离开前的 tab');
+  assert.equal(reachable[0].id, 'tab-avatar', '保留离开前的 tab');
   assert.ok(tabs.every(t => t.getAttribute('aria-selected') === 'false'));
   reachable[0].focus();
   dom.keydown(reachable[0], 'ArrowRight');
+  assert.equal(store.get().route, 'discover');
+  dom.keydown(document.activeElement, 'ArrowRight');
   assert.equal(store.get().route, 'me');
   assert.equal(document.activeElement.id, 'tab-me');
   dom.keydown(document.activeElement, 'Home');

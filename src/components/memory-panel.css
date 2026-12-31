@@ -85,3 +85,11 @@
   .mem-panel__pill { transition: none; }
   .mem-panel__pill:active { transform: none; }
 }
+/* 服务号式扁平（2026-12-31）：白面小圆角无阴影、按钮克制 */
+.mem-panel__seg .prim-seg{border-radius:8px;background:var(--surface-2)}
+.mem-panel__seg .prim-seg__item{border-radius:6px}
+.mem-panel__pill{border-radius:8px;box-shadow:none}
+.mem-panel__pill:active{transform:none;background:var(--accent-2)}
+.mem-panel .prim-field__box{border-radius:8px;box-shadow:none;border-color:var(--hairline)}
+.mem-panel__empty{border:0;background:var(--surface);border-radius:12px;box-shadow:none}
+.mem-panel__list{gap:8px}

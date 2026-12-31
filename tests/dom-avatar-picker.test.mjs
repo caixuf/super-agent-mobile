@@ -28,6 +28,7 @@ function freshRoot() {
   document.body.append(root);
   return root;
 }
+const openProfile = (root) => root.querySelector('.avatar-picker__friend-row[data-preset]').click();
 const byText = (root, sel, text) =>
   [...root.querySelectorAll(sel)].find(n => n.textContent.includes(text));
 
@@ -70,6 +71,7 @@ test('AI 生成：费用明示确认后才调用，候选入图集点选启用',
       imageToSquareDataUrl: async src => src,
     },
   });
+  openProfile(root); // 生图/照片工具在资料页深处
   byText(root, '.avatar-picker__row', 'AI 生成').click();
   assert.match(root.querySelector('.avatar-picker__fee').textContent, /约 ¥0\.286/);
   root.querySelector('.avatar-picker__gen-btn').click();
@@ -99,6 +101,7 @@ test('AI 生成：供应商不支持时按钮禁用且明说原因', () => {
       imageGenCapability: () => ({ supported: false, reason: 'DeepSeek 没有生图接口；想生图换 MiniMax 国内的 key。' }),
     },
   });
+  openProfile(root); // 生图/照片工具在资料页深处
   byText(root, '.avatar-picker__row', 'AI 生成').click();
   assert.match(root.querySelector('.avatar-picker__fee').textContent, /没有生图接口/);
   assert.equal(root.querySelector('.avatar-picker__gen-btn').disabled, true);
@@ -131,6 +134,7 @@ test('上传行触发 file input；恢复默认回主题预设', () => {
   const file = [...root.querySelectorAll('input')].find(n => n.type === 'file');
   assert.ok(file);
   assert.equal(file.accept, 'image/*');
+  openProfile(root); // 生图/照片工具在资料页深处
   byText(root, '.avatar-picker__row', '恢复默认').click();
   assert.equal(store.currentAssistant().presetId, 'lanjie');
   handle.destroy();
@@ -157,6 +161,7 @@ test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI
       imageToSquareDataUrl: async src => src,
     },
   });
+  openProfile(root); // 生图/照片工具在资料页深处
   byText(root, '.avatar-picker__row', '照片生成').click();
   const section = root.querySelector('.avatar-picker__photo');
   assert.equal(section.hidden, false);
@@ -214,7 +219,7 @@ test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI
     /已生成 4 张.*约 ¥0\.572/);
   assert.equal(store.currentAssistant().kind, 'generated');
   assert.equal(store.currentAssistant().photoGenerated, true);
-  assert.match(root.querySelector('.avatar-picker__preview-tag').textContent, /AI 生成/);
+  assert.match(root.querySelector('.avatar-picker__status').textContent, /已生成 4 张/);
   // 一键彻底删除：两段确认后原图+生成图全清、回落预设、同意复位
   const delBtn = section.querySelector('.avatar-picker__photo-del');
   assert.equal(delBtn.hidden, false);
@@ -249,6 +254,7 @@ test('照片生成：中途状态失败停调用、已付费的图保存不丢',
       imageToSquareDataUrl: async src => src,
     },
   });
+  openProfile(root); // 生图/照片工具在资料页深处
   byText(root, '.avatar-picker__row', '照片生成').click();
   const section = root.querySelector('.avatar-picker__photo');
   const consent = section.querySelector('.avatar-picker__consent input');

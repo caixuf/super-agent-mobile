@@ -16,19 +16,21 @@ import { mountAvatarStage } from './avatar-stage.js';
 import { deriveAvatarState } from '../modules/avatar-state.js';
 import { parseRouteHash, routeHash } from '../modules/chat-friend.js';
 
-// 桃白主框架（2026-12-31 定版屏 01-06）：消息/动态/记忆/日程/我的五 tab，
-// 聊天是消息列表点入的二级屏（屏 02），输入栏只在聊天出现。
+// 微信式多好友主框架（2026-12-31 新设计稿 12 屏）：底栏四格
+// 消息/通讯录/发现/我，与微信一致。记忆/日程是服务号式会话混排
+// 在消息列表，不占底栏；朋友圈从发现进；聊天点谁聊谁（二级屏）。
 export const ROUTES = [
   { key: 'home', label: '消息', icon: 'chat' },
-  { key: 'moments', label: '动态', icon: 'image' },
-  { key: 'memory', label: '记忆', icon: 'heart-fill' },
-  { key: 'tasks', label: '日程', icon: 'calendar' },
-  { key: 'me', label: '我的', icon: 'user' },
-  // 二级屏：不进 tabbar，入口在消息列表/「我的」菜单 + hash 深链
+  { key: 'avatar', label: '通讯录', icon: 'users' },
+  { key: 'discover', label: '发现', icon: 'compass' },
+  { key: 'me', label: '我', icon: 'user' },
+  // 二级屏：不进 tabbar，入口在消息列表服务行/发现/「我」+ hash 深链
   { key: 'chat', label: '聊天', icon: 'chat', secondary: true },
+  { key: 'moments', label: '朋友圈', icon: 'image', secondary: true },
+  { key: 'memory', label: '记忆', icon: 'heart', secondary: true },
+  { key: 'tasks', label: '日程提醒', icon: 'calendar', secondary: true },
   { key: 'secretary', label: '贴身秘书', icon: 'bell', secondary: true },
   { key: 'connect', label: '连接主机', icon: 'sparkles', secondary: true },
-  { key: 'avatar', label: '换个形象', icon: 'sparkles', secondary: true },
   { key: 'user-avatar', label: '我的头像', icon: 'user', secondary: true },
   { key: 'touch', label: '形象互动', icon: 'heart-fill', secondary: true },
 ];
@@ -84,9 +86,10 @@ const PLACEHOLDER = {
   me: { icon: 'user', title: '设置正在装配中', body: '设置组件还没到齐。主题可以先用右上角按钮切换，模型配置等组件装配完成。' },
   secretary: { icon: 'bell', title: '秘书正在装配中', body: '贴身秘书组件还没到齐，提醒与捕获都还在手机里。' },
   connect: { icon: 'sparkles', title: '连接中心正在装配中', body: '连接组件还没到齐，不连主机时独立助理层完整可用。' },
-  avatar: { icon: 'sparkles', title: '形象库正在装配中', body: '形象组件还没到齐，当前形象不受影响。' },
+  avatar: { icon: 'users', title: '通讯录正在装配中', body: '通讯录组件还没到齐，你的朋友都还在手机里。' },
+  discover: { icon: 'compass', title: '发现正在装配中', body: '发现页组件还没到齐，朋友圈和记忆都还在手机里。' },
   'user-avatar': { icon: 'user', title: '头像页正在装配中', body: '头像组件还没到齐，当前头像不受影响。' },
-  moments: { icon: 'image', title: '动态正在装配中', body: '动态组件还没到齐，她的动态都还在手机里。' },
+  moments: { icon: 'image', title: '朋友圈正在装配中', body: '朋友圈组件还没到齐，她的动态都还在手机里。' },
   touch: { icon: 'heart-fill', title: '互动页正在装配中', body: '互动组件还没到齐，先回聊天陪她说话。' },
 };
 
@@ -139,14 +142,50 @@ export function mountAppShell(root, props) {
   drawerBtn.setAttribute('aria-controls', 'appDrawer');
   drawerBtn.append(icon('menu'));
   const pageTitle = el('div', 'app-shell__pagetitle');
+  // 微信式顶栏右钮：消息页 搜索+加号，通讯录 加朋友；动作上抛装配层
+  const mkTopBtn = (cls, label, ic, action) => {
+    const b = el('button', `app-shell__iconbtn app-shell__topbtn ${cls} m-press-icon`);
+    b.type = 'button'; b.hidden = true;
+    b.setAttribute('aria-label', label);
+    b.append(icon(ic));
+    b.addEventListener('click', () => props.onTopAction?.(action));
+    return b;
+  };
+  const searchBtn = mkTopBtn('app-shell__searchbtn', '搜索', 'search', 'search');
+  const plusBtn = mkTopBtn('app-shell__plusbtn', '添加', 'plus-circle', 'add-menu');
+  plusBtn.setAttribute('aria-haspopup', 'menu');
+  const addFriendBtn = mkTopBtn('app-shell__addfriendbtn', '添加朋友', 'user-plus', 'add-friend');
+  const topSpacerL = el('span', 'app-shell__topspacer'); topSpacerL.setAttribute('aria-hidden', 'true');
+  const topSpacerR = el('span', 'app-shell__topspacer'); topSpacerR.setAttribute('aria-hidden', 'true');
   // 聊天顶栏（屏 02/36）：返回 < 她+在线态 电话 …；动作经
   // props.onChatAction(action) 上抛装配层（voice-call/more）。
-  const backBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn m-press-icon');
+  const backBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn app-shell__backbtn m-press-icon');
   backBtn.type = 'button';
-  backBtn.setAttribute('aria-label', '返回消息列表');
+  backBtn.setAttribute('aria-label', '返回');
   backBtn.append(icon('chevron-left'));
-  backBtn.addEventListener('click', () => navigate('home'));
-  const callBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn m-press-icon');
+  // 子视图协议：tab 屏内子页（资料/加好友/设置二级）借壳顶栏，
+  // dispatch sa:subview {title} 换标题+出返回，返回派 sa:subview-back；
+  // title=null 恢复。避免双顶栏（微信式单层）。
+  let subviewTitle = null;
+  backBtn.addEventListener('click', () => {
+    if (subviewTitle !== null) {
+      try { document.dispatchEvent(new CustomEvent('sa:subview-back')); } catch { /* 壳未挂 */ }
+      return;
+    }
+    navigate(store.get().route === 'chat' ? 'home' : (lastTabRoute || 'home'));
+  });
+  document.addEventListener('sa:subview', (e) => {
+    subviewTitle = e.detail && typeof e.detail.title === 'string' ? e.detail.title : null;
+    const route = store.get().route;
+    const routeLabel = ROUTES.find(r => r.key === route)?.label || '';
+    pageTitle.textContent = subviewTitle !== null ? subviewTitle : routeLabel;
+    backBtn.hidden = subviewTitle === null && !!tabBtns[route];
+    searchBtn.hidden = plusBtn.hidden = !(subviewTitle === null && route === 'home');
+    addFriendBtn.hidden = !(subviewTitle === null && route === 'avatar');
+    topSpacerL.hidden = subviewTitle !== null || !tabBtns[route];
+    topSpacerR.hidden = !(subviewTitle === null && (route === 'discover' || route === 'me'));
+  });
+  const callBtn = el('button', 'app-shell__iconbtn app-shell__chatbtn app-shell__callbtn m-press-icon');
   callBtn.type = 'button';
   callBtn.setAttribute('aria-label', '语音通话');
   callBtn.append(icon('phone'));
@@ -159,7 +198,8 @@ export function mountAppShell(root, props) {
   moreBtn.setAttribute('aria-haspopup', 'menu');
   moreBtn.append(icon('more'));
   moreBtn.addEventListener('click', () => props.onChatAction?.('more'));
-  topbar.append(drawerBtn, backBtn, pageTitle, avatar, who, callBtn, moreBtn, themeBtn);
+  drawerBtn.hidden = true; themeBtn.hidden = true; // 抽屉入口在「我」页，主题在设置，顶栏照微信不挂
+  topbar.append(topSpacerL, backBtn, pageTitle, avatar, who, searchBtn, plusBtn, addFriendBtn, callBtn, moreBtn, topSpacerR, drawerBtn, themeBtn);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
   // 点头像出完整形象进互动页（用户定版入口）
@@ -172,6 +212,7 @@ export function mountAppShell(root, props) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('touch'); }
   });
   drawerBtn.addEventListener('click', () => setDrawer(!drawerOpen));
+  document.addEventListener('sa:open-drawer', () => setDrawer(true));
 
   // ---------- 左侧抽屉（308px）：DOM/渲染/焦点陷阱在抽屉件
   // app-shell-drawer.js（契约 §9.2）；容器保留 drawerOpen 状态与
@@ -443,6 +484,7 @@ export function mountAppShell(root, props) {
       screens[route].scrollTo({ top: 0, behavior: 'smooth' }); // 重复点当前 tab 回顶
       return;
     }
+    subviewTitle = null;
     scrollSaved[cur] = screens[cur].scrollTop;
     if (!opts.fromHash) history.pushState(null, '', routeHash(route, friendId));
     store.set(route === 'chat'
@@ -571,10 +613,11 @@ export function mountAppShell(root, props) {
         offline: '和电脑失联了 · 先陪你聊', thinking: '思考中',
       };
       const avSub = AVATAR_SUB[s.avatarState];
-      subTx.textContent = !s.online
-        ? (s.route === 'chat' ? '离线 · 话先存本地' : meta.subOff)
-        : (s.route === 'chat' && s.chatPresence) ? s.chatPresence
-        : avSub ? avSub : meta.sub;
+      // 微信聊天面只有名字：在线态/生活状态不上顶栏（资料页人话里说）；
+      // 仅忙碌/离线这类影响当下对话的状态以小字出现。
+      subTx.textContent = s.route !== 'chat' ? ''
+        : !s.online ? '离线 · 话先存本地'
+        : (s.chatBusy ? '正在输入…' : (avSub && s.avatarState === 'attention' ? avSub : ''));
       avatar.dataset.state = s.avatarState || 'idle';
       dot.classList.toggle('is-off', !s.online);
       themeBtn.replaceChildren(icon(meta.toggleIcon));
@@ -592,24 +635,26 @@ export function mountAppShell(root, props) {
     }
     if (!changed || changed.includes('route')) {
       if (tabBtns[s.route]) lastTabRoute = s.route;
-      // 首页 B 版：顶栏只留抽屉钮+主题钮（身份在 hero 与抽屉头部，
-      // 不再重复）；其它屏保留头像/名字/在线态。路由切换关抽屉。
+      // 微信式顶栏：tab 屏标题居中（消息带未读总数）+ 右图标；
+      // 二级屏返回+标题居中；聊天屏返回+她的名字+电话/更多。
       topbar.classList.toggle('is-home', s.route === 'home');
       topbar.classList.toggle('is-chat', s.route === 'chat');
       root.classList.toggle('is-chat', s.route === 'chat');
-      // 聊天顶栏钮组与抽屉/主题钮互斥显隐（[hidden] 形态，热区审计口径）
       const inChat = s.route === 'chat';
-      backBtn.hidden = callBtn.hidden = moreBtn.hidden = !inChat;
-      drawerBtn.hidden = themeBtn.hidden = inChat;
-      // 桃白顶栏：tab 屏只留页标题（消息/动态/记忆/日程/我的），
-      // 二级屏保留助理身份（聊天屏 02 名字+在线态）。
       const isTab = !!tabBtns[s.route];
       topbar.classList.toggle('is-tab', isTab);
-      const tabLabel = isTab
-        ? (TAB_ROUTES.find(r => r.key === s.route)?.label || '') : '';
+      backBtn.hidden = isTab;
+      callBtn.hidden = moreBtn.hidden = !inChat;
+      searchBtn.hidden = plusBtn.hidden = s.route !== 'home';
+      addFriendBtn.hidden = s.route !== 'avatar';
+      drawerBtn.hidden = themeBtn.hidden = true;
+      topSpacerL.hidden = !isTab;
+      topSpacerR.hidden = !(s.route === 'discover' || s.route === 'me');
+      const routeLabel = ROUTES.find(r => r.key === s.route)?.label || '';
       pageTitle.textContent = s.route === 'home' && s.unreadTotal > 0
-        ? `${tabLabel}(${s.unreadTotal > 99 ? '99+' : s.unreadTotal})` : tabLabel;
-      root.classList.toggle('is-touch-immersive', s.route === 'touch'); // 互动页人物全屏：壳顶栏/底栏全收
+        ? `${routeLabel}(${s.unreadTotal > 99 ? '99+' : s.unreadTotal})` : routeLabel;
+      root.classList.toggle('is-touch-immersive', s.route === 'touch');
+      root.classList.toggle('is-secondary', !isTab); // 二级页收底栏（微信式） // 互动页人物全屏：壳顶栏/底栏全收
       if (drawerOpen) setDrawer(false, { focus: false });
       // 转场方向感（C13）：按 tab 顺序判左右，往右的屏从右进、
       // 往左的从左进，手指方向与画面方向一致才灵动不晕。
@@ -660,24 +705,13 @@ export function mountAppShell(root, props) {
       homeBadge.textContent = capBadge(s.unreadTotal || 0);
       tabBtns.home.btn.setAttribute('aria-label',
         s.unreadTotal > 0 ? `消息，${s.unreadTotal} 条未读` : '消息');
-      const memBadge = tabBtns.memory.badge;
-      memBadge.hidden = !(c.memoryCandidate > 0);
-      memBadge.textContent = capBadge(c.memoryCandidate || 0);
-      tabBtns.memory.btn.setAttribute('aria-label',
-        c.memoryCandidate > 0 ? `记忆，${c.memoryCandidate} 条待确认` : '记忆');
-      // 日程角标只数逾期待办：候选记忆已在记忆 tab 角标计数，needYou
-      // （候选+逾期）整包挂日程会让同一候选双角标重复计数（评审体验#12）。
-      // needYou 总口径不变，首页/任务页仍报候选+逾期总数。
-const momentsBadge = tabBtns.moments.badge;
-      momentsBadge.hidden = !(c.momentsUnread > 0);
-      momentsBadge.textContent = capBadge(c.momentsUnread || 0);
-      tabBtns.moments.btn.setAttribute('aria-label',
-        c.momentsUnread > 0 ? `动态，${c.momentsUnread} 条新动态` : '动态');
-      const taskBadge = tabBtns.tasks.badge;
-      taskBadge.hidden = !(c.tasksOverdue > 0);
-      taskBadge.textContent = capBadge(c.tasksOverdue || 0);
-      tabBtns.tasks.btn.setAttribute('aria-label',
-        c.tasksOverdue > 0 ? `日程，${c.tasksOverdue} 件已逾期` : '日程');
+      // 发现红点：朋友圈有新动态只亮点，不计数不写谁（设计稿 05）
+      const discBadge = tabBtns.discover.badge;
+      discBadge.hidden = !(c.momentsUnread > 0);
+      discBadge.textContent = '';
+      discBadge.classList.add('is-dot');
+      tabBtns.discover.btn.setAttribute('aria-label',
+        c.momentsUnread > 0 ? '发现，朋友圈有新动态' : '发现');
       for (const r of ROUTES) {
         if (screenState[r.key] && screenState[r.key].status !== 'ready') renderPlaceholder(r.key);
       }

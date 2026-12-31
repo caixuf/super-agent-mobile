@@ -120,8 +120,8 @@ test('系统信号行进列表：混排渲染、直达对应屏、不与硬编�
   });
   const rows = [...screen.querySelectorAll('.home-row')];
   const names = rows.map((r) => r.querySelector('.home-row__name').textContent);
-  assert.deepEqual(names, ['小桃', '记忆', '日程提醒', '她的动态', '贴身秘书', '连接主机'],
-    '系统行混排且记忆/日程不重复出硬编码行');
+  assert.deepEqual(names, ['小桃', '记忆', '日程提醒'],
+    '微信式定版：只记忆/日程两服务号行，动态/秘书/主机入口在发现/我');
   dom.fire(rows[1], 'click', {});
   dom.fire(rows[2], 'click', {});
   assert.deepEqual(gotos, ['memory', 'tasks'], '系统行直达对应屏不进聊天');

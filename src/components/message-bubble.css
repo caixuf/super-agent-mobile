@@ -560,3 +560,12 @@
   border-radius:4px 8px 8px 8px;box-shadow:none;border-color:transparent}
 .message-bubble--user .message-bubble__body{
   border-radius:8px 4px 8px 8px;box-shadow:none}
+/* 精致化收尾：头像方无描边、已读极小灰、脚注纯灰字、语音无红点 */
+.message-bubble__avatar{border:0;border-radius:var(--radius-av);box-shadow:0 1px 3px var(--shadow-ink-10)}
+.message-bubble__read{font-size:0.6875rem;color:var(--placeholder);background:transparent;border:0}
+.message-bubble__footnote{font-size:0.75rem;color:var(--placeholder);padding:2px 4px;min-height:var(--tap)}
+.message-bubble__footnote::before{display:none}
+.message-bubble__voice-dot{display:none}
+.message-bubble__time{font-size:0.6875rem;color:var(--placeholder)}
+
+.message-bubble__footnote{min-height:var(--tap)}

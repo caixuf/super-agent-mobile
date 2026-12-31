@@ -713,3 +713,63 @@
   padding:12px var(--space-4);min-height:44px;cursor:pointer;
 }
 .home-msg__menu-item:active{background:var(--surface-2)}
+
+/* ===== 微信式消息列表精致化（2026-12-31）===== */
+#phone > main#screen-home{padding:0}
+.home-msg{padding:0 0 var(--space-6);background:var(--surface);min-height:100%}
+.home-msg__list{background:var(--surface)}
+.home-row{min-height:72px;padding:12px var(--page-pad);gap:12px}
+.home-row:active{background:var(--press-bg)}
+.home-row--pin{background:var(--pin-bg)}
+.home-row::after{left:76px;background:var(--hairline);transform:scaleY(.5);transform-origin:bottom}
+.home-row__av{box-shadow:0 1px 3px var(--shadow-ink-10);background:var(--surface-2)}
+.home-row__name{font-size:1.0625rem;font-weight:400;line-height:1.35}
+.home-row__prev{font-size:0.875rem;color:var(--placeholder);margin-top:4px;line-height:1.35;min-height:1.35em}
+.home-row__prev.is-draft{color:var(--badge-bg)}
+.home-row__notice{color:var(--badge-bg)}
+.home-row__time{font-size:0.75rem;color:var(--placeholder)}
+.home-row__meta{padding-top:3px;gap:6px}
+.home-row__svc{box-shadow:0 1px 3px var(--shadow-ink-06)}
+.home-row__svc--memory,.home-row__svc--sys-memory{background:var(--accent-soft);color:var(--accent-text)}
+.home-row__svc--tasks,.home-row__svc--schedule{background:var(--gold-soft);color:var(--on-gold-soft)}
+.home-row__avbadge{right:-7px;top:-7px;border-color:var(--surface)}
+.home-row--pin .home-row__avbadge{border-color:var(--pin-bg)}
+.home-row__avdot{border-color:var(--surface)}
+.home-row--pin .home-row__avdot{border-color:var(--pin-bg)}
+/* 搜索面 */
+.home-search__bar{
+  display:flex;align-items:center;gap:10px;
+  padding:10px var(--page-pad);background:var(--bg);
+  border-bottom:1px solid var(--hairline);
+}
+.home-search__bar[hidden]{display:none}
+.home-msg__search{
+  flex:1;display:flex;align-items:center;gap:7px;margin:0;
+  height:40px;padding:0 12px;background:var(--surface);
+  border-radius:var(--radius-s);color:var(--placeholder);
+}
+.home-msg__search-in{text-align:left;font-size:1rem}
+.home-search__cancel{
+  flex:none;min-height:var(--tap);padding:0 2px;border:0;background:transparent;
+  font:inherit;font-size:1rem;color:var(--accent-text);cursor:pointer;
+}
+.home-msg__results{background:var(--surface)}
+.home-hit{min-height:64px;padding:10px var(--page-pad)}
+.home-hit:active{background:var(--press-bg)}
+.home-hit::after{left:var(--page-pad);background:var(--hairline);transform:scaleY(.5)}
+.home-hit__group{
+  margin:0;padding:14px var(--page-pad) 6px;
+  font-size:var(--fs-s);color:var(--placeholder);background:var(--surface);
+}
+.home-hit__av{width:44px;height:44px;border-radius:var(--radius-av);object-fit:cover;flex:none}
+.home-hit__title{font-size:1rem;font-weight:400}
+.home-hit__text{font-size:0.875rem;color:var(--placeholder)}
+.home-msg__menu{margin:8px var(--page-pad);border-color:var(--hairline);box-shadow:var(--shadow-m)}
+.home-msg__menu-item:active{background:var(--press-bg)}
+
+/* 复评 P0：预览满宽（时间绝对定位不占预览行）、密度收一档、头像扁平 */
+.home-row{min-height:68px;padding:10px var(--page-pad)}
+.home-row__meta{position:absolute;right:var(--page-pad);top:12px;padding-top:0}
+.home-row__name{padding-right:52px}
+.home-row__prev{width:100%}
+.home-row__av,.home-row__svc{box-shadow:none}

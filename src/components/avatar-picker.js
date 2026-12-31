@@ -33,6 +33,7 @@ import { appendProactiveMessage } from '../modules/chat-threads.js';
 import { createIntimacy } from '../modules/persona.js';
 import { createMoments } from '../modules/moments.js';
 import { mountCompanionSettings } from './companion-settings.js';
+import { lifeNowFor } from '../modules/alive.js';
 
 const GEN_COUNTS = [2, 4];
 
@@ -73,44 +74,53 @@ export function mountAvatarPicker(root, props = {}) {
   headAddBtn.append(iconEl('plus'));
   if (mode === 'assistant') head.append(backBtn, headTitle, headSearchBtn, headAddBtn);
   else head.append(backBtn, headTitle);
+  head.hidden = true; // 壳顶栏单层（微信式），子页标题/返回走 sa:subview 协议
   root.append(head);
 
   const wallView = el('div', 'avatar-picker__view avatar-picker__wall-view');
   const profileView = el('div', 'avatar-picker__view avatar-picker__profile-view');
   const createView = el('div', 'avatar-picker__view avatar-picker__create-view');
   const importView = el('div', 'avatar-picker__view avatar-picker__import-view');
-  profileView.hidden = true; createView.hidden = true; importView.hidden = true;
+  const addView = el('div', 'avatar-picker__view avatar-picker__add-view');
+  profileView.hidden = true; createView.hidden = true; importView.hidden = true; addView.hidden = true;
   const bodyRoot = mode === 'assistant' ? wallView : root;
   let currentView = 'wall';
-  const VIEW_TITLES = { wall: '好友', profile: '好友资料', create: '加好友', import: '导入记录生成人设' };
+  const VIEW_TITLES = { wall: null, profile: '', create: '新的朋友', import: '导入聊天记录', add: '添加朋友' };
   function showView(name) {
     currentView = name;
     wallView.hidden = name !== 'wall';
     profileView.hidden = name !== 'profile';
     createView.hidden = name !== 'create';
     importView.hidden = name !== 'import';
-    headTitle.textContent = VIEW_TITLES[name] || '好友';
-    headSearchBtn.hidden = name !== 'wall';
-    headAddBtn.hidden = name !== 'wall';
-    backBtn.setAttribute('aria-label', name === 'wall' ? '返回我的' : '返回好友列表');
+    addView.hidden = name !== 'add';
+    headTitle.textContent = VIEW_TITLES[name] || '通讯录';
+    if (mode === 'assistant') {
+      try { document.dispatchEvent(new CustomEvent('sa:subview',
+        { detail: { title: VIEW_TITLES[name] } })); } catch { /* 壳未挂 */ }
+    }
     root.scrollTop = 0;
   }
+  document.addEventListener('sa:subview-back', () => {
+    if (mode !== 'assistant' || currentView === 'wall') return;
+    if (currentView === 'create' || currentView === 'import') { showView('add'); renderAdd(); return; }
+    showView('wall'); renderWall();
+  });
   backBtn.addEventListener('click', () => {
     if (mode === 'assistant' && currentView !== 'wall') { showView('wall'); return; }
     if (typeof props.onBack === 'function') props.onBack();
     else if (typeof props.onGoto === 'function') props.onGoto('me');
   });
-  headAddBtn.addEventListener('click', () => openCreate());
+  headAddBtn.addEventListener('click', () => { showView('add'); renderAdd(); });
   headSearchBtn.addEventListener('click', () => {
     searchRow.hidden = !searchRow.hidden;
     if (!searchRow.hidden) searchInput.focus({ preventScroll: true });
     else { searchInput.value = ''; renderWall(); }
   });
   const searchRow = el('div', 'avatar-picker__search-row');
-  searchRow.hidden = true;
   const searchInput = el('input', 'avatar-picker__search-input');
   searchInput.type = 'search';
   searchInput.placeholder = '搜索';
+  searchRow.append(iconEl('search', { className: 'avatar-picker__search-ic' }));
   searchInput.setAttribute('aria-label', '搜索好友');
   searchInput.addEventListener('input', () => renderWall());
   searchRow.append(searchInput);
@@ -564,6 +574,12 @@ export function mountAvatarPicker(root, props = {}) {
   wallList.setAttribute('aria-label', '好友列表');
   const wallEmpty = el('p', 'avatar-picker__hint avatar-picker__wall-empty');
   wallEmpty.hidden = true;
+  const PINYIN_INITIAL = {
+    xiaotao: 'X', lanjie: 'L', 'tu-er': 'R', 'xiao-emo': 'Y',
+    qingchun: 'Q', tangtang: 'T', shuangxu: 'S', nuanjie: 'N',
+  };
+  const initialOf = (f) => PINYIN_INITIAL[f.id]
+    || (/^[A-Za-z]/.test(f.name || '') ? f.name[0].toUpperCase() : '#');
   function renderWall() {
     if (mode !== 'assistant') return;
     const q = searchInput.value.trim().toLowerCase();
@@ -571,26 +587,49 @@ export function mountAvatarPicker(root, props = {}) {
     let unreadByBot = {};
     try { unreadByBot = care.unreadCounts().byBot; } catch { unreadByBot = {}; }
     const prefs = friendPrefs.all();
-    const friends = friendList()
-      .filter((f) => !q || f.name.toLowerCase().includes(q)
-        || String(f.tag || '').toLowerCase().includes(q))
-      .sort((a, b) => {
-        const pa = prefs[a.id] || {}; const pb = prefs[b.id] || {};
-        if (!!pa.pinned !== !!pb.pinned) return pa.pinned ? -1 : 1;
-        return (pb.addedAt || b.createdAt || 0) - (pa.addedAt || a.createdAt || 0);
-      });
+    const all = friendList();
+    const friends = all
+      .filter((f) => !q || f.name.toLowerCase().includes(q))
+      .sort((a, b) => initialOf(a).localeCompare(initialOf(b))
+        || a.name.localeCompare(b.name, 'zh'));
     wallList.replaceChildren();
+    if (!q) {
+      // 微信通讯录功能行：新的朋友/群聊（彩色方图标）
+      const fnRow = (icon, label, tone, fn) => {
+        const b = el('button', 'avatar-picker__friend-row avatar-picker__fn-row m-press-soft');
+        b.type = 'button';
+        b.setAttribute('aria-label', label);
+        const ic = el('span', `avatar-picker__fn-ic avatar-picker__fn-ic--${tone}`);
+        ic.append(iconEl(icon, { size: 24, strokeWidth: 1.7 }));
+        b.append(ic, el('span', 'avatar-picker__friend-name', label));
+        b.addEventListener('click', fn);
+        return b;
+      };
+      wallList.append(
+        fnRow('user-plus', '新的朋友', 'gold', () => { showView('add'); renderAdd(); }),
+        fnRow('users', '群聊', 'green', () => say('群聊还没开通，先一位位聊，她们都在', 'ok')),
+      );
+    }
+    let lastInitial = '';
+    const initials = [];
     for (const f of friends) {
+      const ini = initialOf(f);
+      if (ini !== lastInitial) {
+        lastInitial = ini;
+        initials.push(ini);
+        const gh = el('p', 'avatar-picker__group-head', ini);
+        gh.id = `contacts-group-${ini}`;
+        wallList.append(gh);
+      }
       const pref = prefs[f.id] || {};
-      const row = el('button',
-        `avatar-picker__friend-row m-press-soft${pref.pinned ? ' avatar-picker__friend-row--pinned' : ''}`);
+      const row = el('button', 'avatar-picker__friend-row m-press-soft');
       row.type = 'button';
       if (f.custom) row.dataset.customPersona = f.id;
       else row.dataset.preset = f.id;
       row.dataset.friendId = f.id;
       const unread = unreadByBot[f.id] || 0;
       row.setAttribute('aria-label',
-        `${f.name}的资料${unread ? `，主动找了你 ${unread} 次，${unread} 条未读` : ''}${pref.muted ? '，免打扰' : ''}`);
+        `${f.name}的资料${unread ? `，${unread} 条未读` : ''}${pref.muted ? '，免打扰' : ''}`);
       const avWrap = el('span', 'avatar-picker__friend-avwrap');
       const img = el('img', 'avatar-picker__friend-avatar');
       img.src = f.img; img.alt = ''; img.loading = 'lazy';
@@ -602,37 +641,42 @@ export function mountAvatarPicker(root, props = {}) {
         badge.setAttribute('aria-hidden', 'true');
         avWrap.append(badge);
       }
-      const tx = el('span', 'avatar-picker__friend-tx');
-      tx.append(el('b', 'avatar-picker__friend-name', f.name),
-        el('small', 'avatar-picker__friend-tag', f.tag || ''));
-      row.append(avWrap, tx);
+      // 微信通讯录只有名字：人设标签不上表面
+      row.append(avWrap, el('span', 'avatar-picker__friend-name', f.name));
       if (pref.muted) {
-        row.append(iconEl('bell', { className: 'avatar-picker__friend-muted-ic' }));
+        row.append(iconEl('bell-off', { className: 'avatar-picker__friend-muted-ic' }));
       }
       row.addEventListener('click', () => openProfile(f.id));
       wallList.append(row);
     }
+    if (!q && friends.length) {
+      wallList.append(el('p', 'avatar-picker__contacts-count', `${all.length} 位朋友`));
+    }
+    // 右侧字母索引
+    const rail = el('nav', 'avatar-picker__index-rail');
+    rail.setAttribute('aria-label', '字母索引');
+    for (const ini of initials) {
+      const b = el('button', 'avatar-picker__index-letter', ini);
+      b.type = 'button';
+      b.setAttribute('aria-label', `跳到 ${ini} 组`);
+      b.addEventListener('click', () => {
+        root.querySelector(`#contacts-group-${ini}`)
+          ?.scrollIntoView?.({ block: 'start' });
+      });
+      rail.append(b);
+    }
+    wallList.append(rail);
     wallEmpty.hidden = friends.length > 0;
     wallEmpty.textContent = q ? `没找到叫「${searchInput.value.trim()}」的好友` : '';
   }
   if (mode === 'assistant') {
-    bodyRoot.append(preview, searchRow, wallList, wallEmpty);
+    bodyRoot.append(searchRow, wallList, wallEmpty);
     generatedWrap = el('div', 'avatar-picker__generated');
-    bodyRoot.append(generatedWrap);
-    // 陪伴开关默认收起（表面列表不堆开关），点开才展开；设置页同账
+    // 陪伴开关/形象工具不占通讯录表面，进好友资料深处（微信式）
     companionHandle = mountCompanionSettings({
       store, proactive: props.proactive, greeting: props.greeting, say,
     });
     companionHandle.el.hidden = true;
-    const companionEntry = actionRow('heart', '陪伴与主动',
-      '她主动找你的节奏，点开调整', () => {
-        companionHandle.el.hidden = !companionHandle.el.hidden;
-        if (!companionHandle.el.hidden) companionHandle.refresh();
-      });
-    bodyRoot.append(companionEntry, companionHandle.el);
-    bodyRoot.append(sectionTitle('形象工具'));
-    bodyRoot.append(el('p', 'avatar-picker__hint',
-      '下面三件作用于正在聊的好友：换她的长相，不换她的人设和聊天记录。'));
   }
 
   // ---------- 用户模式主体 ----------
@@ -717,8 +761,21 @@ export function mountAvatarPicker(root, props = {}) {
       } catch (e) { say(e?.message || '没恢复成', 'error'); }
     }),
   );
-  bodyRoot.append(rows, genSection, ...(mode === 'assistant' ? [photoSection] : []));
-  if (mode === 'assistant') root.append(wallView, profileView, createView, importView, status);
+  const toolsWrap = el('div', 'avatar-picker__tools');
+  if (mode === 'assistant') {
+    const companionEntry = actionRow('heart', '陪伴与主动',
+      '她主动找你的节奏，点开调整', () => {
+        companionHandle.el.hidden = !companionHandle.el.hidden;
+        if (!companionHandle.el.hidden) companionHandle.refresh();
+      });
+    toolsWrap.append(companionEntry, companionHandle.el,
+      sectionTitle('形象工具'),
+      el('p', 'avatar-picker__hint', '换她的长相，不换她的人设和聊天记录。'),
+      generatedWrap, rows, genSection, photoSection);
+  } else {
+    bodyRoot.append(rows, genSection);
+  }
+  if (mode === 'assistant') root.append(wallView, profileView, createView, importView, addView, status);
   else root.append(status);
 
   // ---------- 好友资料页 + 通话浮层 ----------
@@ -756,57 +813,64 @@ export function mountAvatarPicker(root, props = {}) {
     const pref = friendPrefs.get(id);
     const scroll = keepScroll ? root.scrollTop : 0;
     profileView.replaceChildren();
-    const hero = el('section', 'avatar-picker__profile-hero');
-    const heroImg = el('img', 'avatar-picker__profile-hero-img');
-    heroImg.src = f.custom ? f.img
-      : (ASSISTANT_PRESETS.find((x) => x.id === id)?.heroSrc || f.img);
-    heroImg.alt = '';
-    const touchChip = el('button', 'avatar-picker__touch-chip m-press-soft');
-    touchChip.type = 'button';
-    touchChip.append(iconEl('hand'), el('span', '', '摸摸她试试'));
-    touchChip.addEventListener('click', () => {
-      try { store.setPreset(id); } catch { /* 切不过也去互动页 */ }
-      gotoRoute('touch');
-    });
-    const heroTx = el('div', 'avatar-picker__profile-hero-tx');
-    heroTx.append(el('h2', 'avatar-picker__profile-name', f.name),
-      el('p', 'avatar-picker__profile-tag', f.tag || ''));
-    hero.append(heroImg, touchChip, heroTx);
-    profileView.append(hero);
-    const actions = el('div', 'avatar-picker__profile-actions');
-    const act = (icon, label, fn) => {
-      const b = el('button', 'avatar-picker__profile-act m-press-soft');
+    // 微信资料页：小方头像+名字+状态人话，无全幅 hero/人设标签
+    const headCard = el('section', 'avatar-picker__profile-head');
+    const headImg = el('img', 'avatar-picker__profile-avatar');
+    headImg.src = f.img; headImg.alt = '';
+    const headTx = el('div', 'avatar-picker__profile-head-tx');
+    let statusLine = '';
+    try { statusLine = lifeNowFor(id).statusLine || ''; } catch { statusLine = ''; }
+    headTx.append(el('h2', 'avatar-picker__profile-name', f.name),
+      el('p', 'avatar-picker__profile-status', statusLine || '随时陪你'));
+    headCard.append(headImg, headTx);
+    profileView.append(headCard);
+    const menuRow = (label, fn, extra) => {
+      const b = el('button', 'avatar-picker__menu-row m-press-soft');
       b.type = 'button';
-      b.append(iconEl(icon), el('span', '', label));
+      b.append(el('span', 'avatar-picker__menu-label', label));
+      if (extra) b.append(extra);
+      b.append(iconEl('chevron-right', { className: 'avatar-picker__chev' }));
       b.addEventListener('click', fn);
       return b;
     };
-    actions.append(
-      act('chat', '聊天', () => openChatWith(id)),
-      act('mic', '语音通话', () => openCall(f)),
-      act('sparkles', '换装生图', () => {
-        try { store.setPreset(id); } catch { /* 工具区明说 */ }
-        showView('wall');
-        genSection.hidden = false;
-        if (!promptInput.value.trim()) promptInput.value = store.currentAssistant().genPrompt;
-        paintGen();
-        genSection.scrollIntoView?.({ block: 'start' });
-      }),
-      act('image', '她的动态', () => {
-        try { store.setPreset(id); } catch { /* 动态页按当前好友筛 */ }
-        gotoRoute('moments');
-      }),
+    const scrollToSel = (sel) => () => {
+      profileView.querySelector(sel)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    };
+    let momentThumbs = null;
+    try {
+      const posts = createMoments().list().filter((post) => post.personaId === id);
+      const imgs = posts.flatMap((post) => post.images || []).slice(0, 3);
+      if (imgs.length) {
+        momentThumbs = el('span', 'avatar-picker__moment-thumbs');
+        for (const src of imgs) {
+          const im = el('img', 'avatar-picker__moment-thumb');
+          im.src = src; im.alt = ''; im.loading = 'lazy';
+          momentThumbs.append(im);
+        }
+      }
+    } catch { momentThumbs = null; }
+    const menu = el('nav', 'avatar-picker__menu');
+    menu.append(
+      menuRow('备注和标签', scrollToSel('[data-persona-edit="1"]')),
+      menuRow('朋友权限', scrollToSel('.avatar-picker__care-row')),
+      menuRow('更多信息', scrollToSel('.avatar-picker__profile-deep')),
+      menuRow('朋友圈', () => { try { store.setPreset(id); } catch { /* 同下 */ } gotoRoute('moments'); }, momentThumbs),
+      menuRow('摸摸她', () => { try { store.setPreset(id); } catch { /* 互动页兜底 */ } gotoRoute('touch'); }),
     );
-    profileView.append(actions);
+    profileView.append(menu);
+    const sendBtn = el('button', 'avatar-picker__send-btn m-press', '发消息');
+    sendBtn.type = 'button';
+    sendBtn.addEventListener('click', () => openChatWith(id));
+    const callBtn2 = el('button', 'avatar-picker__call-btn2 m-press-soft', '音视频通话');
+    callBtn2.type = 'button';
+    callBtn2.addEventListener('click', () => openCall(f));
+    profileView.append(sendBtn, callBtn2);
     let momentCount = 0; let latestMoment = '';
     try {
       const posts = createMoments().list().filter((post) => post.personaId === id);
       momentCount = posts.length;
       latestMoment = posts[0]?.text || '';
     } catch { momentCount = 0; }
-    profileView.append(actionRow('image', '她的动态',
-      momentCount ? `${momentCount} 条 · ${latestMoment.slice(0, 24)}` : '她还没发过动态',
-      () => { try { store.setPreset(id); } catch { /* 同上 */ } gotoRoute('moments'); }));
     const voiceRow = el('div', 'avatar-picker__row avatar-picker__row--static');
     const voiceTx = el('span', 'avatar-picker__row-tx');
     voiceTx.append(el('b', '', '她的声音'),
@@ -918,6 +982,7 @@ export function mountAvatarPicker(root, props = {}) {
         `${f.name}是内置好友，不能删除；不想被打扰可以开上面的免打扰。`));
     }
     profileView.append(danger);
+    profileView.append(toolsWrap);
     if (keepScroll) root.scrollTop = scroll;
   }
 
@@ -993,6 +1058,56 @@ export function mountAvatarPicker(root, props = {}) {
     if (callTimer) { clearInterval(callTimer); callTimer = null; }
     globalThis.__saVoice?.stopSpeaking?.();
     root.querySelector('[data-call-overlay="1"]')?.remove();
+  }
+
+  // ---------- 添加朋友（设计稿 09）：列表承接三入口，向导降二级 ----------
+  function renderAdd() {
+    addView.replaceChildren();
+    const bar = el('div', 'avatar-picker__add-search');
+    bar.append(iconEl('search', { className: 'avatar-picker__search-ic' }));
+    const input = el('input', 'avatar-picker__search-input');
+    input.type = 'search';
+    input.placeholder = '搜索她，或描述一个新朋友';
+    input.setAttribute('aria-label', '搜索她，或描述一个新朋友');
+    bar.append(input);
+    addView.append(bar);
+    const list = el('div', 'avatar-picker__add-list');
+    const addRow = (icon, label, tone, fn) => {
+      const b = el('button', 'avatar-picker__friend-row m-press-soft');
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      const ic = el('span', `avatar-picker__fn-ic avatar-picker__fn-ic--${tone}`);
+      ic.append(iconEl(icon, { size: 24, strokeWidth: 1.7 }));
+      b.append(ic, el('span', 'avatar-picker__friend-name', label),
+        iconEl('chevron-right', { className: 'avatar-picker__chev' }));
+      b.addEventListener('click', fn);
+      return b;
+    };
+    list.append(
+      addRow('sparkles', '描述生成新朋友', 'gold', () => {
+        const desc = input.value.trim();
+        openCreate(desc ? { desc } : {});
+      }),
+      addRow('inbox', '导入贴贴包', 'green', () => gotoRoute('me')),
+      addRow('chat', '导入聊天记录生成', 'rose', () => openImport()),
+    );
+    addView.append(list);
+    addView.append(el('p', 'avatar-picker__group-head', '可能认识的人'));
+    const may = el('div', 'avatar-picker__add-list');
+    for (const f of friendList()) {
+      const b = el('button', 'avatar-picker__friend-row m-press-soft');
+      b.type = 'button';
+      b.setAttribute('aria-label', `${f.name}，已在通讯录`);
+      const img = el('img', 'avatar-picker__friend-avatar');
+      img.src = f.img; img.alt = ''; img.loading = 'lazy';
+      const tx = el('span', 'avatar-picker__friend-tx');
+      tx.append(el('span', 'avatar-picker__friend-name', f.name),
+        el('small', 'avatar-picker__friend-sub', '已在通讯录'));
+      b.append(img, tx);
+      b.addEventListener('click', () => openProfile(f.id));
+      may.append(b);
+    }
+    addView.append(may);
   }
 
   // ---------- 创建好友（描述 → 选图 → 她来了） ----------
@@ -1464,6 +1579,7 @@ export function mountAvatarPicker(root, props = {}) {
   paint();
 
   return {
+    openAdd() { if (mode === 'assistant') { showView('add'); renderAdd(); } },
     update(next = {}) {
       if (destroyed) return;
       if (next.theme) theme = next.theme === 'nova' ? 'nova' : 'xiaotao';

@@ -710,14 +710,23 @@ export function mountSettings(root, props) {
     if (name === 'phone') void refreshPhoneBadge();
     root.dataset.meView = name;
     root.scrollTop = 0;
+    // 壳顶栏单层：子页标题/返回走 sa:subview（微信式）
+    try { document.dispatchEvent(new CustomEvent('sa:subview',
+      { detail: { title: name === 'me' ? null : (target.title || '') } })); } catch { /* 壳未挂 */ }
     const back = target.wrap.querySelector('.settings__page-back');
     if (back) {
       const backTitle = views.get(target.backTo)?.title || '我的';
       back.setAttribute('aria-label', `返回${backTitle}`);
     }
   }
+  document.addEventListener('sa:subview-back', () => {
+    if (currentView === 'me') return;
+    const v = views.get(currentView);
+    if (v) showView(v.backTo || 'me');
+  }, { signal });
   function pageHead(title, backTo, viewName) {
     const head = el('div', 'settings__page-head');
+    head.hidden = true; // 壳顶栏承接标题/返回，不双层
     const back = el('button', 'settings__page-back m-press-soft');
     back.type = 'button';
     back.append(iconEl('arrow-left', { className: 'settings__icon' }),
@@ -742,15 +751,16 @@ export function mountSettings(root, props) {
   }
   // 入口行（首屏核心入口 / 设置菜单共用一份）：图标+标题+副文案+chev，
   // 无卡面无边框，靠留白与发丝线组织（去面板化）。
-  function entryRow(iconName, title, onClick, ariaLabel) {
+  function entryRow(iconName, title, onClick, ariaLabel, { icon = true } = {}) {
     const btn = el('button', 'settings__entry-row m-press-soft');
     btn.type = 'button';
     if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
-    const chip = chipOf(iconName, 'settings__entry-chip');
     const tx = el('span', 'settings__profile-tx');
     const sub = el('small', 'settings__profile-sub');
+    sub.hidden = true; // 单行化：副标题不上表面
     tx.append(el('b', 'settings__entry-title', title), sub);
-    btn.append(chip, tx, iconEl('chev', { className: 'settings__icon settings__chev' }));
+    if (icon) btn.append(chipOf(iconName, 'settings__entry-chip'));
+    btn.append(tx, iconEl('chev', { className: 'settings__icon settings__chev' }));
     btn.addEventListener('click', onClick, { signal });
     return { btn, sub };
   }
@@ -809,31 +819,26 @@ export function mountSettings(root, props) {
 
   const entries = el('nav', 'settings__entries');
   entries.setAttribute('aria-label', '核心入口');
-  const entryAvatar = entryRow('user', '好友', () => goto('avatar'));
-  const entryMoments = entryRow('image', '好友动态', () => goto('moments'));
+  // 微信「我」入口：服务/朋友圈/收藏/贴身秘书 ‖ 设置（真入口映射）
+  const entryService = entryRow('wallet', '服务', () => showView('host', 'me'));
+  const entryMoments = entryRow('image', '朋友圈', () => goto('moments'));
+  const entryMemory = entryRow('star', '收藏', () => goto('memory'));
   const entrySecretary = entryRow('bell', '贴身秘书', () => goto('secretary'));
-  entrySecretary.sub.textContent = '提醒与待办';
-  const entryHost = entryRow('sync', '连接主机', () => showView('host', 'me'));
-  entryHost.sub.textContent = '可选增强';
-  const entryModel = entryRow('key', '模型 API', () => showView('model', 'me'));
-  const entryDark = entryRow('moon', '深色模式', () => showView('theme', 'me'));
-  const entryPrivacy = entryRow('shield', '数据与私密', () => showView('privacy', 'me'));
-  const entrySettings = entryRow('sliders', '设置', () => showView('settings', 'me'));
-  const entryAbout = entryRow('info', '关于小桃',
-    () => { updateSection.refresh(); showView('update', 'me'); });
-  const entryMemory = entryRow('brain', '记忆', () => goto('memory'));
+  const entrySettings = entryRow('gear', '设置', () => showView('settings', 'me'));
+  const entryDrawer = entryRow('sliders', '状态与快捷提问', () => {
+    try { document.dispatchEvent(new CustomEvent('sa:open-drawer')); } catch { /* 壳未挂 */ }
+  });
   const group = (rows, label) => {
     const nav = el('nav', 'settings__entries');
     nav.setAttribute('aria-label', label);
     for (const r of rows) nav.append(r.btn);
     return nav;
   };
-  entries.append(entryAvatar.btn, entryMoments.btn, entrySecretary.btn);
-  // 表面像微信「我」：资料行 + 分组入口；亲密度不在表面，
-  // 只在好友资料深处与设置「她的心情」里（intimacyBtn 不上屏）。
-  meView.append(profile, alertLine, entries,
-    group([entryHost, entryModel, entryDark], '连接与外观'),
-    group([entryPrivacy, entrySettings, entryAbout], '数据与关于'));
+  // 异常提示只留壳 modeBar 一处，首屏不重复横幅/黄卡
+  meView.append(profile,
+    group([entryService], '服务'),
+    group([entryMoments, entryMemory, entrySecretary], '日常'),
+    group([entryDrawer, entrySettings], '设置'));
 
   // ---- 设置二级页：菜单列表，每项再进详情页 ----
   const settingsView = el('section', 'settings__view settings__settings-page');
@@ -842,47 +847,37 @@ export function mountSettings(root, props) {
   views.set('settings', { wrap: settingsView, backTo: 'me', title: '设置' });
   const settingsMenu = el('nav', 'settings__entries');
   settingsMenu.setAttribute('aria-label', '设置菜单');
+  const setRow = (title, onClick) => entryRow('', title, onClick, null, { icon: false });
   const setRows = [
-    entryRow('user', '账号与资料', () => goto('user-avatar')),
-    entryRow('heart', '陪伴设置', () => showView('companion')),
-    entryRow('bell', '通知', () => goto('secretary')),
-    entryRow('moon', '深色模式', () => showView('theme')),
-    entryRow('sparkles', '主题皮肤', () => showView('theme')),
-    entryRow('mic', '声音', () => showView('voice')),
-    entryRow('key', '模型 API', () => showView('model')),
-    entryRow('sync', '连接主机', () => showView('host')),
-    entryRow('shield', '数据与私密', () => showView('privacy')),
-    entryRow('refresh', '检查更新', () => { updateSection.refresh(); showView('update'); }),
-    entryRow('info', '关于小桃', () => { updateSection.refresh(); showView('update'); }),
-    entryRow('wifi-off', '本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
-    entryRow('bell', '贴身秘书与权限', () => goto('secretary')),
-    entryRow('smartphone', '操控手机', () => showView('phone')),
-    entryRow('heart', '她的心情', () => showView('emotion', 'settings')),
-    entryRow('image', 'App 图标', () => showView('app-icon')),
-    entryRow('pencil', '系统提示词', () => showView('prompt')),
-    entryRow('storage', '本地数据', () => { renderStorage(); showView('storage'); }),
+    setRow('账号与安全', () => goto('user-avatar')),
+    setRow('新消息通知', () => goto('secretary')),
+    setRow('陪伴设置', () => showView('companion')),
+    setRow('声音', () => showView('voice')),
+    setRow('深色模式', () => showView('theme')),
+    setRow('模型 API', () => showView('model')),
+    setRow('连接主机', () => showView('host')),
+    setRow('数据与私密', () => showView('privacy')),
+    setRow('本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
+    setRow('操控手机', () => showView('phone')),
+    setRow('她的心情', () => showView('emotion', 'settings')),
+    setRow('App 图标', () => showView('app-icon')),
+    setRow('系统提示词', () => showView('prompt')),
+    setRow('本地数据', () => { renderStorage(); showView('storage'); }),
+    setRow('关于小桃', () => { updateSection.refresh(); showView('update'); }),
   ];
-  const setSubs = ['头像 · 昵称', '主动找你 · 皮肤与好友解耦', '秘书提醒',
-    '桃白 / 夜桃', '只换颜色，不换好友',
-    '', '自备账号 · Key 只存本机', '可选增强 · 连接中心配对',
-    '记忆在本机 · 私密模式', '查新版', '版本与更新',
-    '离线兜底', '提醒 · 权限 · 主动惦记', '无障碍代操作 · 审计',
-    '情绪 · 好感度 · 可重置', '桌面图标四款任选', '全文可见 · 可编辑',
-    '记忆与对话都在这台手机'];
-  setRows.forEach((row, i) => { row.sub.textContent = setSubs[i]; });
-  storageSubEl = setRows[setRows.length - 1].sub;
+  storageSubEl = setRows[13].sub;
   const menuGroup = (rows, label) => {
     const nav = el('nav', 'settings__entries');
     nav.setAttribute('aria-label', label);
     for (const r of rows) nav.append(r.btn);
     return nav;
   };
-  settingsView.append(pageHead('设置', 'me', 'settings'),
-    menuGroup(setRows.slice(0, 3), '账号与陪伴'),
-    menuGroup(setRows.slice(3, 6), '外观与声音'),
-    menuGroup(setRows.slice(6, 9), '连接与数据'),
-    menuGroup(setRows.slice(9, 11), '关于'),
-    menuGroup(setRows.slice(11), '更多设置'), cta);
+  settingsView.append(
+    menuGroup(setRows.slice(0, 4), '账号与通知'),
+    menuGroup(setRows.slice(4, 5), '外观'),
+    menuGroup(setRows.slice(5, 9), '模型与数据'),
+    menuGroup(setRows.slice(9, 14), '更多'),
+    menuGroup(setRows.slice(14), '关于'), cta);
 
   // ---------- App 图标（v1.1 可换图标） ----------
   const iconSection = el('section', 'settings__icon-section');
@@ -1040,7 +1035,7 @@ export function mountSettings(root, props) {
   const companionStatus = el('p', 'settings__hint');
   companionStatus.setAttribute('role', 'status');
   const companionMount = mountCompanionSettings({
-    store: avatarStore,
+    store: avatarStore, moments: p.moments || null,
     say: (msg) => { companionStatus.textContent = msg || ''; },
   });
   const companionSkinRow = entryRow('sparkles', '主题皮肤',
@@ -1091,7 +1086,7 @@ export function mountSettings(root, props) {
     const a = avatarStore.currentAssistant();
     if (userImg.getAttribute('src') !== u.src) userImg.src = u.src;
     userName.textContent = u.name;
-    userSub.textContent = u.hasName ? '点按换头像 / 昵称' : '点按设置头像与昵称';
+    userSub.textContent = '上海 · 安亭';
     if (asstImg.getAttribute('src') !== a.src) asstImg.src = a.src;
     asstName.textContent = a.name;
     const companion = avatarStore.getIntimacy() === 'companion';
@@ -1107,20 +1102,7 @@ export function mountSettings(root, props) {
       scoreTx.textContent = companion ? '亲密度 —' : '好感度 —';
       intimacyFill.style.width = '0%';
     }
-    entryAvatar.sub.textContent = `${ASSISTANT_PRESETS.length + customPersonaStore.list().length} 位好友`;
-    try {
-      const pending = createMoments().list().filter((post) => post.pending).length;
-      entryMoments.sub.textContent = pending ? `${pending} 条待点头` : '她们的日常';
-    } catch { entryMoments.sub.textContent = '她们的日常'; }
-    entryModel.sub.textContent = llmStoreRef.cfg?.model || '未配置';
-    entryDark.sub.textContent = THEMES[theme]?.label || '';
-    entryPrivacy.sub.textContent = privateMode ? '私密模式开' : '记忆在本机';
-    setRows[5].sub.textContent = readTtsMode() === 'auto' ? '自动朗读' : '点播朗读';
     companionMount.refresh();
-    const c = p.counts;
-    entryMemory.sub.textContent = c && Number.isFinite(c.memoryActive)
-      ? `已记住 ${c.memoryActive} 条` + (c.memoryCandidate ? ` · 待确认 ${c.memoryCandidate} 条` : '')
-      : '她记住的都在这里';
     // 正常态零技术提醒：只有异常才留一条人话细提示直达处理页。
     if (privateMode) {
       alertTarget = 'privacy';

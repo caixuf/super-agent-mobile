@@ -7,7 +7,7 @@ import { createProactive, formatProactiveLedger } from '../modules/proactive.js'
 import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 
-export function mountCompanionSettings({ store, proactive, greeting: greetingProp, say = () => {} } = {}) {
+export function mountCompanionSettings({ store, proactive, greeting: greetingProp, moments = null, say = () => {} } = {}) {
   const wrap = el('section', 'companion-settings');
   wrap.setAttribute('aria-label', '陪伴与主动惦记');
   proactive = proactive || createProactive();
@@ -45,19 +45,19 @@ careRows.append(
       greeting.updateSettings({ enabled: on });
       say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
     }),
-  careToggle('沉默时她先开口', '在 App 里 25 分钟没跟她说话她先开口；亲密度心动档 15 分钟、专属档 10 分钟；深夜 23 点后静默',
+  careToggle('沉默时她先开口', '在 App 里 25 分钟没跟她说话她先开口，聊得越久她越惦记你；深夜 23 点后静默',
     () => greeting.settings().silence,
     (on) => {
       greeting.updateSettings({ silence: on });
       say(on ? '好，冷场了她会先开口' : '已关，沉默时她不再主动开口', 'ok');
     }),
-  careToggle('情绪高点主动发', '她开心、低落或紧绷时主动跟你说一句（App 内卡片，不发通知）',
+  careToggle('情绪高点主动发', '她开心、低落或紧绷时主动跟你说一句（进消息列表，不发通知）',
     () => greeting.settings().emotion,
     (on) => {
       greeting.updateSettings({ emotion: on });
       say(on ? '好，她情绪上来会主动找你' : '已关，她不再因情绪主动开口', 'ok');
     }),
-  careToggle('饭点下班关心你', '午饭/晚饭/下班等时段到点，她主动关心一句（App 内卡片）',
+  careToggle('饭点下班关心你', '午饭/晚饭/下班等时段到点，她主动关心一句',
     () => greeting.settings().timeContext,
     (on) => {
       greeting.updateSettings({ timeContext: on });
@@ -121,7 +121,7 @@ careRows.append(
       care.updateSettings({ haremIdle: on });
       say(on ? '好，被冷落的她久了也会惦记你（共用每天上限）' : '已关，只有正在聊的好友会主动找你', 'ok');
     }),
-  careToggle('久未聊想念', '超过 8 小时没聊问候一句；亲密度心动档 5 小时、专属档 4 小时就惦记',
+  careToggle('久未聊想念', '超过 8 小时没聊问候一句，聊得越久她越早惦记你',
     () => care.settings().signals.idle,
     (on) => care.updateSettings({ signals: { idle: on } })),
   careToggle('提醒与任务报信', '提醒到点、后台任务办完时报信',
@@ -136,6 +136,14 @@ careRows.append(
   careToggle('饭点下班发通知', '不在 App 里时，饭点/下班时段发通知关心你（需先开主动惦记）',
     () => care.settings().signals['time-context'],
     (on) => care.updateSettings({ signals: { 'time-context': on } })),
+  ...(moments ? [
+    careToggle('她自己发朋友圈', '她会自己记录日常发到朋友圈；私密模式开着时先不发',
+      () => moments.snapshot().auto,
+      (on) => { moments.setAuto(on); say(on ? '好，她会自己发动态了' : '关啦，她不会自己发动态了', 'ok'); }),
+    careToggle('朋友圈场景配图', '发动态时自动生成场景配图；关掉就用预设图，不花钱',
+      () => moments.snapshot().sceneImage !== false,
+      (on) => { moments.setSceneImage?.(on); say(on ? '场景生图开啦' : '场景生图关啦，配图用预设图', 'ok'); }),
+  ] : []),
   // 本地情境四路：逐项开关，开启时才申请对应权限；拒绝明说降级。
   careToggle('知道我的日程', '读本地日历提前预告下一场；日程标题会告诉她（发给你的模型）',
     () => care.settings().signals.calendar,

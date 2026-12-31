@@ -108,8 +108,8 @@ test('⑤ 气泡首次提示：只最新一条显，长按学会后永久消失'
   const a = mk('第一条');
   const b = mk('第二条');
   assert.equal(a.hint.hidden, true, '旧条不堆提示');
-  assert.equal(b.hint.hidden, false, '最新一条常驻小字提示');
-  assert.match(b.hint.textContent, /长按消息可复制 \/ 朗读/);
+  assert.equal(b.hint.hidden, true, '教学文案不上聊天面（微信式）');
+  assert.equal(b.hint.textContent, '');
   dom.fire(b.el.querySelector('.message-bubble__body'), 'pointerdown', {});
   await sleep(520);
   assert.equal(b.hint.hidden, true, '长按过就消失');

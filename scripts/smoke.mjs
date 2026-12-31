@@ -85,7 +85,7 @@ const needSrc = [
 for (const f of needSrc) if (!existsSync(f)) fail(`missing ${f}`);
 
 const html = readFileSync('src/index.html', 'utf8');
-for (const s of ['小桃', '今日待办', 'screen-chat', 'data-theme']) {
+for (const s of ['小桃', '日程提醒'  /* 微信式改版：今日待办屏改名日程提醒服务号 */, 'screen-chat', 'data-theme']) {
   if (!html.includes(s)) fail(`index 缺标记 ${s}`);
 }
 // CSS 静态引用：每个 link 指向真文件，级联顺序 tokens 在组件之前、style.css 最后。

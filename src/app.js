@@ -68,6 +68,7 @@ shell = mountAppShell(document.querySelector('#phone'), {
   onMenuAction: assembly.onMenuAction,
   onAsk: text => assembly.sendText(text), // 抽屉快捷提问（首页 B 版）
   onChatAction: action => assembly.onChatAction(action), // 聊天顶栏电话/…
+  onTopAction: action => assembly.onTopAction(action), // 顶栏搜索/加号/加朋友
 });
 applyTheme(store.get().theme);
 try { memory.promoteAutoCandidates(); } catch (e) { console.error('[app] 自动记住存量转正失败', e); }

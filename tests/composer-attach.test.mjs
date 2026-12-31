@@ -51,8 +51,8 @@ test('加号八宫格：相册/拍摄在首行，busy 也能开面板选图', ()
   assert.equal(items.length, 8, '八宫格');
   assert.match(items[0].textContent, /相册/);
   assert.match(items[1].textContent, /拍摄/);
-  assert.match(items[2].textContent, /让她生图/);
-  assert.match(items[7].textContent, /让她记住/);
+  assert.match(items[2].textContent, /生图/);
+  assert.match(items[7].textContent, /记住/);
   plus.click();
   assert.equal(pop.hidden, true, '再点收起');
   handle.destroy();

@@ -42,10 +42,10 @@
   /* 圆角阶梯与设计稿一致：小控件 12 / 卡片 20-24 / 气泡 18 / pill 99 */
   --radius-s: 0.625rem;  /* 10 输入框、小卡（桃白） */
   --radius-m: 0.875rem;  /* 14 列表行/任务卡 */
-  --radius-av: 0.6875rem; /* 11 头像方圆角（设计稿 --r-av） */
+  --radius-av: 0.5rem; /* 8 头像方圆角（微信 r≈6-8/48，精致化统一） */
   --radius-l: 1.125rem;  /* 18 功能卡/弹层 */
   --radius-xl: 1.375rem; /* 22 hero、底部弹层 */
-  --radius-bubble: 1rem; /* 16 气泡（不对称小角 5px 由组件拼） */
+  --radius-bubble: 0.5rem; /* 8 气泡（微信紧凑圆角，精致化） */
   --radius-pill: 99rem;
   --radius-round: 50%;
 
@@ -101,7 +101,7 @@ body[data-theme="xiaotao"] {
   --surface: #ffffff;
   --surface-2: #f7f5f4;
   --surface-3: #efe9e7;
-  --surface-glass: rgb(255 255 255 / 0.94);
+  --surface-glass: rgb(247 245 244 / 0.78); /* 真毛玻璃：.78+blur20+saturate */
 
   --text: #1b1518;          /* on bg 15.98:1 */
   --muted: #5d5458;         /* on bg 6.49 / on surface 7.24 */
@@ -117,6 +117,15 @@ body[data-theme="xiaotao"] {
   --on-accent: #ffffff;
   --accent-text: #a83a52;   /* on bg 5.50 / on surface 6.19 */
   --accent-soft: #f9e8ec;
+  --shadow-ink-06: rgb(27 21 24 / .06);
+  --shadow-ink-10: rgb(27 21 24 / .10);
+  --shadow-ink-12: rgb(27 21 24 / .12);
+  --shadow-ink-18: rgb(27 21 24 / .18);
+  --shadow-ink-45: rgb(27 21 24 / .45);
+  --fn-gold-1: #e8a33d; --fn-gold-2: #d98a26;
+  --fn-green-1: #3dbb7a; --fn-green-2: #2ea866;
+  --on-cover: #fff;
+
   --on-accent-soft: #93334a;
   --grad-accent: linear-gradient(135deg, var(--accent), var(--accent-2));
   --grad-brand: linear-gradient(135deg, var(--brand-3), var(--brand-2));
@@ -129,6 +138,10 @@ body[data-theme="xiaotao"] {
   --on-gold-soft: #7a5410;
 
   --border: #e7e0de;
+  --hairline: rgb(27 21 24 / 0.08); /* 分割线发丝（微信级） */
+  --pin-bg: #efecea; /* 置顶灰底：与画布同族深一档，一眼可辨 */
+  --press-bg: #ededec; /* 整行按压变灰（微信式，无缩放） */
+  --name-plum: #8a5a7d; /* 朋友圈名字梅紫 */
   --border-strong: #97868d; /* on surface ≥3:1 */
   --focus: #a83a52;
 
@@ -184,7 +197,7 @@ body[data-theme="nova"] {
   --surface: #241b1f;
   --surface-2: #2c2126;
   --surface-3: #382a30;
-  --surface-glass: rgb(23 18 20 / 0.94);
+  --surface-glass: rgb(23 18 20 / 0.78);
 
   --text: #f3ecee;          /* on bg 15.92:1 */
   --muted: #c9b4ba;         /* on bg 8.57+ */
@@ -200,6 +213,15 @@ body[data-theme="nova"] {
   --on-accent: #ffffff;
   --accent-text: #e8b4c0;   /* on surface 9.36:1 */
   --accent-soft: #3d2430;
+  --shadow-ink-06: rgb(0 0 0 / .20);
+  --shadow-ink-10: rgb(0 0 0 / .30);
+  --shadow-ink-12: rgb(0 0 0 / .34);
+  --shadow-ink-18: rgb(0 0 0 / .42);
+  --shadow-ink-45: rgb(0 0 0 / .55);
+  --fn-gold-1: #e8a33d; --fn-gold-2: #d98a26;
+  --fn-green-1: #3dbb7a; --fn-green-2: #2ea866;
+  --on-cover: #fff;
+
   --on-accent-soft: #f2c4ce;
   --grad-accent: linear-gradient(135deg, var(--accent), var(--accent-2));
   --grad-brand: linear-gradient(135deg, var(--brand-3), var(--brand));
@@ -212,6 +234,10 @@ body[data-theme="nova"] {
   --on-gold-soft: #e8cfa0;
 
   --border: #382a30;
+  --hairline: rgb(243 236 238 / 0.10);
+  --pin-bg: #2c2126;
+  --press-bg: #2c2126;
+  --name-plum: #d8a7c4;
   --border-strong: #8a7078;
   --focus: #e8b4c0;
 

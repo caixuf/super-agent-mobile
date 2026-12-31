@@ -322,3 +322,7 @@
 /* 微信密度：左右 14、消息间隔 16 */
 .chat-stream__scroll{padding:14px 14px 18px}
 .chat-stream__list{gap:16px}
+/* 时间分隔纯灰小字无底（微信式） */
+.chat-stream__day span{background:transparent;color:var(--placeholder);padding:2px 0;font-size:0.75rem}
+.chat-stream__scroll{padding:14px 14px var(--space-6,24px)}
+.chat-stream__list{gap:16px}

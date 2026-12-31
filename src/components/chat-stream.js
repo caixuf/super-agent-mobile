@@ -324,6 +324,9 @@ export function mountChatStream(el, props = {}) {
   function renderGuide() {
     guide.replaceChildren();
     const cards = [];
+    // 模型/私密异常只留壳 modeBar 一处，聊天面不再叠引导卡（微信式）
+    guide.hidden = true;
+    return;
     if (!state.llmConfigured) {
       const pause = pauseInfo();
       const privateSaved = state.llmSavedConfigured
@@ -413,7 +416,7 @@ export function mountChatStream(el, props = {}) {
       text: m.text,
       at: m.at,
       status: m.status,
-      footnote: m.footnote,
+      footnote: m.footnote === '她主动找你的' ? '' : m.footnote,
       avatarSrc: m.role === 'user' ? state.userAvatarSrc : state.avatarSrc,
       avatarAlt: m.role === 'user'
         ? (state.userName || '我').charAt(0) : meta().initial,
@@ -2304,7 +2307,7 @@ export function mountChatStream(el, props = {}) {
       const m = addMessage({
         id, role: 'assistant', text: body,
         at: Number.isFinite(at) ? at : Date.now(), status: 'done',
-        footnote: '她主动找你的', proactive: true, proactiveKind: kind || '',
+        footnote: '', proactive: true, proactiveKind: kind || '', // 主动脚注不上聊天面
       });
       save(true);
       // 落盘回读验证（冲9.0 D线）：save 内部吞配额失败，存不上
