@@ -512,9 +512,14 @@ export function mountAppShell(root, props) {
     const dialog = document.querySelector('[role="dialog"]:not([hidden]), dialog[open]');
     const decision = decideBack({
       overlayOpen: drawerOpen || !!dialog,
+      subviewOpen: subviewTitle !== null,
       route: store.get().route, stack: routeStack,
       lastExitAt, now: Date.now(),
     });
+    if (decision.action === 'subview-back') {
+      document.dispatchEvent(new CustomEvent('sa:subview-back'));
+      return true;
+    }
     if (decision.action === 'close-overlay') {
       if (drawerOpen) setDrawer(false);
       else dialog?.querySelector('[data-cancel], .btn-cancel, button')?.click();
@@ -643,15 +648,16 @@ export function mountAppShell(root, props) {
       const inChat = s.route === 'chat';
       const isTab = !!tabBtns[s.route];
       topbar.classList.toggle('is-tab', isTab);
-      backBtn.hidden = isTab;
+      backBtn.hidden = subviewTitle === null && isTab;
       callBtn.hidden = moreBtn.hidden = !inChat;
-      searchBtn.hidden = plusBtn.hidden = s.route !== 'home';
-      addFriendBtn.hidden = s.route !== 'avatar';
+      searchBtn.hidden = plusBtn.hidden = subviewTitle !== null || s.route !== 'home';
+      addFriendBtn.hidden = subviewTitle !== null || s.route !== 'avatar';
       drawerBtn.hidden = themeBtn.hidden = true;
-      topSpacerL.hidden = !isTab;
-      topSpacerR.hidden = !(s.route === 'discover' || s.route === 'me');
+      topSpacerL.hidden = subviewTitle !== null || !isTab;
+      topSpacerR.hidden = subviewTitle !== null || !(s.route === 'discover' || s.route === 'me');
       const routeLabel = ROUTES.find(r => r.key === s.route)?.label || '';
-      pageTitle.textContent = s.route === 'home' && s.unreadTotal > 0
+      pageTitle.textContent = subviewTitle !== null ? subviewTitle
+        : s.route === 'home' && s.unreadTotal > 0
         ? `${routeLabel}(${s.unreadTotal > 99 ? '99+' : s.unreadTotal})` : routeLabel;
       root.classList.toggle('is-touch-immersive', s.route === 'touch');
       root.classList.toggle('is-secondary', !isTab); // 二级页收底栏（微信式） // 互动页人物全屏：壳顶栏/底栏全收

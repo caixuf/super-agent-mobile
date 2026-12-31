@@ -726,7 +726,7 @@ export function mountSettings(root, props) {
   }, { signal });
   function pageHead(title, backTo, viewName) {
     const head = el('div', 'settings__page-head');
-    head.hidden = true; // 壳顶栏承接标题/返回，不双层
+    // 子页自带返回钮兜底（真机反馈壳顶栏返回不可见）
     const back = el('button', 'settings__page-back m-press-soft');
     back.type = 'button';
     back.append(iconEl('arrow-left', { className: 'settings__icon' }),
@@ -844,6 +844,7 @@ export function mountSettings(root, props) {
   const settingsView = el('section', 'settings__view settings__settings-page');
   settingsView.setAttribute('aria-label', '设置');
   settingsView.hidden = true;
+  settingsView.append(pageHead('设置', 'me', 'settings'));
   views.set('settings', { wrap: settingsView, backTo: 'me', title: '设置' });
   const settingsMenu = el('nav', 'settings__entries');
   settingsMenu.setAttribute('aria-label', '设置菜单');

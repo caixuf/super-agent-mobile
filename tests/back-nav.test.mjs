@@ -21,3 +21,8 @@ test('pushRoute 去重封顶', () => {
   assert.deepEqual(pushRoute(['home'], 'home'), ['home']);
   assert.deepEqual(pushRoute(['home'], 'chat'), ['home', 'chat']);
 });
+test('子页原生返回先回上一级不退桌面', () => {
+  assert.deepEqual(decideBack({ subviewOpen: true, route: 'me', stack: ['me'] }),
+    { action: 'subview-back' });
+  assert.equal(decideBack({ overlayOpen: true, subviewOpen: true }).action, 'close-overlay');
+});

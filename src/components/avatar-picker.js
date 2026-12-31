@@ -74,7 +74,7 @@ export function mountAvatarPicker(root, props = {}) {
   headAddBtn.append(iconEl('plus'));
   if (mode === 'assistant') head.append(backBtn, headTitle, headSearchBtn, headAddBtn);
   else head.append(backBtn, headTitle);
-  head.hidden = true; // 壳顶栏单层（微信式），子页标题/返回走 sa:subview 协议
+  // 子页自带返回钮兜底
   root.append(head);
 
   const wallView = el('div', 'avatar-picker__view avatar-picker__wall-view');
@@ -94,14 +94,15 @@ export function mountAvatarPicker(root, props = {}) {
     importView.hidden = name !== 'import';
     addView.hidden = name !== 'add';
     headTitle.textContent = VIEW_TITLES[name] || '通讯录';
-    if (mode === 'assistant') {
+    {
       try { document.dispatchEvent(new CustomEvent('sa:subview',
         { detail: { title: VIEW_TITLES[name] } })); } catch { /* 壳未挂 */ }
     }
     root.scrollTop = 0;
   }
   document.addEventListener('sa:subview-back', () => {
-    if (mode !== 'assistant' || currentView === 'wall') return;
+    if (currentView === 'wall' && mode === 'assistant') return;
+    if (mode !== 'assistant') { props.onBack?.() || props.onGoto?.('me'); return; }
     if (currentView === 'create' || currentView === 'import') { showView('add'); renderAdd(); return; }
     showView('wall'); renderWall();
   });
