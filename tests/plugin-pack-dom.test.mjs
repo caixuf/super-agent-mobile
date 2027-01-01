@@ -31,7 +31,11 @@ test('插件包区：一键装→预览→确认生效→卸载', async () => {
 
   byText(section.box, '一键装贴贴包').click();
   assert.match(section.box.textContent, /导入预览/);
-  assert.match(section.box.textContent, /亲密度 999/);
+  // 亲密度下表面（用户明令，9e1b238）：预览只说满亲密度版与导入后
+  // 具体变化，不再露「亲密度 999」这类游戏化数字。
+  assert.match(section.box.textContent, /满亲密度恋爱历史版/);
+  assert.match(section.box.textContent, /导入后：暧昧陪伴档、关系规则 8 条、记忆种子 24 条/);
+  assert.doesNotMatch(section.box.textContent, /亲密度\s*\d/);
   assert.equal(pluginPackStatus().active, null, '预览不落盘');
 
   byText(section.box, '确认导入并生效').click();

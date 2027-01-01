@@ -19,6 +19,18 @@ const { dismissGreetingCard } = await import('../src/components/greeting-card.js
 const { mountAvatarPicker } = await import('../src/components/avatar-picker.js');
 const { emotion } = await import('../src/modules/emotion.js');
 
+// 12-31 多好友/微信式重组：陪伴开关不在通讯录表面，
+// 走真用户流程：点好友行进资料页 → 点「陪伴与主动」展开。
+function openCompanion(root) {
+  root.querySelector('[data-preset="xiaotao"]').click();
+  const entry = [...root.querySelectorAll('.avatar-picker__row')]
+    .find((n) => n.textContent.includes('陪伴与主动'));
+  assert.ok(entry, '资料页有陪伴与主动入口');
+  entry.click();
+  assert.equal(root.querySelector('.companion-settings').hidden, false,
+    '陪伴区已展开');
+}
+
 const memStorage = () => {
   const m = new Map();
   return {
@@ -231,6 +243,7 @@ test('J P2 两本账拆行、静默只报一遍', () => {
   const root = document.createElement('main');
   document.body.append(root);
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
+  openCompanion(root);
   const ledger = root.querySelector('.avatar-picker__ledger');
   assert.ok(ledger, '频率账在');
   const lines = ledger.textContent.split('\n').filter(Boolean);

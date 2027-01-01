@@ -13,6 +13,18 @@ const { createAvatarStore } = await import('../src/modules/avatar.js');
 const { createGreeting } = await import('../src/modules/greeting.js');
 const { createProactive } = await import('../src/modules/proactive.js');
 
+// 12-31 多好友/微信式重组：陪伴开关不在通讯录表面，
+// 走真用户流程：点好友行进资料页 → 点「陪伴与主动」展开。
+function openCompanion(root) {
+  root.querySelector('[data-preset="xiaotao"]').click();
+  const entry = [...root.querySelectorAll('.avatar-picker__row')]
+    .find((n) => n.textContent.includes('陪伴与主动'));
+  assert.ok(entry, '资料页有陪伴与主动入口');
+  entry.click();
+  assert.equal(root.querySelector('.companion-settings').hidden, false,
+    '陪伴区已展开');
+}
+
 test('主动卡：账本行可见，点「暂停今天」触发 onPause 且不误触进聊天', () => {
   document.body.replaceChildren();
   let paused = 0;
@@ -47,6 +59,7 @@ test('设置页：频率账一行 + 暂停/恢复今天真切换 greeting+proact
   const root = document.createElement('main');
   document.body.append(root);
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
+  openCompanion(root);
   const ledger = root.querySelector('.avatar-picker__ledger');
   assert.ok(ledger, '账本行存在');
   assert.match(ledger.textContent, /今天她主动了 \d+\/6 次/);

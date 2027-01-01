@@ -577,10 +577,14 @@ export function createAssembly(ctx) {
 
   // 好友招呼种子（微信式消息页）：从没聊过的好友各发一条真招呼
   // 落她聊天流，列表预览/时间/未读全真，不编假预览。只种一次，
-  // 私密/问候关时不种；已有聊天的好友不打扰。
+  // 私密/问候关时不种（maybeGreet 入口拦）；已有聊天的好友不打扰。
+  // 暂停今天同样不种（种子也是主动落流+未读，暂停了还种 8 位
+  // 好友是守卫漏跟新路径）：flag 不落，恢复/跨日后下轮再种；
+  // 暂停账读异常 fail-closed（抛错进 catch 不种不落 flag）。
   function seedFriendGreetings() {
     try {
       if (localStorage.getItem('sa_friend_greet_seed_v1')) return;
+      if (isPrivate() || greeting.isPausedToday() || proactive.isPausedToday()) return;
       const { threads } = loadThreads(localStorage);
       const now = Date.now();
       let i = 0;

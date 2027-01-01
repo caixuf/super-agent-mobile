@@ -11,6 +11,7 @@ import {
 const dom = installDom();
 const { document } = dom;
 const { mountHome } = await import('../src/components/home.js');
+const { mountAppShell, createStore } = await import('../src/components/app-shell.js');
 
 const NOW = new Date(2026, 11, 31, 9, 43);
 const at = (d, h = 12, m = 0) => new Date(2026, 11, d, h, m).getTime();
@@ -124,14 +125,12 @@ test('DOM：置顶灰底类/免打扰铃+灰点/草稿红字/加好友/长按菜
   });
   const opened = [];
   const actions = [];
-  let added = 0;
   const home = mountHome(screen, {
     theme: 'xiaotao', counts: { memoryActive: 1 },
     conversations, searchIndex: [],
     onGoto: () => {},
     onOpenConversation: (id, locate) => opened.push([id, locate]),
     onConversationAction: (id, action) => actions.push([id, action]),
-    onAddFriend: () => { added += 1; },
   });
   const rows = [...screen.querySelectorAll('.home-row[data-friend-id]')];
   assert.deepEqual(rows.map((r) => r.dataset.friendId),
@@ -146,9 +145,25 @@ test('DOM：置顶灰底类/免打扰铃+灰点/草稿红字/加好友/长按菜
   // 点谁聊谁
   dom.fire(rows[2], 'click', {});
   assert.deepEqual(opened, [['lanjie', null]]);
-  // 加好友入口
-  dom.fire(screen.querySelector('[data-action="add-friend"]'), 'click', {});
-  assert.equal(added, 1);
+  // 加好友入口已迁壳顶栏（微信式，9e1b238）：消息列表不自造入口，
+  // 通讯录页顶栏「添加朋友」点击上抛 add-friend 给装配层。
+  assert.equal(screen.querySelector('[data-action="add-friend"]'), null,
+    '消息列表内无加好友钮');
+  const topActions = [];
+  const shell = mountAppShell(phone, {
+    store: createStore({
+      route: 'avatar', theme: 'xiaotao', online: true, llmConfigured: false,
+      counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, tasksOverdue: 0, needYou: 0 },
+    }),
+    onTopAction: (a) => topActions.push(a),
+  });
+  const addBtn = phone.querySelector('.app-shell__addfriendbtn');
+  assert.ok(addBtn, '壳顶栏有添加朋友钮');
+  assert.equal(addBtn.getAttribute('aria-label'), '添加朋友');
+  assert.equal(addBtn.hidden, false, '通讯录页顶栏露添加朋友');
+  dom.fire(addBtn, 'click', {});
+  assert.deepEqual(topActions, ['add-friend']);
+  shell.destroy();
   // 右键菜单：置顶/免打扰/标未读/归档，点动作上抛
   dom.fire(rows[1], 'contextmenu', { preventDefault() {} });
   const items = [...screen.querySelectorAll('.home-msg__menu-item')];

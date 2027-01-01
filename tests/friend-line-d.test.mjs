@@ -88,7 +88,16 @@ test('创建好友：招呼进线程、未读+1、addedAt 落账；删好友二�
     },
   });
   root.querySelector('[aria-label="加好友"]').click();
+  // 加好友先落「添加朋友」列表（设计稿 09，9e1b238），创建向导降二级：
+  // 点「描述生成新朋友」才进创建表单。
+  const createEntry = [...root.querySelectorAll('button')]
+    .find((b) => b.getAttribute('aria-label') === '描述生成新朋友');
+  assert.ok(createEntry, '添加朋友列表有描述生成入口');
+  assert.equal(root.querySelector('.avatar-picker__create-desc'), null,
+    '未点入口前不直接露创建表单');
+  createEntry.click();
   const desc = root.querySelector('.avatar-picker__create-desc');
+  assert.ok(desc, '点入口后进创建表单');
   desc.value = '江南姐姐，温柔有主见';
   desc.dispatchEvent({ type: 'input' });
   const name = root.querySelector('.avatar-picker__create-name');

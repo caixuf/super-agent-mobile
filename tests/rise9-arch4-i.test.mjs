@@ -21,6 +21,18 @@ const { mountVoiceUi } = await import('../src/app/voice-ui.js');
 const { mountAvatarPicker } = await import('../src/components/avatar-picker.js');
 const { loadThread } = await import('../src/modules/chat-threads.js');
 
+// 12-31 多好友/微信式重组：陪伴开关不在通讯录表面，
+// 走真用户流程：点好友行进资料页 → 点「陪伴与主动」展开。
+function openCompanion(root) {
+  root.querySelector('[data-preset="xiaotao"]').click();
+  const entry = [...root.querySelectorAll('.avatar-picker__row')]
+    .find((n) => n.textContent.includes('陪伴与主动'));
+  assert.ok(entry, '资料页有陪伴与主动入口');
+  entry.click();
+  assert.equal(root.querySelector('.companion-settings').hidden, false,
+    '陪伴区已展开');
+}
+
 const memStorage = () => {
   const m = new Map();
   return {
@@ -188,6 +200,7 @@ test('I P1-2 形象页兜底暂停（装配缺席）不取消明日原生预约'
   const root = document.createElement('main');
   document.body.append(root);
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
+  openCompanion(root);
   root.querySelector('.avatar-picker__pause-today').click();
   await tick(); await tick();
   assert.equal(calls.filter((c) => c.fireAt === 0).length, 0,
@@ -426,6 +439,7 @@ test('I P2 试听 ttsMode 垃圾值 fail-closed：照念但明说主动开口不
   const root = document.createElement('main');
   document.body.append(root);
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
+  openCompanion(root);
   const row = [...root.querySelectorAll('.avatar-picker__care-row')]
     .find((n) => n.textContent.includes('主动开口时出声'));
   row.click();

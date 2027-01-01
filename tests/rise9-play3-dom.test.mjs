@@ -20,6 +20,18 @@ function freshRoot() {
 const careRow = (root, text) => [...root.querySelectorAll('.avatar-picker__care-row')]
   .find((n) => n.textContent.includes(text));
 
+// 12-31 多好友/微信式重组：陪伴开关不在通讯录表面，
+// 走真用户流程：点好友行进资料页 → 点「陪伴与主动」展开。
+function openCompanion(root) {
+  root.querySelector('[data-preset="xiaotao"]').click();
+  const entry = [...root.querySelectorAll('.avatar-picker__row')]
+    .find((n) => n.textContent.includes('陪伴与主动'));
+  assert.ok(entry, '资料页有陪伴与主动入口');
+  entry.click();
+  assert.equal(root.querySelector('.companion-settings').hidden, false,
+    '陪伴区已展开');
+}
+
 test('未读角标攒在被冷落形象头像上 + 设置文案阈值同口径 + 后宫开关可关', async () => {
   localStorage.removeItem('sa_proactive_state_v1');
   localStorage.removeItem('sa_proactive_v1');
@@ -40,10 +52,13 @@ test('未读角标攒在被冷落形象头像上 + 设置文案阈值同口径 +
   const badge = tile.querySelector('.avatar-picker__tile-badge');
   assert.ok(badge, '澜姐头像有未读角标');
   assert.equal(badge.textContent, '2');
-  assert.match(tile.getAttribute('aria-label'), /主动找了你 2 次/);
-  // 文案与实际阈值一致：心动档提前明说、专属档再提前
-  assert.match(careRow(root, '沉默时她先开口').textContent, /25 分钟.*心动档 15 分钟.*专属档 10 分钟/);
-  assert.match(careRow(root, '久未聊想念').textContent, /8 小时.*心动档 5 小时.*专属档 4 小时/);
+  // 微信式通讯录 aria：资料+未读条数（亲密度/主动次数不上表面）
+  assert.match(tile.getAttribute('aria-label'), /澜姐的资料，2 条未读/);
+  openCompanion(root);
+  // 表面文案去游戏化：只说基础阈值+聊得越久越惦记，
+  // 亲密度档位阈值（15/10 分钟、5/4 小时）留在模块逻辑里不上表面
+  assert.match(careRow(root, '沉默时她先开口').textContent, /25 分钟.*聊得越久她越惦记你.*深夜 23 点后静默/);
+  assert.match(careRow(root, '久未聊想念').textContent, /8 小时.*聊得越久她越早惦记你/);
   // 被冷落开关默认开、点关落盘
   const haremRow = careRow(root, '被冷落的她也会惦记你');
   assert.ok(haremRow, '后宫主动开关存在');
@@ -69,6 +84,7 @@ test('出声试听：tts-manual 时试听照念但明说主动开口只出文字
   });
   const root = freshRoot();
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
+  openCompanion(root);
   const speakRow = careRow(root, '主动开口时出声');
   assert.match(speakRow.textContent, /手动档不出声，卡片会明说/);
   speakRow.click();

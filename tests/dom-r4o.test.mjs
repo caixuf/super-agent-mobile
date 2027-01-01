@@ -187,7 +187,7 @@ test('settings 表单顺序+缓存中文时间戳+发现失败英文收详情', 
   walk(root);
   assert.deepEqual(order, ['base', 'key', 'panel', 'model']);
   // 缓存时间戳中文格式
-  assert.match(root.textContent, /缓存列表（12月21日 09:05 拉的/);
+  assert.match(root.textContent, /缓存列表（(2026年)?12月21日 09:05 拉的/);
   assert.doesNotMatch(root.textContent, /12\/21\/2026/);
   // 刷新失败：英文原文只在技术详情折叠里，屏面人话+方向「下面」
   const refreshBtn = root.querySelector('.settings__model-refresh');

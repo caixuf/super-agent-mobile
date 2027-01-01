@@ -249,8 +249,14 @@ function resetWorld() {
   try { avatarStore.setPreset('xiaotao'); } catch { /* 已是小桃 */ }
 }
 
+// 12-31 微信式多好友：maybeGreet 入口先种好友招呼种子（另一条
+// 主动落流路径，暂停前已种的不算生成句）。钉生成句出口守卫的
+// 用例先标种子已种隔离；种子本身的暂停守卫单独一例在下。
+const seedDone = () => localStorage.setItem('sa_friend_greet_seed_v1', '1');
+
 test('装配 maybeGreet 生成途中点暂停：不出卡不落流不记账', async () => {
   resetWorld();
+  seedDone();
   let assembly;
   const greeting = createGreeting({
     generateLine: async () => {
@@ -268,9 +274,34 @@ test('装配 maybeGreet 生成途中点暂停：不出卡不落流不记账', as
   assert.equal(greeting.isPausedToday(), true);
 });
 
+test('装配 好友招呼种子暂停守卫：暂停今天不种不攒未读，恢复后下轮再种', async () => {
+  resetWorld();
+  const greeting = createGreeting({
+    generateLine: async () => ({ text: '想你了', source: 'model' }),
+  });
+  const proactive = createProactive({});
+  greeting.pauseToday();
+  proactive.pauseToday();
+  const assembly = createAssembly(assemblyCtx({ greeting, proactive }));
+  const d = await assembly.maybeGreet('boot');
+  assert.equal(d.greet, false);
+  assert.equal(loadThread(localStorage, 'xiaotao').length, 0, '暂停期种子不落流');
+  assert.equal(proactive.unreadCounts().total, 0, '暂停期不攒未读');
+  assert.equal(localStorage.getItem('sa_friend_greet_seed_v1'), null,
+    '种子 flag 不落，恢复后还能种');
+  greeting.resumeToday();
+  proactive.resumeToday();
+  await assembly.maybeGreet('boot');
+  assert.ok(loadThread(localStorage, 'xiaotao')
+    .some((m) => m.text.includes('我在这儿')), '恢复后种子照常种');
+  assert.equal(localStorage.getItem('sa_friend_greet_seed_v1'), '1');
+  resetWorld();
+});
+
 test('装配 maybeGreet 生成途中开私密/切形象：不出卡不落流', async () => {
   for (const mode of ['private', 'switch']) {
     resetWorld();
+    seedDone();
     const ctx = assemblyCtx();
     const greeting = createGreeting({
       generateLine: async () => {
@@ -399,8 +430,12 @@ test('装配 evaluateCare 落流失败明说，通知已发不假装记录完整
   resetWorld();
 });
 
-test('装配 主动出声失败卡面明说；出声中卡面停止钮停播', async () => {
+// 12-31 微信式定版：主动话走消息列表未读，不弹浮层卡压屏。
+// 出声失败明说从卡面挪到 toast，文字照落流+记账+未读；停播
+// 出口从关卡挪到暂停今天（setProactivePaused 停 proactiveSpeakStop）。
+test('装配 主动出声失败 toast 明说不静默；暂停今天停播', async () => {
   resetWorld();
+  seedDone();
   const greeting = createGreeting({
     generateLine: async () => ({ text: '想你了', source: 'model' }),
   });
@@ -414,18 +449,21 @@ test('装配 主动出声失败卡面明说；出声中卡面停止钮停播', a
     stopSpeaking: () => { stopped += 1; },
     audioRoute: async () => 'speaker',
   };
-  const assembly = createAssembly(assemblyCtx({
-    greeting, proactive: createProactive({}),
-  }));
+  const proactive = createProactive({});
+  const assembly = createAssembly(assemblyCtx({ greeting, proactive }));
   const d = await assembly.maybeGreet('boot');
   assert.equal(d.greet, true);
   await tick(); await tick();
-  const card = document.querySelector('.greeting-card');
-  assert.ok(card, '卡在');
-  assert.match(card.textContent, /没能出声：合成模型还没下载好/, '失败明说不静默');
-  assert.match(card.textContent, /今天她第 1 次主动找你/, '卡面账本简化行');
-  dismissGreetingCard();
-  assert.equal(stopped, 1, '关卡即停播');
+  assert.equal(document.querySelector('.greeting-card'), null,
+    '微信式不出浮层卡');
+  assert.match(document.body.textContent,
+    /没能出声：合成模型还没下载好.*文字在聊天里/, '失败 toast 明说不静默');
+  assert.equal(loadThread(localStorage, 'xiaotao').at(-1).text, '想你了',
+    '文字照落流');
+  assert.equal(greeting.ledger('xiaotao').countToday, 1, '账本记 1 次');
+  assert.equal(proactive.unreadCounts().total, 1, '未读角标+1');
+  await assembly.pauseProactiveToday();
+  assert.equal(stopped, 1, '暂停今天即停播');
   resetWorld();
 });
 
@@ -465,11 +503,21 @@ test('形象页暂停今天：直达原生预约取消（装配事件/本地直�
   const root = document.createElement('main');
   document.body.append(root);
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
-  const btn = root.querySelector('.avatar-picker__pause-today');
+  // 12-31 多好友/微信式重组：陪伴开关不在通讯录表面，走真用户
+  // 流程点好友行进资料页 → 点「陪伴与主动」展开（同 proactive-card-dom）。
+  root.querySelector('[data-preset="xiaotao"]').click();
+  const entry = [...root.querySelectorAll('.avatar-picker__row')]
+    .find((n) => n.textContent.includes('陪伴与主动'));
+  assert.ok(entry, '资料页有陪伴与主动入口');
+  entry.click();
+  const companion = root.querySelector('.companion-settings');
+  assert.equal(companion.hidden, false, '陪伴区已展开');
+  const btn = companion.querySelector('.avatar-picker__pause-today');
   assert.ok(btn);
-  // 暂停入口在关怀区顶部：位于第一个开关行之前
-  const all = [...root.querySelectorAll('*')];
-  assert.ok(all.indexOf(btn) < all.indexOf(root.querySelector('.avatar-picker__care-row')),
+  // 暂停入口在关怀区顶部：位于陪伴区第一个开关行之前
+  // （资料页另有同 class 的权限开关行，排序只在陪伴区内比）
+  const all = [...companion.querySelectorAll('*')];
+  assert.ok(all.indexOf(btn) < all.indexOf(companion.querySelector('.avatar-picker__care-row')),
     '暂停钮在分项开关之前（关怀区顶部）');
   btn.click();
   await tick(); await tick();

@@ -84,11 +84,13 @@ test('能力标记：目录每家都有 imageGen，未实测/无生图明说', (
   assert.match(mm.imageGen.note, /无透明背景/);
   for (const id of ['deepseek', 'kimi-cn', 'kimi-intl', 'anthropic']) {
     assert.equal(providerById(id).imageGen.supported, false, id);
-    assert.match(providerById(id).imageGen.note, /没有生图接口/, id);
+    // 波4 人话文案（d6848c3）：明确不支持的家说清画不了+换哪家 key
+    assert.match(providerById(id).imageGen.note, /画不了图；想画图就换 MiniMax 国内的 key/, id);
   }
   for (const id of ['minimax-intl', 'openai', 'alibaba-cn', 'zai', 'ark', 'openrouter']) {
     assert.equal(providerById(id).imageGen.supported, false, id);
-    assert.match(providerById(id).imageGen.note, /未实测/, id);
+    // 未适配/未开放的家明说暂时/还没接好，不冒充已支持
+    assert.match(providerById(id).imageGen.note, /(暂时画不了图|画图还没接好)/, id);
   }
 });
 
@@ -105,7 +107,7 @@ test('imageGenCapability：provider 对象/id/cfg 三种入参，费用口径一
   }
   const ds = imageGenCapability({ providerId: 'deepseek', base: 'https://api.deepseek.com/anthropic', key: KEY });
   assert.equal(ds.supported, false);
-  assert.match(ds.reason, /没有生图接口/);
+  assert.match(ds.reason, /DeepSeek 画不了图；想画图就换 MiniMax 国内的 key/);
   assert.equal(imageGenCapability(null).supported, false);
   assert.equal(imageGenCapability({ ...CFG, privateMode: true }).supported, false);
   assert.match(imageGenCapability({ ...CFG, privateMode: true }).reason, /私密模式/);
@@ -192,7 +194,7 @@ test('错误分类人话 + 零重试：401/402/429/404/500 各只发一次 POST'
   const cases = [
     [401, 'auth', /key 被拒绝/], [403, 'auth', /key 被拒绝/],
     [402, 'balance', /余额不足/], [429, 'rate-limit', /限流/],
-    [404, 'not-supported', /没有生图接口/], [500, 'server', /服务出错/],
+    [404, 'not-supported', /这家画不了图（404）：换 MiniMax 国内或 OpenDesign 中国站的 key 才能画图/], [500, 'server', /服务出错/],
     [400, 'content', /上游原因：upstream says/],
   ];
   for (const [status, kind, re] of cases) {
@@ -245,7 +247,7 @@ test('出站前拒绝零 fetch：不支持的供应商/私密/无 key/坏入参'
       cfg: { providerId: 'deepseek', base: 'https://api.deepseek.com/anthropic', key: KEY },
       prompt: 'x', fetchImpl,
     }),
-    (e) => e.kind === 'not-supported' && /没有生图接口/.test(e.message));
+    (e) => e.kind === 'not-supported' && /DeepSeek 画不了图；想画图就换 MiniMax 国内的 key/.test(e.message));
   await assert.rejects(
     generateAvatarImages({ cfg: { ...CFG, privateMode: true }, prompt: 'x', fetchImpl }),
     (e) => e.kind === 'private');
