@@ -550,7 +550,7 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     s.posts = [post, ...s.posts].slice(0, MOMENTS_LIMITS.maxPosts);
     if (source === 'auto') { s.lastAutoAt = ts; s.lastAutoByPersona[friendId] = ts; }
     const dc = rollDay(ts);
-    dc.total += 1;
+    if (author !== 'user') dc.total += 1; // 我发的条不占她的每日额度
     if (source === 'auto') dc.auto += 1;
     return post;
   }
@@ -569,7 +569,8 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
     unreadCount(personaId) {
       const s = load();
       const seenAt = (id) => Math.max(s.lastSeenAt, s.lastSeenByPersona[id] || 0);
-      return s.posts.filter(p => (!personaId || p.personaId === personaId)
+      return s.posts.filter(p => p.author !== 'user'
+        && (!personaId || p.personaId === personaId)
         && p.createdAt > seenAt(p.personaId)).length;
     },
     // 已读归 bot：传 personaId 只清她的未读，不带走其他 bot 的
@@ -686,6 +687,25 @@ export function createMoments({ storage, now = () => Date.now(), onGain = null, 
         maxChars: 140,
       });
       return this.post({ ...args, text: gen.text, textSource: gen.source });
+    },
+
+    /**
+     * 我自己发一条（波5 修复：相机语义对齐微信「我发一条」）。
+     * author='user'、不走她的频率闸、不计亲密度、不产生未读；
+     * 纯文字（配图后续再说，不假装有）。
+     */
+    postMine(text) {
+      const body = String(text || '').trim().slice(0, MOMENTS_LIMITS.textMax);
+      if (!body) return { ok: false, reason: 'empty', message: '写点什么再发。' };
+      const snap = snapshotState();
+      const post = doPost({
+        personaId: 'user', author: 'user', kind: 'daily', text: body,
+        source: 'manual', ts: now(), textSource: 'chat',
+      });
+      if (!saveOrRollback(snap)) {
+        return { ok: false, reason: 'storage-full', message: '手机存储满了，这条没存上，删几条旧动态再试。' };
+      }
+      return { ok: true, post };
     },
 
     /**

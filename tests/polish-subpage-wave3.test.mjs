@@ -83,7 +83,10 @@ test('朋友圈：无兜底表面字，封面与帖图不同图', async () => {
     toast() {}, onCountsChange() {},
   });
   assert.doesNotMatch(root.textContent, /离线兜底|预设图/);
-  assert.ok(root.querySelector('.moments-cover__hero').src.endsWith('assets/hero.jpg'));
+  // 波5 修复：封面归属定版为「我」——无脸渐变真出血，不再借她的
+  // hero 图压我的名牌（两席硬伤：封面身份错位+图源白边假出血）
+  assert.ok(root.querySelector('.moments-cover__art'), '封面无脸渐变');
+  assert.equal(root.querySelector('.moments-cover__hero'), null, '封面不借她的脸');
   assert.equal(root.querySelector('.moments-post__photo'), null,
     '波5：帖图与封面同图时纯文字，不凑同脸三连');
   h.destroy();

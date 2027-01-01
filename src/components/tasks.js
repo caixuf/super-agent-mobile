@@ -395,7 +395,7 @@ export function mountTasks(el, props = {}) {
       const menu = h('span', 'tasks__menu');
       menu.setAttribute('role', 'menu');
       const mkItem = (act, label, aria) => {
-        const b = h('button', 'tasks__menu-item', label);
+        const b = h('button', `tasks__menu-item${act === 'delete' ? ' tasks__menu-item--danger' : ''}`, label);
         b.type = 'button';
         b.dataset.act = act;
         b.dataset.id = t.id;

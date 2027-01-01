@@ -34,6 +34,10 @@ export function mountMoments(root, props = {}) {
   let openCommentId = ''; // 展开评论输入的动态 id
   let menuOpenId = ''; // 「··」浮层展开的动态 id（波4：赞/评论不常驻外露）
   let draft = '';
+  let postMenuOpen = false; // 相机选择：我发文字 / 让她发（波5 修复）
+  let composingMine = false; // 我发一条的编辑态
+  let mineDraft = '';
+  let busyHer = false; // 她正在生成：忙碌态明说+防重复点
 
   function snap() {
     try { return p.moments?.snapshot() || { posts: [], auto: true }; }
@@ -41,12 +45,13 @@ export function mountMoments(root, props = {}) {
   }
 
   function cover() {
+    // 封面归属（波5 修复）：聚合朋友圈是「我」的封面——名牌/字牌
+    // 都是我，封面图不借她的脸（旧版她的脸压我的名牌，身份错位）。
+    // 无脸渐变封面真全宽出血，不再有图源白边假出血。
     const sec = el('section', 'moments-cover');
-    if (p.heroSrc) {
-      const img = el('img', 'moments-cover__hero');
-      img.src = p.heroSrc; img.alt = '';
-      sec.append(img);
-    }
+    const art = el('div', 'moments-cover__art');
+    art.setAttribute('aria-hidden', 'true');
+    sec.append(art);
     const meta = el('div', 'moments-cover__meta');
     const who = el('div', 'moments-cover__who');
     who.append(el('h2', 'moments-cover__name', p.userName));
@@ -64,31 +69,24 @@ export function mountMoments(root, props = {}) {
     return sec;
   }
 
-  function switchRow(action, text, checked, aria) {
-    const label = el('label', 'moments-switch');
-    const input = el('input', 'moments-switch__input');
-    input.type = 'checkbox';
-    input.checked = !!checked;
-    input.dataset.action = action;
-    input.setAttribute('aria-label', aria);
-    label.append(el('span', 'moments-switch__text', text));
-    label.append(input);
-    label.append(el('span', 'moments-switch__track'));
-    return label;
-  }
-
   function postRow(post) {
     const who = p.personaMap[post.personaId] || {};
     // 历史动态按 post.personaId 署名/头像/配图，不跟当前形象串人设；
     // personaMap 缺该人设时也不借当前形象的名字头像冒充。
+    const isMine = post.author === 'user';
     const isCurrent = post.personaId === p.currentId;
-    const authorName = who.name || (isCurrent ? p.name : '她');
-    const authorSrc = who.avatarSrc || (isCurrent ? p.avatarSrc : '');
+    const authorName = isMine ? p.userName
+      : who.name || (isCurrent ? p.name : '她');
+    const authorSrc = isMine ? p.userAvatarSrc
+      : who.avatarSrc || (isCurrent ? p.avatarSrc : '');
     const art = el('article', 'moments-post');
     if (authorSrc) {
       const ava = el('img', 'moments-post__ava');
       ava.src = authorSrc; ava.alt = '';
       art.append(ava);
+    } else if (isMine) {
+      art.append(el('span', 'moments-post__ava moments-post__ava--letter',
+        (p.userName || '我').slice(0, 1)));
     }
     const body = el('div', 'moments-post__body');
     const head = el('div', 'moments-post__head');
@@ -136,7 +134,7 @@ export function mountMoments(root, props = {}) {
       cmt.append(iconEl('chat', { size: 16 }));
       cmt.append(el('span', '', '评论'));
       menu.append(cmt);
-      const del = el('button', 'moments-menu__item');
+      const del = el('button', 'moments-menu__item moments-menu__item--danger');
       del.type = 'button';
       del.dataset.action = 'delete';
       del.dataset.id = post.id;
@@ -151,7 +149,7 @@ export function mountMoments(root, props = {}) {
     dots.type = 'button';
     dots.dataset.action = 'menu';
     dots.dataset.id = post.id;
-    dots.setAttribute('aria-label', '赞或评论');
+    dots.setAttribute('aria-label', '赞、评论或删除');
     dots.setAttribute('aria-haspopup', 'menu');
     dots.setAttribute('aria-expanded', String(menuOpenId === post.id));
     acts.append(dots);
@@ -162,12 +160,12 @@ export function mountMoments(root, props = {}) {
       if (post.liked) {
         const lr = el('p', 'moments-comment moments-comment--like');
         lr.append(iconEl('heart', { size: 13 }));
-        lr.append(el('b', '', '老李'));
+        lr.append(el('b', '', p.userName));
         box.append(lr);
       }
       for (const c of post.comments) {
         const row = el('p', 'moments-comment');
-        row.append(el('b', '', c.author === 'her' ? authorName : '你'));
+        row.append(el('b', '', c.author === 'her' ? (isMine ? p.name : authorName) : '你'));
         row.append(document.createTextNode(`：${c.text}`));
         box.append(row);
       }
@@ -178,7 +176,7 @@ export function mountMoments(root, props = {}) {
       const input = el('input', 'moments-comment-input');
       input.type = 'text';
       input.maxLength = 200;
-      input.placeholder = `回复${authorName}…`;
+      input.placeholder = isMine ? '写评论…' : `回复${authorName}…`;
       input.value = draft;
       input.dataset.id = post.id;
       input.setAttribute('aria-label', '写评论');
@@ -214,6 +212,41 @@ export function mountMoments(root, props = {}) {
     root.replaceChildren();
     const s = snap();
     root.append(cover()); // 开关/价格不上朋友圈面
+    if (busyHer) {
+      const busy = el('p', 'moments-busy', `${p.name}正在发一条，稍等一下…`);
+      busy.setAttribute('role', 'status');
+      root.append(busy);
+    } else if (postMenuOpen) {
+      const sheet = el('div', 'moments-postmenu');
+      sheet.setAttribute('role', 'menu');
+      sheet.setAttribute('aria-label', '发一条动态');
+      const mine = el('button', 'moments-postmenu__item', '我发一条');
+      mine.type = 'button'; mine.dataset.action = 'compose-mine';
+      mine.setAttribute('role', 'menuitem');
+      const her = el('button', 'moments-postmenu__item', `让${p.name}发一条`);
+      her.type = 'button'; her.dataset.action = 'compose-her';
+      her.setAttribute('role', 'menuitem');
+      const cancel = el('button', 'moments-postmenu__item moments-postmenu__item--cancel', '取消');
+      cancel.type = 'button'; cancel.dataset.action = 'compose-cancel';
+      cancel.setAttribute('role', 'menuitem');
+      sheet.append(mine, her, cancel);
+      root.append(sheet);
+    } else if (composingMine) {
+      const box = el('div', 'moments-compose');
+      const ta = el('textarea', 'moments-compose__input');
+      ta.rows = 3; ta.maxLength = 300;
+      ta.placeholder = '这一刻的想法…';
+      ta.setAttribute('aria-label', '写一条动态');
+      ta.value = mineDraft;
+      const foot = el('div', 'moments-compose__foot');
+      const cancel = el('button', 'moments-compose__cancel', '取消');
+      cancel.type = 'button'; cancel.dataset.action = 'compose-cancel';
+      const send = el('button', 'moments-compose__send', '发表');
+      send.type = 'button'; send.dataset.action = 'compose-send';
+      foot.append(cancel, send);
+      box.append(ta, foot);
+      root.append(box);
+    }
     if (s.corrupted) {
       root.append(el('p', 'moments-warn', '动态数据有点损坏，先按空的显示，旧数据没有被覆盖。'));
     }
@@ -243,6 +276,33 @@ export function mountMoments(root, props = {}) {
       menuOpenId = menuOpenId === id ? '' : id;
       if (menuOpenId) markDotsHintSeen();
       render();
+      return;
+    }
+    if (action === 'compose-cancel') {
+      postMenuOpen = false; composingMine = false; mineDraft = '';
+      render();
+      return;
+    }
+    if (action === 'compose-mine') {
+      postMenuOpen = false; composingMine = true;
+      render();
+      root.querySelector('.moments-compose__input')?.focus({ preventScroll: false });
+      return;
+    }
+    if (action === 'compose-her') {
+      postMenuOpen = false;
+      render();
+      await postHer();
+      return;
+    }
+    if (action === 'compose-send') {
+      const text = root.querySelector('.moments-compose__input')?.value || '';
+      if (!text.trim()) { p.toast('写点什么再发'); return; }
+      const r = p.moments?.postMine?.(text);
+      if (!r?.ok) { p.toast(r?.message || '这条没发出去'); return; }
+      composingMine = false; mineDraft = '';
+      p.toast('发好啦');
+      render(); p.onCountsChange();
       return;
     }
     if (!p.moments) return;
@@ -278,28 +338,38 @@ export function mountMoments(root, props = {}) {
       if (openCommentId === id) openCommentId = '';
       render(); p.onCountsChange();
     } else if (action === 'post-now') {
-      const r = await p.moments.postNow();
-      if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
-      p.toast('她发好啦');
-      render(); p.onCountsChange();
-      root.querySelector('.moments-post')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      await postHer();
     }
   }
 
-  function onChange(e) {
-    if (!p.moments) return;
-    if (e.target.dataset?.action === 'auto-toggle') {
-      const on = p.moments.setAuto(e.target.checked);
-      p.toast(on ? '好，她会自己发动态了' : '关啦，她不会自己发动态了');
-      render();
-    } else if (e.target.dataset?.action === 'scene-toggle') {
-      const on = p.moments.setSceneImage?.(e.target.checked);
-      p.toast(on ? '场景生图开啦' : '场景生图关啦');
-      render();
-    }
-  }
   function onInput(e) {
     if (e.target.classList?.contains('moments-comment-input')) draft = e.target.value;
+    if (e.target.classList?.contains('moments-compose__input')) mineDraft = e.target.value;
+  }
+
+  // 让她发：先费用确认，再忙碌态生成（防重复点、静默像没点中）
+  async function postHer() {
+    if (busyHer || !p.moments) return;
+    const ok = p.confirmDlg
+      ? await p.confirmDlg({
+        title: `让${p.name}发一条动态？`,
+        body: '她会自己想内容发一条，可能带配图，按你配的模型计费。',
+        okLabel: '发一条', cancelLabel: '先不',
+      })
+      : true;
+    if (!ok) return;
+    busyHer = true;
+    render();
+    try {
+      const r = await p.moments.postNow();
+      if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
+      p.toast('她发好啦');
+      p.onCountsChange();
+    } finally {
+      busyHer = false;
+      render();
+      root.querySelector('.moments-post')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
   }
   function onKeydown(e) {
     if (e.key === 'Enter' && e.target.classList?.contains('moments-comment-input')) {
@@ -309,7 +379,6 @@ export function mountMoments(root, props = {}) {
   }
 
   root.addEventListener('click', onClick);
-  root.addEventListener('change', onChange);
   root.addEventListener('input', onInput);
   root.addEventListener('keydown', onKeydown);
   // 进屏先让她补一条该发的（自动/pending 庆祝，闸内静默）
@@ -318,15 +387,15 @@ export function mountMoments(root, props = {}) {
   render();
 
   return {
-    // 相机入口（波5）：壳顶栏相机钮经装配层调这里，走与原 post-now 同一真流程
-    async postNow() {
-      if (!p.moments) return;
-      const r = await p.moments.postNow();
-      if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
-      p.toast('她发好啦');
-      render(); p.onCountsChange();
-      root.querySelector('.moments-post')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    // 相机入口（波5 修复）：先给选择（我发/让她发），不一键计费
+    openPostMenu() {
+      if (busyHer) { p.toast(`${p.name}正在发一条，稍等一下`); return; }
+      composingMine = false;
+      postMenuOpen = true;
+      render();
+      root.querySelector('.moments-postmenu')?.scrollIntoView?.({ block: 'start' });
     },
+    async postNow() { await postHer(); },
     update(nextProps) {
       if (destroyed) return;
       const prevId = p.currentId;
@@ -341,7 +410,6 @@ export function mountMoments(root, props = {}) {
     destroy() {
       destroyed = true;
       root.removeEventListener('click', onClick);
-      root.removeEventListener('change', onChange);
       root.removeEventListener('input', onInput);
       root.removeEventListener('keydown', onKeydown);
       root.replaceChildren();

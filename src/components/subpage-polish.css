@@ -853,3 +853,66 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .mem-item__menu-btn{margin-top:-11px;margin-bottom:-11px}
 .tasks__menu,.mem-item__menu{background:var(--surface);opacity:1;box-shadow:var(--shadow-l)}
 .tasks__menu-item,.mem-item__menu-item{color:var(--text)}
+
+/* ==== 波5 修复波前半：朋友圈身份/相机、添加真搜、通讯录索引、红色语义 ==== */
+/* 朋友圈封面：无脸渐变真全宽出血（治图源右白边假出血）；
+   归属=我：名牌/字牌同属一人，字牌去玫红改墨灰 */
+.moments-cover__art{position:absolute;inset:0;width:100%;height:100%;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--wx-link) 72%,var(--text)) 0%,var(--wx-link) 55%,color-mix(in srgb,var(--wx-link) 55%,var(--surface)) 100%)}
+.moments-cover__ava--letter{background:color-mix(in srgb,var(--text) 72%,var(--surface));
+  color:var(--surface)}
+.moments-post__ava--letter{display:grid;place-items:center;flex:none;
+  background:color-mix(in srgb,var(--text) 72%,var(--surface));color:var(--surface);
+  font-size:17px;font-weight:600}
+/* 沉浸标题不常驻压封面：封面区只留返回+相机，滚过封面才现标题+实色顶栏 */
+.phone[data-route="moments"] .app-shell__pagetitle{opacity:0;transition:opacity .18s}
+.phone[data-route="moments"].is-moments-scrolled .app-shell__pagetitle{opacity:1;
+  color:var(--text);text-shadow:none}
+.phone[data-route="moments"].is-moments-scrolled .app-shell__topbar{
+  background:var(--surface);border-bottom:var(--wx-hairline-w) solid
+  color-mix(in srgb,var(--text) 13%,var(--surface))}
+.phone[data-route="moments"].is-moments-scrolled .app-shell__backbtn,
+.phone[data-route="moments"].is-moments-scrolled .app-shell__camerabtn{
+  color:var(--text);filter:none}
+/* 相机选择（我发/让她发）+ 我发编辑 + 生成忙碌态 */
+.moments-postmenu{display:flex;flex-direction:column;margin:12px 16px 0;
+  background:var(--surface);border-radius:var(--wx-radius);overflow:hidden;
+  box-shadow:var(--shadow-m)}
+.moments-postmenu__item{min-height:52px;border:0;background:var(--surface);
+  color:var(--text);font-size:16px;cursor:pointer}
+.moments-postmenu__item+.moments-postmenu__item{
+  border-top:var(--wx-hairline-w) solid color-mix(in srgb,var(--text) 13%,var(--surface))}
+.moments-postmenu__item--cancel{color:var(--muted)}
+.moments-compose{margin:12px 16px 0;padding:12px;background:var(--surface);
+  border-radius:var(--wx-radius);box-shadow:var(--shadow-m)}
+.moments-compose__input{width:100%;box-sizing:border-box;border:0;resize:none;
+  background:transparent;color:var(--text);font:inherit;font-size:16px;outline:none}
+.moments-compose__foot{display:flex;justify-content:flex-end;gap:12px;margin-top:8px}
+.moments-compose__cancel{min-height:44px;padding:0 16px;border:0;border-radius:var(--wx-radius);
+  background:var(--surface-3);color:var(--text);cursor:pointer}
+.moments-compose__send{min-height:44px;padding:0 20px;border:0;border-radius:var(--wx-radius);
+  background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer}
+.moments-busy{margin:12px 16px 0;padding:12px 16px;border-radius:var(--wx-radius);
+  background:color-mix(in srgb,var(--wx-link) 10%,var(--surface));
+  color:var(--text);font-size:var(--wx-sub-size)}
+/* 添加朋友：功能图标不玫红；搜索空结果提示 */
+.avatar-picker__fn-ic--blue{background:linear-gradient(135deg,color-mix(in srgb,var(--wx-link) 70%,var(--surface)),var(--wx-link))}
+.avatar-picker__add-empty{padding:16px;text-align:center}
+.avatar-picker__pack-view{background:var(--bg);min-height:100%;padding:12px 16px 48px;box-sizing:border-box}
+/* 通讯录索引轨：pitch 16 垂直居中不顶 TabBar；禁用字母可见只差粗细 */
+.avatar-picker__index-rail{top:50%;transform:translateY(-50%);gap:0;
+  max-height:calc(100% - 16px)}
+.avatar-picker__index-letter{width:28px;height:16px;margin:0;padding:0;
+  font-size:11px;font-weight:400;color:var(--wx-gray);opacity:1}
+.avatar-picker__index-letter.is-on{font-weight:700;color:var(--text)}
+.avatar-picker__index-letter:disabled{color:var(--wx-gray);opacity:1;cursor:default}
+.avatar-picker__group-head{padding:4px 16px;line-height:16px}
+/* 红色语义纠正：删除红、逾期单红、知道了降灰、菜单字不发灰 */
+.tasks__menu-item--danger,.mem-item__menu-item--danger,
+.moments-menu__item--danger{color:var(--danger)}
+.moments-menu__item{color:var(--text);opacity:1}
+.tasks__chip--danger{color:var(--muted);background:transparent}
+.dots-hint__x{color:var(--muted)}
+/* 「··」两点加深可发现（墨色 55%），热区 44 不变 */
+.tasks__menu-btn,.mem-item__menu-btn,.moments-dots{
+  color:color-mix(in srgb,var(--text) 55%,transparent)}

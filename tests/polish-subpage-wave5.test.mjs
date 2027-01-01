@@ -186,3 +186,65 @@ test('黑话清零：子界面表面文案无 agent 黑话', () => {
     assert.doesNotMatch(src, /需要你|个人事实|生成候选|定版|模型还没配好/, f);
   }
 });
+
+test('波5修复·朋友圈：相机先给选择、我发真落、生成忙碌态、封面无脸出血', async () => {
+  const { mountMoments } = await import('../src/components/moments.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  let mine = ''; let release;
+  const h = mountMoments(root, {
+    theme: 'xiaotao', userName: '老李',
+    assistant: { name: '小桃', src: 'assets/avatar.jpg', heroSrc: 'assets/hero.jpg', presetId: 'xiaotao' },
+    personaMap: { xiaotao: { name: '小桃', avatarSrc: 'assets/avatar.jpg' } },
+    moments: {
+      snapshot: () => ({ posts: [], auto: true }), maybeAuto() {}, markSeen() {},
+      postMine: (t) => { mine = t; return { ok: true }; },
+      postNow: () => new Promise((r) => { release = () => r({ ok: true }); }),
+      remove() {}, toggleLike: () => ({ ok: true }),
+    },
+    toast() {}, onCountsChange() {}, confirmDlg: async () => true,
+  });
+  assert.ok(root.querySelector('.moments-cover__art'), '封面无脸渐变真出血');
+  assert.equal(root.querySelector('.moments-cover__hero'), null, '不借她的脸压我的名牌');
+  h.openPostMenu();
+  assert.match(root.textContent, /我发一条/);
+  assert.match(root.textContent, /让小桃发一条/, '相机先给选择不一键计费');
+  root.querySelector('[data-action="compose-mine"]').click();
+  root.querySelector('.moments-compose__input').value = '今天云很好看';
+  root.querySelector('[data-action="compose-send"]').click();
+  assert.equal(mine, '今天云很好看', '我发一条真落');
+  h.openPostMenu();
+  root.querySelector('[data-action="compose-her"]').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(root.textContent, /小桃正在发一条/, '生成忙碌态明说');
+  release();
+  await new Promise((r) => setTimeout(r, 0));
+  h.destroy();
+});
+
+test('波5修复·添加/通讯录：删死行真搜、贴贴包直达、自定义拼音分组、无群聊死入口', async () => {
+  dom.localStorage.clear();
+  dom.localStorage.setItem('sa_custom_personas_v1', JSON.stringify({
+    personas: [{ id: 'custom_wang1', name: '王小明', concept: '邻家姐姐', personality: '温柔', image: 'assets/w.jpg', createdAt: 1 }],
+    drafts: [],
+  }));
+  const { mountAvatarPicker } = await import('../src/components/avatar-picker.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const h = mountAvatarPicker(root, { mode: 'assistant', onGoto() {}, onBack() {}, deps: {} });
+  assert.doesNotMatch(root.textContent, /群聊/, '群聊死入口摘掉');
+  assert.ok(root.querySelector('#contacts-group-W'), '自定义好友按拼音首字母 W 分组不落 #');
+  [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === '添加朋友').click();
+  assert.doesNotMatch(root.textContent, /可能认识的人/, '已在册死行删掉');
+  const input = root.querySelector('.avatar-picker__add-search .avatar-picker__search-input');
+  input.value = '王小';
+  input.dispatchEvent({ type: 'input', bubbles: true });
+  assert.match(root.textContent, /王小明/, '搜索框真搜真滤');
+  input.value = '不存在的人';
+  input.dispatchEvent({ type: 'input', bubbles: true });
+  assert.match(root.textContent, /通讯录里没有/, '搜不到明说出路');
+  [...root.querySelectorAll('button')].find((b) => b.textContent.includes('导入贴贴包')).click();
+  assert.equal(root.querySelector('.avatar-picker__pack-view').hidden, false, '贴贴包直达导入流程');
+  assert.match(root.textContent, /一键装贴贴包|导入插件包文件/);
+  h.destroy();
+});

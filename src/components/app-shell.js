@@ -107,6 +107,13 @@ export function mountAppShell(root, props) {
   for (const r of ROUTES) {
     if (r.key !== 'chat' && screens[r.key]) bindScrollFade(screens[r.key], 'y');
   }
+  // 朋友圈沉浸导航（波5 修复）：封面区只留返回+相机，标题不常驻
+  // 压封面；滚过封面大半才现标题+实色顶栏（微信式）。
+  if (screens.moments) {
+    screens.moments.addEventListener('scroll', () => {
+      root.classList.toggle('is-moments-scrolled', screens.moments.scrollTop > 200);
+    }, { passive: true });
+  }
   const screenState = {}; // route -> {status:'loading'|'missing'|'error'|'ready', error, onRetry}
   let drawerOpen = false;
   let prevRoute = null; // 转场方向判定（C13）
@@ -156,7 +163,7 @@ export function mountAppShell(root, props) {
   plusBtn.setAttribute('aria-haspopup', 'menu');
   const addFriendBtn = mkTopBtn('app-shell__addfriendbtn', '添加朋友', 'user-plus', 'add-friend');
   // 朋友圈相机入口（波5 沉浸导航）：点按经装配层让她发一条
-  const cameraBtn = mkTopBtn('app-shell__camerabtn', '让她发一条动态', 'camera', 'moments-post');
+  const cameraBtn = mkTopBtn('app-shell__camerabtn', '发一条动态', 'camera', 'moments-post');
   const topSpacerL = el('span', 'app-shell__topspacer'); topSpacerL.setAttribute('aria-hidden', 'true');
   const topSpacerR = el('span', 'app-shell__topspacer'); topSpacerR.setAttribute('aria-hidden', 'true');
   // 聊天顶栏（屏 02/36）：返回 < 她+在线态 电话 …；动作经

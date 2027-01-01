@@ -331,7 +331,7 @@ export function mountMemoryItem(root, props) {
       menu.setAttribute('role', 'menu');
       menu.append(mkBtn('correct', '纠正', 'mem-item__menu-item',
         `纠正：${excerpt()}`, () => { menuOpen = false; editing = true; render(); }));
-      menu.append(mkBtn('forget', '忘掉', 'mem-item__menu-item',
+      menu.append(mkBtn('forget', '忘掉', 'mem-item__menu-item mem-item__menu-item--danger',
         `忘掉：${excerpt()}`, () => { menuOpen = false; confirming = 'forget'; render(); }));
       root.append(menu);
     }

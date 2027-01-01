@@ -1112,6 +1112,9 @@ export function createAssembly(ctx) {
         mood: (() => { try { return emotion.snapshot(avatarStore.currentAssistant().presetId).moodLabel; } catch { return ''; } })(),
       }),
     remove: id => moments.remove(id),
+    postMine: text => clearing
+      ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
+      : moments.postMine(text),
     postNow: async () => clearing
       ? { ok: false, reason: 'clearing', message: '正在清痕，稍后再发。' }
       : afterMomentPost(await moments.postAsync({
@@ -1443,16 +1446,10 @@ export function createAssembly(ctx) {
     } else if (action === 'add-friend') {
       addFriend();
     } else if (action === 'moments-post') {
-      // 朋友圈相机（波5）：确认后让她发一条（大模型生成，可能产生费用）
-      const ok = await confirmDialog({
-        title: '让她发一条动态？',
-        body: '她会自己想内容发一条，可能带配图，按你配的模型计费。',
-        okLabel: '发一条', cancelLabel: '先不',
-      });
-      if (!ok) return;
+      // 朋友圈相机（波5 修复）：微信语义=发一条，先给选择
+      // （我发文字 / 让她发），选「让她发」才进费用确认，不一键计费。
       const h = await ensureComponent('moments');
-      await h?.postNow?.();
-      refreshCounts();
+      h?.openPostMenu?.();
     } else if (action === 'add-menu') {
       const ok = await confirmDialog({
         title: '添加',
