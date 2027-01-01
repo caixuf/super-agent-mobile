@@ -1016,8 +1016,8 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .moments-cover{height:240px}
 .moments-cover__art{
   background:
-    radial-gradient(circle at 71% 60%,color-mix(in srgb,var(--fn-gold-1) 88%,var(--surface)) 0 24px,transparent 25px),
-    radial-gradient(circle at 71% 60%,color-mix(in srgb,var(--fn-gold-1) 42%,transparent) 0 58px,transparent 92px),
+    radial-gradient(circle at 71% 62%,color-mix(in srgb,var(--fn-gold-1) 80%,var(--surface)) 0 19px,transparent 20px),
+    radial-gradient(circle at 71% 62%,color-mix(in srgb,var(--fn-gold-1) 30%,transparent) 0 46px,transparent 78px),
     linear-gradient(180deg,
       color-mix(in srgb,var(--wx-link) 76%,var(--text)) 0%,
       var(--wx-link) 40%,
@@ -1037,3 +1037,4 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .tasks__menu-btn::before{background:color-mix(in srgb,var(--text) 9%,var(--surface))}
 .avatar-picker__form-row .avatar-picker__create-desc{min-height:56px}
 .avatar-picker__fee{font-size:12.5px;line-height:1.45}
+.mem-item--candidate .mem-item__meta--sub{display:none}

@@ -46,7 +46,7 @@ export function mountMemoryHealth(root, props) {
       warn.setAttribute('role', 'alert');
       warn.textContent = pause.kind === 'private'
         ? '私密模式开着，先不记新的；已记住的照常看'
-        : '先不记新的，已记住的照常看；去「我的 → 模型 API」保存一下';
+        : '先不记新的；去「我的 → 模型 API」保存一下';
       root.append(warn);
     }
   }

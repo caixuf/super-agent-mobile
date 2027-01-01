@@ -346,7 +346,7 @@ test('波5二轮·待确认行内小钮+··/成因全文/警告一行/回程计
     writePauseInfo: { paused: true, kind: 'unknown', reason: '模型配置还没读完', recovery: 'x' },
   };
   const h = mountMemoryPanel(root, { memory, toast() {}, onCountsChange() {} });
-  assert.match(root.textContent, /先不记新的，已记住的照常看/);
+  assert.match(root.textContent, /先不记新的；去「我的 → 模型 API」保存一下/);
   assert.doesNotMatch(root.textContent, /模型配置还没读完|未确证/);
   root.querySelector('.mem-panel__cand-entry').click();
   assert.match(root.querySelector('.mem-panel__cand-entry').textContent, /回到已记住（1 条）/);

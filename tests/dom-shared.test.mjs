@@ -430,7 +430,7 @@ test('写入暂停明说（R3 P1）：健康度常驻原因+恢复，手动添�
   };
   const panel = mountMemoryPanel(root, { memory, writePauseInfo: () => pause });
   // 波5二轮：顶部一行灰字人话，后台成因不上屏；出路仍明说
-  assert.match(root.textContent, /先不记新的，已记住的照常看；去「我的 → 模型 API」保存一下/);
+  assert.match(root.textContent, /先不记新的；去「我的 → 模型 API」保存一下/);
   assert.doesNotMatch(root.textContent, /未确证|模型配置还没读完|记忆写入已暂停：/);
   assert.doesNotMatch(root.textContent, /私密模式开着/, '未确证不得误报私密');
 
