@@ -31,6 +31,7 @@ import { createFriendStore } from '../modules/friend-model.js';
 import { buildSystemSignals, mergeConversationRows } from '../modules/friend-scope.js';
 import { parseFriendDeepLink } from '../modules/friend-connect.js';
 import { dismissGreetingCard } from '../components/greeting-card.js';
+import { showProactiveSpeakStop } from '../components/proactive-speak-stop.js';
 import { readContext } from '../modules/context-signals.js';
 import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
@@ -255,9 +256,13 @@ export function createAssembly(ctx) {
   // 主动出声适配（B 线 TTS 接口 window.__saVoice.speak，voice-facade）：
   // 闸门在 greeting.proactiveSpeakGate（开关默认关/TTS 手动不念/
   // 静默不念/私密不念/后台不念——只在 App 前台出声，设置文案明说）。
-  // 出声时卡面「正在说·扬声器/耳机+停止」，关卡即停播；失败
-  // （模型没下好/无桥）卡面或 toast 明说，不静默 console.warn。
+  // 微信式去浮层卡后无卡面停止钮（波5前置）：出声期间亮一个
+  // 克制「停止出声」胶囊钮（proactive-speak-stop，出声结束即
+  // 摘除，不动主消息界面结构），点击走已有 stop 停播；暂停
+  // 今天/私密/清痕同样经 stop 收口。失败（模型没下好/无桥）
+  // 卡面或 toast 明说，不静默 console.warn。
   let proactiveSpeakStop = null;
+  let proactiveSpeakSeq = 0; // 出声世代：新句顶旧句，旧收尾不摘新入口
   function proactiveSpeakGateNow() {
     // 未设置默认 auto（voice-ui 同口径）；垃圾值/读失败 unknown
     // 不念（manual 偏好损坏不自动出声），maybeSpeak 明说。
@@ -320,11 +325,17 @@ export function createAssembly(ctx) {
     // 出声活性标记：停播/播完/失败后，异步回填的路由与迟到的
     // speak 收尾都不许把「正在说」行复活。
     let speakActive = true;
+    const seq = ++proactiveSpeakSeq;
+    let stopEntry = null;
     const stop = () => {
       speakActive = false;
+      // 入口随停播即摘（点钮/暂停今天/私密同口径），不等收尾；
+      // 世代守卫：旧句的 stop 不摘新句的入口。
+      if (seq === proactiveSpeakSeq) stopEntry?.hide();
       try { voice.stopSpeaking?.(); } catch { /* 原生已停 */ }
     };
     proactiveSpeakStop = stop;
+    stopEntry = showProactiveSpeakStop({ onStop: stop });
     card?.setSpeaking({ route: 'unknown', onStop: stop });
     // 路由异步回填：连没连耳机明示（实际走哪条以系统为准，卡面诚实口径）
     try {
@@ -340,11 +351,13 @@ export function createAssembly(ctx) {
       .then((r) => {
         if (!speakActive) return;
         speakActive = false;
+        if (seq === proactiveSpeakSeq) stopEntry?.hide(); // 播完/被打断入口消失
         if (!r?.interrupted) card?.setSpoken();
       })
       .catch((e) => {
         if (!speakActive) return; // 用户已停播，迟到失败不复活出声行
         speakActive = false;
+        if (seq === proactiveSpeakSeq) stopEntry?.hide(); // 失败入口消失，原因走明说
         const msg = `没能出声：${e?.message || '语音没准备好'}，文字在聊天里`;
         if (card) card.setSpeakFailed(msg); else careToastOnce('speak-failed', msg);
       });
@@ -726,7 +739,7 @@ export function createAssembly(ctx) {
           proactive.clearUnread?.(decision.personaId);
         }
         refreshCounts();
-        // 出声要有停止出口：闸过就出卡（正在说·停止），关卡停播；
+        // 出声要有停止出口：闸过出声期间亮「停止出声」轻量钮；
         // 闸不过 maybeSpeakProactive 内部明说失败原因（无桥等）
         // 主动话走未读/通知，不出浮层卡（微信式，2026-12-31 定版）
         if (decision.personaId === personaId && exitGuard(epoch, personaId).ok) {
@@ -1657,8 +1670,9 @@ export function createAssembly(ctx) {
   function refreshEnv() {
     const nowPrivate = isPrivate();
     if (nowPrivate && !wasPrivate) {
-      // 私密开启：在途主动生成/预约作废，卡收走停播，原生预约取消
+      // 私密开启：在途主动生成/预约作废，停播收入口，原生预约取消
       bumpProactiveEpoch();
+      proactiveSpeakStop?.();
       dismissGreetingCard();
       void cancelCareWakeNative();
     }
@@ -1958,6 +1972,7 @@ export function createAssembly(ctx) {
     if (clearing) throw new Error('清痕进行中，请等这次清完');
     clearing = true;
     bumpProactiveEpoch();
+    proactiveSpeakStop?.(); // 清痕停播收入口，不留出声中残钮
     dismissGreetingCard();
     const invalidated = [];
     const invalidateFailed = [];

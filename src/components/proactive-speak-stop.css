@@ -1,0 +1,32 @@
+/* proactive-speak-stop 主动出声轻量停播钮：出声期间临时胶囊，
+   浮 tabbar/composer 上方居中（toast 区之下不叠），结束即摘除。
+   克制单钮：无卡面、无头像、无亲密度等非好友信息。 */
+.proactive-speak-stop {
+  position: absolute;
+  left: 0; right: 0;
+  margin-inline: auto;
+  width: fit-content;
+  bottom: calc(var(--safe-b, 0px) + 5rem);
+  z-index: calc(var(--z-toast, 60) + 1);
+  display: inline-flex; align-items: center; gap: var(--space-1, .25rem);
+  min-height: var(--tap, 44px);
+  padding: .35rem .95rem;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg, var(--shadow, none));
+  font-size: var(--fs-s, .875rem);
+  cursor: pointer;
+  animation: m-rise-in .18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.proactive-speak-stop:active { transform: scale(.96); }
+.proactive-speak-stop__ic {
+  width: .875rem; height: .875rem; flex: none;
+  fill: none; stroke: currentColor;
+  stroke-width: 2.4; stroke-linecap: round;
+}
+@media (prefers-reduced-motion: reduce) {
+  .proactive-speak-stop { animation: none; }
+}
