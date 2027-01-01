@@ -814,3 +814,32 @@
 .settings__chev{color:var(--placeholder);width:18px;height:18px}
 .settings__page-head[hidden]{display:none}
 .settings__subpage{background:var(--bg);min-height:100%;padding:0 var(--page-pad) var(--space-6)}
+
+/* ===== 设置页布局修复（2027-01-01，iOS 微信标尺）=====
+   病灶（390×844 真渲染实测）：①壳顶栏已有标题+返回，页内再渲染
+   「←返回 设置」双标题占 ~64px；②入口行 padding 叠 min-height
+   实际 ~64-92px，远超微信 56/52；③分组间距 12px+行高虚胖，
+   设置 15 项一屏装不下、末行被 TabBar 截断感强；④CTA 胶囊
+   56px 全宽贴边。修法只动布局层，不动 DOM/接线：页内头隐藏
+   （DOM 保留，e2e/兜底返回仍可达，壳顶栏为唯一标题面）。 */
+.settings__page-head{display:none}
+.settings__me,.settings__settings-page,.settings__subpage{
+  padding-bottom:calc(var(--space-6,1.75rem) + var(--safe-b,0px));
+}
+.settings__entries{margin-top:8px}
+.settings__me .settings__entries:first-of-type{margin-top:8px}
+.settings__entry-row{min-height:56px;padding-top:0;padding-bottom:0}
+.settings__me .settings__entry-row{min-height:56px}
+.settings__settings-page .settings__entry-row{min-height:52px}
+.settings__entry-chip{width:32px;height:32px}
+.settings__entry-chip svg{width:20px;height:20px}
+.settings__entry-row::after{left:60px}
+.settings__settings-page .settings__entry-row::after{left:var(--page-pad)}
+.settings__profile-row--user{min-height:88px;padding-top:16px;padding-bottom:16px}
+.settings__settings-page .settings__cta{
+  width:auto;margin:16px var(--page-pad) 0;min-height:48px;
+  border-radius:8px;font-size:1rem;letter-spacing:0;
+}
+.settings__subpage{padding-top:8px}
+.settings__page-body{padding-top:0;gap:var(--space-4,1rem)}
+.settings__settings-page .settings__cta{margin-bottom:24px}
