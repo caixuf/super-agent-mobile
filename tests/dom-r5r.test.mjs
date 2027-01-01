@@ -276,9 +276,8 @@ test('R5R 健康度横幅回归：props 签名含暂停态 + 组件常驻横幅 
   });
   const banner = root.querySelector('.mem-health__note--paused');
   assert.ok(banner, '私密态健康度横幅存在');
-  assert.match(banner.textContent, /记忆写入已暂停：私密模式开着。关掉私密模式/);
-  assert.match(banner.textContent, /已有记忆照常可查，没有丢/);
-  assert.doesNotMatch(banner.textContent, /记忆写入已暂停：.*记忆写入已暂停/);
+  assert.equal(banner.textContent, '私密模式开着，先不记新的；已记住的照常看',
+    '波5二轮一行灰字人话（原因+没丢+出路在关私密本身）');
   health.update({
     writePause: { paused: false, kind: null, reason: null, recovery: null },
     stats: { active: 1, candidate: 0, tombstones: 0, bytes: 100, write_paused: false },

@@ -245,7 +245,8 @@ test('核心链路：候选审批（DOM 级）', async () => {
   const panel = mountMemoryPanel(root, { memory });
   root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   assert.match(root.textContent, /用户住在安亭/);
-  assert.match(root.textContent, /待确认/);
+  assert.match(root.textContent, /聊天里学到的，还没确认/);
+  assert.match(root.textContent, /回到已记住（0 条）/, '回程行带计数明方向');
   byText(root, 'button', '确认记住').click();
   await tick();
   assert.equal(memory.items[0].status, 'active', '审批后候选转正');
@@ -428,9 +429,9 @@ test('写入暂停明说（R3 P1）：健康度常驻原因+恢复，手动添�
     recovery: '去「我的 → 模型 API」重新保存模型配置后恢复',
   };
   const panel = mountMemoryPanel(root, { memory, writePauseInfo: () => pause });
-  assert.match(root.textContent, /记忆写入已暂停/);
-  assert.match(root.textContent, /未确证/);
-  assert.match(root.textContent, /重新保存模型配置后恢复/);
+  // 波5二轮：顶部一行灰字人话，后台成因不上屏；出路仍明说
+  assert.match(root.textContent, /先不记新的，已记住的照常看；去「我的 → 模型 API」保存一下/);
+  assert.doesNotMatch(root.textContent, /未确证|模型配置还没读完|记忆写入已暂停：/);
   assert.doesNotMatch(root.textContent, /私密模式开着/, '未确证不得误报私密');
 
   const forms = root.querySelectorAll('form');

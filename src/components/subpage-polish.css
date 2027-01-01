@@ -973,3 +973,23 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .mem-item--candidate .mem-item__meta--consequence{display:none}
 .tasks__addbar,.mem-panel__addbar{padding-bottom:calc(var(--safe-b) + 26px)}
 .tasks__ops{opacity:1}
+
+/* ==== 波5修复二轮（复评 UI8.4/体验8.7 未过9.0 逐条清）==== */
+/* 1 待确认屏：正文行右置小钮+··，成因全文不截断，行高≤84 */
+.mem-item--candidate{padding:8px 12px 8px 16px;min-height:0;background:var(--surface)}
+.mem-item--candidate .mem-item__line{align-items:center;gap:4px}
+.mem-item--candidate .mem-item__text{-webkit-line-clamp:1;font-size:15px;line-height:1.35;padding-top:0}
+.mem-item--candidate .mem-item__approve{
+  flex:none;min-height:44px;min-width:0;padding:0 14px;font-size:14px;
+  border:0;border-radius:var(--wx-radius);background:var(--accent);
+  color:var(--on-accent);font-weight:600;cursor:pointer}
+.mem-item--candidate .mem-item__approve:active{background:var(--accent-2)}
+.mem-item--candidate .mem-item__menu-btn{width:44px;height:44px;min-height:44px;margin:0}
+.mem-item--candidate .mem-item__meta{
+  margin-top:2px;font-size:12.5px;line-height:1.35;color:var(--wx-gray);
+  display:block;-webkit-line-clamp:unset;overflow:visible}
+.mem-item--candidate .mem-item__menu{top:52px;right:12px}
+/* 顶部提示一行灰字：去米色警告墙 */
+.mem-health__note--warn{
+  background:transparent;padding:0;margin-top:4px;
+  font-size:var(--wx-sub-size);font-weight:400;color:var(--wx-gray);line-height:1.45}

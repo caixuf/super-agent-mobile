@@ -74,18 +74,21 @@ export function mountMemoryPanel(root, props = {}) {
   candEntry.addEventListener('click', () => {
     switchTab(state.tab === 'candidate' ? 'active' : 'candidate');
   }, { signal });
-  function syncSeg(cand) {
-    const sig = `${state.tab}:${cand}`;
+  function syncSeg(cand, active = 0) {
+    const sig = `${state.tab}:${cand}:${active}`;
     if (sig === lastSegSig) return;
     lastSegSig = sig;
     const inCand = state.tab === 'candidate';
     candEntry.hidden = !inCand && !cand;
+    // 回程行带计数明方向（波5二轮）：「回到已记住（N 条）›」，
+    // 不再只有「已记住 ›」读不懂层级。
     candEntry.replaceChildren(
-      el('span', 'mem-panel__cand-label', inCand ? '已记住' : '待确认'),
+      el('span', 'mem-panel__cand-label',
+        inCand ? `回到已记住（${active} 条）` : '待确认'),
       ...(inCand || !cand ? [] : [el('span', 'mem-panel__cand-count', String(cand))]),
       el('span', 'mem-panel__cand-chev', '›'));
     candEntry.setAttribute('aria-label',
-      inCand ? '回到已记住的记忆' : `查看 ${cand} 条待确认记忆`);
+      inCand ? `回到已记住的 ${active} 条记忆` : `查看 ${cand} 条待确认记忆`);
   }
 
   // 来源分层 chips（有文档时才出现，避免无数据噪声）：C14 chip 单份 + 委托
@@ -197,7 +200,7 @@ export function mountMemoryPanel(root, props = {}) {
       writePause: pauseInfo(),
     });
     const cand = state.stats.candidate;
-    syncSeg(cand);
+    syncSeg(cand, state.stats.active || 0);
     syncChips();
     if (onCountsChange) {
       onCountsChange({
@@ -275,7 +278,7 @@ export function mountMemoryPanel(root, props = {}) {
   }
 
   function renderList() {
-    syncSeg(state.stats?.candidate || 0);
+    syncSeg(state.stats?.candidate || 0, state.stats?.active || 0);
     syncChips();
     addBar.hidden = state.tab === 'candidate';
     hintSlot.hidden = state.tab === 'candidate';

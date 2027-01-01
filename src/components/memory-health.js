@@ -30,12 +30,13 @@ export function mountMemoryHealth(root, props) {
     if (when) bits.push(`最近更新 ${when}`);
     root.append(el('p', 'mem-health__line', bits.join(' · ')));
 
+    // 顶部提示一行灰字人话（波5二轮）：后台成因（配置未读完/状态
+    // 未确证）不上屏，只说结果与出路；真私密与未确证仍分开说，
+    // 不把未确证误报成私密（R3 P1 口径不变）。
     if (stats.load_error || stats.write_blocked) {
       const warn = el('p', 'mem-health__note mem-health__note--warn');
       warn.setAttribute('role', 'alert');
-      warn.textContent = stats.load_error
-        ? '记忆暂时只读，先不写入新记忆；原有记忆可能还在，没有被删。重启 App 再试。'
-        : `记忆暂时只读：${stats.write_blocked}`;
+      warn.textContent = '先不记新的，已记住的照常看；重启 App 再试';
       root.append(warn);
     }
     const pause = writePause?.paused ? writePause
@@ -43,11 +44,9 @@ export function mountMemoryHealth(root, props) {
     if (pause) {
       const warn = el('p', 'mem-health__note mem-health__note--warn mem-health__note--paused');
       warn.setAttribute('role', 'alert');
-      const reason = pause.reason
-        ? String(pause.reason).replace(/[，；]记忆写入已暂停$/, '') : '';
-      warn.textContent = reason
-        ? `记忆写入已暂停：${reason}。${pause.recovery || ''}。已有记忆照常可查，没有丢。`
-        : '记忆写入已暂停，新的记不进去；已有记忆照常可查。去「我的」检查一下。';
+      warn.textContent = pause.kind === 'private'
+        ? '私密模式开着，先不记新的；已记住的照常看'
+        : '先不记新的，已记住的照常看；去「我的 → 模型 API」保存一下';
       root.append(warn);
     }
   }

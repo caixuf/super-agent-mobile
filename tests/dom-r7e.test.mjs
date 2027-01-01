@@ -155,9 +155,11 @@ test('待确认卡：展示对照已有条目与确认后果（合并/保留语�
   const panel = mountMemoryPanel(root, { memory });
   root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   await tick();
-  assert.match(root.textContent, /为什么待确认：和已记住的这条太像或说法冲突——「我喜欢喝冰美式」/,
-    '卡片须展示对照的已有条目');
-  assert.match(root.textContent, /确认记住 = 用这条取代上面那条，合并成一条/);
-  assert.match(root.textContent, /拒绝 = 保留上面那条，这条丢弃/);
+  assert.match(root.textContent, /和已记住的「我喜欢喝冰美式」不一样/,
+    '卡片须展示对照的已有条目全文（波5二轮人话成因）');
+  assert.match(root.querySelector('[data-op="approve"]').getAttribute('aria-label'),
+    /确认记住这条，取代已记住的「我喜欢喝冰美式」/, '确认后果明说');
+  root.querySelector('.mem-item__menu-btn').click();
+  assert.match(root.textContent, /拒绝，保留旧的/, '拒绝后果在 ·· 菜单明说');
   panel.destroy();
 });

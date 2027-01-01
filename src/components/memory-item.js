@@ -144,7 +144,18 @@ export function mountMemoryItem(root, props) {
     // ---- 波5 紧凑行：正文一行区 + 小字一行（来源·时间），行高收敛 64-72；
     // 「··」与正文同行右置，相关度/类型标签不上表面 ----
     const doc = isDoc(item);
-    const menuBtn = (mode !== 'candidate' && !editing && !confirming)
+    const mkBtn = (key, label, cls, aria, fn) => {
+      const b = el('button', cls, label);
+      b.type = 'button';
+      b.dataset.op = key;
+      b.disabled = busy;
+      b.setAttribute('aria-label', aria);
+      b.addEventListener('click', fn, { signal });
+      return b;
+    };
+    // 待确认（波5二轮）：「确认记住」小钮与正文同行右置，纠正/拒绝
+    // 收进「··」，行高 108 收敛到 ≤84；热区小钮/·· 均 44。
+    const menuBtn = (!editing && !confirming)
       ? el('button', 'mem-item__menu-btn', '··') : null;
     if (menuBtn) {
       menuBtn.type = 'button';
@@ -203,6 +214,15 @@ export function mountMemoryItem(root, props) {
       appendHighlighted(p, stripMemoryPrefix(item.text || ''), highlight);
       const row = el('div', 'mem-item__line');
       row.append(p);
+      if (mode === 'candidate' && !confirming) {
+        const rivals = Array.isArray(cb.rivals) ? cb.rivals : [];
+        row.append(mkBtn('approve', busy ? '处理中…' : '确认记住',
+          'mem-item__btn mem-item__btn--primary mem-item__approve',
+          rivals.length
+            ? `确认记住这条，取代已记住的「${stripMemoryPrefix(rivals[0].text || '')}」`
+            : `确认记住：${excerpt()}`,
+          () => run(() => cb.onApprove && cb.onApprove(item.id), '确认失败，再试一次')));
+      }
       if (menuBtn) row.append(menuBtn);
       root.append(row);
       // 长文展开：渲染后量测是否被截断
@@ -227,32 +247,33 @@ export function mountMemoryItem(root, props) {
     // ---- 待确认成因与后果（R7）：对照已有条目 + 确认/拒绝语义 ----
     if (mode === 'candidate' && !editing) {
       const rivals = Array.isArray(cb.rivals) ? cb.rivals : [];
+      // 成因人话一句、冲突对象全文不截断（波5二轮）：确认后果进
+      // 主钮 aria 与 ·· 菜单项，不再单独占一行说明。
       if (rivals.length) {
         for (const rival of rivals) {
           const rivalText = stripMemoryPrefix(rival.text || '');
           root.append(el('p', 'mem-item__meta',
             rival.status === 'candidate'
-              ? `为什么待确认：和另一条待确认的太像或说法冲突——「${rivalText}」`
-              : `为什么待确认：和已记住的这条太像或说法冲突——「${rivalText}」`));
+              ? `和另一条待确认的「${rivalText}」不一样`
+              : `和已记住的「${rivalText}」不一样`));
         }
-        root.append(el('p', 'mem-item__meta mem-item__meta--consequence',
-          '确认记住 = 用这条取代上面那条，合并成一条；拒绝 = 保留上面那条，这条丢弃。两条都想留，先纠正成能区分的说法再确认。'));
         // trusted 来源被降待裁决不吃 45d 自动过期（R8）：明说不会
         // 静默消失，用户不裁决就一直挂待确认，不制造过期焦虑。
         if (item.source === 'manual' || item.source === 'chat-rule'
           || item.source === '手动' || item.source === '聊天') {
           root.append(el('p', 'mem-item__meta',
-            '这条是你确认过的说法，先不裁决也不会自动过期消失，会一直留在这里等你决定。'));
+            '不裁决也不会过期，一直等你决定'));
         }
       } else if (item.source === 'import') {
         root.append(el('p', 'mem-item__meta',
-          '为什么待确认：这是转发/导入内容，还没当你的话记住；确认后才生效，拒绝就丢弃。'));
-      } else if (item.source === 'llm-extract' || item.source === 'dream') {
+          '转发来的内容，还没当你的话记住'));
+      } else if (item.source === 'llm-extract' || item.source === 'dream'
+        || item.source === '自动抽取' || item.source === '模型抽取') {
         root.append(el('p', 'mem-item__meta',
-          '为什么待确认：这是对话里学到的，但自动记住关着（或与已记住的冲突），还没生效；确认后才记住，拒绝就丢弃。'));
+          '聊天里学到的，还没确认'));
       } else {
         root.append(el('p', 'mem-item__meta',
-          '为什么待确认：还没经你确认，确认后才生效；拒绝就丢弃。'));
+          '还没经你确认'));
       }
     }
 
@@ -314,26 +335,17 @@ export function mountMemoryItem(root, props) {
       return;
     }
 
-    const mkBtn = (key, label, cls, aria, fn) => {
-      const b = el('button', cls, label);
-      b.type = 'button';
-      b.dataset.op = key;
-      b.disabled = busy;
-      b.setAttribute('aria-label', aria);
-      b.addEventListener('click', fn, { signal });
-      return b;
-    };
-    if (mode === 'candidate') {
-      const ops = el('div', 'mem-item__ops');
-      ops.append(mkBtn('approve', busy ? '处理中…' : '确认记住', 'mem-item__btn mem-item__btn--primary',
-        `确认记住：${excerpt()}`,
-        () => run(() => cb.onApprove && cb.onApprove(item.id), '确认失败，再试一次')));
-      ops.append(mkBtn('correct', '先纠正', 'mem-item__btn mem-item__btn--ghost',
-        `纠正这条：${excerpt()}`, () => { editing = true; render(); }));
-      ops.append(mkBtn('reject', '拒绝', 'mem-item__btn mem-item__btn--ghost',
-        `拒绝这条：${excerpt()}`, () => { confirming = 'reject'; render(); }));
-      root.append(ops);
-    } else if (menuOpen) {
+    if (mode === 'candidate' && menuOpen) {
+      const menu = el('div', 'mem-item__menu');
+      menu.setAttribute('role', 'menu');
+      const rivals = Array.isArray(cb.rivals) ? cb.rivals : [];
+      menu.append(mkBtn('correct', '先纠正', 'mem-item__menu-item',
+        `纠正这条：${excerpt()}`, () => { menuOpen = false; editing = true; render(); }));
+      menu.append(mkBtn('reject', rivals.length ? '拒绝，保留旧的' : '拒绝',
+        'mem-item__menu-item mem-item__menu-item--danger',
+        `拒绝这条：${excerpt()}`, () => { menuOpen = false; confirming = 'reject'; render(); }));
+      root.append(menu);
+    } else if (mode !== 'candidate' && menuOpen) {
       const menu = el('div', 'mem-item__menu');
       menu.setAttribute('role', 'menu');
       menu.append(mkBtn('correct', '纠正', 'mem-item__menu-item',

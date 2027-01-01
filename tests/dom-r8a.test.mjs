@@ -70,8 +70,8 @@ test('trusted 待裁决候选卡明说不会自动过期消失', async () => {
   const panel = mountMemoryPanel(root, { memory: fakeMemory(items) });
   root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   await tick();
-  assert.match(root.textContent, /为什么待确认：和已记住的这条太像或说法冲突/);
-  assert.match(root.textContent, /先不裁决也不会自动过期消失，会一直留在这里等你决定/,
+  assert.match(root.textContent, /和已记住的「用户住在上海嘉定安亭」不一样/);
+  assert.match(root.textContent, /不裁决也不会过期，一直等你决定/,
     'trusted 待裁决候选须明说不吃 45d 自动过期');
   panel.destroy();
 });
@@ -92,7 +92,7 @@ test('untrusted 候选卡不套 trusted 不过期文案', async () => {
   const panel = mountMemoryPanel(root, { memory: fakeMemory(items) });
   root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   await tick();
-  assert.doesNotMatch(root.textContent, /不会自动过期消失/,
+  assert.doesNotMatch(root.textContent, /不裁决也不会过期/,
     'dream 候选照旧 45d 过期，不得误报不消失');
   panel.destroy();
 });
