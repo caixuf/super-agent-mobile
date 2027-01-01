@@ -243,7 +243,7 @@ test('核心链路：候选审批（DOM 级）', async () => {
     status: 'candidate', created: Date.now(), updated: Date.now(), hits: 0,
   }]);
   const panel = mountMemoryPanel(root, { memory });
-  root.querySelector('[data-value="candidate"]').click();
+  root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   assert.match(root.textContent, /用户住在安亭/);
   assert.match(root.textContent, /待确认/);
   byText(root, 'button', '确认记住').click();

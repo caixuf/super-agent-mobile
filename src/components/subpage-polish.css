@@ -916,3 +916,60 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 /* 「··」两点加深可发现（墨色 55%），热区 44 不变 */
 .tasks__menu-btn,.mem-item__menu-btn,.moments-dots{
   color:color-mix(in srgb,var(--text) 55%,transparent)}
+
+/* ==== 波5 修复波后半：记忆去分段器/灰底/创建分组行/提示轻量化 ==== */
+/* 记忆待确认入口行（微信式分组行，无待确认不占位） */
+.mem-panel__cand-entry{
+  display:flex;align-items:center;gap:8px;width:100%;min-height:var(--wx-row-h,56px);
+  padding:8px 16px;border:0;background:var(--surface);cursor:pointer;text-align:left;
+  font-size:16px;color:var(--text);
+}
+.mem-panel__cand-entry[hidden]{display:none}
+.mem-panel__cand-label{flex:1}
+.mem-panel__cand-count{
+  min-width:20px;height:20px;padding:0 6px;border-radius:99px;
+  background:var(--badge-bg);color:var(--badge-text);
+  font-size:12px;font-weight:600;display:grid;place-items:center;
+}
+.mem-panel__cand-chev{color:var(--wx-gray);font-size:20px;line-height:1}
+/* 下半屏灰底回来：列表白面只包内容，余下回 wx 灰底（日程/记忆） */
+.tasks__local{flex:none}
+.tasks__addbar{margin-top:auto;background:var(--surface);
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.tasks__add-btn{opacity:1}
+.mem-panel__list{background:transparent}
+.mem-panel__addbar{margin-top:auto;background:var(--surface);
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.mem-item{border:0;border-radius:0;box-shadow:none;
+  border-bottom:var(--wx-hairline-w) solid var(--wx-hairline)}
+.mem-item__badge{background:transparent;padding:0;font-weight:400}
+/* 待确认行高收敛：正文/成因各一行省略、来源小字不上、操作紧凑 */
+.mem-item--candidate{padding:8px 16px}
+.mem-item--candidate .mem-item__text{-webkit-line-clamp:1;font-size:15px}
+.mem-item--candidate .mem-item__meta{
+  margin-top:2px;font-size:12px;line-height:1.35;
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.mem-item--candidate .mem-item__meta--sub{display:none}
+.mem-item--candidate .mem-item__ops{margin-top:6px;gap:8px;flex-wrap:nowrap}
+.mem-item--candidate .mem-item__btn{
+  min-height:44px;min-width:0;padding:0 14px;font-size:14px;border-radius:var(--wx-radius)}
+/* 首次提示不占白卡位：灰底小字一行 */
+.dots-hint{background:transparent;margin:4px 16px 0;padding:0 0 0 2px}
+.dots-hint__x{min-height:44px;color:var(--wx-gray);font-weight:400}
+/* 创建页：出路分组行 + placeholder 浅一号不像已填 */
+.avatar-picker__alt-group{margin-top:18px;background:var(--surface)}
+.avatar-picker__alt-row{
+  display:flex;align-items:center;gap:8px;width:100%;
+  min-height:var(--wx-row-h,56px);padding:8px 16px;border:0;
+  background:transparent;cursor:pointer;text-align:left;
+  font-size:16px;color:var(--text)}
+.avatar-picker__alt-row+.avatar-picker__alt-row{
+  border-top:var(--wx-hairline-w) solid var(--wx-hairline)}
+.avatar-picker__alt-label{flex:1}
+.avatar-picker__alt-chev{color:var(--wx-gray);font-size:20px;line-height:1}
+.avatar-picker__create-name::placeholder,.avatar-picker__create-desc::placeholder{
+  font-size:15px;font-weight:300;color:var(--wx-gray);opacity:.8}
+.avatar-picker__steps{padding-bottom:6px}
+.mem-item--candidate .mem-item__meta--consequence{display:none}
+.tasks__addbar,.mem-panel__addbar{padding-bottom:calc(var(--safe-b) + 26px)}
+.tasks__ops{opacity:1}

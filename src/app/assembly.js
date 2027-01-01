@@ -1785,7 +1785,7 @@ export function createAssembly(ctx) {
       }
       // 需要你推送（App 内）：新出现的待拍板项即时通知，不等用户进连接页
       if (fresh.length && hadCache) {
-        toast(`主机有 ${fresh.length} 件事需要你：${String(fresh[0].title || '待确认').slice(0, 40)}`,
+        toast(`电脑上有 ${fresh.length} 件事等你确认：${String(fresh[0].title || '待确认').slice(0, 40)}`,
           { type: 'warn' });
       }
       store.set({ hostPending: p.tasks.length });

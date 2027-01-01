@@ -117,7 +117,7 @@ test('新朋友：无胶囊步骤条、分组列表、chip 选中态、禁用 CT
   [...root.querySelectorAll('button')].find((b) => b.textContent.includes('描述生成新朋友')).click();
   assert.equal(root.querySelector('.avatar-picker__steps-row'), null, '胶囊步骤条已删');
   assert.ok(root.querySelector('.avatar-picker__form-group'), '分组列表表单');
-  assert.match(root.textContent, /第 1 步 · 描述她/);
+  assert.doesNotMatch(root.textContent, /第 1 步/, 'kicker 已删（波5修复后半）');
   const chip = [...root.querySelectorAll('.avatar-picker__chip')][0];
   chip.click();
   assert.equal(chip.dataset.on, 'true', 'chip 有选中态');
@@ -181,7 +181,9 @@ test('黑话清零：子界面表面文案无 agent 黑话', () => {
   for (const f of ['src/components/tasks.js', 'src/components/memory-panel.js',
     'src/components/memory-item.js', 'src/components/avatar-picker.js',
     'src/components/moments.js', 'src/components/secretary.js',
-    'src/components/connect-sections.js', 'src/components/app-shell.js']) {
+    'src/components/connect-sections.js', 'src/components/app-shell.js',
+    'src/components/home.js', 'src/components/touch-interact.js',
+    'src/components/memory-health.js']) {
     const src = read(f).replace(/\/\/.*$/gm, '');
     assert.doesNotMatch(src, /需要你|个人事实|生成候选|定版|模型还没配好/, f);
   }
@@ -247,4 +249,80 @@ test('波5修复·添加/通讯录：删死行真搜、贴贴包直达、自定�
   assert.equal(root.querySelector('.avatar-picker__pack-view').hidden, false, '贴贴包直达导入流程');
   assert.match(root.textContent, /一键装贴贴包|导入插件包文件/);
   h.destroy();
+});
+
+test('波5修复后半·记忆：去分段器待确认入口、来源不复读、顶行无说明尾巴、忘掉人话', async () => {
+  const { mountMemoryPanel } = await import('../src/components/memory-panel.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const now = Date.now();
+  const active = [{ id: 'a1', text: '妈妈生日是3月5号', kind: 'event', source: '手动', status: 'active', created: now, updated: now, hits: 0 }];
+  const cand = [{ id: 'c1', text: '他喝咖啡加糖', kind: 'pref', source: 'llm-extract', status: 'candidate', created: now, updated: now, hits: 0 }];
+  const memory = {
+    list: (st) => (st === 'active' ? active : cand),
+    stats: () => ({ active: 1, candidate: 1, tombstones: 0, bytes: 10 }),
+    recall: async () => [], add: async () => null,
+    approve: () => true, forget: () => true, correct: async () => true,
+  };
+  const h = mountMemoryPanel(root, { memory, toast() {}, onCountsChange() {} });
+  assert.equal(root.querySelector('.mem-panel__seg'), null, '分段器已去');
+  assert.equal(root.querySelector('.prim-seg'), null, '无 segmented 残留');
+  assert.doesNotMatch(root.textContent, /搜索先按关键词找|你记的/, '说明尾巴与来源复读清掉');
+  const entry = root.querySelector('.mem-panel__cand-entry');
+  assert.ok(entry && !entry.hidden, '待确认入口行出现');
+  assert.match(entry.textContent, /待确认\s*1/);
+  entry.click();
+  assert.match(root.textContent, /他喝咖啡加糖/, '点入口进待确认列表');
+  assert.match(root.querySelector('.mem-panel__cand-entry').textContent, /已记住/, '待确认页有回程行');
+  root.querySelector('.mem-panel__cand-entry').click();
+  assert.match(root.textContent, /妈妈生日是3月5号/, '回程行回已记住');
+  // 忘掉确认人话（无墓碑机制上屏）
+  root.querySelector('.mem-item__menu-btn').click();
+  [...root.querySelectorAll('.mem-item__menu-item')].find((b) => b.textContent === '忘掉').click();
+  assert.match(root.textContent, /忘掉后她就不会再想起这条了/);
+  assert.doesNotMatch(root.textContent, /已忘掉记录|旧版本和同步/);
+  h.destroy();
+});
+
+test('波5修复后半·日程：明天/后天解析真落盘、改时间带日期', async () => {
+  dom.localStorage.clear();
+  dom.localStorage.setItem('sa_tasks_v1', JSON.stringify([]));
+  const { mountTasks } = await import('../src/components/tasks.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const h = mountTasks(root, { counts: {}, syncConfigured: false, onGoto() {}, onCountsChange() {} });
+  const dk = (off) => { const d = new Date(); const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + off);
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+  const input = root.querySelector('.tasks__input');
+  input.value = '明天 18:30 健身';
+  root.querySelector('.tasks__add').dispatchEvent({ type: 'submit', bubbles: true, cancelable: true, preventDefault() {} });
+  let saved = JSON.parse(dom.localStorage.getItem('sa_tasks_v1'));
+  assert.equal(saved[0].date, dk(1), '明天真落盘');
+  assert.equal(saved[0].t, '18:30');
+  assert.equal(saved[0].b, '健身');
+  assert.match(root.textContent, /明天/, '列表明说哪天');
+  input.value = '后天买耳机';
+  root.querySelector('.tasks__add').dispatchEvent({ type: 'submit', bubbles: true, cancelable: true, preventDefault() {} });
+  saved = JSON.parse(dom.localStorage.getItem('sa_tasks_v1'));
+  assert.equal(saved.find((t) => t.b === '买耳机').date, dk(2), '后天无时间也落盘');
+  // 改时间带日期
+  root.querySelector('[data-act="menu"]').click();
+  root.querySelector('[data-act="edit"]').click();
+  const dateInput = root.querySelector('.tasks__edit-date');
+  assert.ok(dateInput, '改时间表单有日期');
+  dateInput.value = dk(5);
+  root.querySelector('.tasks__edit').dispatchEvent({ type: 'submit', bubbles: true, cancelable: true, preventDefault() {} });
+  saved = JSON.parse(dom.localStorage.getItem('sa_tasks_v1'));
+  assert.ok(saved.some((t) => t.date === dk(5)), '改日期真落盘');
+  h.destroy();
+});
+
+test('波5修复后半·创建分组行/停播理顺/灰底', () => {
+  const stop = read('src/components/proactive-speak-stop.css');
+  assert.match(stop, /z-index: calc\(var\(--z-toast, 90\) - 1\)/, '停播在 toast 之下');
+  assert.match(stop, /bottom: calc\(var\(--safe-b, 0px\) \+ 7\.75rem\)/, '停播清开输入栏');
+  assert.match(wave5, /\.tasks__local\{flex:none\}/, '日程白面不拉伸');
+  assert.match(wave5, /\.mem-panel__list\{background:transparent\}/, '记忆下半屏灰底');
+  assert.match(wave5, /\.dots-hint\{background:transparent/, '提示不占白卡');
+  assert.match(wave5, /\.avatar-picker__alt-row\{/, '创建出路分组行');
 });

@@ -3,7 +3,7 @@
 //   writePause = llm.memoryWritePauseInfo() {paused,kind,reason,recovery}（R3 P1）
 //   stats = memory.stats() -> {active, candidate, tombstones, bytes}
 //   embed = embedState {ready, error}（memory.js 再导出）
-// 红线：不编造健康分/百分比；无数据的指标不显示；语义未就绪明说关键词兜底，不假装。
+// 红线：不编造健康分/百分比；无数据的指标不显示；搜索降级是内部状态，不上屏甩给用户（波5修复后半）。
 
 import { el, fmtTime } from './primitives.js';
 
@@ -23,12 +23,11 @@ export function mountMemoryHealth(root, props) {
     if (!stats) return;
     // 波3：砍健康度仪表盘+说明墙，顶部只留计数小字一行；
     // 只有真异常（只读/写入暂停/搜索降级）才多一行小字明说。
-    // 计数只留这一处（波5）；待确认数在分段器徽标上，不重复报
+    // 计数只留这一处（波5）；待确认数在入口行上，不重复报
     const bits = [`已记住 ${stats.active ?? 0} 条`];
     if (docCount > 0) bits.push(`文档 ${docCount} 条`);
     const when = fmtTime(lastUpdated) || null;
     if (when) bits.push(`最近更新 ${when}`);
-    if (!(embed && embed.ready)) bits.push('搜索先按关键词找');
     root.append(el('p', 'mem-health__line', bits.join(' · ')));
 
     if (stats.load_error || stats.write_blocked) {

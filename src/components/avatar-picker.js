@@ -1196,10 +1196,9 @@ export function mountAvatarPicker(root, props = {}) {
     showView('create');
   }
   function stepsHead(step, title) {
-    // 波5：去胶囊步骤条，分组列表式——只留小字步序 + 标题
+    // 波5修复后半：「第 N 步」kicker 删净，只留标题（步序靠内容本身）
+    void step;
     const wrap = el('div', 'avatar-picker__steps');
-    wrap.append(el('p', 'avatar-picker__steps-kicker',
-      ['第 1 步 · 描述她', '第 2 步 · 选一张', '第 3 步 · 她来了'][step - 1] || ''));
     wrap.append(el('h2', 'avatar-picker__steps-title', title));
     return wrap;
   }
@@ -1219,7 +1218,7 @@ export function mountAvatarPicker(root, props = {}) {
     nameInput.addEventListener('input', () => { createState.name = nameInput.value; });
     const desc = el('textarea', 'avatar-picker__create-desc');
     desc.rows = 3; desc.maxLength = 200;
-    desc.placeholder = '江南水乡的姐姐，温柔但有主见，笑起来眼睛弯弯的，喜欢穿素色裙子';
+    desc.placeholder = '比如：江南水乡的姐姐，温柔但有主见';
     desc.setAttribute('aria-label', '描述她');
     desc.value = createState.desc;
     desc.addEventListener('input', () => { createState.desc = desc.value; });
@@ -1229,8 +1228,7 @@ export function mountAvatarPicker(root, props = {}) {
     descRow.append(el('span', 'avatar-picker__form-label', '描述她'), desc);
     const formGroup = el('div', 'avatar-picker__form-group');
     formGroup.append(nameRow, descRow);
-    createView.append(formGroup,
-      el('p', 'avatar-picker__hint', '描述越具体，她越像你想的那个人。名字可以留空，她会自己起。'));
+    createView.append(formGroup);
     createView.append(el('h3', 'avatar-picker__create-label', '性格（多选）'));
     const chips = el('div', 'avatar-picker__chips');
     for (const chip of PERSONALITY_CHIPS) {
@@ -1297,8 +1295,8 @@ export function mountAvatarPicker(root, props = {}) {
     const fee = el('p', 'avatar-picker__fee');
     fee.id = 'create-fee-note';
     fee.textContent = cap.supported
-      ? `生成 4 张她的样子${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '按供应商计费'}，确认后才调用`
-      : '还没配能生图的模型，这条路走不通。可以从相册选一张她的样子，或去「我 → 模型」配好再来。';
+      ? `生成 4 张她的样子${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '，费用按你配的生图服务算'}，确认后才生成`
+      : '还没配能生图的模型，这条路走不通。可以从相册选一张她的样子，或去「我 → 模型 API」配好再来。';
     const goBtn = el('button', 'avatar-picker__gen-btn m-press',
       createState.feeArmed ? '确认费用，生成她的样子' : '生成她的样子');
     goBtn.type = 'button';
@@ -1314,7 +1312,9 @@ export function mountAvatarPicker(root, props = {}) {
       }
       await generateCandidates();
     });
-    const uploadBtn = el('button', 'avatar-picker__photo-btn m-press-soft', '从相册选一张');
+    const uploadBtn = el('button', 'avatar-picker__alt-row m-press-soft');
+    uploadBtn.append(el('span', 'avatar-picker__alt-label', '从相册选一张'),
+      el('span', 'avatar-picker__alt-chev', '›'));
     uploadBtn.type = 'button';
     const uploadInput = el('input');
     uploadInput.type = 'file'; uploadInput.accept = 'image/*'; uploadInput.hidden = true;
@@ -1335,15 +1335,16 @@ export function mountAvatarPicker(root, props = {}) {
         renderCreate();
       } catch (e) { say(e?.message || '图片没处理成，换一张试试', 'error'); }
     });
-    const importBtn = el('button', 'avatar-picker__photo-btn m-press-soft',
-      '导入聊天记录生成她');
+    const importBtn = el('button', 'avatar-picker__alt-row m-press-soft');
+    importBtn.append(el('span', 'avatar-picker__alt-label', '导入聊天记录生成她'),
+      el('span', 'avatar-picker__alt-chev', '›'));
     importBtn.type = 'button';
     importBtn.addEventListener('click', () => openImport());
+    const altGroup = el('div', 'avatar-picker__alt-group');
+    altGroup.append(uploadBtn, importBtn);
     const actions = el('div', 'avatar-picker__create-actions');
-    actions.append(fee, goBtn, uploadBtn, uploadInput, importBtn,
-      el('p', 'avatar-picker__hint',
-        '也可以在聊天里跟小桃说「给我变个新姐姐」。'));
-    createView.append(actions); // CTA 吸底，首屏可见（波3）
+    actions.append(fee, goBtn, uploadInput);
+    createView.append(altGroup, actions); // 主钮吸底，出路是分组行不纵排三钮
   }
   async function generateCandidates() {
     createState.generating = true;

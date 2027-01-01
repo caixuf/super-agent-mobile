@@ -235,7 +235,7 @@ export function mountMemoryItem(root, props) {
               ? `为什么待确认：和另一条待确认的太像或说法冲突——「${rivalText}」`
               : `为什么待确认：和已记住的这条太像或说法冲突——「${rivalText}」`));
         }
-        root.append(el('p', 'mem-item__meta',
+        root.append(el('p', 'mem-item__meta mem-item__meta--consequence',
           '确认记住 = 用这条取代上面那条，合并成一条；拒绝 = 保留上面那条，这条丢弃。两条都想留，先纠正成能区分的说法再确认。'));
         // trusted 来源被降待裁决不吃 45d 自动过期（R8）：明说不会
         // 静默消失，用户不裁决就一直挂待确认，不制造过期焦虑。
@@ -258,13 +258,20 @@ export function mountMemoryItem(root, props) {
 
     // ---- 小字行：来源 · 时间 · 被想起次数（待确认带状态字）----
     if (!editing) {
-      const meta = el('p', 'mem-item__meta');
-      const bits = [SOURCE_LABEL[item.source] || String(item.source || '记忆')];
-      if (mode === 'candidate') bits.push('待确认');
+      // 来源小字不逐行复读（波5修复后半）：你记的/聊天里记的等常规
+      // 来源不上屏，只在文档/导入/同步/自动整理等非常规来源时显示。
+      const ROUTINE = new Set(['手动', 'manual', '聊天', 'chat', 'chat-rule',
+        '自动抽取', '模型抽取', 'llm-extract']);
+      const meta = el('p', 'mem-item__meta mem-item__meta--sub');
+      const showSource = !ROUTINE.has(String(item.source || ''));
+      const bits = showSource
+        ? [SOURCE_LABEL[item.source] || String(item.source || '记忆')] : [];
       const t = fmtRelAbsTime(item.updated || item.created);
-      meta.append(el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''), bits.join(' · ')));
+      if (bits.length) {
+        meta.append(el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''), bits.join(' · ')));
+      }
       if (t) {
-        const time = el('time', '', ` · ${t.rel}`);
+        const time = el('time', '', `${bits.length ? ' · ' : ''}${t.rel}`);
         time.dateTime = new Date(item.updated || item.created).toISOString();
         time.title = t.abs;
         meta.append(time);
@@ -302,8 +309,8 @@ export function mountMemoryItem(root, props) {
       handle.cancelBtn.classList.add('mem-item__btn', 'mem-item__btn--ghost');
       root.append(strip);
       handle.show(confirming === 'forget'
-        ? `忘掉后会留下已忘掉记录，旧版本和同步都不能把它带回来；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`
-        : `拒绝后会留下已拒绝记录，不会再重复提出；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`);
+        ? `忘掉后她就不会再想起这条了；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`
+        : `拒绝后这条就丢弃了，不会再拿来问你；点完 ${UNDO_WINDOW_MS / 1000} 秒内可撤销。`);
       return;
     }
 

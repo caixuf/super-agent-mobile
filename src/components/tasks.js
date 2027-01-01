@@ -56,10 +56,23 @@ const normTime = (t) => {
 const dueAt = (task, now = new Date()) => localTaskDueAt(task, now);
 const isOverdue = (task, now) => isTaskOverdue(task, now);
 
+function dayWord(task, now) {
+  if (!task.date || task.date === dateKey(now)) return '';
+  const [y, mo, d] = task.date.split('-').map(Number);
+  const day = new Date(y, (mo || 1) - 1, d || 1);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((day - today) / 86400_000);
+  if (diff === 1) return '明天';
+  if (diff === 2) return '后天';
+  return `${day.getMonth() + 1}月${day.getDate()}日`;
+}
+
 function relLabel(task, now) {
   if (task.done) return '已完成';
   const due = dueAt(task);
-  if (!due) return '想起来就做';
+  const word = dayWord(task, now);
+  if (!due) return word ? `${word}随时` : '想起来就做';
+  if (word && due > now) return word;
   const diffMin = Math.round((due - now) / 60000);
   const dayPrefix = task.date && task.date !== dateKey(now)
     ? `${due.getMonth() + 1}月${due.getDate()}日 ` : '';
@@ -76,18 +89,26 @@ function relLabel(task, now) {
   return `${dayPrefix}${Math.floor(diffMin / 1440)} 天后`;
 }
 
-// 添加输入解析: "18:30 健身" / "18:30健身" / "18：30 健身" / 纯标题(无时间)。
-// 形似时间但越界(25:99)显式报错, 不静默当标题吞掉 —— 多半是手误。
+// 添加输入解析: "18:30 健身" / "明天 18:30 健身" / "后天健身" /
+// 纯标题(无时间)。日期词只认今天/明天/后天（最小可用真落盘，
+// 波5修复后半）；形似时间但越界(25:99)显式报错, 不静默当标题吞掉。
 function parseAddInput(raw) {
-  const v = String(raw || '').trim();
-  if (!v) return { error: '先写一条待办吧，比如「18:30 健身」。' };
+  let v = String(raw || '').trim();
+  if (!v) return { error: '先写一条待办吧，比如「明天 18:30 健身」。' };
+  let dayOffset = 0;
+  const dm = /^(今天|明天|后天)\s*/.exec(v);
+  if (dm) {
+    dayOffset = dm[1] === '明天' ? 1 : dm[1] === '后天' ? 2 : 0;
+    v = v.slice(dm[0].length).trim();
+    if (!v) return { error: '只有日期没有标题，补上要做的事吧。' };
+  }
   const m = /^(\d{1,2})[:：](\d{2})\s*(.+)$/.exec(v);
   if (m) {
     if (+m[1] > 23 || +m[2] > 59) return { error: `时间「${m[1]}:${m[2]}」不对，要在 00:00–23:59 之间。` };
-    return { t: `${pad(+m[1])}:${m[2]}`, b: m[3].trim() };
+    return { t: `${pad(+m[1])}:${m[2]}`, b: m[3].trim(), dayOffset };
   }
   if (/^\d{1,2}[:：]\d{2}\s*$/.test(v)) return { error: '只有时间没有标题，补上要做的事吧。' };
-  return { t: '--:--', b: v };
+  return { t: '--:--', b: v, dayOffset };
 }
 
 // 存量条目防御式归一化: 坏条目丢弃并计数(明示), 好条目补 id/date。
@@ -229,10 +250,10 @@ export function mountTasks(el, props = {}) {
       <p class="tasks__form-err" role="alert" hidden></p>
       <p class="tasks__feedback" role="status" aria-live="polite"></p>
       <form class="tasks__add" novalidate>
-        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带时间，如 18:30 健身</label>
+        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带日期时间，如明天 18:30 健身</label>
         <span class="tasks__field">
           <input id="${idPrefix}-new" class="tasks__input" type="text" maxlength="120"
-                 placeholder="加一条待办，如：18:30 健身" autocomplete="off" enterkeyhint="go">
+                 placeholder="加一条待办，如：明天 18:30 健身" autocomplete="off" enterkeyhint="go">
         </span>
         <button type="submit" class="tasks__add-btn">添加</button>
       </form>
@@ -426,12 +447,22 @@ export function mountTasks(el, props = {}) {
     form.dataset.id = t.id;
     form.noValidate = true;
 
+    const dateLabel = h('label', 'tasks__edit-field');
+    dateLabel.append(h('span', 'tasks__edit-label', '日期'));
+    const dateInput = h('input', 'tasks__edit-input tasks__edit-date');
+    dateInput.type = 'date';
+    dateInput.value = t.date || dateKey(new Date());
+    dateInput.name = 'date';
+    dateInput.setAttribute('name', 'date');
+    dateLabel.append(dateInput);
+
     const timeLabel = h('label', 'tasks__edit-field');
     timeLabel.append(h('span', 'tasks__edit-label', '时间（可空）'));
     const timeInput = h('input', 'tasks__edit-input tasks__edit-time');
     timeInput.type = 'time';
     timeInput.value = t.t === '--:--' ? '' : t.t;
     timeInput.name = 'time';
+    timeInput.setAttribute('name', 'time');
     timeLabel.append(timeInput);
 
     const titleLabel = h('label', 'tasks__edit-field tasks__edit-field--grow');
@@ -439,6 +470,7 @@ export function mountTasks(el, props = {}) {
     const titleInput = h('input', 'tasks__edit-input');
     titleInput.type = 'text';
     titleInput.name = 'title';
+    titleInput.setAttribute('name', 'title');
     titleInput.maxLength = 120;
     titleInput.value = t.b;
     titleInput.autocomplete = 'off';
@@ -449,6 +481,7 @@ export function mountTasks(el, props = {}) {
     const noteInput = h('input', 'tasks__edit-input');
     noteInput.type = 'text';
     noteInput.name = 'note';
+    noteInput.setAttribute('name', 'note');
     noteInput.maxLength = 120;
     noteInput.value = t.s;
     noteInput.autocomplete = 'off';
@@ -468,7 +501,7 @@ export function mountTasks(el, props = {}) {
     btns.append(cancel, save);
 
     const top = h('div', 'tasks__edit-top');
-    top.append(timeLabel, titleLabel);
+    top.append(dateLabel, timeLabel, titleLabel);
     form.append(top, noteLabel, err, btns);
     li.append(form);
     return li;
@@ -510,7 +543,7 @@ export function mountTasks(el, props = {}) {
 
     if (editingId) {
       const input = refs.listWrap.querySelector('.tasks__edit input[name="title"]');
-      if (input) { input.focus(); input.select(); }
+      if (input) { input.focus(); input.select?.(); }
     } else if (focusId) {
       const row = refs.listWrap.querySelector(`[data-id="${String(focusId).replace(/["\\]/g, '')}"]`);
       if (row) {
@@ -708,9 +741,12 @@ export function mountTasks(el, props = {}) {
     }
     refs.formErr.hidden = true;
     refs.input.removeAttribute('aria-invalid');
+    const baseDay = new Date();
+    const taskDay = new Date(baseDay.getFullYear(), baseDay.getMonth(),
+      baseDay.getDate() + (parsed.dayOffset || 0));
     const task = {
       id: uid(), t: parsed.t, b: parsed.b.slice(0, 120), s: '',
-      done: false, date: dateKey(new Date()), createdAt: Date.now(), doneAt: null,
+      done: false, date: dateKey(taskDay), createdAt: Date.now(), doneAt: null,
     };
     tasks.push(task);
     const saved = persist();
@@ -718,9 +754,10 @@ export function mountTasks(el, props = {}) {
     renderAll(task.id);
     emitCounts();
     if (saved) {
+      const dayTx = parsed.dayOffset === 1 ? '明天 ' : parsed.dayOffset === 2 ? '后天 ' : '';
       feedback(isOverdue(task, new Date())
         ? `已添加「${task.b}」，但 ${task.t} 已经过了，标为逾期了。`
-        : `已添加 ${task.t === '--:--' ? '' : `${task.t} `}「${task.b}」`,
+        : `已添加 ${dayTx}${task.t === '--:--' ? '' : `${task.t} `}「${task.b}」`,
       { visible: false });
     }
     refs.input.focus();
@@ -755,17 +792,21 @@ export function mountTasks(el, props = {}) {
     e.preventDefault();
     const t = tasks.find((x) => x.id === form.dataset.id);
     if (!t) { editingId = null; renderAll(); return; }
-    const title = form.elements.title.value.trim();
+    const field = (n) => form.querySelector(`[name="${n}"]`);
+    const title = field('title').value.trim();
     const err = form.querySelector('.tasks__form-err');
     if (!title) {
       err.textContent = '标题不能空着。';
       err.hidden = false;
-      form.elements.title.focus();
+      field('title').focus();
       return;
     }
     t.b = title.slice(0, 120);
-    t.s = form.elements.note.value.trim().slice(0, 120);
-    t.t = normTime(form.elements.time.value);
+    t.s = field('note').value.trim().slice(0, 120);
+    t.t = normTime(field('time').value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(field('date')?.value || '')) {
+      t.date = field('date').value;
+    }
     editingId = null;
     persist();
     renderAll();

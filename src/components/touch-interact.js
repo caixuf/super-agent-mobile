@@ -527,7 +527,7 @@ export function mountTouchInteract(root, props) {
     reactTimer = setTimeout(async () => {
       if (destroyed || token !== lineToken) return;
       if (typeof p.generateLine !== 'function') {
-        setBubble('模型还没配好，这一下我先记在心里。', 'error');
+        setBubble('我还没准备好说话，这一下先记在心里。', 'error');
         return;
       }
       try {
@@ -539,7 +539,7 @@ export function mountTouchInteract(root, props) {
         if (destroyed || token !== lineToken) return;
         if (r?.source !== 'model' || !r.text?.trim()) {
           try { localStorage.setItem('sa_touch_line_error', JSON.stringify({ reason: r?.reason || 'empty', at: Date.now() })); } catch { /* 诊断落盘失败不挡台词 */ }
-          setBubble(`模型没接上这一下（${r?.reason || 'empty'}），再碰我一次嘛。`, 'error');
+          setBubble('这一下没接上，再碰我一次嘛。', 'error');
           return;
         }
         const text = r.text.trim();
@@ -547,7 +547,7 @@ export function mountTouchInteract(root, props) {
         schedulePersist(text);
         maybeSpeak(text);
       } catch {
-        if (!destroyed && token === lineToken) setBubble('模型没接上这一下，再碰我一次嘛。', 'error');
+        if (!destroyed && token === lineToken) setBubble('这一下没接上，再碰我一次嘛。', 'error');
       }
     }, 500);
   }

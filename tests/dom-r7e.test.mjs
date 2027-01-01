@@ -153,7 +153,7 @@ test('待确认卡：展示对照已有条目与确认后果（合并/保留语�
     correct: async () => true,
   };
   const panel = mountMemoryPanel(root, { memory });
-  root.querySelector('[data-value="candidate"]').click();
+  root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   await tick();
   assert.match(root.textContent, /为什么待确认：和已记住的这条太像或说法冲突——「我喜欢喝冰美式」/,
     '卡片须展示对照的已有条目');

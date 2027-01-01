@@ -148,10 +148,10 @@ function summaryParts(p) {
   const { counts } = p;
   if (p.state === 'error') return ['先别慌，本地记忆和待办都还在。'];
   if (counts.needYou > 0) {
-    return ['有 ', { num: String(counts.needYou) }, ' 件事需要你，', { br: true }, '其余都安顿好了。'];
+    return ['有 ', { num: String(counts.needYou) }, ' 件事等你确认，', { br: true }, '其余都安顿好了。'];
   }
   if (counts.tasksOpen > 0) {
-    return ['需要你的事都处理完了，', { br: true }, '今天还剩 ', { num: String(counts.tasksOpen) }, ' 件待办，慢慢来。'];
+    return ['等你确认的事都处理完了，', { br: true }, '今天还剩 ', { num: String(counts.tasksOpen) }, ' 件待办，慢慢来。'];
   }
   if (counts.memoryActive === 0 && p.copy.name !== '小桃') {
     return ['跟我说', { keep: '「记住我喜欢…」，' }, { br: true },
@@ -185,7 +185,7 @@ function todayRows(p) {
       // 只有候选记忆时直达记忆屏逐条确认；含逾期/其它时去日程逐件处理。
       goto: counts.memoryCandidate > 0 && counts.tasksOverdue === 0 && rest <= 0
         ? 'memory' : 'tasks',
-      title: ['需要你 ', String(counts.needYou), ' 件事'],
+      title: ['等你确认 ', String(counts.needYou), ' 件事'],
       sub: counts.needYou > 0 ? parts.join(' · ') : '暂无待确认事项',
       tone: counts.needYou > 0 ? 'warn' : '',
     },

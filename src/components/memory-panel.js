@@ -1,4 +1,4 @@
-// C07 记忆面板：筛选 segmented / 来源分层（文档不混排）/ 搜索召回 / 手动添加 / 分页
+// C07 记忆面板：待确认入口行 / 来源分层（文档不混排）/ 搜索召回 / 手动添加 / 分页
 // 内部组合 C08（条目）+ C09（健康度）。props: { onCountsChange?, memory?, toast? }
 //   memory 默认用后端单例（../memory.js），可注入同签名实现便于联调；
 //   toast 可注入，缺省走 C12 states toast 单份（面板内嵌 toast 兜底已删，R2 M4）。
@@ -12,7 +12,7 @@ import { memory as defaultMemory, embedState } from '../memory.js';
 import { memoryWritePauseInfo } from '../modules/llm.js';
 import { mountMemoryItem, stripMemoryPrefix, isDocItem as isDoc } from './memory-item.js';
 import { mountMemoryHealth } from './memory-health.js';
-import { el, iconEl, mountSegmented, mountField, chip, UNDO_WINDOW_MS, bindScrollFade, refreshScrollFade, dotsHintSeen, dotsHintRow } from './primitives.js';
+import { el, iconEl, mountField, chip, UNDO_WINDOW_MS, bindScrollFade, refreshScrollFade, dotsHintSeen, dotsHintRow } from './primitives.js';
 import { toast as statesToast, renderEmpty, renderError, renderSkeleton } from './states.js';
 
 const PAGE = 20;
@@ -65,21 +65,27 @@ export function mountMemoryPanel(root, props = {}) {
     onGotoCandidates: () => switchTab('candidate'),
   });
 
-  // 筛选 segmented：C14 mountSegmented 单份（私造 seg 已删）
-  const segMount = el('div', 'mem-panel__seg');
-  const segOptions = cand => [
-    { value: 'active', label: '已记住' },
-    { value: 'candidate', label: '待确认', badge: cand || 0, badgeTone: 'danger-solid' },
-  ];
-  const seg = mountSegmented(segMount, {
-    label: '记忆筛选', role: 'tab', value: state.tab, options: segOptions(0),
-    onChange: key => switchTab(key),
-  });
+  // 待确认入口（波5修复后半）：去分段器后台腔，微信式分组行——
+  // 有待确认才出现一行「待确认 N ›」，点进待确认列表；待确认页
+  // 同位置是「已记住 ›」回程行。无待确认时整行不占位。
+  const candEntry = el('button', 'mem-panel__cand-entry');
+  candEntry.type = 'button';
+  candEntry.hidden = true;
+  candEntry.addEventListener('click', () => {
+    switchTab(state.tab === 'candidate' ? 'active' : 'candidate');
+  }, { signal });
   function syncSeg(cand) {
     const sig = `${state.tab}:${cand}`;
     if (sig === lastSegSig) return;
     lastSegSig = sig;
-    seg.update({ value: state.tab, options: segOptions(cand) });
+    const inCand = state.tab === 'candidate';
+    candEntry.hidden = !inCand && !cand;
+    candEntry.replaceChildren(
+      el('span', 'mem-panel__cand-label', inCand ? '已记住' : '待确认'),
+      ...(inCand || !cand ? [] : [el('span', 'mem-panel__cand-count', String(cand))]),
+      el('span', 'mem-panel__cand-chev', '›'));
+    candEntry.setAttribute('aria-label',
+      inCand ? '回到已记住的记忆' : `查看 ${cand} 条待确认记忆`);
   }
 
   // 来源分层 chips（有文档时才出现，避免无数据噪声）：C14 chip 单份 + 委托
@@ -155,7 +161,7 @@ export function mountMemoryPanel(root, props = {}) {
 
   const addBar = el('div', 'mem-panel__addbar');
   addBar.append(addErr, addForm);
-  root.append(healthMount, segMount, chips, searchForm, hintSlot, meta, listEl, moreBtn, addBar);
+  root.append(healthMount, searchForm, candEntry, chips, hintSlot, meta, listEl, moreBtn, addBar);
 
   // ---------- 数据 ----------
   function currentItems() {
@@ -272,6 +278,7 @@ export function mountMemoryPanel(root, props = {}) {
     syncSeg(state.stats?.candidate || 0);
     syncChips();
     addBar.hidden = state.tab === 'candidate';
+    hintSlot.hidden = state.tab === 'candidate';
     chips.hidden = state.docCount === 0 || state.tab === 'candidate';
 
     destroyItems();
@@ -498,7 +505,6 @@ export function mountMemoryPanel(root, props = {}) {
       ac.abort();
       clearTimeout(debounce);
       destroyItems();
-      seg.destroy();
       searchField.destroy();
       addField.destroy();
       health.destroy();
