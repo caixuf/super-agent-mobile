@@ -788,3 +788,9 @@
 
 /* 系统行无数字红点（波5二轮徽标算术）：与免打扰灰点区分 */
 .home-row__avdot--alert{background:var(--badge-bg);width:11px;height:11px}
+
+/* 主页底色与子页统一（波5二轮顺手）：顶栏/画布/搜索栏底换 wx 灰，
+   列表白面与结构不动，只调底色 token */
+.phone[data-route="home"] .app-shell__topbar{background:var(--wx-bg);backdrop-filter:none;-webkit-backdrop-filter:none}
+#phone > main#screen-home{background:var(--wx-bg)}
+.home-search__bar{background:var(--wx-bg)}

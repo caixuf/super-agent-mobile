@@ -1296,7 +1296,7 @@ export function mountAvatarPicker(root, props = {}) {
     fee.id = 'create-fee-note';
     fee.textContent = cap.supported
       ? `生成 4 张她的样子${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '，费用按你配的生图服务算'}，确认后才生成`
-      : '还没配能生图的模型，这条路走不通。可以从相册选一张她的样子，或去「我 → 模型 API」配好再来。';
+      : '还没配生图模型。可以从相册选一张，或去「我 → 模型 API」配好。';
     const goBtn = el('button', 'avatar-picker__gen-btn m-press',
       createState.feeArmed ? '确认费用，生成她的样子' : '生成她的样子');
     goBtn.type = 'button';

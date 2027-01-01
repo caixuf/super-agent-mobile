@@ -1033,3 +1033,8 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
   height:68px;background:color-mix(in srgb,var(--text) 74%,var(--wx-link));
   clip-path:polygon(0 48%,18% 66%,34% 34%,52% 58%,66% 40%,84% 62%,100% 44%,100% 100%,0 100%)}
 .moments-cover__meta{z-index:2}
+/* 7 顺手：日程 ·· 再加深 / 创建说明收 / 描述框收高 */
+.tasks__menu-btn{color:color-mix(in srgb,var(--text) 74%,transparent)}
+.tasks__menu-btn::before{background:color-mix(in srgb,var(--text) 9%,var(--surface))}
+.avatar-picker__form-row .avatar-picker__create-desc{min-height:56px}
+.avatar-picker__fee{font-size:12.5px;line-height:1.45}

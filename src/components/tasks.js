@@ -64,6 +64,7 @@ function dayWord(task, now) {
   const diff = Math.round((day - today) / 86400_000);
   if (diff === 1) return '明天';
   if (diff === 2) return '后天';
+  if (diff >= 3 && diff <= 6) return `周${'日一二三四五六'[day.getDay()]}`;
   return `${day.getMonth() + 1}月${day.getDate()}日`;
 }
 
@@ -89,19 +90,63 @@ function relLabel(task, now) {
   return `${dayPrefix}${Math.floor(diffMin / 1440)} 天后`;
 }
 
-// 添加输入解析: "18:30 健身" / "明天 18:30 健身" / "后天健身" /
-// 纯标题(无时间)。日期词只认今天/明天/后天（最小可用真落盘，
-// 波5修复后半）；形似时间但越界(25:99)显式报错, 不静默当标题吞掉。
-function parseAddInput(raw) {
+// 添加输入解析: "18:30 健身" / "明天 18:30 健身" / "周五 18:30 接她" /
+// "下周一交报告" / "3月5号订花" / 纯标题(无时间)。日期词真解析落盘
+// （波5二轮：星期词/具体日期不再静默吞成标题落今天）；认不准的
+// 日期说法（下个月/月底/周末/下周…）显式报错明说，不落盘；
+// 形似时间但越界(25:99)同样显式报错。
+const WEEKDAY = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+function parseAddInput(raw, now = new Date()) {
   let v = String(raw || '').trim();
-  if (!v) return { error: '先写一条待办吧，比如「明天 18:30 健身」。' };
+  if (!v) return { error: '先写一条待办吧，比如「周五 18:30 接她」。' };
   let dayOffset = 0;
-  const dm = /^(今天|明天|后天)\s*/.exec(v);
-  if (dm) {
-    dayOffset = dm[1] === '明天' ? 1 : dm[1] === '后天' ? 2 : 0;
-    v = v.slice(dm[0].length).trim();
-    if (!v) return { error: '只有日期没有标题，补上要做的事吧。' };
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const offsetOf = (d) => Math.round((d - today0) / 86400_000);
+  // 认不准的日期说法先拦：明说不静默吞成标题落今天
+  const fuzzy = /^(下个月|下月|月底|月初|月末|周末|下周末|过几天|过两天|过一阵|下周(?![一二三四五六日天])|下星期(?![一二三四五六日天])|\d{1,2}号|\d{1,2}日(?!\d))/.exec(v);
+  if (fuzzy) {
+    return { error: `「${fuzzy[1]}」我还认不准，没给你记到今天。写成「周五 18:30 接她」或「3月5号 订花」试试。` };
   }
+  let dm = /^(今天|今晚|明天|明晚|明早|后天|大后天)\s*/.exec(v);
+  if (dm) {
+    dayOffset = { 今天: 0, 今晚: 0, 明天: 1, 明晚: 1, 明早: 1, 后天: 2, 大后天: 3 }[dm[1]];
+    v = v.slice(dm[0].length).trim();
+  } else if ((dm = /^(下周|下星期|本周|这周|星期|礼拜|周)([一二三四五六日天])\s*/.exec(v))) {
+    const target = WEEKDAY[dm[2]];
+    const cur = now.getDay();
+    if (dm[1].startsWith('下')) {
+      // 下周X：下周一为锚（周日算本周末尾，下周一在明天）
+      const toNextMon = ((8 - (cur === 0 ? 7 : cur)) % 7) || 7;
+      dayOffset = toNextMon + ((target + 6) % 7);
+    } else if (dm[1] === '本周' || dm[1] === '这周') {
+      dayOffset = ((target + 6) % 7) - ((cur + 6) % 7);
+      if (dayOffset < 0) {
+        return { error: `「${dm[0].trim()}」已经过了，没给你记到今天。写「下${dm[0].trim().slice(1)}」或具体日期试试。` };
+      }
+    } else {
+      // 周X/星期X：最近的那个星期几（含今天）
+      dayOffset = (target - cur + 7) % 7;
+    }
+    v = v.slice(dm[0].length).trim();
+  } else if ((dm = /^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[号日]?\s*/.exec(v))
+    || (dm = /^(\d{4})-(\d{1,2})-(\d{1,2})\s*/.exec(v))) {
+    const hasYear = dm[1] && dm[0].includes(dm[1]) && (dm[0].includes('年') || dm[0].includes('-'));
+    let year = hasYear ? +dm[1] : now.getFullYear();
+    const mo = +dm[2]; const day = +dm[3];
+    let date = new Date(year, mo - 1, day);
+    if (date.getMonth() !== mo - 1 || date.getDate() !== day) {
+      return { error: `「${mo}月${day}号」没有这一天，没给你记到今天。` };
+    }
+    if (!hasYear && offsetOf(date) < 0) { // 今年已过按明年（如生日）
+      year += 1; date = new Date(year, mo - 1, day);
+    }
+    if (offsetOf(date) < 0) {
+      return { error: `「${year}年${mo}月${day}号」已经过了，没给你记到今天。` };
+    }
+    dayOffset = offsetOf(date);
+    v = v.slice(dm[0].length).trim();
+  }
+  if (dm && !v) return { error: '只有日期没有标题，补上要做的事吧。' };
   const m = /^(\d{1,2})[:：](\d{2})\s*(.+)$/.exec(v);
   if (m) {
     if (+m[1] > 23 || +m[2] > 59) return { error: `时间「${m[1]}:${m[2]}」不对，要在 00:00–23:59 之间。` };
@@ -250,10 +295,10 @@ export function mountTasks(el, props = {}) {
       <p class="tasks__form-err" role="alert" hidden></p>
       <p class="tasks__feedback" role="status" aria-live="polite"></p>
       <form class="tasks__add" novalidate>
-        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带日期时间，如明天 18:30 健身</label>
+        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带日期时间，如周五 18:30 接她，或 3月5号订花</label>
         <span class="tasks__field">
           <input id="${idPrefix}-new" class="tasks__input" type="text" maxlength="120"
-                 placeholder="加一条待办，如：明天 18:30 健身" autocomplete="off" enterkeyhint="go">
+                 placeholder="加一条待办，如：周五 18:30 接她" autocomplete="off" enterkeyhint="go">
         </span>
         <button type="submit" class="tasks__add-btn">添加</button>
       </form>
@@ -754,7 +799,9 @@ export function mountTasks(el, props = {}) {
     renderAll(task.id);
     emitCounts();
     if (saved) {
-      const dayTx = parsed.dayOffset === 1 ? '明天 ' : parsed.dayOffset === 2 ? '后天 ' : '';
+      const dayTx = parsed.dayOffset === 1 ? '明天 ' : parsed.dayOffset === 2 ? '后天 '
+        : parsed.dayOffset > 2
+          ? `${taskDay.getMonth() + 1}月${taskDay.getDate()}日周${'日一二三四五六'[taskDay.getDay()]} ` : '';
       feedback(isOverdue(task, new Date())
         ? `已添加「${task.b}」，但 ${task.t} 已经过了，标为逾期了。`
         : `已添加 ${dayTx}${task.t === '--:--' ? '' : `${task.t} `}「${task.b}」`,

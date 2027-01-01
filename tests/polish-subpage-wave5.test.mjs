@@ -125,7 +125,7 @@ test('新朋友：无胶囊步骤条、分组列表、chip 选中态、禁用 CT
   assert.equal(root.querySelector('.avatar-picker__voice-toggle-chev').textContent, '›', '声音行 chevron');
   const go = root.querySelector('.avatar-picker__gen-btn');
   assert.equal(go.disabled, true);
-  assert.match(root.textContent, /还没配能生图的模型，这条路走不通。可以从相册选一张/, '禁用明说出路');
+  assert.match(root.textContent, /还没配生图模型。可以从相册选一张/, '禁用明说出路');
   assert.doesNotMatch(root.textContent, /生成候选|定版/);
   h.destroy();
 });
@@ -326,4 +326,120 @@ test('波5修复后半·创建分组行/停播理顺/灰底', () => {
   assert.match(wave5, /\.mem-panel__list\{background:transparent\}/, '记忆下半屏灰底');
   assert.match(wave5, /\.dots-hint\{background:transparent/, '提示不占白卡');
   assert.match(wave5, /\.avatar-picker__alt-row\{/, '创建出路分组行');
+});
+
+test('波5二轮·待确认行内小钮+··/成因全文/警告一行/回程计数', async () => {
+  const { mountMemoryPanel } = await import('../src/components/memory-panel.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const now = Date.now();
+  const active = [{ id: 'a1', text: '他喝咖啡不加糖，冰美式最好', kind: 'pref', source: '手动', status: 'active', created: now, updated: now, hits: 0 }];
+  const cand = [
+    { id: 'c1', text: '他喝咖啡加糖，加很多糖', kind: 'pref', source: 'llm-extract', status: 'candidate', created: now, updated: now, hits: 0, conflict_with: ['a1'] },
+    { id: 'c2', text: '周末想去爬山', kind: 'plan', source: 'llm-extract', status: 'candidate', created: now, updated: now, hits: 0 },
+  ];
+  const memory = {
+    list: (st) => (st === 'active' ? active : cand),
+    stats: () => ({ active: 1, candidate: 2, tombstones: 0, bytes: 10 }),
+    recall: async () => [], add: async () => null,
+    approve: () => true, forget: () => true, correct: async () => true,
+    writePauseInfo: { paused: true, kind: 'unknown', reason: '模型配置还没读完', recovery: 'x' },
+  };
+  const h = mountMemoryPanel(root, { memory, toast() {}, onCountsChange() {} });
+  assert.match(root.textContent, /先不记新的，已记住的照常看/);
+  assert.doesNotMatch(root.textContent, /模型配置还没读完|未确证/);
+  root.querySelector('.mem-panel__cand-entry').click();
+  assert.match(root.querySelector('.mem-panel__cand-entry').textContent, /回到已记住（1 条）/);
+  assert.match(root.textContent, /和已记住的「他喝咖啡不加糖，冰美式最好」不一样/, '冲突对象全文');
+  assert.match(root.textContent, /聊天里学到的，还没确认/);
+  assert.equal(root.querySelector('.mem-item__ops'), null, '三钮纵排已删');
+  const row = root.querySelector('.mem-item--candidate .mem-item__line');
+  assert.ok(row.querySelector('[data-op="approve"]'), '确认记住与正文同行');
+  assert.ok(row.querySelector('.mem-item__menu-btn'), '·· 与正文同行');
+  row.querySelector('.mem-item__menu-btn').click();
+  const labels = [...root.querySelectorAll('.mem-item__menu-item')].map((b) => b.textContent);
+  assert.deepEqual(labels, ['先纠正', '拒绝，保留旧的']);
+  h.destroy();
+});
+
+test('波5二轮·相机底部sheet遮罩/封面风景/系统行红点/停播贴边', async () => {
+  const { mountMoments } = await import('../src/components/moments.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const h = mountMoments(root, {
+    theme: 'xiaotao', userName: '老李',
+    assistant: { name: '小桃', src: 'assets/avatar.jpg', heroSrc: 'assets/hero.jpg', presetId: 'xiaotao' },
+    personaMap: {},
+    moments: {
+      snapshot: () => ({ posts: [], auto: true }), maybeAuto() {}, markSeen() {},
+      postMine: () => ({ ok: true }), postNow: async () => ({ ok: true }),
+      remove() {}, toggleLike: () => ({ ok: true }),
+    },
+    toast() {}, onCountsChange() {}, confirmDlg: async () => true,
+  });
+  h.openPostMenu();
+  const mask = root.querySelector('.moments-sheet-mask');
+  assert.ok(mask, '全屏 dim 遮罩');
+  assert.ok(mask.querySelector('.moments-postmenu__group [data-action="compose-mine"]'));
+  assert.ok(mask.querySelector('.moments-postmenu__group [data-action="compose-her"]'));
+  assert.equal(mask.querySelector('.moments-postmenu__group [data-action="compose-cancel"]'), null,
+    '取消独立组不在选项组内');
+  mask.click();
+  assert.equal(root.querySelector('.moments-sheet-mask'), null, '点遮罩关闭');
+  h.destroy();
+  // 徽标算术：系统行红点无数字，好友行数字进总数
+  const { mountHome } = await import('../src/components/home.js');
+  const homeRoot = document.createElement('main');
+  document.body.replaceChildren(homeRoot);
+  const hh = mountHome(homeRoot, {
+    counts: { memoryActive: 3, memoryCandidate: 0, tasksOpen: 1, tasksOverdue: 1, needYou: 1 },
+    conversations: [
+      { id: 'c1', friendId: 'xiaotao', name: '小桃', preview: 'hi', unread: 2, timeLabel: '19:05' },
+      { id: 'sys-schedule', kind: 'system', systemKind: 'schedule', name: '日程提醒', goto: 'tasks', preview: '已逾期：回电话', unread: 1, timeLabel: '17:05' },
+    ],
+    onGoto() {},
+  });
+  const badges = [...homeRoot.querySelectorAll('.home-row__avbadge')].map((b) => b.textContent);
+  assert.deepEqual(badges, ['2'], '只有好友行挂数字徽标');
+  assert.ok(homeRoot.querySelector('.home-row__avdot--alert'), '系统行无数字红点');
+  assert.doesNotMatch(homeRoot.textContent, /\[1条通知\]/);
+  hh.destroy();
+});
+
+test('波5二轮·日程星期词/具体日期真落盘，认不准明说不吞', async () => {
+  dom.localStorage.clear();
+  dom.localStorage.setItem('sa_tasks_v1', JSON.stringify([]));
+  const { mountTasks } = await import('../src/components/tasks.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const h = mountTasks(root, { counts: {}, syncConfigured: false, onGoto() {}, onCountsChange() {} });
+  const dk = (off) => { const d = new Date(); const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + off);
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+  const submit = (v) => {
+    root.querySelector('.tasks__input').value = v;
+    root.querySelector('.tasks__add').dispatchEvent({ type: 'submit', bubbles: true, cancelable: true, preventDefault() {} });
+    return JSON.parse(dom.localStorage.getItem('sa_tasks_v1'));
+  };
+  // 下周一：锚下周一，offset 1..7
+  const cur = new Date().getDay();
+  const toNextMon = ((8 - (cur === 0 ? 7 : cur)) % 7) || 7;
+  let saved = submit('下周一 09:00 交报告');
+  assert.equal(saved[0].date, dk(toNextMon), '下周一真落盘');
+  assert.equal(saved[0].b, '交报告');
+  // 周X：最近的该星期几（含今天），标题不带日期词
+  const toFri = (5 - cur + 7) % 7;
+  saved = submit('周五 18:30 接她');
+  assert.equal(saved.find((t) => t.b === '接她').date, dk(toFri), '周五真落盘不吞标题');
+  // 具体日期：今年已过按明年，标题干净
+  saved = submit('3月5号订花');
+  const flower = saved.find((t) => t.b === '订花');
+  assert.match(flower.date, /^\d{4}-03-05$/, '3月5号真落盘');
+  // 认不准：明说且不落盘
+  const before = saved.length;
+  saved = submit('下个月去旅行');
+  assert.equal(saved.length, before, '认不准不静默落今天');
+  assert.match(root.textContent, /认不准，没给你记到今天/);
+  saved = submit('周末爬山');
+  assert.equal(saved.length, before);
+  h.destroy();
 });
