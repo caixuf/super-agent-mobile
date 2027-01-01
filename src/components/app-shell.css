@@ -576,7 +576,7 @@ button.app-shell__mode-seg{color:color-mix(in srgb,var(--accent-text) 88%,var(--
 .phone.is-chat .app-shell__tabbar{display:none}
 .phone.is-chat #footerMount{padding-top:0}
 /* 微信聊天顶栏：平底、发丝线、标题 17 */
-.app-shell__topbar.is-chat{background:var(--bg);border-bottom:1px solid var(--border);
+.app-shell__topbar.is-chat{background:var(--wx-bg);border-bottom:var(--wx-hairline-w) solid var(--wx-hairline);
   backdrop-filter:none;box-shadow:none}
 
 /* ===== 微信式精致化（2026-12-31）：真毛玻璃顶/底栏、标题居中、
@@ -637,7 +637,7 @@ button.app-shell__mode-seg{color:color-mix(in srgb,var(--accent-text) 88%,var(--
 .phone.is-chat #footerMount{padding:0}
 .phone.is-kb-open .app-shell__tabbar{display:none}
 /* modeBar：一行人话低权重，不金棕横幅 */
-.app-shell__modebar{padding:4px var(--page-pad) 2px;background:var(--bg)}
+.app-shell__modebar{padding:4px var(--page-pad) 2px;background:var(--wx-bg)} /* 波5三轮：主页提示带 wx 灰 */
 .app-shell__mode-seg{min-height:var(--tap);font-size:var(--fs-xs);color:var(--muted);font-weight:400}
 .app-shell__mode-seg.is-warn{color:var(--muted)}
 button.app-shell__mode-seg{color:var(--accent-text);font-weight:500}

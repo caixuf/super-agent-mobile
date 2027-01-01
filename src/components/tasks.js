@@ -102,8 +102,9 @@ function parseAddInput(raw, now = new Date()) {
   let dayOffset = 0;
   const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const offsetOf = (d) => Math.round((d - today0) / 86400_000);
-  // 认不准的日期说法先拦：明说不静默吞成标题落今天
-  const fuzzy = /^(下个月|下月|月底|月初|月末|周末|下周末|过几天|过两天|过一阵|下周(?![一二三四五六日天])|下星期(?![一二三四五六日天])|\d{1,2}号|\d{1,2}日(?!\d))/.exec(v);
+  // 认不准的日期说法先拦：明说不静默吞成标题落今天（波5三轮补
+  // 下个周/下礼拜无星期几、明年无具体日、上周X 已过、前天）
+  const fuzzy = /^(下个月|下月|月底|月初|月末|周末|下周末|过几天|过两天|过一阵|前天|上个?(?:周|星期|礼拜)[一二三四五六日天]?|下周(?![一二三四五六日天])|下星期(?![一二三四五六日天])|下礼拜(?![一二三四五六日天])|下个(?:周|星期|礼拜)(?![一二三四五六日天])|明年(?!\d{1,2}月\d{1,2})|今年(?!\d{1,2}月\d{1,2})|\d{1,2}号|\d{1,2}日(?!\d))/.exec(v);
   if (fuzzy) {
     return { error: `「${fuzzy[1]}」我还认不准，没给你记到今天。写成「周五 18:30 接她」或「3月5号 订花」试试。` };
   }
@@ -111,14 +112,14 @@ function parseAddInput(raw, now = new Date()) {
   if (dm) {
     dayOffset = { 今天: 0, 今晚: 0, 明天: 1, 明晚: 1, 明早: 1, 后天: 2, 大后天: 3 }[dm[1]];
     v = v.slice(dm[0].length).trim();
-  } else if ((dm = /^(下周|下星期|本周|这周|星期|礼拜|周)([一二三四五六日天])\s*/.exec(v))) {
+  } else if ((dm = /^(下个星期|下个礼拜|下个周|下星期|下礼拜|下周|这个星期|这个礼拜|这个周|本星期|本礼拜|本周|这星期|这礼拜|这周|星期|礼拜|周)([一二三四五六日天])\s*/.exec(v))) {
     const target = WEEKDAY[dm[2]];
     const cur = now.getDay();
     if (dm[1].startsWith('下')) {
-      // 下周X：下周一为锚（周日算本周末尾，下周一在明天）
+      // 下周X/下礼拜X/下个周X：下周一为锚（周日算本周末尾，下周一在明天）
       const toNextMon = ((8 - (cur === 0 ? 7 : cur)) % 7) || 7;
       dayOffset = toNextMon + ((target + 6) % 7);
-    } else if (dm[1] === '本周' || dm[1] === '这周') {
+    } else if (/^(本|这)/.test(dm[1])) {
       dayOffset = ((target + 6) % 7) - ((cur + 6) % 7);
       if (dayOffset < 0) {
         return { error: `「${dm[0].trim()}」已经过了，没给你记到今天。写「下${dm[0].trim().slice(1)}」或具体日期试试。` };
@@ -128,11 +129,15 @@ function parseAddInput(raw, now = new Date()) {
       dayOffset = (target - cur + 7) % 7;
     }
     v = v.slice(dm[0].length).trim();
-  } else if ((dm = /^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[号日]?\s*/.exec(v))
+  } else if ((dm = /^(?:(\d{4})年|(明年|今年))?(\d{1,2})月(\d{1,2})[号日]?\s*/.exec(v))
     || (dm = /^(\d{4})-(\d{1,2})-(\d{1,2})\s*/.exec(v))) {
-    const hasYear = dm[1] && dm[0].includes(dm[1]) && (dm[0].includes('年') || dm[0].includes('-'));
-    let year = hasYear ? +dm[1] : now.getFullYear();
-    const mo = +dm[2]; const day = +dm[3];
+    // 明年/今年M月D号真解析（波5三轮）；ISO 形 dm[2] 是月，中文形
+    // dm[2] 是明年/今年、月日在 dm[3]/dm[4]，按形取组不混。
+    const iso = dm[0].includes('-');
+    const hasYear = iso || !!dm[1] || !!dm[2];
+    let year = iso || dm[1] ? +dm[1]
+      : dm[2] === '明年' ? now.getFullYear() + 1 : now.getFullYear();
+    const mo = +(iso ? dm[2] : dm[3]); const day = +(iso ? dm[3] : dm[4]);
     let date = new Date(year, mo - 1, day);
     if (date.getMonth() !== mo - 1 || date.getDate() !== day) {
       return { error: `「${mo}月${day}号」没有这一天，没给你记到今天。` };
@@ -153,6 +158,22 @@ function parseAddInput(raw, now = new Date()) {
     return { t: `${pad(+m[1])}:${m[2]}`, b: m[3].trim(), dayOffset };
   }
   if (/^\d{1,2}[:：]\d{2}\s*$/.test(v)) return { error: '只有时间没有标题，补上要做的事吧。' };
+  // 「晚上8点/下午3点半/8点开会」真解析（波5三轮）：时间词不再
+  // 吞进标题变随时；越界明说不落盘。
+  const tm = /^(早上|上午|中午|下午|傍晚|晚上|夜里|凌晨)?\s*(\d{1,2})点(半|(\d{1,2})分?)?\s*(.+)$/.exec(v);
+  if (tm) {
+    let hour = +tm[2];
+    const minute = tm[3] === '半' ? 30 : +(tm[4] || 0);
+    if (hour > 23 || minute > 59) {
+      return { error: `时间「${tm[0].slice(0, tm[0].length - tm[5].length).trim()}」不对，换个说法试试。` };
+    }
+    if (tm[1] && hour <= 12) {
+      if (/下午|傍晚|晚上|夜里/.test(tm[1]) && hour < 12) hour += 12;
+      else if (tm[1] === '中午' && hour < 11) hour += 12;
+      else if (tm[1] === '凌晨' && hour === 12) hour = 0;
+    }
+    return { t: `${pad(hour)}:${pad(minute)}`, b: tm[5].trim(), dayOffset };
+  }
   return { t: '--:--', b: v, dayOffset };
 }
 
@@ -801,7 +822,8 @@ export function mountTasks(el, props = {}) {
     if (saved) {
       const dayTx = parsed.dayOffset === 1 ? '明天 ' : parsed.dayOffset === 2 ? '后天 '
         : parsed.dayOffset > 2
-          ? `${taskDay.getMonth() + 1}月${taskDay.getDate()}日周${'日一二三四五六'[taskDay.getDay()]} ` : '';
+          // 跨年带年份（波5三轮）：今年已过顺延明年不再悄悄记错年
+          ? `${taskDay.getFullYear() !== baseDay.getFullYear() ? `${taskDay.getFullYear()}年` : ''}${taskDay.getMonth() + 1}月${taskDay.getDate()}日周${'日一二三四五六'[taskDay.getDay()]} ` : '';
       feedback(isOverdue(task, new Date())
         ? `已添加「${task.b}」，但 ${task.t} 已经过了，标为逾期了。`
         : `已添加 ${dayTx}${task.t === '--:--' ? '' : `${task.t} `}「${task.b}」`,

@@ -438,8 +438,8 @@ test('写入暂停明说（R3 P1）：健康度常驻原因+恢复，手动添�
   forms[1].querySelector('input').value = '我喜欢喝冰美式';
   dom.fire(forms[1], 'submit');
   await tick();
-  assert.match(root.textContent, /没记上：模型配置状态未确证/);
-  assert.doesNotMatch(root.textContent, /私密模式开着，记忆写入已暂停；关掉/);
+  assert.match(root.textContent, /没记上，先不记新的；去「我的 → 模型 API」保存一下再记/);
+  assert.doesNotMatch(root.textContent, /私密模式开着，先不记新的；关掉/);
 
   // 切真私密：健康度与报错都改口私密（refresh 签名含 pause 真因）
   pause = {
@@ -452,6 +452,6 @@ test('写入暂停明说（R3 P1）：健康度常驻原因+恢复，手动添�
   forms[1].querySelector('input').value = '我喜欢喝冰美式';
   dom.fire(forms[1], 'submit');
   await tick();
-  assert.match(root.textContent, /私密模式开着，记忆写入已暂停；关掉私密模式/);
+  assert.match(root.textContent, /私密模式开着，先不记新的；关掉私密模式/);
   panel.destroy();
 });

@@ -363,6 +363,7 @@ export function createProps(ctx) {
       // 健康度暂停横幅永远不出现。数据随 props 透传，签名自然变化。
       case 'memory': return {
         ...base, onCountsChange: cb.refreshAll, toast: cb.toast,
+        onGoto: cb.goto,
         writePause: s.writePause || null, privateMode: !!s.privateMode,
       };
       case 'tasks': return { ...base, syncConfigured: s.syncConfigured, onGoto: cb.goto, onCountsChange: cb.refreshAll };

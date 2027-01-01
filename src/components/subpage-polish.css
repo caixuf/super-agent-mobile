@@ -1038,3 +1038,48 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .avatar-picker__form-row .avatar-picker__create-desc{min-height:56px}
 .avatar-picker__fee{font-size:12.5px;line-height:1.45}
 .mem-item--candidate .mem-item__meta--sub{display:none}
+
+/* ==== 波5修复三轮（复评 UI8.6/体验8.9 未过9 逐条清）==== */
+/* 1 设置：右值灰字+chevron 可见+行高 56 token+晚安收敛微信式行 */
+.settings__entry-value{
+  flex:none;max-width:42%;margin-left:auto;padding-left:12px;
+  font-size:15px;color:var(--wx-gray);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings__entry-value[hidden]{display:none}
+.settings__chev{opacity:1;color:var(--wx-gray);width:18px;height:18px;flex:none}
+.settings__settings-page .settings__entry-row{
+  min-height:var(--wx-row-h,56px);padding-top:0;padding-bottom:0}
+.settings__settings-page .settings__cta{
+  width:100%;margin:8px 0 24px;min-height:var(--wx-row-h,56px);
+  border-radius:0;background:var(--surface);color:var(--accent-text);
+  font-size:16px;font-weight:400;letter-spacing:0;box-shadow:none}
+.settings__settings-page .settings__cta:active{background:var(--press-bg)}
+/* 2 待确认收尾：白面只包内容（列表不拉伸，灰底回来）/双玫红降一个/
+   警告整行可点 */
+.mem-panel__list{flex:none}
+.mem-panel__list>article:not(:first-of-type) .mem-item__approve{
+  background:var(--accent-soft);color:var(--accent-text)}
+.mem-panel__list>article:not(:first-of-type) .mem-item__approve:active{
+  background:color-mix(in srgb,var(--accent) 18%,var(--surface))}
+.mem-health__note--action{
+  display:flex;align-items:center;gap:4px;width:100%;min-height:44px;
+  margin-top:2px;padding:0;border:0;background:transparent;
+  font:inherit;text-align:left;cursor:pointer}
+.mem-health__note--action .mem-health__note-tx{flex:1;min-width:0}
+.mem-health__note-chev{flex:none;color:var(--wx-gray);font-size:18px;line-height:1}
+.mem-health__note--action:active{opacity:.6}
+/* 3 创建底部：说明一行/禁用钮可见/暖灰接缝统一 wx 灰 */
+.avatar-picker__create-actions{
+  background:var(--wx-bg);backdrop-filter:none;-webkit-backdrop-filter:none}
+.avatar-picker__fee{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.avatar-picker__gen-btn:disabled{
+  background:color-mix(in srgb,var(--text) 9%,var(--surface));
+  color:var(--muted);border:var(--wx-hairline-w) solid var(--wx-hairline)}
+/* 顺手：记忆/朋友圈 ·· 墨色统一到日程档 */
+.mem-item__menu-btn,.moments-dots{
+  color:color-mix(in srgb,var(--text) 74%,transparent)}
+.mem-item__menu-btn::before,.moments-dots::before{
+  background:color-mix(in srgb,var(--text) 9%,var(--surface))}
+/* 设置/我的分组不被 grid 压缩裁行（波5三轮截图实测：4-5 行组被压到
+   177px，末行被 overflow:hidden 裁掉看不见）：块流+整页滚动 */
+.settings__me,.settings__settings-page{display:block}

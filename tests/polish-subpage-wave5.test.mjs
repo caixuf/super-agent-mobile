@@ -125,7 +125,7 @@ test('新朋友：无胶囊步骤条、分组列表、chip 选中态、禁用 CT
   assert.equal(root.querySelector('.avatar-picker__voice-toggle-chev').textContent, '›', '声音行 chevron');
   const go = root.querySelector('.avatar-picker__gen-btn');
   assert.equal(go.disabled, true);
-  assert.match(root.textContent, /还没配生图模型。可以从相册选一张/, '禁用明说出路');
+  assert.match(root.textContent, /没配生图模型：可从相册选，或去模型 API 配好。/, '禁用明说出路（一行）');
   assert.doesNotMatch(root.textContent, /生成候选|定版/);
   h.destroy();
 });
@@ -350,7 +350,7 @@ test('波5二轮·待确认行内小钮+··/成因全文/警告一行/回程计
   assert.doesNotMatch(root.textContent, /模型配置还没读完|未确证/);
   root.querySelector('.mem-panel__cand-entry').click();
   assert.match(root.querySelector('.mem-panel__cand-entry').textContent, /回到已记住（1 条）/);
-  assert.match(root.textContent, /和已记住的「他喝咖啡不加糖，冰美式最好」不一样/, '冲突对象全文');
+  assert.match(root.textContent, /确认后取代已记住的「他喝咖啡不加糖，冰美式最好」/, '冲突对象全文+取代后果');
   assert.match(root.textContent, /聊天里学到的，还没确认/);
   assert.equal(root.querySelector('.mem-item__ops'), null, '三钮纵排已删');
   const row = root.querySelector('.mem-item--candidate .mem-item__line');
@@ -442,4 +442,118 @@ test('波5二轮·日程星期词/具体日期真落盘，认不准明说不吞'
   saved = submit('周末爬山');
   assert.equal(saved.length, before);
   h.destroy();
+});
+
+test('波5三轮·日程日期变体真解析，绝不静默吞落今天', async () => {
+  dom.localStorage.clear();
+  dom.localStorage.setItem('sa_tasks_v1', JSON.stringify([]));
+  const { mountTasks } = await import('../src/components/tasks.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const h = mountTasks(root, { counts: {}, syncConfigured: false, onGoto() {}, onCountsChange() {} });
+  const dk = (off) => { const d = new Date(); const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + off);
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+  const submit = (v) => {
+    root.querySelector('.tasks__input').value = v;
+    root.querySelector('.tasks__add').dispatchEvent({ type: 'submit', bubbles: true, cancelable: true, preventDefault() {} });
+    return JSON.parse(dom.localStorage.getItem('sa_tasks_v1'));
+  };
+  const cur = new Date().getDay();
+  const toNextMon = ((8 - (cur === 0 ? 7 : cur)) % 7) || 7;
+  const nextFri = toNextMon + 4;
+  let saved = submit('下礼拜五 18:30 接她');
+  assert.equal(saved.find((t) => t.b === '接她').date, dk(nextFri), '下礼拜五真落盘');
+  saved = submit('下个周五买花');
+  assert.equal(saved.find((t) => t.b === '买花').date, dk(nextFri), '下个周五真落盘');
+  saved = submit('下个星期五订蛋糕');
+  assert.equal(saved.find((t) => t.b === '订蛋糕').date, dk(nextFri), '下个星期五真落盘');
+  saved = submit('明年3月5号订花');
+  const flower = saved.filter((t) => t.b === '订花').at(-1);
+  assert.equal(flower.date, `${new Date().getFullYear() + 1}-03-05`, '明年3月5号真落盘带年份');
+  assert.match(root.textContent, new RegExp(`${new Date().getFullYear() + 1}年3月5日`), '反馈带年份');
+  saved = submit('周五晚上8点接她下班');
+  const night = saved.find((t) => t.b === '接她下班');
+  assert.equal(night.t, '20:00', '晚上8点真解析不吞标题');
+  assert.equal(night.date, dk((5 - cur + 7) % 7));
+  saved = submit('下午3点半开会');
+  assert.equal(saved.find((t) => t.b === '开会').t, '15:30', '下午3点半真解析');
+  // 认不准变体：明说且不落盘，绝不静默落今天
+  const before = saved.length;
+  for (const v of ['明年去旅行', '下个周去旅行', '上周五补报告', '前天忘了交']) {
+    saved = submit(v);
+    assert.equal(saved.length, before, `「${v}」不静默落今天`);
+    assert.match(root.textContent, /认不准，没给你记到今天/);
+  }
+  h.destroy();
+});
+
+test('波5三轮·待确认后果可见/警告整行可点跳模型页', async () => {
+  const { mountMemoryPanel } = await import('../src/components/memory-panel.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const now = Date.now();
+  const active = [{ id: 'a1', text: '他喝咖啡不加糖，冰美式最好', kind: 'pref', source: '手动', status: 'active', created: now, updated: now, hits: 0 }];
+  const cand = [
+    { id: 'c1', text: '他喝咖啡加糖，加很多糖', kind: 'pref', source: 'llm-extract', status: 'candidate', created: now, updated: now, hits: 0, conflict_with: ['a1'] },
+    { id: 'c2', text: '周末想去爬山', kind: 'plan', source: 'llm-extract', status: 'candidate', created: now, updated: now, hits: 0 },
+  ];
+  const memory = {
+    list: (st) => (st === 'active' ? active : cand),
+    stats: () => ({ active: 1, candidate: 2, tombstones: 0, bytes: 10 }),
+    recall: async () => [], add: async () => null,
+    approve: () => true, forget: () => true, correct: async () => true,
+    writePauseInfo: { paused: true, kind: 'unknown', reason: 'x', recovery: 'y' },
+  };
+  let gotoRoute = '';
+  const h = mountMemoryPanel(root, { memory, toast() {}, onCountsChange() {}, onGoto: (r) => { gotoRoute = r; } });
+  const warn = root.querySelector('.mem-health__note--action');
+  assert.ok(warn && warn.tagName === 'BUTTON', '警告整行是按钮');
+  assert.match(warn.textContent, /先不记新的；去「我的 → 模型 API」保存一下›/);
+  warn.click();
+  assert.equal(gotoRoute, 'me', '警告行真跳「我的」');
+  assert.equal(globalThis.__saPendingMeView?.view, 'model', '深链直达模型 API 子页');
+  delete globalThis.__saPendingMeView;
+  root.querySelector('.mem-panel__cand-entry').click();
+  assert.match(root.textContent, /确认后取代已记住的/, '取代后果可见小字不只 aria');
+  h.destroy();
+});
+
+test('波5三轮·设置右值真状态/晚安行/色温与创建底部静态闸', async () => {
+  const { mountSettings } = await import('../src/components/settings.js');
+  const root = document.createElement('main');
+  document.body.replaceChildren(root);
+  const llm = {
+    cfg: { base: 'https://api.example.com/v1', key: 'k', model: 'mock-1' },
+    privateMode: false, save() {}, clear() {}, setPrivateMode() {},
+    setMemoryAutoRemember() {}, cachedModels: () => null,
+    async discoverModels() { return { models: [], fetchedAt: Date.now() }; },
+  };
+  const h = mountSettings(root, {
+    theme: 'xiaotao', onThemeChange() {}, onGoto() {},
+    llm, sync: { cfg: {}, save() {}, clear() {} },
+    counts: {}, storage: { total: 1024, parts: [] },
+  });
+  const rowVal = (title) => [...root.querySelectorAll('.settings__entry-row')]
+    .find((b) => b.querySelector('.settings__entry-title')?.textContent === title)
+    ?.querySelector('.settings__entry-value')?.textContent;
+  assert.equal(rowVal('深色模式'), '关', '深色右值真状态');
+  assert.equal(rowVal('模型 API'), 'mock-1', '当前模型右值');
+  assert.equal(rowVal('连接主机'), '未连接');
+  assert.equal(rowVal('数据与私密'), '私密关');
+  assert.ok(rowVal('声音'), '声音右值在场');
+  assert.match(root.textContent, /说晚安/, '晚安入口保留');
+  h.destroy?.();
+  // 静态闸：chevron 可见/行高 token/晚安行/双钮降一个/白面不拉伸/
+  // 创建底部 wx 灰+禁用可见/聊天底与提示带 wx 灰
+  assert.match(wave5, /\.settings__chev\{opacity:1;color:var\(--wx-gray\)/, 'chevron 可见');
+  assert.match(wave5, /\.settings__me,\.settings__settings-page\{display:block\}/, '设置分组不被 grid 裁行');
+  assert.match(wave5, /\.settings__settings-page \.settings__entry-row\{\s*min-height:var\(--wx-row-h/, '设置行高 56 token');
+  assert.match(wave5, /\.settings__settings-page \.settings__cta\{[^}]*background:var\(--surface\);color:var\(--accent-text\)/, '晚安收敛微信式行');
+  assert.match(wave5, /\.mem-panel__list\{flex:none\}/, '待确认白面只包内容');
+  assert.match(wave5, /article:not\(:first-of-type\) \.mem-item__approve\{\s*background:var\(--accent-soft\)/, '双玫红降一个');
+  assert.match(wave5, /\.avatar-picker__create-actions\{\s*background:var\(--wx-bg\)/, '创建底部 wx 灰无暖缝');
+  assert.match(wave5, /\.avatar-picker__gen-btn:disabled\{\s*background:color-mix/, '禁用钮可见底色');
+  assert.match(read('src/components/chat-stream.css'), /\.chat-stream\{background:var\(--wx-bg\)\}/, '聊天底 wx 灰');
+  assert.match(read('src/components/app-shell.css'), /\.app-shell__modebar\{[^}]*background:var\(--wx-bg\)\}/, '主页提示带 wx 灰');
+  assert.match(read('src/components/home.css'), /\.home-row--pin\{background:var\(--wx-bg\)\}/, '置顶行 wx 灰');
 });

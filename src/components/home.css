@@ -720,7 +720,7 @@
 .home-msg__list{background:var(--surface)}
 .home-row{min-height:72px;padding:12px var(--page-pad);gap:12px}
 .home-row:active{background:var(--press-bg)}
-.home-row--pin{background:var(--pin-bg)}
+.home-row--pin{background:var(--wx-bg)}
 .home-row::after{left:76px;background:var(--hairline);transform:scaleY(.5);transform-origin:bottom}
 .home-row__av{box-shadow:0 1px 3px var(--shadow-ink-10);background:var(--surface-2)}
 .home-row__name{font-size:1.0625rem;font-weight:400;line-height:1.35}
@@ -733,9 +733,9 @@
 .home-row__svc--memory,.home-row__svc--sys-memory{background:var(--accent-soft);color:var(--accent-text)}
 .home-row__svc--tasks,.home-row__svc--schedule{background:var(--gold-soft);color:var(--on-gold-soft)}
 .home-row__avbadge{right:-7px;top:-7px;border-color:var(--surface)}
-.home-row--pin .home-row__avbadge{border-color:var(--pin-bg)}
+.home-row--pin .home-row__avbadge{border-color:var(--wx-bg)}
 .home-row__avdot{border-color:var(--surface)}
-.home-row--pin .home-row__avdot{border-color:var(--pin-bg)}
+.home-row--pin .home-row__avdot{border-color:var(--wx-bg)}
 /* 搜索面 */
 .home-search__bar{
   display:flex;align-items:center;gap:10px;

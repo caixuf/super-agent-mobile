@@ -255,7 +255,9 @@ export function mountMemoryItem(root, props) {
           root.append(el('p', 'mem-item__meta',
             rival.status === 'candidate'
               ? `和另一条待确认的「${rivalText}」不一样`
-              : `和已记住的「${rivalText}」不一样`));
+              // 取代后果可见小字（波5三轮）：不只藏 aria，点确认前
+              // 明眼就看得到旧的会被取代；一句说清不折两行撑高行。
+              : `确认后取代已记住的「${rivalText}」`));
         }
         // trusted 来源被降待裁决不吃 45d 自动过期（R8）：明说不会
         // 静默消失，用户不裁决就一直挂待确认，不制造过期焦虑。

@@ -60,9 +60,20 @@ export function mountMemoryPanel(root, props = {}) {
 
   // ---------- 静态骨架（动态区各自渲染，禁止整页重挂） ----------
   const healthMount = el('section');
+  // 警告行真跳转（波5三轮）：与壳 modeBar 同机制——pending 深链
+  // + goto('me') + 已挂载回调直达子页，不落「我」根页再找入口。
+  // 无 onGoto 句柄不传，健康卡退回纯提示不做假按钮。
+  const fixPause = (view) => {
+    try {
+      globalThis.__saPendingMeView = { view, at: Date.now() };
+      props.onGoto('me');
+      globalThis.__saOpenMeView?.(view);
+    } catch { /* 壳未挂不炸面板 */ }
+  };
   const health = mountMemoryHealth(healthMount, {
     stats: null, embed: embedState,
     onGotoCandidates: () => switchTab('candidate'),
+    onFixPause: typeof props.onGoto === 'function' ? fixPause : undefined,
   });
 
   // 待确认入口（波5修复后半）：去分段器后台腔，微信式分组行——
@@ -198,6 +209,7 @@ export function mountMemoryPanel(root, props = {}) {
     health.update({
       stats: state.stats, embed: embedState, docCount, lastUpdated,
       writePause: pauseInfo(),
+      onFixPause: typeof props.onGoto === 'function' ? fixPause : undefined,
     });
     const cand = state.stats.candidate;
     syncSeg(cand, state.stats.active || 0);
@@ -416,8 +428,10 @@ export function mountMemoryPanel(root, props = {}) {
         throw new Error(!paused
           ? '没记上（可能与已忘掉的内容相同），再试一次'
           : pause.kind === 'private'
-            ? '私密模式开着，记忆写入已暂停；关掉私密模式（我的 → 数据与私密）再记'
-            : `没记上：${pause.reason || '记忆写入已暂停，原因未确证'}。${pause.recovery || '去「我的 → 模型 API」重新保存配置后再记'}`);
+            ? '私密模式开着，先不记新的；关掉私密模式（我的 → 数据与私密）再记'
+            // 暂停报错人话（波5三轮）：后台成因不上屏，只说结果与
+            // 出路，与顶部警告行同口径。
+            : '没记上，先不记新的；去「我的 → 模型 API」保存一下再记');
       }
       addInput.value = '';
       clearSearchState();

@@ -295,6 +295,7 @@ export function mountSettings(root, props) {
     themeNow.textContent = hasThemeCb
       ? `当前：${t.label}`
       : `当前：${t.label}（主题切换需要宿主回调 onThemeChange，未接入时不可切换）`;
+    paintSettingsValues();
     if (fromUser) p.onThemeChange(theme);
   }
 
@@ -700,12 +701,16 @@ export function mountSettings(root, props) {
   // 私密暂停这类异常才在首屏留一条人话细提示直达处理页。
   const views = new Map(); // name -> { wrap, backTo, title }
   let currentView = 'me';
+  // 设置菜单右值刷新（波5三轮）：setRows 建好后赋值，进设置页现读
+  // 真状态（模型/主题/声音/连接/私密…），不挂静态假值。
+  let paintSettingsValues = () => {};
   function showView(name, backTo) {
     const target = views.get(name);
     if (!target) return;
     if (backTo) target.backTo = backTo;
     for (const [key, v] of views) v.wrap.hidden = key !== name;
     currentView = name;
+    if (name === 'settings') paintSettingsValues();
     // 进操控手机页现查无障碍状态，不吃挂载时的旧徽章。
     if (name === 'phone') void refreshPhoneBadge();
     root.dataset.meView = name;
@@ -772,9 +777,12 @@ export function mountSettings(root, props) {
     sub.hidden = true; // 单行化：副标题不上表面
     tx.append(el('b', 'settings__entry-title', title), sub);
     if (icon) btn.append(chipOf(iconName, 'settings__entry-chip'));
-    btn.append(tx, iconEl('chev', { className: 'settings__icon settings__chev' }));
+    // 微信式右值（波5三轮）：当前状态灰字贴 chevron 左，无真值不占位
+    const value = el('span', 'settings__entry-value');
+    value.hidden = true;
+    btn.append(tx, value, iconEl('chev', { className: 'settings__icon settings__chev' }));
     btn.addEventListener('click', onClick, { signal });
-    return { btn, sub };
+    return { btn, sub, value };
   }
 
   // ---- 首屏 ----
@@ -868,6 +876,31 @@ export function mountSettings(root, props) {
     setRow('关于小桃', () => { updateSection.refresh(); showView('update'); }),
   ];
   storageSubEl = setRows[13].sub;
+  // 右值真状态（波5三轮）：只报读得到的，读不到留空不编。
+  paintSettingsValues = () => {
+    const setVal = (i, text) => {
+      const v = setRows[i]?.value;
+      if (!v) return;
+      v.textContent = text || '';
+      v.hidden = !text;
+    };
+    let tts = 'unknown';
+    try { tts = readTtsMode(localStorage); } catch { /* 存储不可读按未确认 */ }
+    setVal(3, tts === 'auto' ? '自动朗读开' : tts === 'manual' ? '自动朗读关' : '未确认');
+    setVal(4, theme === 'nova' ? '开' : '关');
+    const cfg = llmStoreRef.cfg || {};
+    setVal(5, cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
+    setVal(6, syncStateRef?.configured ? '已配置' : '未连接');
+    setVal(7, privateMode ? '私密开' : isPrivateModeUnknown() ? '未确认' : '私密关');
+    setVal(8, cfg.localBase ? '已设置' : '未设置');
+    setVal(11, APP_ICONS.find((i) => i.id === savedAppIcon())?.name || '');
+    try {
+      setVal(12, getSystemPromptOverride(undefined,
+        avatarStore.currentAssistant().presetId).trim() ? '自定义' : '默认');
+    } catch { setVal(12, ''); }
+    try { setVal(13, `约 ${fmtBytes(storageTotal()) ?? '—'}`); } catch { setVal(13, ''); }
+  };
+  paintSettingsValues();
   const menuGroup = (rows, label) => {
     const nav = el('nav', 'settings__entries');
     nav.setAttribute('aria-label', label);

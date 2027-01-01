@@ -70,7 +70,7 @@ test('trusted 待裁决候选卡明说不会自动过期消失', async () => {
   const panel = mountMemoryPanel(root, { memory: fakeMemory(items) });
   root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   await tick();
-  assert.match(root.textContent, /和已记住的「用户住在上海嘉定安亭」不一样/);
+  assert.match(root.textContent, /确认后取代已记住的「用户住在上海嘉定安亭」/);
   assert.match(root.textContent, /不裁决也不会过期，一直等你决定/,
     'trusted 待裁决候选须明说不吃 45d 自动过期');
   panel.destroy();

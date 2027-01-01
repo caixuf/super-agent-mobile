@@ -42,12 +42,29 @@ export function mountMemoryHealth(root, props) {
     const pause = writePause?.paused ? writePause
       : stats.write_paused ? { paused: true, kind: 'unknown', reason: null, recovery: null } : null;
     if (pause) {
-      const warn = el('p', 'mem-health__note mem-health__note--warn mem-health__note--paused');
-      warn.setAttribute('role', 'alert');
-      warn.textContent = pause.kind === 'private'
+      // 可点感（波5三轮）：整行按钮+chevron，真跳处理页（私密→
+      // 数据与私密，未确证→模型 API）；无跳转句柄时退回纯提示，
+      // 不做点了没反应的假按钮。
+      const onFix = current.onFixPause;
+      const text = pause.kind === 'private'
         ? '私密模式开着，先不记新的；已记住的照常看'
         : '先不记新的；去「我的 → 模型 API」保存一下';
-      root.append(warn);
+      if (typeof onFix === 'function') {
+        const warn = el('button', 'mem-health__note mem-health__note--warn mem-health__note--paused mem-health__note--action');
+        warn.type = 'button';
+        warn.setAttribute('aria-label',
+          pause.kind === 'private' ? `${text}，点按去数据与私密` : `${text}，点按去模型 API 保存`);
+        warn.append(el('span', 'mem-health__note-tx', text),
+          el('span', 'mem-health__note-chev', '›'));
+        warn.addEventListener('click',
+          () => onFix(pause.kind === 'private' ? 'privacy' : 'model'), { signal });
+        root.append(warn);
+      } else {
+        const warn = el('p', 'mem-health__note mem-health__note--warn mem-health__note--paused');
+        warn.setAttribute('role', 'alert');
+        warn.textContent = text;
+        root.append(warn);
+      }
     }
   }
 
@@ -59,6 +76,7 @@ export function mountMemoryHealth(root, props) {
       const a = current; const b = merged;
       const same = a.docCount === b.docCount && a.lastUpdated === b.lastUpdated
         && a.onGotoCandidates === b.onGotoCandidates
+        && a.onFixPause === b.onFixPause
         && !!a.writePause?.paused === !!b.writePause?.paused
         && (a.writePause?.kind || null) === (b.writePause?.kind || null)
         && (a.writePause?.reason || null) === (b.writePause?.reason || null)

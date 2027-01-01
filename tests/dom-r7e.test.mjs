@@ -155,7 +155,7 @@ test('待确认卡：展示对照已有条目与确认后果（合并/保留语�
   const panel = mountMemoryPanel(root, { memory });
   root.querySelector('.mem-panel__cand-entry').click(); // 波5修复后半：去分段器，待确认入口行
   await tick();
-  assert.match(root.textContent, /和已记住的「我喜欢喝冰美式」不一样/,
+  assert.match(root.textContent, /确认后取代已记住的「我喜欢喝冰美式」/,
     '卡片须展示对照的已有条目全文（波5二轮人话成因）');
   assert.match(root.querySelector('[data-op="approve"]').getAttribute('aria-label'),
     /确认记住这条，取代已记住的「我喜欢喝冰美式」/, '确认后果明说');

@@ -176,7 +176,7 @@
 .chat-stream__day{margin:4px 0}
 
 /* ===== 桃白聊天流：暖灰画布、日期胶囊、快捷 chip 浅桃 ===== */
-.chat-stream{background:var(--bg)}
+.chat-stream{background:var(--wx-bg)} /* 波5三轮：聊天底与子页同 wx 灰 */
 .chat-stream__day span{
   background:color-mix(in srgb,var(--text) 20%,transparent);
   color:var(--surface);border-radius:6px;font-size:var(--fs-xs);padding:3px 9px;
