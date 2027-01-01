@@ -47,7 +47,8 @@ export function mountMoments(root, props = {}) {
   function cover() {
     // 封面归属（波5 修复）：聚合朋友圈是「我」的封面——名牌/字牌
     // 都是我，封面图不借她的脸（旧版她的脸压我的名牌，身份错位）。
-    // 无脸渐变封面真全宽出血，不再有图源白边假出血。
+    // 无脸封面真全宽出血：暮色远山 CSS 风景（本地素材全是人脸，
+    // 不借脸；纯渐变占位感波5二轮清掉），不再有图源白边假出血。
     const sec = el('section', 'moments-cover');
     const art = el('div', 'moments-cover__art');
     art.setAttribute('aria-hidden', 'true');
@@ -217,20 +218,27 @@ export function mountMoments(root, props = {}) {
       busy.setAttribute('role', 'status');
       root.append(busy);
     } else if (postMenuOpen) {
+      // 微信式底部 action sheet（波5二轮）：全屏 dim 遮罩点按关闭，
+      // 我发/让她发一组、取消独立一组贴底弹出，不再浮在封面下。
+      const mask = el('div', 'moments-sheet-mask');
+      mask.dataset.action = 'compose-cancel';
       const sheet = el('div', 'moments-postmenu');
       sheet.setAttribute('role', 'menu');
       sheet.setAttribute('aria-label', '发一条动态');
+      const group = el('div', 'moments-postmenu__group');
       const mine = el('button', 'moments-postmenu__item', '我发一条');
       mine.type = 'button'; mine.dataset.action = 'compose-mine';
       mine.setAttribute('role', 'menuitem');
       const her = el('button', 'moments-postmenu__item', `让${p.name}发一条`);
       her.type = 'button'; her.dataset.action = 'compose-her';
       her.setAttribute('role', 'menuitem');
+      group.append(mine, her);
       const cancel = el('button', 'moments-postmenu__item moments-postmenu__item--cancel', '取消');
       cancel.type = 'button'; cancel.dataset.action = 'compose-cancel';
       cancel.setAttribute('role', 'menuitem');
-      sheet.append(mine, her, cancel);
-      root.append(sheet);
+      sheet.append(group, cancel);
+      mask.append(sheet);
+      root.append(mask);
     } else if (composingMine) {
       const box = el('div', 'moments-compose');
       const ta = el('textarea', 'moments-compose__input');
@@ -372,6 +380,9 @@ export function mountMoments(root, props = {}) {
     }
   }
   function onKeydown(e) {
+    if (e.key === 'Escape' && postMenuOpen) {
+      postMenuOpen = false; render(); return;
+    }
     if (e.key === 'Enter' && e.target.classList?.contains('moments-comment-input')) {
       e.preventDefault();
       root.querySelector('[data-action="comment-send"]')?.click();
@@ -392,8 +403,7 @@ export function mountMoments(root, props = {}) {
       if (busyHer) { p.toast(`${p.name}正在发一条，稍等一下`); return; }
       composingMine = false;
       postMenuOpen = true;
-      render();
-      root.querySelector('.moments-postmenu')?.scrollIntoView?.({ block: 'start' });
+      render(); // 底部 sheet fixed 贴底，不滚屏找它
     },
     async postNow() { await postHer(); },
     update(nextProps) {

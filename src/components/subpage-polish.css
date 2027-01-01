@@ -993,3 +993,43 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .mem-health__note--warn{
   background:transparent;padding:0;margin-top:4px;
   font-size:var(--wx-sub-size);font-weight:400;color:var(--wx-gray);line-height:1.45}
+/* 2 相机选择：微信底部 action sheet + 全屏 dim，取消独立组 */
+.moments-sheet-mask{
+  position:fixed;inset:0;z-index:var(--z-dialog,80);
+  background:var(--overlay);display:flex;flex-direction:column;justify-content:flex-end;
+  padding:0 8px calc(var(--safe-b) + 8px);box-sizing:border-box}
+.moments-postmenu{
+  display:flex;flex-direction:column;gap:8px;margin:0;background:transparent;
+  border-radius:0;overflow:visible;box-shadow:none;
+  animation:moments-sheet-up .22s var(--ease-out,ease-out)}
+@keyframes moments-sheet-up{from{transform:translateY(24px);opacity:.4}to{transform:none;opacity:1}}
+.moments-postmenu__group{background:var(--surface);border-radius:12px;overflow:hidden}
+.moments-postmenu__item{
+  display:block;width:100%;min-height:56px;border:0;background:var(--surface);
+  color:var(--text);font-size:16px;cursor:pointer;text-align:center}
+.moments-postmenu__item:active{background:var(--press-bg)}
+.moments-postmenu__group .moments-postmenu__item+.moments-postmenu__item{
+  border-top:var(--wx-hairline-w) solid var(--wx-hairline)}
+.moments-postmenu__item--cancel{
+  border-radius:12px;font-weight:600;color:var(--text)}
+@media (prefers-reduced-motion:reduce){.moments-postmenu{animation:none}}
+/* 3 朋友圈封面：暮色远山（天空/落日/两层山脊），高度 300→240 */
+.moments-cover{height:240px}
+.moments-cover__art{
+  background:
+    radial-gradient(circle at 71% 60%,color-mix(in srgb,var(--fn-gold-1) 88%,var(--surface)) 0 24px,transparent 25px),
+    radial-gradient(circle at 71% 60%,color-mix(in srgb,var(--fn-gold-1) 42%,transparent) 0 58px,transparent 92px),
+    linear-gradient(180deg,
+      color-mix(in srgb,var(--wx-link) 76%,var(--text)) 0%,
+      var(--wx-link) 40%,
+      color-mix(in srgb,var(--brand) 52%,var(--wx-link)) 68%,
+      color-mix(in srgb,var(--fn-gold-1) 48%,var(--brand-2)) 100%)}
+.moments-cover__art::before,.moments-cover__art::after{
+  content:"";position:absolute;left:0;right:0;bottom:0;pointer-events:none}
+.moments-cover__art::before{
+  height:104px;background:color-mix(in srgb,var(--wx-link) 58%,var(--text));opacity:.5;
+  clip-path:polygon(0 62%,14% 38%,27% 55%,41% 26%,55% 48%,68% 30%,82% 52%,100% 36%,100% 100%,0 100%)}
+.moments-cover__art::after{
+  height:68px;background:color-mix(in srgb,var(--text) 74%,var(--wx-link));
+  clip-path:polygon(0 48%,18% 66%,34% 34%,52% 58%,66% 40%,84% 62%,100% 44%,100% 100%,0 100%)}
+.moments-cover__meta{z-index:2}
