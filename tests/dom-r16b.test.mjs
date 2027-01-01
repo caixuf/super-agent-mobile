@@ -197,8 +197,8 @@ test('R16 home needYou 小于分项和：取分项和下限，总数分项对账
   });
   assert.doesNotMatch(screen.textContent, /件事需要你/,
     '总数行已撤，分项各自落在服务行');
-  assert.match(screen.textContent, /记忆\[3条待确认\]/);
-  assert.match(screen.textContent, /日程提醒\[2条通知\] 有 2 件已逾期/);
+  assert.match(screen.textContent, /记忆\[待确认\]/);
+  assert.match(screen.textContent, /日程提醒\[通知\] 有 2 件已逾期/);
   home.destroy();
 });
 

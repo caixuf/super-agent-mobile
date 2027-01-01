@@ -416,9 +416,12 @@ export function mountHome(root, props) {
         key: c.id, goto: c.goto || 'home', systemKind: c.systemKind || '',
         icon: SYS_ICON[c.systemKind] || 'bell', name: c.name,
         prev: c.preview || '', previewKind: 'message',
+        // 徽标算术（波5二轮）：系统行改无数字红点，标题/Tab 总数
+        // 只算好友未读，行上红数与总数一眼对账；条数在预览/点开页明说。
         notice: c.unread > 0
-          ? (c.systemKind === 'memory' ? `[${c.unread}条待确认]` : `[${c.unread}条通知]`) : '',
-        time: c.timeLabel || '', badge: c.unread || 0, badgeKind: 'count',
+          ? (c.systemKind === 'memory' ? '[待确认]' : '[通知]') : '',
+        time: c.timeLabel || '', badge: c.unread || 0,
+        badgeKind: c.unread > 0 ? 'dot' : 'none', system: true,
       } : {
         key: `chat-${c.friendId || c.id}`, goto: 'chat',
         friendId: c.friendId || c.id, pin: !!c.pinned, muted: !!c.muted,
@@ -438,14 +441,16 @@ export function mountHome(root, props) {
         prev: p.counts.memoryCandidate > 0
           ? '她想确认一下，点开看看'
           : p.counts.memoryActive > 0 ? `记住了 ${p.counts.memoryActive} 件小事，点开看看` : '她记下的事都在这里，点开看看',
-        notice: p.counts.memoryCandidate > 0 ? `[${p.counts.memoryCandidate}条待确认]` : '',
-        badge: p.counts.memoryCandidate }]),
+        notice: p.counts.memoryCandidate > 0 ? '[待确认]' : '',
+        badge: p.counts.memoryCandidate, system: true,
+        badgeKind: p.counts.memoryCandidate > 0 ? 'dot' : 'none' }]),
       ...(sysKinds.has('schedule') ? [] : [{ key: 'tasks', goto: 'tasks', icon: 'cal', name: '日程提醒',
         prev: p.counts.tasksOverdue > 0
           ? `有 ${p.counts.tasksOverdue} 件已逾期，今日还剩 ${p.counts.tasksOpen} 件`
           : (p.counts.tasksOpen > 0 ? `今日还剩 ${p.counts.tasksOpen} 件` : '今天没有待办，安心'),
-        notice: p.counts.tasksOverdue > 0 ? `[${p.counts.tasksOverdue}条通知]` : '',
-        badge: p.counts.tasksOverdue }]),
+        notice: p.counts.tasksOverdue > 0 ? '[通知]' : '',
+        badge: p.counts.tasksOverdue, system: true,
+        badgeKind: p.counts.tasksOverdue > 0 ? 'dot' : 'none' }]),
     ];
     for (const r of rows) {
       const b = el('button', `home-row${r.pin ? ' home-row--pin' : ''} m-press-soft`);
@@ -457,7 +462,7 @@ export function mountHome(root, props) {
       b.dataset.search = `${r.name} ${r.prev}`;
       b.setAttribute('role', 'listitem');
       b.setAttribute('aria-label',
-        `${r.name}${r.prev ? `，${r.prev}` : ''}${r.time ? `，${r.time}` : ''}${r.badge > 0 ? `，${r.badge} 条未读` : ''}${r.muted ? '，已免打扰' : ''}${r.pin ? '，已置顶' : ''}`);
+        `${r.name}${r.prev ? `，${r.prev}` : ''}${r.time ? `，${r.time}` : ''}${r.badge > 0 ? (r.system ? '，有新提醒' : `，${r.badge} 条未读`) : ''}${r.muted ? '，已免打扰' : ''}${r.pin ? '，已置顶' : ''}`);
       if (r.avatar) {
         const aw = el('span', 'home-row__avwrap');
         const img = el('img', 'home-row__av');
@@ -483,7 +488,11 @@ export function mountHome(root, props) {
           const nm = r.name && !/^custom_/.test(r.name) ? r.name : '新朋友';
           aw.append(el('span', 'home-row__svc home-row__initial', nm.charAt(0)));
         }
-        if (r.badge > 0) {
+        if (r.badgeKind === 'dot' && r.badge > 0) {
+          const dot = el('span', 'home-row__avdot home-row__avdot--alert');
+          dot.setAttribute('aria-hidden', 'true');
+          aw.append(dot);
+        } else if (r.badge > 0) {
           aw.append(el('span', 'home-row__avbadge', String(Math.min(r.badge, 99))));
         }
         b.append(aw);

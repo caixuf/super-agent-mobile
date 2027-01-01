@@ -1,18 +1,17 @@
 /* proactive-speak-stop 主动出声轻量停播钮：出声期间临时胶囊，
-   浮 tabbar+composer 上方居中（bottom 7.75rem 清开两者，不遮
-   输入栏），z-index 在 toast 之下（toast 来了盖它不反盖），
-   结束即摘除。注释与实现同口径（波5修复后半理顺）。
+   输入栏上方右下贴边小钮（波5二轮：旧居中位正压最新气泡正文），
+   bottom 5.5rem 贴输入栏上沿、不遮输入栏，右贴边避开气泡文字区，
+   z-index 在 toast 之下（toast 来了盖它不反盖），结束即摘除。
    克制单钮：无卡面、无头像、无亲密度等非好友信息。 */
 .proactive-speak-stop {
   position: absolute;
-  left: 0; right: 0;
-  margin-inline: auto;
+  right: 12px;
   width: fit-content;
-  bottom: calc(var(--safe-b, 0px) + 7.75rem);
+  bottom: calc(var(--safe-b, 0px) + 5.5rem);
   z-index: calc(var(--z-toast, 90) - 1);
   display: inline-flex; align-items: center; gap: var(--space-1, .25rem);
   min-height: var(--tap, 44px);
-  padding: .35rem .95rem;
+  padding: .35rem .8rem;
   border: 1px solid var(--border);
   border-radius: 99px;
   background: var(--surface);

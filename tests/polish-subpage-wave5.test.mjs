@@ -320,7 +320,8 @@ test('波5修复后半·日程：明天/后天解析真落盘、改时间带日�
 test('波5修复后半·创建分组行/停播理顺/灰底', () => {
   const stop = read('src/components/proactive-speak-stop.css');
   assert.match(stop, /z-index: calc\(var\(--z-toast, 90\) - 1\)/, '停播在 toast 之下');
-  assert.match(stop, /bottom: calc\(var\(--safe-b, 0px\) \+ 7\.75rem\)/, '停播清开输入栏');
+  assert.match(stop, /bottom: calc\(var\(--safe-b, 0px\) \+ 5\.5rem\)/, '停播贴输入栏上沿');
+  assert.match(stop, /right: 12px/, '停播右下贴边不压气泡正文（波5二轮）');
   assert.match(wave5, /\.tasks__local\{flex:none\}/, '日程白面不拉伸');
   assert.match(wave5, /\.mem-panel__list\{background:transparent\}/, '记忆下半屏灰底');
   assert.match(wave5, /\.dots-hint\{background:transparent/, '提示不占白卡');

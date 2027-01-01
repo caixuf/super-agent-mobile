@@ -59,8 +59,8 @@ test('桃白消息列表：置顶她+服务行，真计数预览，无四宫格/
   assert.equal(screen.querySelector('.home-row .home-row__prev').textContent.trim(), '');
   const rows = screen.querySelectorAll('.home-row');
   assert.equal(rows.length, 3, '她+记忆/日程两服务行');
-  assert.match(rows[1].textContent, /记忆\[2条待确认\]/);
-  assert.match(rows[2].textContent, /日程提醒\[1条通知\] 有 1 件已逾期，今日还剩 3 件/);
+  assert.match(rows[1].textContent, /记忆\[待确认\]/);
+  assert.match(rows[2].textContent, /日程提醒\[通知\] 有 1 件已逾期，今日还剩 3 件/);
   assert.doesNotMatch(screen.textContent, /贴身秘书|连接主机|她的动态|件事需要你/);
   // 旧密度元素全删
   assert.equal(screen.querySelector('.home-grid'), null);
@@ -84,7 +84,7 @@ test('桃白消息预览变体 + 需要你分项差额明说 + 纯候选直达�
     onGoto: (r) => gotos.push(r),
   });
   assert.match(screen.textContent, /澜姐/);
-  assert.match(screen.textContent, /记忆\[2条待确认\]/,
+  assert.match(screen.textContent, /记忆\[待确认\]/,
     '候选数落在记忆服务行红字前缀，不再报总数行');
   home.update({
     counts: { memoryActive: 5, memoryCandidate: 2, tasksOpen: 0, tasksOverdue: 0, needYou: 2 },
