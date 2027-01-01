@@ -5,6 +5,7 @@
 // 与 conversations.js 行同形的信号供线A按 lastAt 混排，私密不带正文。
 // 零 DOM、零 storage，纯函数可测。
 import { formatMessageTime } from './conversations.js';
+import { isTaskOverdue } from '../app/counts.js';
 
 export function normalizeFriendId(id) {
   return typeof id === 'string' ? id.trim().slice(0, 64) : '';
@@ -164,7 +165,8 @@ export function buildSystemSignals({
     const m = /^(\d{1,2}):(\d{2})$/.exec(t.t || '');
     const [y, mo, d] = key.split('-').map(Number);
     const at = new Date(y, mo - 1, d, m ? Number(m[1]) : 9, m ? Number(m[2]) : 0).getTime();
-    sched.push({ title: t.b || t.title || '', at, overdue: at < nowMs });
+    // 逾期口径与日程页/角标单源（counts.js）：无时间待办永不逾期
+    sched.push({ title: t.b || t.title || '', at, overdue: isTaskOverdue(t, now) });
   }
   for (const r of Array.isArray(reminders) ? reminders : []) {
     if (!r || !['scheduled', 'due'].includes(r.status)) continue;
@@ -174,8 +176,9 @@ export function buildSystemSignals({
   if (sched.length) {
     sched.sort((a, b) => Math.abs(a.at - nowMs) - Math.abs(b.at - nowMs));
     const near = sched[0];
-    const dueCount = sched.filter((s) => s.overdue
-      || dateKeyOf(new Date(s.at)) === dateKeyOf(now)).length;
+    // 徽标单源（波5）：红徽标只数已逾期，与日程页逾期数同一数字；
+    // 今天还没到的待办不挂红（此前主界面 3 条 vs 日程页 2 条逾期打架）
+    const dueCount = sched.filter((s) => s.overdue).length;
     rows.push({
       id: 'sys-schedule', kind: 'system', systemKind: 'schedule',
       name: '日程提醒', goto: 'tasks',

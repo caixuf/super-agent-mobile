@@ -1,8 +1,8 @@
-// C10 日程 / 任务 / 需要你 — components/tasks.js
+// C10 日程 / 待办 — components/tasks.js
 // 契约: docs/frontend-components-contract.md §3 C10 / §2.3 / §2.4
 //
 // 职责: 今日进度(真完成率) · 本地待办 CRUD(添加解析 HH:MM 标题 / 勾选 /
-//       编辑 / 删除可撤销 / 逾期高亮) · 「需要你」聚合(候选记忆入口 +
+//       编辑 / 删除可撤销 / 逾期高亮) · 单列表(波5 删镜像区，候选记忆一行入口 +
 //       逾期任务, 计数经 onCountsChange 与角标对账) · 主机任务区
 //       (仅 sync 已配置时出现: loading 骨架 / 错误可重试 / 来源标注 / 只读) ·
 //       本地保存说明(系统通知未接入明说, 无假开关)。
@@ -20,7 +20,7 @@
 // 主机返回防御式解析(数组或 {tasks:[...]}, title/name/status 容错),
 // 失败显式报错不吞; 颜色只引用 C01 token(见 tasks.css)。
 import { fetchHostTasks as defaultFetchHostTasks } from '../api.js';
-import { el as h, icon as primIcon } from './primitives.js';
+import { el as h, icon as primIcon, dotsHintSeen, markDotsHintSeen, dotsHintRow } from './primitives.js';
 // 计数/到期/假种子公式唯一源在 src/app/counts.js（线 C 维护）：
 // 本组件只引用，不再双份实现（M1/M6）。
 import {
@@ -114,7 +114,7 @@ const HOST_STATUS = {
   done: ['已完成', 'ok'], completed: ['已完成', 'ok'], success: ['已完成', 'ok'], succeeded: ['已完成', 'ok'],
   running: ['进行中', 'accent'], in_progress: ['进行中', 'accent'], active: ['进行中', 'accent'],
   pending: ['待处理', 'warn'], queued: ['排队中', 'warn'], waiting: ['等待中', 'warn'], created: ['待处理', 'warn'],
-  blocked: ['被阻塞', 'danger'], needs_input: ['需要你', 'danger'], awaiting_input: ['需要你', 'danger'],
+  blocked: ['被阻塞', 'danger'], needs_input: ['等你确认', 'danger'], awaiting_input: ['等你确认', 'danger'],
   failed: ['失败', 'danger'], error: ['失败', 'danger'], cancelled: ['已取消', 'muted'], canceled: ['已取消', 'muted'],
 };
 function normalizeHost(payload) {
@@ -205,30 +205,14 @@ export function mountTasks(el, props = {}) {
       <span class="tasks__notice-tx"></span>
       <button type="button" class="tasks__notice-x" data-act="notice-x" aria-label="知道了，关闭说明">${iconSvg('x')}</button>
     </div>
-    <section class="tasks__need" aria-labelledby="${idPrefix}-need-h">
-      <div class="tasks__sec-head">
-        <h3 id="${idPrefix}-need-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('bell')}</span>需要你</h3>
-        <span class="tasks__badge" hidden></span>
-      </div>
-      <div class="tasks__need-body"></div>
-    </section>
+    <div class="tasks__hint-slot"></div>
     <section class="tasks__local" aria-labelledby="${idPrefix}-local-h">
       <div class="tasks__sec-head">
-        <h3 id="${idPrefix}-local-h" class="tasks__sec-h"><span class="tasks__ic">${iconSvg('check')}</span>待办</h3>
+        <h3 id="${idPrefix}-local-h" class="tasks__sec-h">待办</h3>
         <button type="button" class="tasks__text-btn" data-act="clear-done" hidden></button>
       </div>
+      <div class="tasks__cand" hidden></div>
       <div class="tasks__list-wrap"></div>
-      <form class="tasks__add" novalidate>
-        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带时间，如 18:30 健身</label>
-        <span class="tasks__field">
-          <span class="tasks__ic" aria-hidden="true">${iconSvg('plus')}</span>
-          <input id="${idPrefix}-new" class="tasks__input" type="text" maxlength="120"
-                 placeholder="加一条待办，如：18:30 健身" autocomplete="off" enterkeyhint="go">
-        </span>
-        <button type="submit" class="tasks__add-btn">添加</button>
-      </form>
-      <p class="tasks__form-err" role="alert" hidden></p>
-      <p class="tasks__feedback" role="status" aria-live="polite"></p>
     </section>
     <section class="tasks__host" aria-labelledby="${idPrefix}-host-h" hidden>
       <div class="tasks__sec-head">
@@ -241,6 +225,18 @@ export function mountTasks(el, props = {}) {
       <span class="tasks__undo-tx"></span>
       <button type="button" class="tasks__undo-btn" data-act="undo">撤销</button>
     </div>
+    <div class="tasks__addbar">
+      <p class="tasks__form-err" role="alert" hidden></p>
+      <p class="tasks__feedback" role="status" aria-live="polite"></p>
+      <form class="tasks__add" novalidate>
+        <label class="tasks__sr" for="${idPrefix}-new">添加待办，可带时间，如 18:30 健身</label>
+        <span class="tasks__field">
+          <input id="${idPrefix}-new" class="tasks__input" type="text" maxlength="120"
+                 placeholder="加一条待办，如：18:30 健身" autocomplete="off" enterkeyhint="go">
+        </span>
+        <button type="submit" class="tasks__add-btn">添加</button>
+      </form>
+    </div>
     <p class="tasks__sr" role="status" aria-live="polite" data-live></p>`;
   el.replaceChildren(root);
 
@@ -248,7 +244,7 @@ export function mountTasks(el, props = {}) {
   const refs = {
     title: $('.tasks__title'), date: $('.tasks__date'),
     notice: $('.tasks__notice'), noticeTx: $('.tasks__notice-tx'),
-    badge: $('.tasks__badge'), needSec: $('.tasks__need'), needBody: $('.tasks__need-body'),
+    cand: $('.tasks__cand'), hintSlot: $('.tasks__hint-slot'),
     clearDone: $('[data-act="clear-done"]'), listWrap: $('.tasks__list-wrap'),
     addForm: $('.tasks__add'), input: $('.tasks__input'),
     formErr: $('.tasks__form-err'), feedback: $('.tasks__feedback'),
@@ -319,41 +315,21 @@ export function mountTasks(el, props = {}) {
       : `还剩 ${c.tasksOpen} 条`;
   }
 
-  // ---- 渲染: 需要你(候选记忆 + 逾期) ----
-  function renderNeed(now) {
+  // ---- 渲染: 待确认记忆入口（波5：删镜像区，逾期只在单列表里出现一次；
+  // 候选记忆不是待办条目，保留一行入口直达记忆页确认）----
+  function renderCand() {
     const cand = candidateCount();
-    const overdue = tasks.filter((t) => isOverdue(t, now))
-      .sort((a, b) => dueAt(a) - dueAt(b));
-    const total = cand + overdue.length;
-    refs.badge.hidden = total === 0;
-    refs.badge.textContent = total > 99 ? '99+' : String(total);
-    refs.badge.setAttribute('aria-label', `共 ${total} 项需要你处理`);
-
-    refs.needSec.hidden = total === 0; // 空时整区不占屏（波3）
-    const frag = document.createDocumentFragment();
-    if (cand > 0) {
-      const row = h('button', 'tasks__need-row');
-      row.type = 'button';
-      row.dataset.act = 'goto-memory';
-      const tx = h('span', 'tasks__need-tx');
-      tx.append(h('b', '', `${cand} 条记忆待确认`),
-        h('small', '', '确认后才生效'));
-      row.append(iconSpan('brain', 'tasks__need-ic'), tx, iconSpan('chev', 'tasks__need-chev'));
-      frag.append(row);
-    }
-    for (const t of overdue) {
-      const row = h('div', 'tasks__need-row tasks__need-row--overdue');
-      const tx = h('span', 'tasks__need-tx');
-      tx.append(h('b', '', t.b), h('small', '', `${t.t} · ${relLabel(t, now)}`));
-      const doneBtn = h('button', 'tasks__need-done', '完成');
-      doneBtn.type = 'button';
-      doneBtn.dataset.act = 'toggle';
-      doneBtn.dataset.id = t.id;
-      doneBtn.setAttribute('aria-label', `标记完成：${t.b}`);
-      row.append(iconSpan('clock', 'tasks__need-ic'), tx, doneBtn);
-      frag.append(row);
-    }
-    refs.needBody.replaceChildren(frag);
+    refs.cand.hidden = cand === 0;
+    if (!cand) { refs.cand.replaceChildren(); return; }
+    const row = h('button', 'tasks__cand-row');
+    row.type = 'button';
+    row.dataset.act = 'goto-memory';
+    row.setAttribute('aria-label', `${cand} 条记忆待确认，点开去确认`);
+    const tx = h('span', 'tasks__need-tx');
+    tx.append(h('b', '', `${cand} 条记忆待确认`),
+      h('small', '', '确认后她才记住'));
+    row.append(iconSpan('brain', 'tasks__need-ic'), tx, iconSpan('chev', 'tasks__need-chev'));
+    refs.cand.replaceChildren(row);
   }
 
   // ---- 渲染: 本地待办列表 ----
@@ -418,19 +394,24 @@ export function mountTasks(el, props = {}) {
     if (menuId === t.id) {
       const menu = h('span', 'tasks__menu');
       menu.setAttribute('role', 'menu');
-      const editBtn = h('button', 'tasks__menu-item', '编辑');
-      editBtn.type = 'button';
-      editBtn.dataset.act = 'edit';
-      editBtn.dataset.id = t.id;
-      editBtn.setAttribute('role', 'menuitem');
-      editBtn.setAttribute('aria-label', `编辑：${t.b}`);
-      const delBtn = h('button', 'tasks__menu-item', '删除');
-      delBtn.type = 'button';
-      delBtn.dataset.act = 'delete';
-      delBtn.dataset.id = t.id;
-      delBtn.setAttribute('role', 'menuitem');
-      delBtn.setAttribute('aria-label', `删除：${t.b}`);
-      menu.append(editBtn, delBtn);
+      const mkItem = (act, label, aria) => {
+        const b = h('button', 'tasks__menu-item', label);
+        b.type = 'button';
+        b.dataset.act = act;
+        b.dataset.id = t.id;
+        b.setAttribute('role', 'menuitem');
+        b.setAttribute('aria-label', aria);
+        return b;
+      };
+      // 波5：「··」展开真能推迟/改时间，不再只有编辑/删除
+      menu.append(
+        ...(t.done ? [] : [
+          mkItem('postpone-hour', '推迟 1 小时', `推迟 1 小时：${t.b}`),
+          mkItem('postpone-tomorrow', '推迟到明天', `推迟到明天：${t.b}`),
+        ]),
+        mkItem('edit', '改时间', `改时间和标题：${t.b}`),
+        mkItem('delete', '删除', `删除：${t.b}`),
+      );
       ops.append(menu);
     }
 
@@ -611,10 +592,13 @@ export function mountTasks(el, props = {}) {
   }
 
   function renderAll(focusId = null) {
+    if (!dotsHintSeen() && tasks.length && !refs.hintSlot.childNodes.length) {
+      refs.hintSlot.append(dotsHintRow('点每条右边的 ··，可以推迟、改时间或删除'));
+    }
     const now = new Date();
     renderHead(now);
     renderProgress(now);
-    renderNeed(now);
+    renderCand();
     renderList(now, focusId);
     renderHost();
     refs.notice.hidden = !notice;
@@ -678,6 +662,31 @@ export function mountTasks(el, props = {}) {
     renderAll();
     emitCounts();
     feedback(t.done ? `已完成「${t.b}」` : `已恢复「${t.b}」为未完成`);
+  }
+
+  // 推迟（波5）：+1 小时以到期时刻为基准（已逾期/无时间则从现在起算）；
+  // 推迟到明天保留原时间（无时间记为明天随时），日期真落盘。
+  function postponeTask(id, mode) {
+    const t = tasks.find((x) => x.id === id);
+    if (!t || t.done) return;
+    const now = new Date();
+    if (mode === 'hour') {
+      const base = dueAt(t, now);
+      const from = base && base > now ? base : now;
+      const next = new Date(from.getTime() + 3600_000);
+      t.date = dateKey(next);
+      t.t = `${pad(next.getHours())}:${pad(next.getMinutes())}`;
+      persist(); renderAll(); emitCounts();
+      feedback(`「${t.b}」推迟到 ${t.date === dateKey(now) ? '' : `${next.getMonth() + 1}月${next.getDate()}日 `}${t.t}`);
+    } else {
+      const [y, mo, d] = String(t.date || dateKey(now)).split('-').map(Number);
+      const cur = new Date(y, (mo || 1) - 1, d || 1);
+      const base = cur > new Date(now.getFullYear(), now.getMonth(), now.getDate()) ? cur : now;
+      const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1);
+      t.date = dateKey(next);
+      persist(); renderAll(); emitCounts();
+      feedback(`「${t.b}」推迟到明天${t.t === '--:--' ? '' : ` ${t.t}`}`);
+    }
   }
 
   refs.addForm.addEventListener('submit', (e) => {
@@ -782,6 +791,7 @@ export function mountTasks(el, props = {}) {
     const { act, id } = btn?.dataset || {};
     if (act === 'menu' && !btn.disabled) {
       menuId = menuId === id ? null : id;
+      if (menuId) { markDotsHintSeen(); refs.hintSlot.replaceChildren(); }
       renderAll();
       return;
     }
@@ -792,6 +802,10 @@ export function mountTasks(el, props = {}) {
     }
     if (!btn || btn.disabled) return;
     if (act === 'toggle') toggleTask(id);
+    else if (act === 'postpone-hour' || act === 'postpone-tomorrow') {
+      menuId = null;
+      postponeTask(id, act === 'postpone-hour' ? 'hour' : 'tomorrow');
+    }
     else if (act === 'edit') { menuId = null; editingId = id; renderAll(); }
     else if (act === 'edit-cancel') { editingId = null; renderAll(); }
     else if (act === 'delete') {
@@ -843,7 +857,7 @@ export function mountTasks(el, props = {}) {
     const now = new Date();
     renderHead(now);
     renderProgress(now);
-    renderNeed(now);
+    renderCand();
     renderList(now);
     emitCounts();
   }, 60000);

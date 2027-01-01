@@ -1442,6 +1442,17 @@ export function createAssembly(ctx) {
       h?.openSearch?.();
     } else if (action === 'add-friend') {
       addFriend();
+    } else if (action === 'moments-post') {
+      // 朋友圈相机（波5）：确认后让她发一条（大模型生成，可能产生费用）
+      const ok = await confirmDialog({
+        title: '让她发一条动态？',
+        body: '她会自己想内容发一条，可能带配图，按你配的模型计费。',
+        okLabel: '发一条', cancelLabel: '先不',
+      });
+      if (!ok) return;
+      const h = await ensureComponent('moments');
+      await h?.postNow?.();
+      refreshCounts();
     } else if (action === 'add-menu') {
       const ok = await confirmDialog({
         title: '添加',

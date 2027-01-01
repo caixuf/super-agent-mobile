@@ -28,7 +28,7 @@ test('L1 正常态无技术胶囊，语义降级不占首屏，未配模型人�
   assert.equal(bar.hidden, true, '语义降级内部状态不占首屏');
   assert.match(phone.querySelector('.app-shell__drawer').textContent, /本地语义记忆/);
   store.set({ llmConfigured: false, llmSavedConfigured: false });
-  assert.match(bar.textContent, /模型还没配好 · 点这里陪我配好/);
+  assert.match(bar.textContent, /还没配模型，配好就能聊天 · 点这里陪我配好/);
   assert.doesNotMatch(bar.textContent, /API|语义模型|关键词兜底/);
   shell.destroy();
 });
@@ -90,10 +90,10 @@ test('朋友圈历史动态按 personaId 署名/头像/配图，当前晴晴不�
   const rows = screen.querySelectorAll('.moments-post');
   assert.equal(rows.length, 2);
   assert.match(rows[0].textContent, /晴晴/);
-  assert.match(rows[0].querySelector('.moments-post__photo').src, /qingchun-avatar/, '帖图与封面同图时换另一张（波3）');
+  assert.equal(rows[0].querySelector('.moments-post__photo'), null, '波5：帖图与封面同图不凑图');
   assert.match(rows[1].textContent, /小桃/, '历史动态保留小桃署名');
   assert.match(rows[1].querySelector('.moments-post__ava').src, /xiaotao-avatar/);
-  assert.match(rows[1].querySelector('.moments-post__photo').src, /xiaotao-card-crop/,
-    '历史配图按 personaId，不借当前晴晴 hero');
+  assert.equal(rows[1].querySelector('.moments-post__photo'), null,
+    '波5：无真配图纯文字，不借 hero 凑图');
   view.destroy();
 });

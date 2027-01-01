@@ -99,12 +99,12 @@ test('P3-1 三叠/四叠摘要全报、异常变化重置展开、单长段与�
   const shell = mountAppShell(phone, { store });
   const bar = () => phone.querySelector('.app-shell__modebar');
   assert.match(bar().querySelector('.is-stacked').textContent,
-    /记忆写入已暂停 · 模型还没配好/, '叠加短名全报不藏（语义降级已收抽屉）');
+    /记忆写入已暂停 · 没配模型/, '叠加短名全报不藏（语义降级已收抽屉）');
   dom.fire(bar().querySelector('.is-stacked'), 'click', {});
   assert.ok(bar().querySelector('.is-toggle'), '已展开');
   store.set({ online: false }); // 四叠：异常集合变化
   assert.match(bar().querySelector('.is-stacked').textContent,
-    /记忆写入已暂停 · 模型还没配好 · 现在没网/, '叠加短名全报');
+    /记忆写入已暂停 · 没配模型 · 现在没网/, '叠加短名全报');
   assert.equal(bar().querySelector('.is-toggle'), null,
     '异常变化重置折叠，高度预算不被旧展开态吃掉');
   // 单长段（私密已配置、无其它异常）：全文整行口径不变

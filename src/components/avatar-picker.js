@@ -85,7 +85,9 @@ export function mountAvatarPicker(root, props = {}) {
   profileView.hidden = true; createView.hidden = true; importView.hidden = true; addView.hidden = true;
   const bodyRoot = mode === 'assistant' ? wallView : root;
   let currentView = 'wall';
-  const VIEW_TITLES = { wall: null, profile: '', create: '新的朋友', import: '导入聊天记录', add: '添加朋友' };
+  // 波5 改名明说：创建页叫「描述生成新朋友」，与微信「新的朋友」（好友申请列表）明确区分；
+  // 通讯录功能行与添加页统一叫「添加朋友」。
+  const VIEW_TITLES = { wall: null, profile: '', create: '描述生成新朋友', import: '导入聊天记录', add: '添加朋友' };
   function showView(name) {
     currentView = name;
     wallView.hidden = name !== 'wall';
@@ -607,7 +609,7 @@ export function mountAvatarPicker(root, props = {}) {
         return b;
       };
       wallList.append(
-        fnRow('user-plus', '新的朋友', 'gold', () => { showView('add'); renderAdd(); }),
+        fnRow('user-plus', '添加朋友', 'gold', () => { showView('add'); renderAdd(); }),
         fnRow('users', '群聊', 'green', () => say('群聊还没开通，先一位位聊，她们都在', 'ok')),
       );
     }
@@ -635,13 +637,7 @@ export function mountAvatarPicker(root, props = {}) {
       const img = el('img', 'avatar-picker__friend-avatar');
       img.src = f.img; img.alt = ''; img.loading = 'lazy';
       avWrap.append(img);
-      if (unread > 0) {
-        const badge = el('i',
-          `avatar-picker__tile-badge${pref.muted ? ' avatar-picker__tile-badge--muted' : ''}`,
-          pref.muted ? '' : (unread > 99 ? '99+' : String(unread)));
-        badge.setAttribute('aria-hidden', 'true');
-        avWrap.append(badge);
-      }
+      // 波5：通讯录不挂未读徽标（微信式），未读数只在消息列表与 Tab 出现
       // 微信通讯录只有名字：人设标签不上表面
       row.append(avWrap, el('span', 'avatar-picker__friend-name', f.name));
       if (pref.muted) {
@@ -656,11 +652,14 @@ export function mountAvatarPicker(root, props = {}) {
     // 右侧字母索引
     const rail = el('nav', 'avatar-picker__index-rail');
     rail.setAttribute('aria-label', '字母索引');
-    for (const ini of initials) {
-      const b = el('button', 'avatar-picker__index-letter', ini);
+    for (const ini of [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ#']) {
+      const has = initials.includes(ini);
+      const b = el('button',
+        `avatar-picker__index-letter${has ? ' is-on' : ''}`, ini);
       b.type = 'button';
-      b.setAttribute('aria-label', `跳到 ${ini} 组`);
-      b.addEventListener('click', () => {
+      b.disabled = !has;
+      b.setAttribute('aria-label', has ? `跳到 ${ini} 组` : `${ini} 组暂无好友`);
+      if (has) b.addEventListener('click', () => {
         root.querySelector(`#contacts-group-${ini}`)
           ?.scrollIntoView?.({ block: 'start' });
       });
@@ -1130,17 +1129,11 @@ export function mountAvatarPicker(root, props = {}) {
     showView('create');
   }
   function stepsHead(step, title) {
+    // 波5：去胶囊步骤条，分组列表式——只留小字步序 + 标题
     const wrap = el('div', 'avatar-picker__steps');
+    wrap.append(el('p', 'avatar-picker__steps-kicker',
+      ['第 1 步 · 描述她', '第 2 步 · 选一张', '第 3 步 · 她来了'][step - 1] || ''));
     wrap.append(el('h2', 'avatar-picker__steps-title', title));
-    const row = el('div', 'avatar-picker__steps-row');
-    ['1 描述她', '2 生成候选', '3 定版'].forEach((label, i) => {
-      const s = el('span', 'avatar-picker__step', label);
-      s.dataset.on = String(i + 1 === step);
-      s.dataset.done = String(i + 1 < step);
-      row.append(s);
-      if (i < 2) row.append(el('i', 'avatar-picker__step-line'));
-    });
-    wrap.append(row);
     return wrap;
   }
   function renderCreate() {
@@ -1163,8 +1156,14 @@ export function mountAvatarPicker(root, props = {}) {
     desc.setAttribute('aria-label', '描述她');
     desc.value = createState.desc;
     desc.addEventListener('input', () => { createState.desc = desc.value; });
-    createView.append(nameInput, desc,
-      el('p', 'avatar-picker__hint', '描述越具体，她越像你想的那个人。'));
+    const nameRow = el('label', 'avatar-picker__form-row');
+    nameRow.append(el('span', 'avatar-picker__form-label', '名字'), nameInput);
+    const descRow = el('label', 'avatar-picker__form-row avatar-picker__form-row--col');
+    descRow.append(el('span', 'avatar-picker__form-label', '描述她'), desc);
+    const formGroup = el('div', 'avatar-picker__form-group');
+    formGroup.append(nameRow, descRow);
+    createView.append(formGroup,
+      el('p', 'avatar-picker__hint', '描述越具体，她越像你想的那个人。名字可以留空，她会自己起。'));
     createView.append(el('h3', 'avatar-picker__create-label', '性格（多选）'));
     const chips = el('div', 'avatar-picker__chips');
     for (const chip of PERSONALITY_CHIPS) {
@@ -1187,7 +1186,7 @@ export function mountAvatarPicker(root, props = {}) {
     voiceToggle.setAttribute('aria-expanded', String(createState.voiceOpen));
     voiceToggle.append(el('span', 'avatar-picker__voice-toggle-label', '声音'),
       el('span', 'avatar-picker__voice-toggle-val', VOICE_LABELS[createState.voiceStyle] || ''),
-      el('span', 'avatar-picker__voice-toggle-chev', createState.voiceOpen ? '收起' : '展开'));
+      el('span', `avatar-picker__voice-toggle-chev${createState.voiceOpen ? ' is-open' : ''}`, '›'));
     voiceToggle.addEventListener('click', () => {
       createState.voiceOpen = !createState.voiceOpen;
       renderCreate();
@@ -1229,13 +1228,15 @@ export function mountAvatarPicker(root, props = {}) {
     createView.append(voices);
     const cap = capability();
     const fee = el('p', 'avatar-picker__fee');
+    fee.id = 'create-fee-note';
     fee.textContent = cap.supported
-      ? `生成 4 张${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '按供应商计费'}，确认后才调用`
-      : '配好生图后可用，也可从相册选图';
+      ? `生成 4 张她的样子${Number.isFinite(deps.estimate(4, imageGenCfg())) ? `约 ¥${deps.estimate(4, imageGenCfg())}` : '按供应商计费'}，确认后才调用`
+      : '还没配能生图的模型，这条路走不通。可以从相册选一张她的样子，或去「我 → 模型」配好再来。';
     const goBtn = el('button', 'avatar-picker__gen-btn m-press',
-      createState.feeArmed ? '确认费用，生成候选图' : '让她生成候选图');
+      createState.feeArmed ? '确认费用，生成她的样子' : '生成她的样子');
     goBtn.type = 'button';
     goBtn.disabled = !cap.supported || createState.generating;
+    if (!cap.supported) goBtn.setAttribute('aria-describedby', 'create-fee-note');
     goBtn.addEventListener('click', async () => {
       if (!createState.desc.trim()) { say('先描述一下她是什么样的人', 'error'); desc.focus(); return; }
       if (!createState.feeArmed) {
@@ -1282,7 +1283,7 @@ export function mountAvatarPicker(root, props = {}) {
     createState.step = 2;
     createState.candidates = [];
     renderCreate();
-    say('正在生成她的候选图…', 'busy');
+    say('正在生成她的样子…', 'busy');
     try {
       const prompt = applyImagePreset(
         `${createState.desc.trim()}，成年女性，正面看镜头，半身像，干净背景，柔和光线，精致写真质感`);
@@ -1323,7 +1324,7 @@ export function mountAvatarPicker(root, props = {}) {
         const b = el('button', 'avatar-picker__tile avatar-picker__pick-tile m-press-soft');
         b.type = 'button';
         b.dataset.on = String(i === createState.selected);
-        b.setAttribute('aria-label', `候选图 ${i + 1}${i === createState.selected ? '，已选' : ''}`);
+        b.setAttribute('aria-label', `第 ${i + 1} 张${i === createState.selected ? '，已选' : ''}`);
         const img = el('img', 'avatar-picker__tile-img');
         img.src = src; img.alt = '';
         const check = el('span', 'avatar-picker__tile-mark');
@@ -1410,7 +1411,7 @@ export function mountAvatarPicker(root, props = {}) {
     const persona = createState.persona;
     createView.append(stepsHead(3, '她来了'));
     if (!persona) {
-      createView.append(el('p', 'avatar-picker__hint', '她还没定版，回上一步选一张图。'));
+      createView.append(el('p', 'avatar-picker__hint', '还没选好她的样子，回上一步选一张图。'));
       return;
     }
     const hero = el('section', 'avatar-picker__done-hero');
@@ -1425,7 +1426,7 @@ export function mountAvatarPicker(root, props = {}) {
       el('small', 'avatar-picker__friend-flag', '新好友'));
     createView.append(nameRow,
       el('p', 'avatar-picker__hint',
-        `${persona.concept}。锚点已锁定，以后生图都是这张脸。`));
+        `${persona.concept}。她的样子记住了，以后都是这张脸。`));
     createView.append(el('p', 'avatar-picker__done-bubble',
       `“${createState.greeting}”`));
     const row = el('div', 'avatar-picker__done-actions');

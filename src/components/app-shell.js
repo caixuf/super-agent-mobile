@@ -155,6 +155,8 @@ export function mountAppShell(root, props) {
   const plusBtn = mkTopBtn('app-shell__plusbtn', '添加', 'plus-circle', 'add-menu');
   plusBtn.setAttribute('aria-haspopup', 'menu');
   const addFriendBtn = mkTopBtn('app-shell__addfriendbtn', '添加朋友', 'user-plus', 'add-friend');
+  // 朋友圈相机入口（波5 沉浸导航）：点按经装配层让她发一条
+  const cameraBtn = mkTopBtn('app-shell__camerabtn', '让她发一条动态', 'camera', 'moments-post');
   const topSpacerL = el('span', 'app-shell__topspacer'); topSpacerL.setAttribute('aria-hidden', 'true');
   const topSpacerR = el('span', 'app-shell__topspacer'); topSpacerR.setAttribute('aria-hidden', 'true');
   // 聊天顶栏（屏 02/36）：返回 < 她+在线态 电话 …；动作经
@@ -189,6 +191,7 @@ export function mountAppShell(root, props) {
     backBtn.hidden = subviewTitle === null && !!tabBtns[route];
     searchBtn.hidden = plusBtn.hidden = !(subviewTitle === null && route === 'home');
     addFriendBtn.hidden = !(subviewTitle === null && route === 'avatar');
+    cameraBtn.hidden = route !== 'moments';
     topSpacerL.hidden = subviewTitle !== null || !tabBtns[route];
     topSpacerR.hidden = !(subviewTitle === null && (route === 'discover' || route === 'me'));
   });
@@ -206,7 +209,7 @@ export function mountAppShell(root, props) {
   moreBtn.append(icon('more'));
   moreBtn.addEventListener('click', () => props.onChatAction?.('more'));
   drawerBtn.hidden = true; themeBtn.hidden = true; // 抽屉入口在「我」页，主题在设置，顶栏照微信不挂
-  topbar.append(topSpacerL, backBtn, pageTitle, avatar, who, searchBtn, plusBtn, addFriendBtn, callBtn, moreBtn, topSpacerR, drawerBtn, themeBtn);
+  topbar.append(topSpacerL, backBtn, pageTitle, avatar, who, searchBtn, plusBtn, addFriendBtn, cameraBtn, callBtn, moreBtn, topSpacerR, drawerBtn, themeBtn);
   $('#topbarMount').replaceChildren(topbar);
   themeBtn.addEventListener('click', () => onThemeToggle());
   // 点头像出完整形象进互动页（用户定版入口）
@@ -375,7 +378,7 @@ export function mountAppShell(root, props) {
     if (!privateSaved && !s.llmConfigured) {
       if (s.llmSavedConfigured) {
         segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型没生效', tx: '模型配好了但没生效 · 点这里去看看', action: 'me', meView: 'model' });
-      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '模型还没配好', tx: '模型还没配好 · 点这里陪我配好', action: 'me', meView: 'model' });
+      } else segs.push({ ic: 'sparkles', cls: 'is-warn', short: '没配模型', tx: '还没配模型，配好就能聊天 · 点这里陪我配好', action: 'me', meView: 'model' });
     }
     if (!s.online) segs.push({ ic: 'wifi-off', short: '现在没网', tx: '现在没网 · 本地记忆照常可用', cls: 'is-warn' });
     // 语义降级是内部状态（L1/2026-12-22 口径）：首屏不展示，
@@ -456,10 +459,10 @@ export function mountAppShell(root, props) {
   function placeholderStats(route, s) {
     const c = s.counts || {};
     if (route === 'memory') return `已记住 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0}`;
-    if (route === 'tasks' || route === 'secretary') return `待办 ${c.tasksOpen ?? 0} · 已逾期 ${c.tasksOverdue ?? 0} · 需要你 ${c.needYou ?? 0}`;
+    if (route === 'tasks' || route === 'secretary') return `待办 ${c.tasksOpen ?? 0} · 已逾期 ${c.tasksOverdue ?? 0} · 等你处理 ${c.needYou ?? 0}`;
     if (route === 'connect') return `主机${s.syncConfigured ? '已配置' : '未配置'}`;
     if (route === 'me') return `${s.llmSavedConfigured || s.llmConfigured ? `模型已配置${s.privateMode ? '（私密模式暂停远程）' : s.modelName ? ` ${s.modelName}` : ''}` : '模型未配置'} · 主机同步${s.syncConfigured ? '已配置' : '未配置'}`;
-    return `记忆 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0} · 待办 ${c.tasksOpen ?? 0} · 需要你 ${c.needYou ?? 0}`;
+    return `记忆 ${c.memoryActive ?? 0} · 待确认 ${c.memoryCandidate ?? 0} · 待办 ${c.tasksOpen ?? 0} · 等你处理 ${c.needYou ?? 0}`;
   }
   function renderPlaceholder(route) {
     const st = screenState[route];
@@ -684,6 +687,7 @@ export function mountAppShell(root, props) {
       callBtn.hidden = moreBtn.hidden = !inChat;
       searchBtn.hidden = plusBtn.hidden = subviewTitle !== null || s.route !== 'home';
       addFriendBtn.hidden = subviewTitle !== null || s.route !== 'avatar';
+      cameraBtn.hidden = s.route !== 'moments';
       drawerBtn.hidden = themeBtn.hidden = true;
       topSpacerL.hidden = subviewTitle !== null || !isTab;
       topSpacerR.hidden = subviewTitle !== null || !(s.route === 'discover' || s.route === 'me');

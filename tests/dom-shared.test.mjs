@@ -222,7 +222,7 @@ test('核心链路：记住→面板→召回（DOM 级）+ update 早退 + 双�
   dom.fire(forms[0], 'submit');
   await tick();
   assert.match(root.textContent, /找到 1 条/);
-  assert.match(root.textContent, /相关度 90%/);
+  assert.doesNotMatch(root.textContent, /相关度/, '波5：相关度不上表面');
 
   // 双挂载 id 不撞
   const root2 = document.createElement('div');
@@ -283,7 +283,7 @@ test('memory-item/health 冒烟：update 早退、忘掉确认、计数一行', 
     onGotoCandidates: () => { goto++; },
   });
   // 波3：健康度仪表盘砍掉，顶部只留计数小字一行
-  assert.match(root.textContent, /已记住 3 条 · 待确认 2 条/);
+  assert.match(root.textContent, /已记住 3 条/); // 波5 计数一处，待确认在分段器徽标
   assert.doesNotMatch(root.textContent, /本地语义|本地占用|已忘掉记录|记忆健康度/);
   const healthHead = root.firstElementChild;
   health.update({ stats: { active: 3, candidate: 2, tombstones: 1, bytes: 2048 }, embed: { ready: true } });

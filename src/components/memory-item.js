@@ -6,25 +6,25 @@
 // 回调可返回 Promise；抛错或返回 false 时条目内显式报错。
 // item 字段以 memory.js 现结构为准：{id,text,kind,source,status,created,updated,hits,score?}
 // 用户文本一律 textContent / 文本节点渲染，禁止拼 innerHTML（契约 §2.3）。
-import { el, UNDO_WINDOW_MS } from './primitives.js';
+import { el, UNDO_WINDOW_MS, markDotsHintSeen } from './primitives.js';
 import { mountInlineConfirm } from './states.js';
 
 const SOURCE_LABEL = {
-  '手动': '手动添加',
-  manual: '手动添加',
-  '聊天': '对话记住',
-  chat: '对话记住',
-  'chat-rule': '对话记住',
-  '自动抽取': '对话里学到的',
-  '模型抽取': '对话里学到的',
-  'llm-extract': '对话里学到的',
-  dream: '自动整理',
-  doc: '文档参考',
-  '文档': '文档参考',
-  import: '导入',
-  sync: '同步',
-  '撤销恢复': '撤销恢复',
-  'undo-restore': '撤销恢复',
+  '手动': '你记的',
+  manual: '你记的',
+  '聊天': '聊天里记的',
+  chat: '聊天里记的',
+  'chat-rule': '聊天里记的',
+  '自动抽取': '聊天里学到的',
+  '模型抽取': '聊天里学到的',
+  'llm-extract': '聊天里学到的',
+  dream: '自动整理的',
+  doc: '文档里的',
+  '文档': '文档里的',
+  import: '导入的',
+  sync: '同步来的',
+  '撤销恢复': '撤销恢复的',
+  'undo-restore': '撤销恢复的',
 };
 
 // 祈使前缀剥离(R1 P1): 「记住我喜欢喝冰美式」进记忆本体的是「我喜欢喝冰美式」。
@@ -36,11 +36,6 @@ export function stripMemoryPrefix(text) {
   const stripped = t.replace(MEMORY_PREFIX_RE, '').trim();
   return stripped || t;
 }
-const KIND_LABEL = {
-  fact: '事实', preference: '偏好', doc: '文档', task: '任务碎片',
-  person: '人物', event: '事件', place: '地点', routine: '习惯', other: '其他',
-};
-
 /** 文档分类唯一口径（kind=doc 或 source 带 doc/文档/导入），panel 共用不私造。 */
 export function isDocItem(item) {
   return item.kind === 'doc' || /doc|文档|导入/.test(String(item.source || ''));
@@ -146,34 +141,24 @@ export function mountMemoryItem(root, props) {
     root.classList.toggle('mem-item--busy', busy);
     root.setAttribute('aria-busy', busy ? 'true' : 'false');
 
-    // ---- 头部：来源/类型/状态徽标 + 相关度 ----
-    const head = el('div', 'mem-item__head');
+    // ---- 波5 紧凑行：正文一行区 + 小字一行（来源·时间），行高收敛 64-72；
+    // 「··」与正文同行右置，相关度/类型标签不上表面 ----
     const doc = isDoc(item);
-    const src = el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''),
-      SOURCE_LABEL[item.source] || String(item.source || '记忆'));
-    head.append(src);
-    if (item.kind && KIND_LABEL[item.kind] && !(doc && item.kind === 'doc')) {
-      head.append(el('span', 'mem-item__badge mem-item__badge--kind', KIND_LABEL[item.kind]));
-    }
-    if (mode === 'candidate') {
-      head.append(el('span', 'mem-item__badge mem-item__badge--cand', '待确认'));
-    }
-    if (typeof item.score === 'number') {
-      const pct = Math.max(0, Math.min(100, Math.round(item.score * 100)));
-      head.append(el('span', 'mem-item__score', `相关度 ${pct}%`));
-    }
-    if (mode !== 'candidate' && !editing && !confirming) {
-      const menuBtn = el('button', 'mem-item__menu-btn', '··');
+    const menuBtn = (mode !== 'candidate' && !editing && !confirming)
+      ? el('button', 'mem-item__menu-btn', '··') : null;
+    if (menuBtn) {
       menuBtn.type = 'button';
       menuBtn.dataset.op = 'menu';
       menuBtn.disabled = busy;
       menuBtn.setAttribute('aria-label', `更多操作：${excerpt()}`);
       menuBtn.setAttribute('aria-haspopup', 'menu');
       menuBtn.setAttribute('aria-expanded', String(menuOpen));
-      menuBtn.addEventListener('click', () => { menuOpen = !menuOpen; render(); }, { signal });
-      head.append(menuBtn);
+      menuBtn.addEventListener('click', () => {
+        menuOpen = !menuOpen;
+        if (menuOpen) markDotsHintSeen();
+        render();
+      }, { signal });
     }
-    root.append(head);
 
     // ---- 正文 / 内联编辑 ----
     if (editing) {
@@ -216,7 +201,10 @@ export function mountMemoryItem(root, props) {
     } else {
       const p = el('p', 'mem-item__text' + (expanded ? ' mem-item__text--open' : ''));
       appendHighlighted(p, stripMemoryPrefix(item.text || ''), highlight);
-      root.append(p);
+      const row = el('div', 'mem-item__line');
+      row.append(p);
+      if (menuBtn) row.append(menuBtn);
+      root.append(row);
       // 长文展开：渲染后量测是否被截断
       requestAnimationFrame(() => {
         if (!root.isConnected || editing) return;
@@ -225,13 +213,13 @@ export function mountMemoryItem(root, props) {
           btn.type = 'button';
           btn.setAttribute('aria-expanded', 'false');
           btn.addEventListener('click', () => { expanded = true; render(); }, { signal });
-          p.after(btn);
+          row.after(btn);
         } else if (expanded && !root.querySelector('.mem-item__expand')) {
           const btn = el('button', 'mem-item__expand', '收起');
           btn.type = 'button';
           btn.setAttribute('aria-expanded', 'true');
           btn.addEventListener('click', () => { expanded = false; render(); }, { signal });
-          p.after(btn);
+          row.after(btn);
         }
       });
     }
@@ -268,17 +256,22 @@ export function mountMemoryItem(root, props) {
       }
     }
 
-    // ---- 元信息：时间 / 命中 ----
-    const meta = el('p', 'mem-item__meta');
-    const t = fmtRelAbsTime(item.updated || item.created);
-    if (t) {
-      const time = el('time', '', t.rel);
-      time.dateTime = new Date(item.updated || item.created).toISOString();
-      time.title = t.abs;
-      meta.append(time);
+    // ---- 小字行：来源 · 时间 · 被想起次数（待确认带状态字）----
+    if (!editing) {
+      const meta = el('p', 'mem-item__meta');
+      const bits = [SOURCE_LABEL[item.source] || String(item.source || '记忆')];
+      if (mode === 'candidate') bits.push('待确认');
+      const t = fmtRelAbsTime(item.updated || item.created);
+      meta.append(el('span', 'mem-item__badge' + (doc ? ' mem-item__badge--doc' : ''), bits.join(' · ')));
+      if (t) {
+        const time = el('time', '', ` · ${t.rel}`);
+        time.dateTime = new Date(item.updated || item.created).toISOString();
+        time.title = t.abs;
+        meta.append(time);
+      }
+      if (item.hits > 0) meta.append(el('span', '', ` · 被想起 ${item.hits} 次`));
+      root.append(meta);
     }
-    if (item.hits > 0) meta.append(el('span', '', ` · 被想起 ${item.hits} 次`));
-    if (meta.childNodes.length) root.append(meta);
 
     if (errorMsg) {
       const err = el('p', 'mem-item__error', errorMsg);
@@ -329,9 +322,9 @@ export function mountMemoryItem(root, props) {
         `确认记住：${excerpt()}`,
         () => run(() => cb.onApprove && cb.onApprove(item.id), '确认失败，再试一次')));
       ops.append(mkBtn('correct', '先纠正', 'mem-item__btn mem-item__btn--ghost',
-        `纠正候选：${excerpt()}`, () => { editing = true; render(); }));
+        `纠正这条：${excerpt()}`, () => { editing = true; render(); }));
       ops.append(mkBtn('reject', '拒绝', 'mem-item__btn mem-item__btn--ghost',
-        `拒绝候选：${excerpt()}`, () => { confirming = 'reject'; render(); }));
+        `拒绝这条：${excerpt()}`, () => { confirming = 'reject'; render(); }));
       root.append(ops);
     } else if (menuOpen) {
       const menu = el('div', 'mem-item__menu');

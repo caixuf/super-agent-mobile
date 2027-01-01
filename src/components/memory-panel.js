@@ -12,7 +12,7 @@ import { memory as defaultMemory, embedState } from '../memory.js';
 import { memoryWritePauseInfo } from '../modules/llm.js';
 import { mountMemoryItem, stripMemoryPrefix, isDocItem as isDoc } from './memory-item.js';
 import { mountMemoryHealth } from './memory-health.js';
-import { el, iconEl, mountSegmented, mountField, chip, UNDO_WINDOW_MS, bindScrollFade, refreshScrollFade } from './primitives.js';
+import { el, iconEl, mountSegmented, mountField, chip, UNDO_WINDOW_MS, bindScrollFade, refreshScrollFade, dotsHintSeen, dotsHintRow } from './primitives.js';
 import { toast as statesToast, renderEmpty, renderError, renderSkeleton } from './states.js';
 
 const PAGE = 20;
@@ -101,9 +101,9 @@ export function mountMemoryPanel(root, props = {}) {
     const sig = `${state.source}:${counts.personal}:${counts.doc}:${counts.all}`;
     if (sig === lastChipsSig) return;
     lastChipsSig = sig;
-    chips.innerHTML = [['personal', '个人事实'], ['doc', '文档参考'], ['all', '全部']]
+    chips.innerHTML = [['personal', '关于你'], ['doc', '文档'], ['all', '全部']]
       .map(([key, label]) => chip({
-        label, count: counts[key], selected: state.source === key, dataValue: key,
+        label, selected: state.source === key, dataValue: key,
       })).join('');
     refreshScrollFade(chips);
   }
@@ -126,9 +126,7 @@ export function mountMemoryPanel(root, props = {}) {
     },
   });
   const queryInput = searchField.input;
-  const searchBtn = el('button', 'mem-panel__pill', '搜索');
-  searchBtn.type = 'submit';
-  searchForm.append(searchMount, searchBtn);
+  searchForm.append(searchMount); // 单搜索栏（波5）：输入即搜，不再挂搜索钮表单
 
   const addForm = el('form', 'mem-panel__field-row');
   const addMount = el('div', 'mem-panel__field-mount');
@@ -149,12 +147,15 @@ export function mountMemoryPanel(root, props = {}) {
   meta.setAttribute('aria-live', 'polite');
   meta.tabIndex = -1;
 
+  const hintSlot = el('div', 'mem-panel__hint-slot');
   const listEl = el('div', 'mem-panel__list');
   const moreBtn = el('button', 'mem-panel__more', '加载更多');
   moreBtn.type = 'button';
   moreBtn.hidden = true;
 
-  root.append(healthMount, segMount, chips, searchForm, addForm, addErr, meta, listEl, moreBtn);
+  const addBar = el('div', 'mem-panel__addbar');
+  addBar.append(addErr, addForm);
+  root.append(healthMount, segMount, chips, searchForm, hintSlot, meta, listEl, moreBtn, addBar);
 
   // ---------- 数据 ----------
   function currentItems() {
@@ -255,10 +256,10 @@ export function mountMemoryPanel(root, props = {}) {
   function emptyState(kind) {
     const box = el('div', 'mem-panel__empty');
     const conf = {
-      'no-memory': ['还没有记住什么', '在上面手动记一条，或去聊天里说「记住我喜欢…」。', '去记一条', () => addInput.focus()],
+      'no-memory': ['还没有记住什么', '在下面记一条，或去聊天里说「记住我喜欢…」。', null, null],
       'no-candidate': ['没有待确认的', '和已记住的冲突或太像的，才会到这里等你确认。', null, null],
-      'no-doc': ['没有文档参考', '导入的文档会单独放在这里，不和个人事实混排。', null, null],
-      'no-result': [`没找到和「${state.query}」相关的记忆`, '换个说法试试，或清空搜索看全部。', '清空搜索', () => clearSearch()],
+      'no-doc': ['没有文档', '导入的文档会单独放在这里，不和关于你的事混在一起。', null, null],
+      'no-result': [`没找到和「${state.query}」相关的记忆`, '换个说法试试，或点搜索框右边的 × 看全部。', null, null],
     }[kind];
     renderEmpty(box, {
       icon: 'brain', title: conf[0], body: conf[1],
@@ -270,10 +271,8 @@ export function mountMemoryPanel(root, props = {}) {
   function renderList() {
     syncSeg(state.stats?.candidate || 0);
     syncChips();
-    addForm.hidden = state.tab === 'candidate';
+    addBar.hidden = state.tab === 'candidate';
     chips.hidden = state.docCount === 0 || state.tab === 'candidate';
-    searchBtn.disabled = state.searching;
-    searchBtn.textContent = state.searching ? '搜索中…' : '搜索';
 
     destroyItems();
     listEl.replaceChildren();
@@ -299,16 +298,9 @@ export function mountMemoryPanel(root, props = {}) {
 
     const items = currentItems();
     const shown = Math.min(state.visible, items.length);
-    if (state.searchResults) {
-      meta.textContent = items.length
-        ? `找到 ${items.length} 条 · 显示 ${shown} 条`
-        : '';
-    } else if (state.tab === 'candidate') {
-      meta.textContent = items.length ? `${items.length} 条待确认，确认后才生效` : '';
-    } else {
-      const scope = state.source === 'doc' ? '文档参考' : state.source === 'all' ? '全部记忆' : '个人事实';
-      meta.textContent = items.length ? `${scope} ${items.length} 条 · 显示 ${shown} 条` : '';
-    }
+    // 计数只留顶部一行（波5）：meta 只在搜索语境报结果数，其余不重复计数
+    meta.textContent = state.searchResults && items.length
+      ? `找到 ${items.length} 条` : '';
 
     if (!items.length) {
       const kind = state.searchResults ? 'no-result'
@@ -317,6 +309,9 @@ export function mountMemoryPanel(root, props = {}) {
       listEl.append(emptyState(kind));
       moreBtn.hidden = true;
       return;
+    }
+    if (!dotsHintSeen() && state.tab === 'active' && !hintSlot.childNodes.length) {
+      hintSlot.append(dotsHintRow('点每条右边的 ··，可以纠正或忘掉'));
     }
     mountSlice(items, 0, shown);
     moreBtn.hidden = shown >= items.length;
@@ -329,7 +324,6 @@ export function mountMemoryPanel(root, props = {}) {
     state.visible += PAGE;
     const to = Math.min(state.visible, items.length);
     mountSlice(items, from, to); // 只追加新一页，不重渲染已有条目
-    meta.textContent = meta.textContent.replace(/显示 \d+ 条/, `显示 ${to} 条`);
     moreBtn.hidden = to >= items.length;
     if (!moreBtn.hidden) moreBtn.textContent = `加载更多（还剩 ${items.length - to} 条）`;
   }, { signal });

@@ -23,8 +23,8 @@ export function mountMemoryHealth(root, props) {
     if (!stats) return;
     // 波3：砍健康度仪表盘+说明墙，顶部只留计数小字一行；
     // 只有真异常（只读/写入暂停/搜索降级）才多一行小字明说。
+    // 计数只留这一处（波5）；待确认数在分段器徽标上，不重复报
     const bits = [`已记住 ${stats.active ?? 0} 条`];
-    if (stats.candidate > 0) bits.push(`待确认 ${stats.candidate} 条`);
     if (docCount > 0) bits.push(`文档 ${docCount} 条`);
     const when = fmtTime(lastUpdated) || null;
     if (when) bits.push(`最近更新 ${when}`);

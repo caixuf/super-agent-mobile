@@ -68,7 +68,7 @@ function icon(name, cls) {
 export const PERMISSION_CATALOG = Object.freeze([
   {
     key: 'notifications', icon: 'bell', name: '通知提醒',
-    purpose: '到点的提醒和需要你确认的事，能第一时间喊你。',
+    purpose: '到点的提醒和等你确认的事，能第一时间喊你。',
     fallback: '不开也能用：提醒只在打开 App 时看得到，锁屏不会响。',
   },
   {
@@ -127,7 +127,7 @@ const TL_STATUS = {
   doing: { label: '跟进中', tone: 'accent' },
   waiting: { label: '等待中', tone: 'neutral' },
   failed: { label: '没办成', tone: 'danger' },
-  'need-you': { label: '需要你', tone: 'warn' },
+  'need-you': { label: '等你确认', tone: 'warn' },
 };
 
 const ITEM_CAP = 6;
@@ -472,7 +472,7 @@ export function mountSecretary(root, props = {}) {
     const stats = [
       { key: 'items', label: '今日事项', value: String(brief.counts.today), sub: brief.counts.overdue ? `${brief.counts.overdue} 件逾期` : brief.counts.untimed ? `${brief.counts.untimed} 件没定时间` : '未完成', warn: brief.counts.overdue > 0 },
       { key: 'items', label: '提醒待响', value: String(brief.counts.reminders), sub: '含日程提醒' },
-      { key: 'need', label: '需要你', value: String(brief.counts.needYou), sub: brief.counts.needYou ? '等你拍板' : '暂无待确认', warn: brief.counts.needYou > 0 },
+      { key: 'need', label: '等你确认', value: String(brief.counts.needYou), sub: brief.counts.needYou ? '等你拍板' : '暂无待确认', warn: brief.counts.needYou > 0 },
       {
         key: 'notif', label: '通知摘要',
         value: brief.counts.notifImportant == null ? '未接入' : String(brief.counts.notifImportant),
@@ -548,18 +548,18 @@ export function mountSecretary(root, props = {}) {
     return sec;
   }
 
-  // ---- 需要你 ----
+  // ---- 等你确认 ----
   function needYou() {
     const sec = el('section', 'sec-sec');
     sec.id = `${uid}-need`;
     sec.dataset.sec = 'need';
-    sec.setAttribute('aria-label', '需要你');
+    sec.setAttribute('aria-label', '等你确认');
     const badge = p.needYou.length ? chip(`${p.needYou.length} 件`, 'warn') : chip('已清零', 'ok');
-    sec.append(sectionHead('hand', '需要你', '只有你能拍板的事，我都攒在这里', badge));
+    sec.append(sectionHead('hand', '等你确认', '只有你能拍板的事，我都攒在这里', badge));
     if (!p.needYou.length) {
       const empty = el('div', 'sec-empty');
       empty.append(icon('check', 'sec-empty__ic'));
-      empty.append(el('p', '', '暂时没有需要你确认的事，放心忙你的。'));
+      empty.append(el('p', '', '暂时没有等你确认的事，放心忙你的。'));
       sec.append(empty);
       return sec;
     }
@@ -715,7 +715,7 @@ export function mountSecretary(root, props = {}) {
     if (!n.groups.length) {
       const empty = el('div', 'sec-empty');
       empty.append(icon('check', 'sec-empty__ic'));
-      empty.append(el('p', '', n.total ? '通知都看过了，没有需要你留意的。' : '暂时没有新通知，清净。'));
+      empty.append(el('p', '', n.total ? '通知都看过了，没有要你留意的。' : '暂时没有新通知，清净。'));
       sec.append(empty);
       return sec;
     }

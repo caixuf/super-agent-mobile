@@ -3,7 +3,7 @@
 // 生图默认开，费用明示可关），手动「让她发一条」按钮已移除。
 // 数据与动作全经 props.moments（装配层接 modules/moments.js），
 // 组件不直读 localStorage；动态文本全走 textContent。
-import { el, iconEl, fmtWhen } from './primitives.js';
+import { el, iconEl, fmtWhen, dotsHintSeen, markDotsHintSeen, dotsHintRow } from './primitives.js';
 import { MOMENT_KIND_LABEL, MOMENT_SCENES } from '../modules/moments.js';
 
 function normalize(props) {
@@ -51,11 +51,14 @@ export function mountMoments(root, props = {}) {
     const who = el('div', 'moments-cover__who');
     who.append(el('h2', 'moments-cover__name', p.userName));
     meta.append(who);
-    const coverAva = p.userAvatarSrc || p.avatarSrc;
-    if (coverAva) {
+    if (p.userAvatarSrc) {
       const ava = el('img', 'moments-cover__ava');
-      ava.src = coverAva; ava.alt = '';
+      ava.src = p.userAvatarSrc; ava.alt = '';
       meta.append(ava);
+    } else {
+      // 无用户头像用名字字牌，不借她的脸凑数（波5 同脸三连根治）
+      meta.append(el('span', 'moments-cover__ava moments-cover__ava--letter',
+        (p.userName || '我').slice(0, 1)));
     }
     sec.append(meta);
     return sec;
@@ -92,10 +95,11 @@ export function mountMoments(root, props = {}) {
     head.append(el('span', 'moments-post__name', authorName));
     body.append(head);
     body.append(el('p', 'moments-post__text', post.text));
-    let photoSrc = post.imageData || post.image || who.heroSrc || authorSrc || '';
-    if (photoSrc && photoSrc === p.heroSrc && authorSrc && authorSrc !== photoSrc) {
-      photoSrc = authorSrc; // 封面与帖图不同图（波3）
-    }
+    // 波5：帖图只用这条动态自己的配图；与封面/头像同图（旧兜底数据）
+    // 直接纯文字，不拿封面/头像凑同脸三连
+    const rawPhoto = post.imageData || post.image || '';
+    const photoSrc = rawPhoto && rawPhoto !== p.heroSrc && rawPhoto !== authorSrc
+      ? rawPhoto : '';
     if (photoSrc) {
       const img = el('img', 'moments-post__photo');
       img.src = photoSrc; img.alt = `${authorName}的动态配图`;
@@ -132,6 +136,15 @@ export function mountMoments(root, props = {}) {
       cmt.append(iconEl('chat', { size: 16 }));
       cmt.append(el('span', '', '评论'));
       menu.append(cmt);
+      const del = el('button', 'moments-menu__item');
+      del.type = 'button';
+      del.dataset.action = 'delete';
+      del.dataset.id = post.id;
+      del.setAttribute('role', 'menuitem');
+      del.setAttribute('aria-label', '删除这条动态');
+      del.append(iconEl('trash', { size: 16 }));
+      del.append(el('span', '', '删除'));
+      menu.append(del);
       acts.append(menu);
     }
     const dots = el('button', 'moments-dots', '··');
@@ -205,6 +218,9 @@ export function mountMoments(root, props = {}) {
       root.append(el('p', 'moments-warn', '动态数据有点损坏，先按空的显示，旧数据没有被覆盖。'));
     }
     if (!s.posts.length) root.append(emptyState());
+    else if (!dotsHintSeen()) {
+      root.append(dotsHintRow('点每条右边的 ··，可以赞、评论或删除'));
+    }
     s.posts.forEach((post, i) => {
       if (i > 0) root.append(el('div', 'moments-hr'));
       root.append(postRow(post));
@@ -225,6 +241,7 @@ export function mountMoments(root, props = {}) {
     const id = b.dataset.id;
     if (action === 'menu') {
       menuOpenId = menuOpenId === id ? '' : id;
+      if (menuOpenId) markDotsHintSeen();
       render();
       return;
     }
@@ -265,7 +282,7 @@ export function mountMoments(root, props = {}) {
       if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
       p.toast('她发好啦');
       render(); p.onCountsChange();
-      root.querySelector('.moments-post')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      root.querySelector('.moments-post')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     }
   }
 
@@ -301,6 +318,15 @@ export function mountMoments(root, props = {}) {
   render();
 
   return {
+    // 相机入口（波5）：壳顶栏相机钮经装配层调这里，走与原 post-now 同一真流程
+    async postNow() {
+      if (!p.moments) return;
+      const r = await p.moments.postNow();
+      if (!r.ok) { p.toast(r.message || '这条没发出去'); return; }
+      p.toast('她发好啦');
+      render(); p.onCountsChange();
+      root.querySelector('.moments-post')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    },
     update(nextProps) {
       if (destroyed) return;
       const prevId = p.currentId;

@@ -104,7 +104,7 @@ test('创建好友：招呼进线程、未读+1、addedAt 落账；删好友二�
   name.value = '江姐姐';
   name.dispatchEvent({ type: 'input' });
   const go = [...root.querySelectorAll('button')]
-    .find((b) => b.textContent.includes('让她生成候选图'));
+    .find((b) => b.textContent.includes('生成她的样子'));
   go.click();
   const confirm = [...root.querySelectorAll('button')]
     .find((b) => b.textContent.includes('确认费用'));

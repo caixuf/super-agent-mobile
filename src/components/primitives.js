@@ -451,6 +451,27 @@ export function fmtTime(at, now = new Date()) {
 /** 忘掉/拒绝撤销窗口唯一真源：确认文案与 toast timeout 同源生成（R3 体验 P2）。 */
 export const UNDO_WINDOW_MS = 10_000;
 
+// 「··」首次轻提示（波5 P1）：日程/记忆/朋友圈共用一个一次性标记，
+// 哪个子页先被看见就在哪页提示一次，点开任一「··」或关掉后全站不再出现。
+const DOTS_HINT_KEY = 'sa_hint_dots_v1';
+export function dotsHintSeen() {
+  try { return localStorage.getItem(DOTS_HINT_KEY) === '1'; } catch { return true; }
+}
+export function markDotsHintSeen() {
+  try { localStorage.setItem(DOTS_HINT_KEY, '1'); } catch { /* 存不上就下次再提示 */ }
+}
+/** 轻提示行 DOM（调用方决定文案与挂载位置，关闭钮自带标记已读）。 */
+export function dotsHintRow(text) {
+  const row = el('div', 'dots-hint');
+  row.setAttribute('role', 'note');
+  const x = el('button', 'dots-hint__x', '知道了');
+  x.type = 'button';
+  x.setAttribute('aria-label', '知道了，关闭提示');
+  x.addEventListener('click', () => { markDotsHintSeen(); row.remove(); });
+  row.append(el('span', 'dots-hint__tx', text), x);
+  return row;
+}
+
 // ---------------------------------------------------------------- 按钮
 // variant: primary（主 CTA）/ soft（浅色填充）/ ghost（描边）/ pill（小胶囊）
 //          danger（破坏性实心）/ danger-soft / text（纯文字）/ icon（44×44 图标钮）

@@ -566,3 +566,290 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 #screen-connect .prim-btn--danger-soft{
   color:var(--muted);background:var(--surface);border-color:var(--wx-hairline);
 }
+
+/* ===== 子界面波5 结构重做（2027-01-02，iOS 微信两席 UI6.6/体验6.9 返工）=====
+   P0 结构：日程单列表+输入贴底 / 记忆单搜索栏+添加贴底+紧凑行 /
+   通讯录摘徽标+底部留白+全字母索引 / 新朋友分组列表去步骤条 /
+   朋友圈沉浸导航+相机+封面出血。P1：「··」统一灰方块≥44 热区+
+   首次轻提示 / 红色语义表（见 tokens.css：红只给徽标·逾期·破坏性
+   确认，玫红只给主操作·选中）/ 死灰清零 / 徽标单源。
+   尺度全引用 --wx-* token（底 EDEDED/导航44/标题17 semibold/行56/
+   头像40/分割线0.5/圆角8/次级13 灰）。搜索框一律左对齐（P2 明说：
+   与通讯录/添加朋友一致，不用居中占位）。硬线：主消息界面零覆盖。 */
+
+/* ---- 全局 token 落地 ---- */
+.phone[data-route="avatar"] .app-shell__topbar,.phone[data-route="discover"] .app-shell__topbar,
+.phone[data-route="me"] .app-shell__topbar,.phone[data-route="tasks"] .app-shell__topbar,
+.phone[data-route="memory"] .app-shell__topbar,.phone[data-route="connect"] .app-shell__topbar,
+.phone[data-route="secretary"] .app-shell__topbar,.phone.is-secondary .app-shell__topbar{
+  min-height:calc(var(--safe-t) + var(--wx-nav-h));
+  border-bottom:var(--wx-hairline-w) solid var(--wx-hairline);
+}
+.phone[data-route="avatar"] .app-shell__pagetitle,.phone[data-route="discover"] .app-shell__pagetitle,
+.phone[data-route="me"] .app-shell__pagetitle,.phone.is-secondary .app-shell__pagetitle{
+  font-size:var(--wx-title-size);font-weight:600;
+}
+.settings__menu-row,.settings__entry-row,.avatar-picker__friend-row,.discover-row{
+  min-height:var(--wx-row-h,56px);
+}
+.avatar-picker__friend-avatar,.avatar-picker__fn-ic,.moments-post__ava{
+  width:var(--wx-avatar);height:var(--wx-avatar);border-radius:6px;
+}
+.settings__btn--primary,.settings__cta,.settings__btn--ghost,
+.avatar-picker__gen-btn,.avatar-picker__photo-btn,.tasks__add-btn,
+.mem-panel__pill,.moments-comment-send{border-radius:var(--wx-radius)}
+.avatar-picker__search-input,.mem-panel .prim-field__input,
+.tasks__input,.moments-comment-input{text-align:left}
+.avatar-picker__search-input::placeholder,.mem-panel .prim-field__input::placeholder,
+.tasks__input::placeholder{color:var(--wx-gray);opacity:1}
+
+/* ---- 「··」全站统一：灰方块视觉 + 44 热区 ---- */
+.tasks__menu-btn,.mem-item__menu-btn,.moments-dots{
+  position:relative;width:44px;height:44px;min-width:44px;min-height:44px;
+  border:0;background:transparent;cursor:pointer;flex:none;
+  color:var(--wx-gray);font-size:17px;font-weight:700;letter-spacing:2px;
+  display:grid;place-items:center;border-radius:var(--wx-radius);
+}
+.tasks__menu-btn::before,.mem-item__menu-btn::before,.moments-dots::before{
+  content:"";position:absolute;left:50%;top:50%;width:36px;height:26px;
+  transform:translate(-50%,-50%);border-radius:6px;
+  background:color-mix(in srgb,var(--wx-bg) 72%,var(--surface));
+}
+.tasks__menu-btn:active::before,.mem-item__menu-btn:active::before,
+.moments-dots:active::before{background:var(--press-bg)}
+.tasks__menu-btn,.mem-item__menu-btn,.moments-dots{z-index:1}
+.tasks__menu-btn::before,.mem-item__menu-btn::before,.moments-dots::before{z-index:-1}
+/* 首次轻提示（克制，一次性） */
+.dots-hint{
+  display:flex;align-items:center;gap:8px;margin:8px 16px 0;
+  padding:8px 8px 8px 12px;border-radius:var(--wx-radius);
+  background:color-mix(in srgb,var(--accent) 7%,var(--surface));
+  font-size:var(--wx-sub-size);color:var(--muted);
+}
+.dots-hint__tx{flex:1}
+.dots-hint__x{
+  min-height:44px;padding:0 10px;border:0;background:transparent;cursor:pointer;
+  color:var(--accent-text);font-size:var(--wx-sub-size);font-weight:600;
+}
+.moments .dots-hint{margin:12px 16px 0}
+
+/* ---- 日程：单列表 + 输入贴底 ---- */
+#phone>main#screen-tasks{padding:0;background:var(--wx-bg)}
+.tasks{display:flex;flex-direction:column;min-height:100%;padding:0}
+.tasks__local{flex:1}
+.tasks__cand{background:var(--surface);margin-top:8px}
+.tasks__cand[hidden]{display:none}
+.tasks__cand-row{
+  display:flex;align-items:center;gap:12px;width:100%;min-height:var(--wx-row-h,56px);
+  padding:8px 16px;border:0;background:transparent;cursor:pointer;text-align:left;
+  border-bottom:var(--wx-hairline-w) solid var(--wx-hairline);
+}
+.tasks__cand-row:active{background:var(--press-bg)}
+.tasks__cand-row .tasks__need-tx{flex:1;display:flex;flex-direction:column;gap:1px}
+.tasks__cand-row .tasks__need-tx b{font-size:16px;font-weight:400;color:var(--text)}
+.tasks__cand-row .tasks__need-tx small{font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.tasks__addbar{
+  position:sticky;bottom:0;z-index:10;margin-top:12px;
+  padding:8px 12px calc(var(--safe-b) + 10px);
+  background:var(--surface-glass);backdrop-filter:blur(18px) saturate(1.4);
+  -webkit-backdrop-filter:blur(18px) saturate(1.4);
+  border-top:var(--wx-hairline-w) solid var(--wx-hairline);
+}
+.tasks__add{margin:0;display:flex;gap:10px;align-items:center}
+.tasks__field{flex:1;min-height:44px;border-radius:var(--wx-radius);background:var(--surface);padding-left:12px;display:flex;align-items:center}
+.tasks__input{min-height:44px;font-size:16px;width:100%;border:0;background:transparent;color:var(--text)}
+.tasks__add-btn{min-height:44px;padding:0 18px;background:var(--accent);color:var(--on-accent);border:0;font-size:15px;font-weight:600}
+.tasks__addbar .tasks__form-err{margin:0 4px 6px;font-size:var(--wx-sub-size);color:var(--danger)}
+.tasks__addbar .tasks__feedback{margin:0 4px;font-size:var(--wx-sub-size);color:var(--muted)}
+.tasks__addbar .tasks__feedback:empty{display:none}
+/* 完成去红：勾选玫红=选中语义（扁平无渐变），逾期只红时间+小字 */
+.tasks__check-input:checked+.tasks__check-face{background:var(--accent);border-color:transparent;color:var(--on-accent)}
+.tasks__item.is-overdue{background:transparent}
+.tasks__item.is-overdue::before,.tasks__item.is-done::before{display:none}
+.tasks__item.is-overdue .tasks__time{color:var(--danger)}
+.tasks__chip--danger{background:transparent;color:var(--danger);padding:0;font-size:var(--wx-sub-size)}
+.tasks__menu{min-width:152px;border-radius:var(--wx-radius)}
+.tasks__undo{margin:12px 16px 0}
+
+/* ---- 记忆：单搜索栏 + 添加贴底 + 紧凑行 ---- */
+#phone>main#screen-memory{padding:0;background:var(--wx-bg)}
+.mem-panel{display:flex;flex-direction:column;min-height:100%;gap:10px;padding:0}
+.mem-panel__list{flex:1}
+.mem-panel__field-row{margin:0 16px}
+.mem-panel .prim-field__box{height:40px;min-height:40px;border-radius:var(--wx-radius);background:var(--surface)}
+.mem-panel__meta{padding:0 16px;font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.mem-panel__meta:empty{display:none}
+.mem-panel__addbar{
+  position:sticky;bottom:0;z-index:10;
+  padding:8px 12px calc(var(--safe-b) + 10px);
+  background:var(--surface-glass);backdrop-filter:blur(18px) saturate(1.4);
+  -webkit-backdrop-filter:blur(18px) saturate(1.4);
+  border-top:var(--wx-hairline-w) solid var(--wx-hairline);
+}
+.mem-panel__addbar[hidden]{display:none}
+.mem-panel__addbar .mem-panel__field-row{margin:0;display:flex;gap:10px;align-items:center}
+.mem-panel__addbar .mem-panel__field-mount{flex:1}
+.mem-panel__addbar .prim-field__box{height:44px;min-height:44px}
+.mem-panel__pill{height:44px;min-height:44px;min-width:64px;background:var(--accent);color:var(--on-accent);border:0;font-size:15px;font-weight:600}
+.mem-panel__addbar .mem-panel__form-err{margin:0 4px 6px;font-size:var(--wx-sub-size);color:var(--danger)}
+.mem-panel__more{margin:12px 16px}
+/* 条目行高收敛：正文(≤2行)+小字一行，目标 64-72 */
+.mem-item{padding:9px 8px 9px 16px;min-height:64px}
+.mem-item__line{display:flex;align-items:flex-start;gap:4px}
+.mem-item__text{
+  flex:1;font-size:16px;line-height:1.42;margin:0;padding-top:2px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.mem-item__text--open{-webkit-line-clamp:unset}
+.mem-item__menu-btn{margin-top:-6px;margin-right:0}
+.mem-item__meta{margin:2px 0 0;font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.mem-item__badge{font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.mem-item__expand{min-height:44px;color:var(--accent-text);background:transparent;border:0;padding:0;font-size:var(--wx-sub-size)}
+.mem-item__menu{top:44px;right:8px;border-radius:var(--wx-radius)}
+.mem-panel__empty{margin:0 16px;border-radius:var(--wx-radius)}
+
+/* ---- 通讯录：底部留白防截断 + 总数收尾 + 索引收敛 ---- */
+#phone>main#screen-avatar{padding:0;background:var(--wx-bg)}
+.avatar-picker__wall-view{padding-bottom:calc(var(--safe-b) + 92px)}
+.avatar-picker__friend-list{padding-bottom:8px}
+.avatar-picker__contacts-count{
+  margin:0;padding:18px 16px 8px;text-align:center;
+  font-size:var(--wx-sub-size);color:var(--wx-gray);background:var(--wx-bg);
+}
+.avatar-picker__group-head{font-size:var(--wx-sub-size);color:var(--wx-gray);padding:8px 16px 4px;background:var(--wx-bg)}
+.avatar-picker__index-rail{top:96px;right:0}
+.avatar-picker__index-letter{font-size:10px;font-weight:500;color:var(--wx-gray);width:28px}
+.avatar-picker__index-letter.is-on{color:var(--muted);font-weight:600}
+.avatar-picker__index-letter:disabled{opacity:.38;cursor:default}
+.avatar-picker__search-row{margin:8px 16px;border-radius:var(--wx-radius);background:var(--surface);min-height:40px}
+.avatar-picker__friend-row{padding-inline:16px}
+.avatar-picker__friend-name{font-size:16px}
+
+/* ---- 新朋友：分组列表 + chips 选中态 + chevron + CTA 出路 ---- */
+.avatar-picker__create-view{padding:12px 0 0;background:var(--wx-bg)}
+.avatar-picker__steps{padding:2px 16px 10px}
+.avatar-picker__steps-kicker{margin:0 0 2px;font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.avatar-picker__steps-title{margin:0;font-size:20px;font-weight:600;text-align:left}
+.avatar-picker__form-group{background:var(--surface)}
+.avatar-picker__form-row{
+  display:flex;align-items:center;gap:12px;min-height:var(--wx-row-h,56px);padding:8px 16px;
+}
+.avatar-picker__form-row+.avatar-picker__form-row{
+  background-image:linear-gradient(var(--wx-hairline),var(--wx-hairline));
+  background-size:calc(100% - 16px) var(--wx-hairline-w);
+  background-position:16px 0;background-repeat:no-repeat;
+}
+.avatar-picker__form-row--col{align-items:flex-start}
+.avatar-picker__form-label{flex:none;width:52px;font-size:16px;color:var(--text);padding-top:2px}
+.avatar-picker__form-row .avatar-picker__create-name{
+  flex:1;min-height:44px;margin:0;padding:0;border:0;border-radius:0;
+  background:transparent;box-shadow:none;font-size:16px;color:var(--text);
+}
+.avatar-picker__form-row .avatar-picker__create-desc{
+  flex:1;min-height:72px;margin:0;padding:2px 0;border:0;border-radius:0;
+  background:transparent;box-shadow:none;font-size:16px;line-height:1.5;color:var(--text);resize:none;
+}
+.avatar-picker__create-view .avatar-picker__hint{padding:8px 16px 0;margin:0;font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.avatar-picker__create-label{margin:18px 16px 8px;font-size:var(--wx-sub-size);font-weight:400;color:var(--wx-gray);letter-spacing:0}
+.avatar-picker__chips{padding:12px 16px;background:var(--surface);display:flex;flex-wrap:wrap;gap:8px}
+.avatar-picker__chip{
+  min-height:44px;padding:0 14px;border:var(--wx-hairline-w) solid var(--wx-hairline);
+  border-radius:99px;background:var(--surface);font-size:14px;color:var(--text);cursor:pointer;
+}
+.avatar-picker__chip[data-on="true"]{background:var(--accent);border-color:transparent;color:var(--on-accent);font-weight:600}
+.avatar-picker__chip[data-on="true"]::before{content:"✓ "}
+.avatar-picker__voice-toggle{
+  width:100%;min-height:var(--wx-row-h,56px);margin-top:18px;padding:0 16px;border:0;border-radius:0;
+  background:var(--surface);font-size:16px;display:flex;align-items:center;gap:8px;cursor:pointer;text-align:left;
+}
+.avatar-picker__voice-toggle-label{color:var(--text)}
+.avatar-picker__voice-toggle-val{margin-left:auto;color:var(--wx-gray);font-size:15px}
+.avatar-picker__voice-toggle-chev{color:var(--wx-gray);font-size:20px;line-height:1;transition:transform var(--dur-1) var(--ease-out)}
+.avatar-picker__voice-toggle-chev.is-open{transform:rotate(90deg)}
+.avatar-picker__voices{margin:0;border-radius:0;box-shadow:none;background:var(--surface)}
+.avatar-picker__create-actions{
+  position:sticky;bottom:0;margin-top:18px;padding:10px 16px calc(var(--safe-b) + 14px);
+  background:var(--surface-glass);backdrop-filter:blur(18px) saturate(1.4);
+  -webkit-backdrop-filter:blur(18px) saturate(1.4);
+  border-top:var(--wx-hairline-w) solid var(--wx-hairline);
+}
+.avatar-picker__fee{margin:0 0 10px;font-size:var(--wx-sub-size);color:var(--muted);line-height:1.55;text-align:left}
+.avatar-picker__gen-btn{min-height:50px;background:var(--accent);color:var(--on-accent);border:0;font-size:16px;font-weight:600;width:100%}
+.avatar-picker__gen-btn:disabled{
+  opacity:1;background:var(--surface-3);color:var(--muted);box-shadow:none;cursor:not-allowed;
+}
+.avatar-picker__photo-btn{min-height:48px;width:100%;margin-top:10px;border:0;background:var(--surface);font-size:15px;color:var(--text)}
+.avatar-picker__create-actions .avatar-picker__hint{padding:10px 0 0;text-align:center}
+
+/* ---- 朋友圈：沉浸导航压封面 + 相机 + 封面出血 + 帖间分割线 ---- */
+.phone[data-route="moments"] #topbarMount{
+  position:absolute;top:0;left:0;right:0;z-index:40;
+}
+.phone[data-route="moments"] .app-shell__topbar{
+  background:transparent;border-bottom:0;backdrop-filter:none;-webkit-backdrop-filter:none;
+  min-height:calc(var(--safe-t) + var(--wx-nav-h));
+}
+.phone[data-route="moments"] .app-shell__pagetitle{
+  font-size:var(--wx-title-size);font-weight:600;color:var(--on-cover);
+  text-shadow:0 1px 8px var(--shadow-ink-45);
+}
+.phone[data-route="moments"] .app-shell__backbtn,
+.phone[data-route="moments"] .app-shell__camerabtn{
+  color:var(--on-cover);filter:drop-shadow(0 1px 4px var(--shadow-ink-45));
+  width:44px;height:44px;min-width:44px;min-height:44px;
+}
+.phone[data-route="moments"] .app-shell__camerabtn{margin-left:auto}
+#phone>main#screen-moments{padding:0;background:var(--surface)}
+.moments{background:var(--surface);padding-bottom:48px}
+.moments-cover{height:300px;margin:0;border-radius:0;overflow:hidden;position:relative}
+.moments-cover__hero{width:100%;height:300px;object-fit:cover;display:block}
+.moments-cover__meta{position:absolute;right:16px;bottom:16px;display:flex;gap:12px;align-items:flex-end}
+.moments-cover__ava{width:64px;height:64px;border-radius:var(--wx-radius);border:2px solid var(--surface);box-shadow:var(--shadow-s);object-fit:cover}
+.moments-cover__ava--letter{
+  display:grid;place-items:center;background:var(--accent);color:var(--on-accent);
+  font-size:26px;font-weight:600;
+}
+.moments-cover__name{font-size:17px;font-weight:600;color:var(--on-cover);text-shadow:0 1px 8px var(--shadow-ink-45);padding-bottom:8px;margin:0}
+.moments-post{padding:16px;gap:12px}
+.moments-post__name{font-size:15px;font-weight:600;color:var(--wx-link)}
+.moments-hr{height:var(--wx-hairline-w);margin:0 0 0 68px;background:color-mix(in srgb,var(--text) 13%,var(--surface))}
+.moments-post__time{font-size:var(--wx-sub-size);color:var(--wx-gray)}
+.moments-comments{background:color-mix(in srgb,var(--wx-bg) 62%,var(--surface));border-radius:6px}
+.moments-comment b{color:var(--wx-link)}
+
+/* ---- 死灰清零：禁用/占位/次级一律 token 灰阶，不留无功能灰块 ---- */
+.avatar-picker__pick-link:disabled,.tasks__add-btn:disabled,.mem-panel__pill:disabled{
+  opacity:1;background:var(--surface-3);color:var(--muted);cursor:not-allowed;
+}
+.settings__menu-tx small,.settings__entry-sub,.discover-row__sub{
+  font-size:var(--wx-sub-size);color:var(--wx-gray);
+}
+
+/* 波5 目视修正（截图自查）：记忆列表不拉伸 / 菜单不被下一行盖 /
+   行高收敛 / 创建页操作区边距 / 徽标红语义统一 */
+#screen-memory .mem-panel{display:flex;flex-direction:column}
+.mem-panel__list{display:block;flex:1;background:var(--surface)}
+.mem-panel__list>article{display:block}
+.tasks__item{position:relative;min-height:var(--wx-row-h,56px);padding:6px 16px}
+.tasks__item:has(.tasks__menu){z-index:30}
+.tasks__menu{z-index:31}
+.tasks__item-main{display:flex;flex-direction:column;gap:0;min-width:0}
+.tasks__item-title{line-height:1.32}
+.tasks__item-meta{line-height:1.32;margin:0}
+.mem-item{position:relative}
+.mem-item:has(.mem-item__menu){z-index:30}
+.mem-item__menu{z-index:31}
+.dots-hint{padding:2px 4px 2px 12px;background:var(--surface)}
+.avatar-picker__create-actions{margin:18px 0 0}
+.avatar-picker__create-name::placeholder,.avatar-picker__create-desc::placeholder{
+  color:var(--wx-gray);font-weight:400;opacity:1;
+}
+.avatar-picker__add-list .avatar-picker__friend-row{padding-block:8px;min-height:var(--wx-row-h,56px)}
+/* 红色语义表落地：徽标一律红（--badge-bg），不再玫红冒充 */
+.app-shell__badge,.discover-row__dot{background:var(--badge-bg);color:var(--badge-text)}
+/* 菜单展开真可见：行 overflow visible（旧卡面 overflow:hidden 裁掉浮层） */
+.tasks__item,.mem-item{overflow:visible}
+.tasks__item{padding-block:5px}
+.mem-item__menu-btn{margin-top:-11px;margin-bottom:-11px}
+.tasks__menu,.mem-item__menu{background:var(--surface);opacity:1;box-shadow:var(--shadow-l)}
+.tasks__menu-item,.mem-item__menu-item{color:var(--text)}

@@ -171,13 +171,26 @@ body[data-theme="xiaotao"] {
   --input-border: var(--border-strong);
   --badge-bg: #d63a3a;
   --badge-text: #ffffff;
-  /* iOS 微信基线（波4 P0，子界面专用，主界面不引用） */
+  /* iOS 微信基线（波4 P0 + 波5 token 钉死，子界面专用，主界面不引用）
+   * 尺度：底 #EDEDED / 导航高 44 / 标题 17 semibold / 列表行 56 /
+   * 头像 40 / 分割线 0.5pt / 圆角 8 / 次级文字 13pt #888。
+   * 红色语义表（波5 P1，全站子界面遵守）：
+   *   红（--badge-bg / --danger）只给：未读徽标、逾期提示、破坏性确认；
+   *   玫红（--accent / --accent-text）只给：主操作按钮、选中态；
+   *   其余一律墨色/灰阶，一屏红点收敛到徽标+逾期两类。 */
   --wx-bg: #ededed;            /* 子界面灰底 */
   --wx-link: #576b95;          /* 朋友圈昵称/评论名 */
   --wx-menu-bg: #4c4c4c;       /* 朋友圈「··」深色浮层 */
   --wx-menu-text: #ffffff;
   --wx-gray: #888888;          /* 次级文字 13pt 灰 */
   --wx-hairline: rgb(0 0 0 / 0.08);
+  --wx-nav-h: 44px;            /* 导航栏高 */
+  --wx-title-size: 17px;       /* 导航标题（semibold） */
+  --wx-row-h: 56px;            /* 列表行高 */
+  --wx-avatar: 40px;           /* 列表头像 */
+  --wx-hairline-w: 0.5px;      /* 分割线 */
+  --wx-radius: 8px;            /* 子界面圆角 */
+  --wx-sub-size: 13px;         /* 次级文字字号 */
   --overlay: rgb(27 21 24 / 0.44);
   --skeleton: #e9e2e0;
   --skeleton-shine: rgb(255 255 255 / 0.65);
@@ -281,6 +294,13 @@ body[data-theme="nova"] {
   --wx-menu-text: #ffffff;
   --wx-gray: #9a8f94;
   --wx-hairline: rgb(243 236 238 / 0.10);
+  --wx-nav-h: 44px;
+  --wx-title-size: 17px;
+  --wx-row-h: 56px;
+  --wx-avatar: 40px;
+  --wx-hairline-w: 0.5px;
+  --wx-radius: 8px;
+  --wx-sub-size: 13px;
   --overlay: rgb(10 6 8 / 0.62);
   --skeleton: #2c2126;
   --skeleton-shine: rgb(255 255 255 / 0.10);

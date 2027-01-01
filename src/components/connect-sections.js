@@ -100,7 +100,7 @@ function latencyLabel(ms) {
 
 const TASK_META = Object.fromEntries([
   ['queued', '排队中', 'neutral', 'clock'], ['running', '进行中', 'accent', 'activity'],
-  ['need-you', '需要你', 'warn', 'bell'], ['done', '已完成', 'ok', 'check-circle'],
+  ['need-you', '等你确认', 'warn', 'bell'], ['done', '已完成', 'ok', 'check-circle'],
   ['failed', '失败了', 'danger', 'x-circle'],
 ].map(([k, label, tone, icon]) => [k, { label, tone, icon }]));
 
@@ -495,7 +495,7 @@ export function renderNeedYou(ctx, st) {
   if (!items.length) return '';
   const stale = st !== 'connected';
   return `<section class="connect__need" aria-labelledby="${uid}-need-h">
-    ${secHead(`${uid}-need-h`, `${xicon('bell', 18)}需要你 ${badge({ count: items.length, tone: 'warn' })}`,
+    ${secHead(`${uid}-need-h`, `${xicon('bell', 18)}等你确认 ${badge({ count: items.length, tone: 'warn' })}`,
       stale ? '主机离线，先看个大概' : '主机在等你拍板')}
     <ul class="connect__need-list">
       ${items
@@ -503,7 +503,7 @@ export function renderNeedYou(ctx, st) {
           const busy = ui.needYouBusy.has(n.id);
           return `<li class="connect__need-item">
           <div class="connect__need-main">
-            <b>${esc(n.title || '需要你确认')}</b>
+            <b>${esc(n.title || '等你确认')}</b>
             ${n.detail ? `<p>${esc(n.detail)}</p>` : ''}
             <small>${esc(n.kind || '确认')}${fmtWhen(n.at) ? ` · ${fmtWhen(n.at)}` : ''}${stale ? ' · 离线缓存' : ''}</small>
           </div>

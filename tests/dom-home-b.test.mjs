@@ -235,7 +235,7 @@ test('异常细提示：正常零占屏，离线/未配置/私密人话细提示
   assert.equal(bar().hidden, false);
   assert.match(bar().textContent, /现在没网 · 本地记忆照常可用/);
   store.set({ online: true, llmConfigured: false, llmSavedConfigured: false, modelName: null });
-  assert.match(bar().textContent, /模型还没配好 · 点这里陪我配好/);
+  assert.match(bar().textContent, /还没配模型，配好就能聊天 · 点这里陪我配好/);
   assert.doesNotMatch(bar().textContent, /API|语义模型|关键词兜底/, '首屏无技术术语');
   store.set({
     llmSavedConfigured: true, privateMode: true, modelName: 'deepseek-chat',

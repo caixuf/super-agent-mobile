@@ -34,7 +34,7 @@ test('波3静态闸：iOS细节+贴边+吸底，主界面零覆盖', () => {
     'toast 顶部落位不遮底部操作行');
 });
 
-test('日程：无进度卡/保存墙/需要你空卡，工程词不上表面', async () => {
+test('日程：无进度卡/保存墙/镜像区（波5 单列表），工程词不上表面', async () => {
   dom.localStorage.clear();
   dom.localStorage.setItem('sa_tasks_v1', JSON.stringify([
     { id: 't1', t: '18:30', b: '健身', s: '', done: false, date: '2099-01-01' },
@@ -46,7 +46,7 @@ test('日程：无进度卡/保存墙/需要你空卡，工程词不上表面', 
   assert.match(root.textContent, /健身/);
   assert.equal(root.querySelector('.tasks__progress'), null);
   assert.equal(root.querySelector('.tasks__save-note'), null);
-  assert.equal(root.querySelector('.tasks__need').hidden, true, '需要你空区整区隐藏');
+  assert.equal(root.querySelector('.tasks__need'), null, '波5：镜像区整区删除，只留单列表');
   assert.doesNotMatch(root.textContent, /本地|主机|杀进程|未接入|今日进度|暂时没有需要你/);
   h.destroy();
 });
@@ -59,7 +59,8 @@ test('记忆：计数一行，无健康度仪表盘与说明墙', async () => {
     stats: { active: 12, candidate: 1, tombstones: 3, bytes: 4096 },
     embed: { ready: true }, docCount: 2, lastUpdated: Date.now(),
   });
-  assert.match(root.textContent, /已记住 12 条 · 待确认 1 条 · 文档 2 条/);
+  assert.match(root.textContent, /已记住 12 条 · 文档 2 条/);
+  assert.doesNotMatch(root.textContent, /待确认/, '波5：计数只留一处，待确认数在分段器徽标');
   assert.doesNotMatch(root.textContent, /健康度|本地|占用|已忘掉/);
   assert.equal(root.querySelectorAll('p').length, 1, '只一行');
   h.destroy();
@@ -83,8 +84,8 @@ test('朋友圈：无兜底表面字，封面与帖图不同图', async () => {
   });
   assert.doesNotMatch(root.textContent, /离线兜底|预设图/);
   assert.ok(root.querySelector('.moments-cover__hero').src.endsWith('assets/hero.jpg'));
-  assert.ok(root.querySelector('.moments-post__photo').src.endsWith('assets/avatar.jpg'),
-    '帖图与封面同源时换另一张资产');
+  assert.equal(root.querySelector('.moments-post__photo'), null,
+    '波5：帖图与封面同图时纯文字，不凑同脸三连');
   h.destroy();
 });
 
@@ -109,7 +110,7 @@ test('toast 换页清 + 横幅子页隐藏 + 子页收底栏', async () => {
   assert.equal(bar.hidden, true, '朋友圈子页横幅隐藏');
   assert.equal(document.body.querySelectorAll('.states-toast').length, 0, '换页清 toast 不串页');
   shell.navigate('avatar');
-  document.dispatchEvent({ type: 'sa:subview', detail: { title: '新的朋友' } });
+  document.dispatchEvent({ type: 'sa:subview', detail: { title: '描述生成新朋友' } });
   assert.equal(phone.classList.contains('is-subview'), true, '子页收底栏类');
   assert.equal(bar.hidden, true, '生成子页横幅隐藏');
   document.dispatchEvent({ type: 'sa:subview', detail: { title: null } });

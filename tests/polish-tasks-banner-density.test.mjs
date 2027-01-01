@@ -61,8 +61,8 @@ test('模型横幅常驻去重：只有壳 modeBar 一处，聊天/我页无第�
   assert.doesNotMatch(read('src/components/chat-stream.css'), /guide-card|guide-cta/);
   // 文案真源只在壳一处（发送回执/空态人话不算横幅，不在此闸）
   const shellJs = read('src/components/app-shell.js');
-  assert.match(shellJs, /模型还没配好 · 点这里陪我配好/);
-  assert.doesNotMatch(settingsJs, /模型还没配好 · 点这里陪我配好/);
+  assert.match(shellJs, /还没配模型，配好就能聊天 · 点这里陪我配好/);
+  assert.doesNotMatch(settingsJs, /还没配模型，配好就能聊天 · 点这里陪我配好/);
 });
 
 test('横幅点按深链：未配模型直达模型 API 子页，不落我根页', () => {
@@ -75,7 +75,7 @@ test('横幅点按深链：未配模型直达模型 API 子页，不落我根页
     counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, needYou: 0 },
   });
   const seg = phone.querySelector('.app-shell__modebar button');
-  assert.match(seg.textContent, /模型还没配好/);
+  assert.match(seg.textContent, /还没配模型/);
   dom.fire(seg, 'click', {});
   assert.equal(store.get().route, 'me');
   assert.deepEqual(visibleViews(phone.querySelector('#screen-me')), ['模型 API'],

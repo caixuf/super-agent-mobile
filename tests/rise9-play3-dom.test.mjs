@@ -32,7 +32,7 @@ function openCompanion(root) {
     '陪伴区已展开');
 }
 
-test('未读角标攒在被冷落形象头像上 + 设置文案阈值同口径 + 后宫开关可关', async () => {
+test('未读账攒在被冷落形象名下（通讯录不挂徽标） + 设置文案阈值同口径 + 后宫开关可关', async () => {
   localStorage.removeItem('sa_proactive_state_v1');
   localStorage.removeItem('sa_proactive_v1');
   const care = createProactive({ storage: localStorage });
@@ -49,9 +49,8 @@ test('未读角标攒在被冷落形象头像上 + 设置文案阈值同口径 +
   const root = freshRoot();
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
   const tile = root.querySelector('[data-preset="lanjie"]');
-  const badge = tile.querySelector('.avatar-picker__tile-badge');
-  assert.ok(badge, '澜姐头像有未读角标');
-  assert.equal(badge.textContent, '2');
+  // 波5：通讯录摘徽标（微信式），未读只在消息列表/Tab；aria 仍报未读
+  assert.equal(tile.querySelector('.avatar-picker__tile-badge'), null, '通讯录无未读徽标');
   // 微信式通讯录 aria：资料+未读条数（亲密度/主动次数不上表面）
   assert.match(tile.getAttribute('aria-label'), /澜姐的资料，2 条未读/);
   openCompanion(root);
