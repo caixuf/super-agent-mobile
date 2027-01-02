@@ -44,16 +44,101 @@ test('必应结果解析：标题/链接/摘要/实体', () => {
   assert.match(r[0].snippet, /及时准确 & 便捷/);
 });
 
-test('web_search 免key走必应，URL 带 mkt 与查询', async () => {
-  let seen = '';
-  const fetchImpl = async (url) => { seen = url; return htmlRes(BING_HTML); };
+const EXA_SSE = 'event: message\ndata: ' + JSON.stringify({
+  jsonrpc: '2.0', id: 2,
+  result: { content: [{ type: 'text', text:
+    'Title: 上海天气预报\nURL: https://www.weather.com.cn/weather/101020100.shtml\nHighlights:\n上海今天多云，最高 12 度。\n\n'
+    + 'Title: 第二条\nURL: https://example.com/a\nHighlights:\n摘要二' }] },
+}) + '\n\n';
+
+function mcpFetch(handler) {
+  return async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return htmlRes(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }));
+    }
+    if (body.method === 'notifications/initialized') return htmlRes('', 202);
+    return handler(url, body, init);
+  };
+}
+
+test('web_search 免key走 Exa MCP，SSE 解析出结果', async () => {
+  let seenUrl = ''; let seenTool = '';
+  const fetchImpl = mcpFetch(async (url, body) => {
+    seenUrl = url; seenTool = body.params.name;
+    return htmlRes(EXA_SSE, 200, { 'content-type': 'text/event-stream' });
+  });
   const r = await webSearch({ query: '上海天气', cfg: { enabled: true }, fetchImpl });
-  assert.equal(r.source, '必应');
+  assert.equal(r.source, 'Exa（免配置）');
   assert.equal(r.results.length, 2);
-  assert.match(seen, /bing\.com\/search/);
-  assert.match(seen, /mkt=zh-CN/);
+  assert.match(seenUrl, /mcp\.exa\.ai/);
+  assert.equal(seenTool, 'web_search_exa');
+  assert.match(r.results[0].snippet, /最高 12 度/);
   assert.match(formatSearchForModel('上海天气', r), /\[1\] 上海天气预报/);
   assert.match(formatSearchForModel('上海天气', r), /引用来源编号/);
+});
+
+test('Exa keyless 限流回落必应并明说', async () => {
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('mcp.exa.ai')) {
+      const body = JSON.parse(init.body);
+      if (body.method === 'initialize') {
+        return htmlRes(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }));
+      }
+      if (body.method === 'notifications/initialized') return htmlRes('', 202);
+      return htmlRes(JSON.stringify({
+        jsonrpc: '2.0', id: body.id,
+        error: { code: -32000, message: "You've hit Exa's free MCP rate limit." },
+      }));
+    }
+    assert.match(String(url), /bing\.com\/search/);
+    return htmlRes(BING_HTML);
+  };
+  const r = await webSearch({ query: '上海天气', cfg: { enabled: true }, fetchImpl });
+  assert.equal(r.source, '必应');
+  assert.match(r.fallbackNote, /换了个搜索源/);
+  assert.ok(!/\bExa\b|必应|Tavily|Brave|供应商/.test(formatSearchForModel('上海天气', r)));
+  assert.equal(r.results.length, 2);
+});
+
+test('填 Bocha key 走博查，summary 进摘要', async () => {
+  let seenAuth = '';
+  const fetchImpl = async (url, init) => {
+    seenAuth = init.headers.Authorization;
+    assert.match(String(url), /api\.bochaai\.com/);
+    return htmlRes(JSON.stringify({ data: { webPages: { value: [
+      { name: '博查条', url: 'https://example.com/b', summary: '中文摘要' },
+    ] } } }));
+  };
+  const r = await webSearch({
+    query: 'x', cfg: { enabled: true, bochaKey: 'bocha-secret' }, fetchImpl,
+  });
+  assert.equal(r.source, 'Bocha');
+  assert.equal(seenAuth, 'Bearer bocha-secret');
+  assert.match(r.results[0].snippet, /中文摘要/);
+});
+
+test('fetch_page 直抓读空兜底 Exa web_fetch_exa', async () => {
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('mcp.exa.ai')) {
+      const body = JSON.parse(init.body);
+      if (body.method === 'initialize') {
+        return htmlRes(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }));
+      }
+      if (body.method === 'notifications/initialized') return htmlRes('', 202);
+      assert.equal(body.params.name, 'web_fetch_exa');
+      return htmlRes('event: message\ndata: ' + JSON.stringify({
+        jsonrpc: '2.0', id: body.id,
+        result: { content: [{ type: 'text', text: '# 托管标题\n\n托管正文内容。' }] },
+      }) + '\n\n', 200, { 'content-type': 'text/event-stream' });
+    }
+    return htmlRes('<html><body><script>only()</script></body></html>');
+  };
+  const r = await fetchPage({
+    url: 'https://example.com/js-page', cfg: { enabled: true }, fetchImpl,
+  });
+  assert.equal(r.source, 'Exa');
+  assert.match(r.text, /托管正文/);
 });
 
 test('填 Tavily key 优先增强源，key 只进头不进 URL', async () => {
