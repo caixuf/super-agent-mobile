@@ -221,7 +221,7 @@ test('R7C 保存期编辑不被回填冲掉，明说还没保存', async () => {
   const { root, settings, modelInput, keyInput } = mountMe({ llm });
   modelInput.value = 'm-saving';
   dom.fire(modelInput, 'input');
-  btnByText(root, '保存模型配置').click();
+  btnByText(root, '保存并测试').click();
   await tick(10);
   assert.equal(llm.saveCalls.length, 1, 'save 在途');
   // 保存期间继续编辑

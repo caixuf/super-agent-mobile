@@ -46,7 +46,7 @@ const json = (res, status, obj) => {
   res.end(JSON.stringify(obj));
 };
 
-test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未实测明说、无内置 key', () => {
+test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、region 分组、无内置 key', () => {
   const ids = PROVIDERS.map((p) => p.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(DEFAULT_PROVIDER_ID, 'minimax-cn');
@@ -77,7 +77,6 @@ test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未
   assert.match(tp.note, /sk-sp-/);
   assert.match(tp.note, /不通用/);
   assert.match(tp.note, /交互式使用/);
-  assert.match(tp.note, /未实测/);
   assert.ok(tp.fallbackModels.includes('qwen3.7-max'));
   assert.equal(tp.imageGen.supported, false);
   // OpenDesign 中国站：真 key 清单实测 35 模型（2026-12-25），Seedream 便宜档已接（2026-12-26）
@@ -99,7 +98,10 @@ test('目录：id 唯一、来源标注、note 人话（无溯源黑话）、未
     assert.equal(p.auth, 'api_key', p.id);
     assert.ok(!('key' in p) && !('apiKey' in p), `${p.id} 不许内置 key`);
     if (p.base) assert.match(p.base, /^https:\/\//, p.id);
-    if (!p.verified && p.source !== 'custom') assert.match(p.note, /未实测/, p.id);
+    // 2027-01-02 重做：note 不挂「未实测」，实测状态由 verified
+    // 标志在供应商详情头人话明说一句；region 决定列表分组。
+    assert.doesNotMatch(p.note, /未实测/, p.id);
+    assert.ok(['cn', 'intl', 'custom'].includes(p.region), `${p.id} region 分组`);
     // 用户面 note 禁溯源黑话（R4 体验 P1）：CCP/Hermes/profile/ping/OAuth/协议口/端点
     assert.doesNotMatch(p.note, /CCP|Hermes|profile|ping|OAuth|协议口|端点/, p.id);
   }

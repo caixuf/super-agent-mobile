@@ -8,20 +8,21 @@
 //   - source='hermes'：Hermes 原生 provider 插件目录
 //     plugins/model-providers/*/  的 ProviderProfile（base_url/api_mode/
 //     auth_type），本机 hermes-v100 源码实查；未逐家真 key 实测，
-//     verified=false 的条目 UI/文档明说「未实测」，发现失败有手动兜底。
+//     verified=false 的条目只在供应商详情页人话明说一句（列表不挂黄牌，
+//     2027-01-02 模型界面重做），发现失败有手动兜底。
 //   - CCP 里的个人中转（qpcmqam/aiweber/trae 本地）不进内置目录：
 //     私人地址不该随包分发，走「自定义」。
 //   - source='official'：OpenCode Go（2026-12-23 用户 Go 订阅需求）：
 //     官方端点 https://opencode.ai/zen/go/v1（OpenAI 兼容），官方
 //     要求带 x-opencode-session 稳定会话头（路由/缓存优化），
-//     authHeaders 已补；未真 key 实测，verified=false 明说。
+//     authHeaders 已补；未真 key 实测，verified=false 详情页明说。
 //     阿里云 Token Plan（2026-12-23 用户开通个人版）：专属 key
 //     （sk-sp- 前缀）必须配专属地址 token-plan.cn-beijing.maas.
 //     aliyuncs.com/compatible-mode/v1（仅华北 2 北京），与百炼
 //     按量 dashscope 地址/key 都不通用，填错不认/不扣套餐额度；
 //     个人版官方用途限 AI 编程工具与 agent 交互式使用，不适用于
 //     自动化脚本/应用后端/批量调用，note 明说边界；未真 key
-//     实测，verified=false 明说。文本模型清单据官方手册节选，
+//     实测，verified=false 详情页明说。文本模型清单据官方手册节选，
 //     图像/视频/语音模型不走标准文本接口。
 //
 // OAuth：Hermes 里 MiniMax/Anthropic/Qwen/Codex 有 OAuth 登录流，但那是
@@ -115,7 +116,7 @@ export function resolveProtocolForBase({ base = '', protocol = 'openai', provide
 
 export const PROVIDERS = [
   {
-    id: 'minimax-cn', label: 'MiniMax 国内', vendor: 'MiniMax',
+    id: 'minimax-cn', label: 'MiniMax 国内', vendor: 'MiniMax', region: 'cn',
     protocol: 'anthropic', base: 'https://api.minimax.cn/anthropic',
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
@@ -124,16 +125,16 @@ export const PROVIDERS = [
     vision: { supported: true, note: 'MiniMax-M3.1-Flash/M4/deepseek-flash 已真 key 探活识图通（2026-12-22）。' },
   },
   {
-    id: 'minimax-intl', label: 'MiniMax 国际', vendor: 'MiniMax',
+    id: 'minimax-intl', label: 'MiniMax 国际', vendor: 'MiniMax', region: 'intl',
     protocol: 'anthropic', base: 'https://api.minimax.io/anthropic',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填 MiniMax 国际站的 key（国内/国际站 key 不通用）。未实测：列表拉不到可手填模型名。',
+    note: '填 MiniMax 国际站的 key（国内/国际站 key 不通用）。',
     imageGen: { supported: false, model: 'MiniMax-H3-Image', note: '国际站暂时画不了图。' },
     vision: { supported: 'unknown', note: '国际站识图未实测，可试发，失败明说。' },
   },
   {
-    id: 'deepseek', label: 'DeepSeek', vendor: 'DeepSeek',
+    id: 'deepseek', label: 'DeepSeek', vendor: 'DeepSeek', region: 'cn',
     protocol: 'anthropic', base: 'https://api.deepseek.com/anthropic',
     auth: 'api_key', source: 'ccp', verified: true,
     fallbackModels: ['deepseek-flash'],
@@ -142,97 +143,97 @@ export const PROVIDERS = [
     vision: { supported: 'unknown', note: 'DeepSeek 官方识图未实测，可试发；MiniMax 通道的 deepseek-flash 已探活通。' },
   },
   {
-    id: 'kimi-cn', label: 'Kimi 国内', vendor: 'Moonshot',
+    id: 'kimi-cn', label: 'Kimi 国内', vendor: 'Moonshot', region: 'cn',
     protocol: 'openai', base: 'https://api.moonshot.cn/v1',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填 Kimi（Moonshot）国内站的 key。未实测：列表拉不到可手填模型名。',
+    note: '填 Kimi（Moonshot）国内站的 key。',
     imageGen: { supported: false, note: 'Kimi 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
-    id: 'kimi-intl', label: 'Kimi 国际', vendor: 'Moonshot',
+    id: 'kimi-intl', label: 'Kimi 国际', vendor: 'Moonshot', region: 'intl',
     protocol: 'openai', base: 'https://api.moonshot.ai/v1',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填 Kimi（Moonshot）国际站的 key。未实测：列表拉不到可手填模型名。',
+    note: '填 Kimi（Moonshot）国际站的 key。',
     imageGen: { supported: false, note: 'Kimi 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: 'Kimi 视觉模型（vision 后缀）可试发，未实测。' },
   },
   {
-    id: 'anthropic', label: 'Anthropic Claude', vendor: 'Anthropic',
+    id: 'anthropic', label: 'Anthropic Claude', vendor: 'Anthropic', region: 'intl',
     protocol: 'anthropic', base: 'https://api.anthropic.com',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填 Anthropic 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
+    note: '填 Anthropic 的 API key（订阅账号不能直接用，要 API key）。',
     imageGen: { supported: false, note: 'Claude 画不了图；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: true, note: 'Claude 3/4 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
-    id: 'openai', label: 'OpenAI', vendor: 'OpenAI',
+    id: 'openai', label: 'OpenAI', vendor: 'OpenAI', region: 'intl',
     protocol: 'openai', base: 'https://api.openai.com/v1',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填 OpenAI 的 API key（订阅账号不能直接用，要 API key）。未实测：列表拉不到可手填模型名。',
+    note: '填 OpenAI 的 API key（订阅账号不能直接用，要 API key）。',
     imageGen: { supported: false, note: 'OpenAI 画图还没接好。' },
     vision: { supported: true, note: 'GPT-4o/5 系支持识图（官方能力，未真 key 实测）。' },
   },
   {
-    id: 'alibaba-cn', label: '阿里百炼国内', vendor: 'Alibaba',
+    id: 'alibaba-cn', label: '阿里百炼国内', vendor: 'Alibaba', region: 'cn',
     protocol: 'openai', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填阿里百炼的 key。未实测：列表拉不到可手填模型名。',
+    note: '填阿里百炼的 key。',
     imageGen: { supported: false, note: '阿里百炼画图还没接好。' },
     vision: { supported: 'unknown', note: '通义 Qwen-VL 系可试发，未实测。' },
   },
   {
-    id: 'aliyun-token-plan', label: '阿里云 Token Plan', vendor: 'Alibaba',
+    id: 'aliyun-token-plan', label: '阿里云 Token Plan', vendor: 'Alibaba', region: 'cn',
     protocol: 'openai', base: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
     auth: 'api_key', source: 'official', verified: false,
     fallbackModels: ['qwen3.7-max', 'deepseek-v4-pro', 'glm-5.2', 'kimi-k2.7-code', 'qwen3.7-plus', 'deepseek-v4-flash', 'qwen3.6-flash'],
-    note: '填 Token Plan 专属 key（sk-sp- 开头），和阿里百炼按量的 key/地址都不通用（仅北京地域）。未实测：列表拉不到可手填模型名。注意个人版官方用途限 AI 编程工具与 agent 交互式使用，不适用于自动化脚本、应用后端或批量调用，超范围可能停订阅或封 key。',
+    note: '填 Token Plan 专属 key（sk-sp- 开头），和阿里百炼按量的 key/地址都不通用（仅北京地域）。注意个人版官方用途限 AI 编程工具与 agent 交互式使用，不适用于自动化脚本、应用后端或批量调用，超范围可能停订阅或封 key。',
     imageGen: { supported: false, note: 'Token Plan 的图像/语音模型不走文本接口，本版未适配；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: '取决于所选文本模型是否带视觉，可试发，未实测。' },
   },
   {
-    id: 'zai', label: 'Z.AI GLM', vendor: 'Z.AI',
+    id: 'zai', label: 'Z.AI GLM', vendor: 'Z.AI', region: 'intl',
     protocol: 'openai', base: 'https://api.z.ai/api/paas/v4',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: ['glm-5.2', 'glm-5', 'glm-4-9b'],
-    note: '填 Z.AI 的 key。未实测：列表拉不到可手填模型名。',
+    note: '填 Z.AI 的 key。',
     imageGen: { supported: false, note: 'Z.AI 画图还没接好。' },
     vision: { supported: 'unknown', note: 'GLM-4V 系可试发，未实测。' },
   },
   {
-    id: 'ark', label: '火山方舟', vendor: 'Volcengine',
+    id: 'ark', label: '火山方舟', vendor: 'Volcengine', region: 'cn',
     protocol: 'anthropic', base: 'https://ark.cn-beijing.volces.com/api/plan',
     auth: 'api_key', source: 'ccp', verified: false,
     fallbackModels: ['ark-code-latest'],
-    note: '填火山方舟的 key。未实测：列表拉不到可手填模型名。',
+    note: '填火山方舟的 key。',
     imageGen: { supported: false, note: '火山方舟画图还没接好。' },
     vision: { supported: 'unknown', note: '豆包视觉系可试发，未实测。' },
   },
   {
-    id: 'openrouter', label: 'OpenRouter', vendor: 'OpenRouter',
+    id: 'openrouter', label: 'OpenRouter', vendor: 'OpenRouter', region: 'intl',
     protocol: 'openai', base: 'https://openrouter.ai/api/v1',
     auth: 'api_key', source: 'hermes', verified: false,
     fallbackModels: [],
-    note: '填 OpenRouter 的 key。未实测：列表拉不到可手填模型名。',
+    note: '填 OpenRouter 的 key。',
     imageGen: { supported: false, note: 'OpenRouter 画图还没接好。' },
     vision: { supported: 'unknown', note: '取决于所选模型是否带 vision，可试发。' },
   },
   {
-    id: 'opencode-go', label: 'OpenCode Go', vendor: 'OpenCode',
+    id: 'opencode-go', label: 'OpenCode Go', vendor: 'OpenCode', region: 'intl',
     protocol: 'openai', base: 'https://opencode.ai/zen/go/v1',
     auth: 'api_key', source: 'official', verified: false,
     fallbackModels: ['glm-5.2', 'deepseek-v4-pro', 'kimi-k2.6'],
-    note: '填 OpenCode Go 订阅的 key（opencode.ai 登录后复制），模型列表自动拉。未实测：列表拉不到可手填模型名；其中 MiniMax/Qwen 系走另一套接口，选了聊不通就换 GLM/Kimi/DeepSeek 系。',
-    imageGen: { supported: false, note: 'OpenCode Go 画图未实测，暂未开放；想画图就换 MiniMax 国内的 key。' },
+    note: '填 OpenCode Go 订阅的 key（opencode.ai 登录后复制），模型列表自动拉。其中 MiniMax/Qwen 系走另一套接口，选了聊不通就换 GLM/Kimi/DeepSeek 系。',
+    imageGen: { supported: false, note: 'OpenCode Go 画图暂未开放；想画图就换 MiniMax 国内的 key。' },
     vision: { supported: 'unknown', note: '取决于所选模型是否带视觉，可试发，未实测。' },
   },
   {
-    id: 'opendesign-cn', label: 'OpenDesign 中国站', vendor: 'OpenDesign',
+    id: 'opendesign-cn', label: 'OpenDesign 中国站', vendor: 'OpenDesign', region: 'cn',
     protocol: 'openai', base: 'https://api.opendesign.cn/v1',
     auth: 'api_key', source: 'official', verified: true,
     fallbackModels: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k3', 'minimax-m4', 'qwen3.8-max'],
@@ -241,7 +242,7 @@ export const PROVIDERS = [
     vision: { supported: 'unknown', note: '清单声明多款模型支持图片/视频输入，识图可试发，真机样本待验。' },
   },
   {
-    id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义',
+    id: 'custom-openai', label: '自定义（OpenAI 兼容）', vendor: '自定义', region: 'custom',
     protocol: 'openai', base: '',
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],
@@ -250,7 +251,7 @@ export const PROVIDERS = [
     vision: { supported: 'unknown', note: '自定义服务识图取决于模型，可试发。' },
   },
   {
-    id: 'custom-anthropic', label: '自定义（Anthropic 兼容）', vendor: '自定义',
+    id: 'custom-anthropic', label: '自定义（Anthropic 兼容）', vendor: '自定义', region: 'custom',
     protocol: 'anthropic', base: '',
     auth: 'api_key', source: 'custom', verified: false,
     fallbackModels: [],

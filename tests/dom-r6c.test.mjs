@@ -72,7 +72,7 @@ test('R6C 孤儿 key 保存前置拦截不假报（不调 save、不报已保存
   baseInput.value = 'https://api.deepseek.com/v1';
   modelInput.value = 'm-new';
   keyInput.value = '';
-  btnByText(root, '保存模型配置').click();
+  btnByText(root, '保存并测试').click();
   await tick();
   assert.equal(llm.saveCalls.length, 0, 'validate 前置拦截，不进 save');
   assert.match(root.textContent, /没有绑定地址/);
@@ -95,7 +95,7 @@ test('R6C 保存 async 拒绝不假报：人话报错、表单保留', async () 
   const { root, settings, modelInput } = mountMe({ llm });
   modelInput.value = 'm-changed';
   dom.fire(modelInput, 'input');
-  btnByText(root, '保存模型配置').click();
+  btnByText(root, '保存并测试').click();
   await tick();
   assert.equal(llm.saveCalls.length, 1, 'save 真被调用并 await');
   assert.match(root.textContent, /保存没成功/);

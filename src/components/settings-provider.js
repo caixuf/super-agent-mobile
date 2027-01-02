@@ -7,18 +7,25 @@
 // mountProviderSection(deps) -> handle
 //   deps: { signal, later, setStatus, fmtCacheTime, fetchImpl,
 //           fields: {base,key,model}, statusBox,
-//           getStore(), isPrivateMode(), onStateChange() }
-//   handle: { presetRow, presetHint, modelPanel, protocol, presetId,
+//           getStore(), isPrivateMode(), onStateChange(),
+//           onOpenProvider(provider) }
+//   handle: { savedSection, providerList, presetHint, detailHead,
+//             detailSaved, modelPanel, protocol, presetId,
 //             setFromSnapshot({protocol,presetId}),
-//             refreshPresetButtons(baseValue), showCachedModels(),
-//             cancelDiscovery() }
+//             refreshPresetButtons(baseValue), refreshProfiles(),
+//             showCachedModels(), cancelDiscovery() }
+// 呈现（2027-01-02 模型界面重做）：列表页=常用（已保存置顶）+
+// 国内/国际/自定义分组列表行（首字母牌+名称+右值+chevron，
+// 不挂「未实测」黄牌）；点行进供应商详情子页（detailHead 说清
+// 这家 key 怎么填+实测状态人话一句，表单/模型列表/保存测试
+// 在详情页）。数据层/发现/key 绑定口径不变。
 
 import { PROVIDERS } from '../llm.js';
 // 注入的 fake store 无 discoverModels 时的纯发现兜底（真 store 走
 // llm.discoverModels 同闸+缓存）；目录/发现逻辑单一真相源在 providers.js。
 import { discoverModels as discoverModelsPure, providerById, isPrivateBase } from '../modules/providers.js';
 import { transportLabel } from '../modules/native-http.js';
-import { el, bindScrollFade, refreshScrollFade } from './primitives.js';
+import { el, iconEl, bindScrollFade, refreshScrollFade } from './primitives.js';
 
 const originOf = (url) => { try { return new URL(String(url || '').trim()).origin; } catch { return ''; } };
 // 剥括号里英文原文（Failed to fetch/上游 error），屏面只留人话（R4 体验 P1）。
@@ -44,60 +51,91 @@ export function mountProviderSection(deps) {
     || (typeof isPrivateModeUnknown === 'function' && isPrivateModeUnknown());
   const { base: llmBase, key: llmKey, model: llmModel } = deps.fields;
   // 已保存模型一键切换（2026-12-22 用户反馈：保存后切换太麻烦）：
-  // 保存过的自动出现在这里，点一下整套换（地址/key/协议），
-  // 不用每次改地址填 key。低密度一排 chips，当前高亮。
-  const savedSection = el('div', 'settings__saved-models');
+  // 保存过的自动进列表页「常用」组置顶，点行整套换（地址/key/
+  // 协议），不用每次改地址填 key。删除要确认（删的是这条已保存
+  // 配置连同它的 key，当前在用的不给删，先切走）。
+  const letterTile = (text, cls = 'settings__provider-tile') => {
+    const tile = el('span', cls, String(text || '?').trim().charAt(0).toUpperCase() || '?');
+    tile.setAttribute('aria-hidden', 'true');
+    return tile;
+  };
+  const savedSection = el('section', 'settings__provider-group settings__saved-models');
   savedSection.hidden = true;
-  const savedTitle = el('p', 'settings__hint settings__saved-title',
-    '已保存的模型，点一下就切，不用重填地址和 key：');
-  const savedRow = el('div', 'settings__preset-row');
-  savedRow.setAttribute('role', 'group');
-  savedRow.setAttribute('aria-label', '已保存的模型，点选切换');
-  savedSection.append(savedTitle, savedRow);
-  function refreshProfiles() {
-    let list = [];
-    try { list = getStore().profiles || []; } catch { list = []; }
-    savedSection.hidden = !list.length;
-    savedRow.replaceChildren(...list.flatMap((p) => {
-      const btn = el('button', 'settings__preset-btn settings__saved-btn');
-      btn.type = 'button';
-      btn.append(document.createTextNode(p.label || p.model));
-      if (p.sub) btn.append(el('small', 'settings__preset-badge', p.sub));
-      btn.dataset.profileId = p.id;
-      btn.dataset.on = String(!!p.current);
-      btn.setAttribute('aria-pressed', String(!!p.current));
-      btn.addEventListener('click', async () => {
-        if (p.current) return;
-        try {
-          cancelDiscovery();
-          await getStore().switchProfile(p.id);
-          deps.onProfileSwitched?.();
-          refreshProfiles();
-          showCachedModels();
-          setStatus(statusBox, {
-            kind: 'ok', title: `已切换到 ${p.model}`,
-            detail: '地址和 key 已整套换好，直接聊就行。',
-          });
-          onStateChange?.();
-        } catch (e) {
-          setStatus(statusBox, {
-            kind: 'error', title: '切换没成功',
-            detail: String(e?.message || '稍后再试，或在下面手动改。'),
-          });
-        }
-      }, { signal });
-      if (p.current) return [btn];
-      const del = el('button', 'settings__saved-del', '×');
+  const savedTitle = el('h4', 'settings__group-title', '常用');
+  const savedRows = el('div', 'settings__provider-rows');
+  savedRows.setAttribute('role', 'group');
+  savedRows.setAttribute('aria-label', '已保存的模型，点选切换');
+  savedSection.append(savedTitle, savedRows);
+  // 详情页里这家的已保存条目（切换/删 key 与常用组同账）
+  const detailSaved = el('div', 'settings__detail-saved');
+  detailSaved.hidden = true;
+  let confirmDeleteId = ''; // 正在确认删除的 profile id（两处共用一份状态）
+  function profileRow(p, { inDetail = false } = {}) {
+    const wrap = el('div', 'settings__saved-row-wrap');
+    const row = el('div', 'settings__saved-row');
+    const main = el('button', 'settings__saved-main m-press-soft');
+    main.type = 'button';
+    main.dataset.profileId = p.id;
+    main.dataset.on = String(!!p.current);
+    main.setAttribute('aria-pressed', String(!!p.current));
+    main.setAttribute('aria-label', p.current
+      ? `当前使用的模型 ${p.model}` : `切换到已保存的 ${p.model}`);
+    const tx = el('span', 'settings__provider-tx');
+    tx.append(el('b', 'settings__provider-name', p.label || p.model));
+    if (p.sub) tx.append(el('small', 'settings__provider-sub', p.sub));
+    const value = el('span', 'settings__provider-value');
+    if (p.current) value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }));
+    value.append(document.createTextNode(p.current ? '当前使用' : '点选切换'));
+    main.append(letterTile(p.sub || p.model), tx, value);
+    main.addEventListener('click', async () => {
+      if (p.current) return;
+      try {
+        cancelDiscovery();
+        await getStore().switchProfile(p.id);
+        deps.onProfileSwitched?.();
+        refreshProfiles();
+        showCachedModels();
+        setStatus(statusBox, {
+          kind: 'ok', title: `已切换到 ${p.model}`,
+          detail: '地址和 key 已整套换好，直接聊就行。',
+        });
+        onStateChange?.();
+      } catch (e) {
+        setStatus(statusBox, {
+          kind: 'error', title: '切换没成功',
+          detail: String(e?.message || '稍后再试，或在下面手动改。'),
+        });
+      }
+    }, { signal });
+    row.append(main);
+    if (!p.current) {
+      const del = el('button', 'settings__saved-del m-press-soft');
       del.type = 'button';
       del.setAttribute('aria-label', `删除已保存的 ${p.model}`);
-      del.addEventListener('click', async () => {
+      del.append(iconEl('trash', { className: 'settings__icon' }));
+      del.addEventListener('click', () => {
+        confirmDeleteId = confirmDeleteId === p.id ? '' : p.id;
+        refreshProfiles();
+      }, { signal });
+      row.append(del);
+    }
+    wrap.append(row);
+    if (confirmDeleteId === p.id && !p.current) {
+      const confirm = el('div', 'settings__saved-confirm');
+      confirm.append(el('span', 'settings__saved-confirm-tx',
+        `删掉已保存的 ${p.model}？它的 key 会一起删，当前用的模型不动。`));
+      const yes = el('button', 'settings__saved-confirm-yes', '确认删除');
+      yes.type = 'button';
+      yes.addEventListener('click', async () => {
         try {
           await getStore().removeProfile(p.id);
+          confirmDeleteId = '';
           refreshProfiles();
           setStatus(statusBox, {
             kind: 'info', title: `已删掉 ${p.model}`,
             detail: '只是从已保存列表移除，当前用的模型没动。',
           });
+          onStateChange?.();
         } catch (e) {
           setStatus(statusBox, {
             kind: 'error', title: '删除没成功',
@@ -105,39 +143,99 @@ export function mountProviderSection(deps) {
           });
         }
       }, { signal });
-      return [btn, del];
-    }));
+      const no = el('button', 'settings__saved-confirm-no', '取消');
+      no.type = 'button';
+      no.addEventListener('click', () => {
+        confirmDeleteId = '';
+        refreshProfiles();
+      }, { signal });
+      confirm.append(yes, no);
+      wrap.append(confirm);
+    }
+    if (inDetail) wrap.classList.add('settings__saved-row-wrap--detail');
+    return wrap;
   }
-  // 供应商目录：选供应商+填 key，模型列表自动出现点选。状态机
-  // pendingProtocol/pendingPresetId/discoverySeq/discoveryTimer 全在本模块。
+  function refreshProfiles() {
+    let list = [];
+    try { list = getStore().profiles || []; } catch { list = []; }
+    savedSection.hidden = !list.length;
+    savedRows.replaceChildren(...list.map((p) => profileRow(p)));
+    // 详情页只列当前这家的已保存条目
+    const mine = list.filter((p) => providerById(p.providerId)?.id === pendingPresetId);
+    detailSaved.hidden = !mine.length;
+    const detailRows = el('div', 'settings__provider-rows');
+    detailRows.append(...mine.map((p) => profileRow(p, { inDetail: true })));
+    detailSaved.replaceChildren(
+      el('h4', 'settings__group-title', '这家已保存的'), detailRows);
+    refreshProviderRows(llmBase.input.value);
+  }
+  // 供应商目录：列表页分组行（国内/国际/自定义，按预设 region
+  // 归类；常用=已保存置顶在 savedSection）。点行进详情子页填
+  // key，模型列表自动出现点选。状态机 pendingProtocol/
+  // pendingPresetId/discoverySeq/discoveryTimer 全在本模块。
   // R4 P0 key 绑定：已存 key 只发已存地址——换家未填新 key 不自动
   // 发现、不复用旧 key，为上一家填的 key 切家即作废。
-  const presetRow = el('div', 'settings__preset-row');
-  presetRow.setAttribute('role', 'group');
-  presetRow.setAttribute('aria-label', '模型供应商');
-  const presetBtns = {};
+  const providerList = el('div', 'settings__provider-list');
+  const providerRows = {}; // id -> { btn, value }
+  const REGION_GROUPS = [
+    ['cn', '国内'], ['intl', '国际'], ['custom', '自定义'],
+  ];
+  const groupRows = {};
+  for (const [region, title] of REGION_GROUPS) {
+    const group = el('section', 'settings__provider-group');
+    const rows = el('div', 'settings__provider-rows');
+    rows.setAttribute('role', 'group');
+    rows.setAttribute('aria-label', `${title}供应商`);
+    group.append(el('h4', 'settings__group-title', title), rows);
+    providerList.append(group);
+    groupRows[region] = rows;
+  }
   let pendingProtocol = 'openai';
   let pendingPresetId = ''; // 语义=providerId（与 cfg.presetId 镜像兼容）
+  // 详情头：首字母牌+名称+这家 key 怎么填（note）+实测状态人话
+  // 一句（列表不挂黄牌，实测与否只在这里说，2027-01-02 重做）。
+  const detailHead = el('div', 'settings__provider-head');
+  const detailTop = el('div', 'settings__provider-head-top');
+  const detailTile = letterTile('?', 'settings__provider-tile settings__provider-tile--big');
+  const detailName = el('b', 'settings__provider-head-name');
+  const detailNote = el('p', 'settings__provider-head-note');
+  const detailVerified = el('p', 'settings__provider-head-verified');
+  detailTop.append(detailTile, detailName);
+  detailHead.append(detailTop, detailNote, detailVerified);
+  function paintDetailHead(provider) {
+    if (!provider) return;
+    detailTile.textContent = String(provider.label || '?')
+      .trim().charAt(0).toUpperCase();
+    detailName.textContent = provider.label;
+    detailNote.textContent = provider.note || '';
+    detailNote.hidden = !provider.note;
+    detailVerified.textContent = provider.source === 'custom'
+      ? ''
+      : provider.verified
+        ? '这家我们拿真 key 测过，填上就能用。'
+        : '这家还没拿真 key 测过，地址是按官方文档填的；模型列表拉不到时，手填模型名也能用。';
+    detailVerified.hidden = !detailVerified.textContent;
+  }
   // 地址 hint 按协议对口（CORS 修复轮小问题）：Anthropic 预设下
   // 不写 OpenAI 兼容口径，反之亦然。
   const updateBaseHint = () => {
     if (!llmBase.hintEl) return;
     llmBase.hintEl.textContent = pendingProtocol === 'anthropic'
-      ? '选供应商会自动填好（Anthropic 协议地址）；自定义时填服务商给的 Anthropic 兼容地址。'
-      : '选供应商会自动填好（OpenAI 兼容地址，通常以 /v1 结尾）；自定义时填服务商给的地址。';
+      ? '已按这家预填好（Anthropic 协议地址）；自定义时填服务商给的 Anthropic 兼容地址。'
+      : '已按这家预填好（OpenAI 兼容地址，通常以 /v1 结尾）；自定义时填服务商给的地址。';
   };
   let keyTypedForProvider = ''; // 当前 key 框内容是为哪家填的（切家作废）
   let discoveryAbort = null; // 在途发现可取消（切供应商/销毁）
   for (const provider of PROVIDERS) {
-    const btn = el('button', 'settings__preset-btn');
+    const btn = el('button', 'settings__provider-row m-press-soft');
     btn.type = 'button';
-    btn.append(document.createTextNode(provider.label));
-    if (!provider.verified && provider.source !== 'custom') {
-      const badge = el('small', 'settings__preset-badge', '未实测');
-      btn.append(badge);
-    }
     btn.dataset.presetId = provider.id;
     btn.dataset.providerId = provider.id;
+    const rowTx = el('span', 'settings__provider-tx');
+    rowTx.append(el('b', 'settings__provider-name', provider.label));
+    const rowValue = el('span', 'settings__provider-value', '未配置');
+    btn.append(letterTile(provider.label), rowTx, rowValue,
+      iconEl('chev', { className: 'settings__icon settings__chev' }));
     btn.addEventListener('click', () => {
       const prevProviderId = providerById(pendingPresetId)?.id || pendingPresetId;
       // 切供应商：取消在途发现；为上一家填的 key 作废不带过去
@@ -156,8 +254,13 @@ export function mountProviderSection(deps) {
       pendingProtocol = provider.protocol;
       pendingPresetId = provider.id;
       updateBaseHint();
+      paintDetailHead(provider);
+      const savedCfg = getStore().cfg || {};
+      const isCurrentSaved = providerById(savedCfg.providerId || savedCfg.presetId)?.id === provider.id
+        && !!savedCfg.base;
       let baseCleared = false;
       if (provider.base) llmBase.input.value = provider.base;
+      else if (isCurrentSaved) llmBase.input.value = savedCfg.base;
       else if (provider.source === 'custom') {
         // 切自定义不清地址会把上一家地址挂在自定义名下误存（R5 P2）：
         // 当前地址若是某家预设的继承值就清空明说；用户自己手填的
@@ -182,32 +285,39 @@ export function mountProviderSection(deps) {
             ? '已保存的旧 key 只绑定原来的地址，不会发给这家；填这家的 key 才能保存，留空保存会被拒绝。'
             : cfg.key
               ? '已保存的不会回显；留空保存保持不变，填新值则替换。换供应商要填新家的 key，旧 key 不会带过去。'
-              : '只存这台手机。粘上 key 后约 1 秒会自动向上面这家地址拉一次模型列表（只带 key，不带对话）。';
+              : '只存这台手机，测试和聊天只发给上面这个地址。';
         }
       }
       llmBase.setError(''); llmModel.setError('');
       const switched = prevProviderId && prevProviderId !== provider.id;
-      setStatus(statusBox, {
-        kind: 'info', title: `已选供应商：${provider.label}`,
-        detail: `${provider.note} ${baseCleared
-          ? '上一家的地址已清空，填你自己的 API 地址；粘上 key 后模型列表会自动出现。'
-          : keyCleared
-            ? '刚才为上一家填的 key 已清空，不会发给这家；粘上这家的 key 后模型列表会自动出现。'
-            : switched && !llmKey.input.value.trim()
-              ? '已保存的旧 key 不会发给这家；粘上这家的 key 后模型列表会自动出现，点选再保存。'
-              : '粘上 key 后模型列表会自动出现，点选再保存。'}`,
-      });
+      setStatus(statusBox, isCurrentSaved && !keyCleared && !baseCleared
+        ? {
+          kind: 'info', title: `当前用的就是 ${provider.label}`,
+          detail: '地址和 key 都已保存好；想换模型或换 key，在下面改完点「保存并测试」就行。',
+        }
+        : {
+          kind: 'info', title: `已选供应商：${provider.label}`,
+          detail: baseCleared
+            ? '上一家的地址已清空，填你自己的 API 地址；粘上 key 后模型列表会自动出现。'
+            : keyCleared
+              ? '刚才为上一家填的 key 已清空，不会发给这家；粘上这家的 key 后模型列表会自动出现。'
+              : switched && !llmKey.input.value.trim()
+                ? '已保存的旧 key 不会发给这家；粘上这家的 key 后模型列表会自动出现，点选再保存。'
+                : '粘上 key 后模型列表会自动出现，点选再保存。',
+        });
+      refreshProfiles(); // 详情页「这家已保存的」随当前家刷新
+      deps.onOpenProvider?.(provider);
       onStateChange?.();
       showCachedModels();
       // 只有本家 key（新填或同地址已存）才自动发现；换家未填不发
       if (currentKeyForDiscovery()) void runDiscovery(false);
-      else llmKey.input.focus();
+      else if (!isCurrentSaved) llmKey.input.focus();
     }, { signal });
-    presetBtns[provider.id] = btn;
-    presetRow.append(btn);
+    providerRows[provider.id] = { btn, value: rowValue };
+    (groupRows[provider.region] || groupRows.custom).append(btn);
   }
   const presetHint = el('p', 'settings__hint',
-    '选供应商、粘 key，约 1 秒后自动向这家拉模型列表（只带 key，不带对话），已帮你选大模型档、可改选；列表拉不到时手填模型名也能保存。');
+    '粘上 key 约 1 秒会自动向这家拉模型列表（只带 key，不带对话），已帮你选大模型档、可改选；列表拉不到时手填模型名也能保存。');
   // 上游模型列表面板：点选/刷新/缓存时间戳/过期明说
   const modelPanel = el('div', 'settings__model-panel');
   modelPanel.hidden = true;
@@ -560,9 +670,47 @@ export function mountProviderSection(deps) {
       }
     }, 900);
   }, { signal });
+  // 列表行右值/当前标记：当前家显当前模型，已保存过显保存的
+  // 模型（带已配置点），没配过显「未配置」。只读 cfg/profiles
+  // 掩码版，不碰 key。
+  function refreshProviderRows(baseValue) {
+    let cfg = {}; let profiles = [];
+    try {
+      const store = getStore();
+      cfg = store.cfg || {};
+      profiles = store.profiles || [];
+    } catch { /* store 读不到按未配置画，不炸屏 */ }
+    const currentId = providerById(cfg.providerId || cfg.presetId)?.id || '';
+    const canonical = providerById(pendingPresetId)?.id || pendingPresetId;
+    for (const provider of PROVIDERS) {
+      const row = providerRows[provider.id];
+      if (!row) continue;
+      const on = canonical === provider.id
+        || (!pendingPresetId && provider.base
+          && String(baseValue || '').trim().replace(/\/+$/, '') === provider.base
+          && pendingProtocol === provider.protocol);
+      row.btn.dataset.on = String(!!on);
+      row.btn.setAttribute('aria-pressed', String(!!on));
+      const saved = profiles.find((x) => providerById(x.providerId)?.id === provider.id);
+      const isCurrent = currentId === provider.id && !!cfg.model;
+      row.btn.dataset.current = String(isCurrent);
+      row.btn.dataset.saved = String(!!saved);
+      row.value.replaceChildren();
+      if (isCurrent) {
+        row.value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }),
+          document.createTextNode(cfg.model));
+      } else if (saved) {
+        row.value.append(el('i', 'settings__provider-saved-dot'),
+          document.createTextNode(saved.model));
+      } else {
+        row.value.append(document.createTextNode('未配置'));
+      }
+      row.value.dataset.kind = isCurrent ? 'current' : saved ? 'saved' : 'none';
+    }
+  }
   return {
     savedSection, refreshProfiles,
-    presetRow, presetHint, modelPanel,
+    providerList, presetHint, detailHead, detailSaved, modelPanel,
     get protocol() { return pendingProtocol; },
     get presetId() { return pendingPresetId; },
     setFromSnapshot({ protocol, presetId }) {
@@ -570,18 +718,9 @@ export function mountProviderSection(deps) {
       pendingPresetId = presetId;
       keyTypedForProvider = '';
       updateBaseHint();
+      paintDetailHead(providerById(presetId));
     },
-    refreshPresetButtons(baseValue) {
-      for (const provider of PROVIDERS) {
-        const canonical = providerById(pendingPresetId)?.id || pendingPresetId;
-        const on = canonical === provider.id
-          || (!pendingPresetId && provider.base
-            && String(baseValue || '').trim().replace(/\/+$/, '') === provider.base
-            && pendingProtocol === provider.protocol);
-        presetBtns[provider.id].dataset.on = String(!!on);
-        presetBtns[provider.id].setAttribute('aria-pressed', String(!!on));
-      }
-    },
+    refreshPresetButtons: refreshProviderRows,
     showCachedModels,
     cancelDiscovery,
   };

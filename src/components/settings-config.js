@@ -149,7 +149,7 @@ export function createConfigState(kind, deps) {
       ? '保存中…'
       : !state.dirty && state.configured
         ? '已保存'
-        : (isLlm ? '保存模型配置' : '保存同步配置');
+        : (isLlm ? '保存并测试' : '保存同步配置');
     btns.testBtn.disabled = saving || state.testing;
     btns.testBtn.lastChild.textContent = state.testing ? '测试中…' : '测试连接';
     btns.clearBtn.hidden = !(state.snapshot.base || state.snapshot.hasSecret);
@@ -175,6 +175,7 @@ export function createConfigState(kind, deps) {
         ? `已配置主机 ${hostOf(state.snapshot.base) || ''}，状态看右上角；改连接去连接中心。`
         : '还没连主机，App 独立运行不受影响。想连就去连接中心配对。';
     }
+    deps.onRefresh?.(kind, state);
   }
   state.refresh = refresh;
 
@@ -211,7 +212,7 @@ export function createConfigState(kind, deps) {
       : state.snapshot.hasSecret
         ? `已保存的不会回显；留空保存保持不变，填新值则替换。换${S.peer}要填${S.newSecret}，旧${S.secretGap}不会带过去。`
         : isLlm
-          ? '只存这台手机。粘上 key 后约 1 秒会自动向上面这家地址拉一次模型列表（只带 key，不带对话）。'
+          ? '只存这台手机，测试和聊天只发给上面这个地址。'
           : '主机开了鉴权才需要填；只存这台手机。';
     for (const f of Object.values(fields)) f.setError('');
     btns.confirm.hidden = true;
@@ -407,11 +408,20 @@ export function createConfigState(kind, deps) {
       detail: [v.warning,
         hasSavePeriodEdit
           ? '保存期间你改的内容还没保存，已保留在表单里，检查后点保存。'
-          : testedOk ? '刚才测试已通过，可以直接用了。' : '点「测试连接」确认真的能通。']
+          : testedOk ? '刚才测试已通过，可以直接用了。'
+            : isLlm && !privateGate() ? '保存好了，正在帮你测连接…'
+            : '点「测试连接」确认真的能通。']
         .filter(Boolean).join(' '),
     });
     refresh();
     notifyConfig();
+    // 保存并测试一条龙（2027-01-02 模型界面重做）：模型保存成功
+    // 后自动测一次，结果人话反馈（连接成功/失败原因），不用再
+    // 手点测试连接。私密态不自动测（测试会被私密闸拦，状态卡
+    // 已明说保存只存本机）；保存期有未保存编辑也不测草稿。
+    if (isLlm && !hasSavePeriodEdit && !privateGate()) {
+      btns.testBtn.click();
+    }
   }, { signal });
 
   btns.discardBtn.addEventListener('click', () => {

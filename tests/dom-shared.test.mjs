@@ -310,6 +310,9 @@ test('核心链路：BYOK 保存（DOM 级）+ 主题单写权行为（M5/M7）'
   const themeChanges = [];
   const settings = mountSettings(root, {
     theme: 'xiaotao', llm, sync,
+    // 保存并测试一条龙：保存成功自动测，注入 mock 不出真网
+    fetchImpl: async () => ({ ok: true, status: 200,
+      json: async () => ({ data: [{ id: 'gpt-4o-mini' }] }) }),
     onThemeChange: t => themeChanges.push(t),
     counts: { memoryActive: 1, memoryCandidate: 0, tasksOpen: 0, needYou: 0 },
     storage: { total: 1024, parts: [] },
@@ -337,14 +340,15 @@ test('核心链路：BYOK 保存（DOM 级）+ 主题单写权行为（M5/M7）'
   modelInput.value = 'gpt-4o-mini';
   keyInput.value = 'sk-test-secret-123';
   for (const input of [baseInput, modelInput, keyInput]) dom.fire(input, 'input');
-  byText(root, 'button', '保存模型配置').click();
+  byText(root, 'button', '保存并测试').click();
   await tick();
   assert.equal(llm.cfg.base, 'https://api.example.com/v1');
   assert.equal(llm.cfg.model, 'gpt-4o-mini');
   assert.equal(llm.cfg.key, 'sk-test-secret-123');
   assert.equal(keyInput.value, '', '保存后 Key 输入框清空不回显');
   assert.match(keyInput.placeholder, /已保存，留空不改/);
-  assert.match(root.textContent, /已保存：gpt-4o-mini/);
+  // 一条龙：保存后自动测试通过，状态报连接成功（不再停在已保存）
+  assert.match(root.textContent, /连接成功 · gpt-4o-mini 可用/);
   assert.ok(!root.textContent.includes('sk-test-secret-123'), 'Key 不进任何文案');
 
   settings.destroy();

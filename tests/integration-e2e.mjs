@@ -270,6 +270,9 @@ try {
   })()`);
   await meBack();
   await meEntry('模型 API');
+  // 2027-01-02 重做：列表页点供应商行进详情子页，表单在详情里
+  await click('#screen-me [data-provider-id="minimax-cn"]');
+  await sleep(600);
   // 发现：点刷新列表应被私密拦截明说；测试：llm+sync 两颗测试连接
   await click('#screen-me .settings__model-refresh');
   await waitFor('私密发现明说暂停',
