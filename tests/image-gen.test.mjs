@@ -331,3 +331,18 @@ test('OpenDesign 402 人话降级指向 OpenDesign 后台', async () => {
     (e) => e.kind === 'balance' && /OpenDesign/.test(e.message),
   );
 });
+
+test('MiniMax 402 明说换 Plan key（2027-01-02 真探：标准key余额不足）', async () => {
+  const cfg = {
+    base: 'https://api.minimax.cn', key: 'test-mm-key-13579',
+    protocol: 'openai', providerId: 'minimax-cn',
+  };
+  const { fetchImpl } = mockFetch({
+    postStatus: 402,
+    postBody: { type: 'error', error: { type: 'insufficient_balance_error', message: 'insufficient balance (1008)' } },
+  });
+  await assert.rejects(
+    generateAvatarImages({ cfg, prompt: 'x', fetchImpl }),
+    (e) => e.kind === 'balance' && /Plan key/.test(e.message),
+  );
+});
