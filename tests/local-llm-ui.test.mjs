@@ -69,7 +69,7 @@ test('无桥：列双档目录+明说 App 内下载，不放假下载钮', () =>
   assert.match(document.body.textContent, /只能在安卓 App 里下载和使用/);
   assert.match(document.body.textContent, /Gemma 3 1B/);
   assert.match(document.body.textContent, /Qwen3 1\.7B/);
-  assert.match(document.body.textContent, /平时永远先走你的云端大模型/);
+  assert.match(document.body.textContent, /平时先走云端大模型/);
   assert.equal(buttons().length, 0);
 });
 
@@ -82,13 +82,13 @@ test('双档渲染：体积/状态/能力边界明说，下载->开启兜底->�
   assert.match(text, /Qwen3 1\.7B/);
   assert.match(text, /1\.19 GB/);
   assert.match(text, /离线兜底/);
-  assert.match(text, /发热耗电/);
+  assert.match(text, /发热/);
   assert.match(text, /还没下载本地模型，不占空间/);
 
   btnByText('下载').click();
   await tick(); await tick();
   assert.match(document.body.textContent, /下载好了/);
-  assert.match(document.body.textContent, /文件校验通过/);
+  assert.match(document.body.textContent, /已下载 · 兜底还没开/);
   assert.ok(btnByText('开启离线兜底'));
 
   btnByText('开启离线兜底').click();

@@ -560,7 +560,7 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 .tasks__need-row--overdue{color:var(--text)}
 .tasks__need-row--overdue .tasks__need-tx small{color:var(--danger)}
 .tasks__need-done{color:var(--accent-text);background:transparent;border:0}
-.settings__btn--danger-ghost,.settings__btn--traces{color:var(--muted)}
+.settings__btn--traces{color:var(--muted)}
 .avatar-picker__delete-friend{color:var(--text);font-weight:400;border-radius:0}
 .mem-item__btn--danger-ghost{color:var(--muted);border-color:var(--wx-hairline)}
 #screen-connect .prim-btn--danger-soft{
@@ -1275,3 +1275,126 @@ p.settings__status-card{margin:14px}
 #screen-secretary .sec-chip{background:var(--set-plate);color:var(--muted)}
 .settings__local-llm-state{color:var(--wx-gray)}
 .settings__subpage .settings__badge[data-kind]{background:transparent;color:var(--wx-gray)}
+
+/* ===== 设置阻塞修复波（2027-01-02 双席 UI7.6/体验6.9）=====
+   开关一套绿/关态、红只危险、脚注边距统一、账号/通知真子页、
+   秘书页/头像页克制、反馈上屏。 */
+/* 开关统一：settings__switch 与 care-switch 同绿同关态（iOS 式
+   实心灰轨+白钮，无描边轨） */
+.settings__switch::before{
+  background:color-mix(in srgb,var(--wx-gray) 26%,var(--surface));
+  border-color:transparent;
+}
+.settings__switch-knob{
+  background:var(--on-accent);border-color:transparent;
+  box-shadow:0 1px 3px color-mix(in srgb,var(--text) 22%,transparent);
+}
+.settings__switch[data-on="true"]::before{background:var(--set-switch)}
+.avatar-picker__care-switch::before{
+  background:color-mix(in srgb,var(--wx-gray) 26%,var(--surface));
+}
+.avatar-picker__care-switch::after{
+  background:var(--on-accent);box-shadow:0 1px 3px color-mix(in srgb,var(--text) 22%,transparent);
+}
+.avatar-picker__care-row[aria-checked="true"] .avatar-picker__care-switch::before{
+  background:var(--set-switch);
+}
+.avatar-picker__care-row--disabled{opacity:.45}
+.settings__switch-row--disabled{opacity:.45}
+.settings__switch:disabled{opacity:1}
+/* 危险操作统一红小字（供应商清除不再灰字） */
+.settings__subpage .settings__btn--danger-ghost{color:var(--set-danger)}
+.settings__model-detail .settings__btn--danger-ghost{color:var(--set-danger)}
+/* 脚注/组标题边距统一 20px 内缩（模型页脚注不再贴边） */
+.settings__model-intro{margin:-2px 20px 0}
+.settings__saved-note{margin:8px 20px 0}
+.settings__subpage .settings__group-title{margin:16px 20px 7px}
+.settings__detail-saved .settings__group-title{margin-top:10px}
+/* 模型列表页反馈行 + 刷新列表降文字钮 */
+.settings__model-list-status{margin:10px 14px 0}
+.settings__model-list-status[hidden]{display:none}
+.settings__model-detail .settings__model-refresh{
+  background:transparent;border:0;color:var(--wx-gray);font-size:14px;
+}
+/* 陪伴/通知反馈 sticky 顶部可见区 */
+.settings__companion-status{
+  position:sticky;top:8px;z-index:3;
+  margin:0 14px 4px;padding:0 4px;min-height:0;
+}
+.settings__companion-status:not(:empty){
+  background:var(--surface);border-radius:12px;padding:10px 14px;
+  box-shadow:0 2px 10px color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);
+}
+/* 账号/通知子页：分组白面与菜单同口径 */
+.settings__account-section .settings__entries,
+.settings__notify-section .settings__entries{
+  margin:0 14px;border-radius:14px;overflow:hidden;background:var(--surface);
+}
+.settings__account-section .settings__entry-row,
+.settings__notify-section .settings__entry-row{
+  min-height:54px;padding:0 16px;gap:11px;width:100%;
+}
+.settings__account-section .settings__entry-chip,
+.settings__notify-section .settings__entry-chip{
+  width:30px;height:30px;border-radius:8px;background:var(--set-plate);
+  color:var(--text);flex:none;
+}
+.settings__account-section .settings__entry-chip svg,
+.settings__notify-section .settings__entry-chip svg{
+  width:18px;height:18px;stroke-width:1.8;
+}
+.settings__account-img{
+  width:44px;height:44px;border-radius:10px;object-fit:cover;flex:none;
+}
+.settings__switch-group{
+  background:var(--surface);margin:0 14px;border-radius:14px;overflow:hidden;
+}
+.settings__switch-group .settings__switch-row{border-top:.5px solid var(--wx-hairline)}
+.settings__switch-group .settings__switch-row:first-child{border-top:0}
+/* 操控手机折叠说明 */
+.settings__phone-fold{padding:2px 16px 8px;color:var(--wx-gray);font-size:13.5px}
+.settings__phone-fold summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+.settings__phone-fold p{margin:0 0 6px;line-height:1.6}
+/* 提示词文本框末行不裁切 */
+.settings__prompt-input{box-sizing:border-box;padding-bottom:28px}
+/* 秘书页克制：粉胶囊/虚线粉框/红返回收掉（贴身秘书入口保留） */
+#screen-secretary .sec-back{color:var(--text)}
+#screen-secretary .sec-back:active{background:var(--press-bg)}
+#screen-secretary .sec-stat{
+  background:var(--surface);border-color:var(--wx-hairline);box-shadow:none;
+}
+#screen-secretary .sec-stat::before{display:none}
+#screen-secretary .sec-capture__note{
+  border:0;background:var(--surface);color:var(--wx-gray);
+}
+#screen-secretary .sec-capture__note-ic{color:var(--wx-gray)}
+#screen-secretary .sec-chip--accent{background:var(--set-plate);color:var(--muted)}
+#screen-secretary .sec-btn--primary{
+  background:var(--text);color:var(--surface);box-shadow:none;
+}
+#screen-secretary .sec-btn--soft{background:var(--set-plate);color:var(--text)}
+#screen-secretary .sec-capture__ic{background:var(--set-plate);color:var(--text)}
+/* 头像页克制：巨型红棕渐变圆收小、光晕去掉 */
+#screen-user-avatar .avatar-picker__preview::before{display:none}
+#screen-user-avatar .avatar-picker__stage{width:min(38vw,9.5rem)}
+#screen-user-avatar .avatar-picker__preview-img{
+  border:.5px solid var(--wx-hairline);box-shadow:none;
+}
+#screen-user-avatar .avatar-picker__preview-tag{color:var(--wx-gray)}
+/* 状态图标：info/busy 灰（主机红圈 i 清掉），红只留真错误 */
+.settings__subpage .settings__status[data-kind="info"] .settings__status-icon,
+.settings__subpage .settings__status[data-kind="busy"] .settings__status-icon{color:var(--wx-gray)}
+/* 输入框单层盒（详情页）：外盒白面，内 input 不再套灰盒 */
+.settings__model-detail .prim-field__box,
+.settings__sync-advanced .prim-field__box{
+  background:var(--surface);border:.5px solid var(--wx-hairline);border-radius:12px;
+}
+.settings__model-detail .settings__field input,
+.settings__sync-advanced .settings__field input{
+  border:0;background:transparent;box-shadow:none;
+}
+/* 依赖开关置灰时轨也灰，不留假绿 */
+.settings__switch-row--disabled .settings__switch::before,
+.avatar-picker__care-row--disabled .avatar-picker__care-switch::before{
+  background:color-mix(in srgb,var(--wx-gray) 26%,var(--surface));
+}

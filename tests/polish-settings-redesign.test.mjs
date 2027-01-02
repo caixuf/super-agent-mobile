@@ -38,25 +38,55 @@ test('设置菜单：分组灰标题+图标牌+右值，底部无晚安', async 
   const { root, h } = await mount();
   const page = root.querySelector('.settings__settings-page');
   const titles = [...page.querySelectorAll('.settings__group-title')].map((e) => e.textContent);
-  assert.deepEqual(titles, ['账号与通知', '外观', '模型与连接', '数据']);
+  assert.deepEqual(titles, ['账号与通知', '陪伴与声音', '外观', '模型与连接', '数据', '关于']);
   for (const row of page.querySelectorAll('.settings__entry-row')) {
     assert.ok(row.querySelector('.settings__entry-chip svg'), '每行左图标牌');
   }
   assert.doesNotMatch(page.textContent, /说晚安/);
   assert.equal(rowByTitle(root, '陪伴设置')
-    .querySelector('.settings__entry-value').textContent, '普通助理');
+    .querySelector('.settings__entry-value').textContent, '正常陪伴');
   h.destroy?.();
 });
 
-test('陪伴节奏行：晚安右值时间点按触发，早安同级', async () => {
+test('陪伴节奏行：晚安明说点按发送，早安并入问候开关', async () => {
   const { root, h, goodnight } = await mount();
   const rows = [...root.querySelectorAll('.companion-settings__rhythm')];
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 1, '早安行已合并，不再双控件');
   assert.match(rows[0].textContent, /晚安招呼/);
-  assert.match(rows[0].querySelector('.settings__entry-value').textContent, /^\d{2}:00$/);
-  assert.match(rows[1].textContent, /早安招呼/);
+  assert.equal(rows[0].querySelector('.settings__entry-value').textContent,
+    '点按发送', '右值明说点按发送，不伪装时间选择器');
   rows[0].click();
   assert.equal(goodnight(), 1, '晚安行点按走 onGoodnight');
+  h.destroy?.();
+});
+
+test('账号/通知真子页：名实相符，通知开关真存在', async () => {
+  const { root, h } = await mount();
+  rowByTitle(root, '账号与安全').click();
+  const account = root.querySelector('[aria-label="账号与安全"]');
+  assert.equal(account.hidden, false, '进账号子页不跳头像页');
+  assert.match(account.textContent, /头像与昵称/);
+  assert.match(account.textContent, /没有账号和密码/);
+  assert.doesNotMatch(account.textContent, /应用锁/);
+  rowByTitle(root, '新消息通知').click();
+  const notify = root.querySelector('[aria-label="新消息通知"]');
+  assert.equal(notify.hidden, false, '进通知子页不跳秘书页');
+  const switches = notify.querySelectorAll('.settings__switch[role="switch"]');
+  assert.ok(switches.length >= 4, '真通知开关行');
+  assert.match(notify.textContent, /让她主动惦记我/);
+  h.destroy?.();
+});
+
+test('不可逆先确认：恢复默认/重置相处状态一击不执行', async () => {
+  const { root, h } = await mount();
+  const reset = [...root.querySelectorAll('.settings__danger-row')]
+    .find((b) => b.textContent === '恢复默认');
+  reset.click();
+  assert.match(reset.textContent, /再点一次/, '第一击只武装确认');
+  const emotionReset = [...root.querySelectorAll('.settings__danger-row')]
+    .find((b) => b.textContent === '重置相处状态');
+  emotionReset.click();
+  assert.match(emotionReset.textContent, /再点一次/, '重置第一击只武装确认');
   h.destroy?.();
 });
 
@@ -66,10 +96,11 @@ test('她的心情去分数/进度条，主题列表行对勾', async () => {
   assert.doesNotMatch(emotion.textContent, /好感度|亲密度\s*\d|涨|跌/);
   assert.match(emotion.textContent, /相处状态/);
   assert.match(emotion.textContent, /重置相处状态/);
-  const theme = root.querySelector('[aria-label="主题装扮"]');
+  const theme = root.querySelector('.settings__subpage[aria-label="外观"]');
   assert.equal(theme.querySelectorAll('.settings__theme-opt').length, 2);
   assert.equal(theme.querySelector('.settings__theme-thumb'), null, '无图片卡');
-  assert.match(theme.textContent, /浅色（桃白）/);
+  assert.match(theme.textContent, /浅色/);
+  assert.doesNotMatch(theme.textContent, /桃白|当前：/, '命名对称且不复读当前');
   h.destroy?.();
 });
 

@@ -31,13 +31,13 @@ test('主动卡：账本行可见，点「暂停今天」触发 onPause 且不�
   let tapped = 0;
   showGreetingCard({
     name: '小桃', body: '人呢，想你了', chips: ['她先开口'],
-    foot: '今天她主动了 1/6 次 · 最早 今天 14:45 后再开口 · 23:00–07:00 静默',
+    foot: '今天她主动找过你 1 次 · 深夜 23:00–07:00 不打扰',
     onTap: () => { tapped += 1; },
     onPause: () => { paused += 1; },
   });
   const card = document.querySelector('.greeting-card');
   assert.ok(card, '卡片已挂载');
-  assert.match(card.textContent, /今天她主动了 1\/6 次/);
+  assert.match(card.textContent, /今天她主动找过你 1 次/);
   const pauseBtn = card.querySelector('.greeting-card__pause');
   assert.ok(pauseBtn, '暂停按钮存在');
   pauseBtn.click();
@@ -62,8 +62,8 @@ test('设置页：频率账一行 + 暂停/恢复今天真切换 greeting+proact
   openCompanion(root);
   const ledger = root.querySelector('.avatar-picker__ledger');
   assert.ok(ledger, '账本行存在');
-  assert.match(ledger.textContent, /今天她主动了 \d+\/6 次/);
-  assert.match(ledger.textContent, /23:00–07:00 静默/);
+  assert.match(ledger.textContent, /今天她(主动找过你 \d+ 次|还没主动找你)/);
+  assert.match(ledger.textContent, /深夜 23:00–07:00 不打扰/);
   const btn = root.querySelector('.avatar-picker__pause-today');
   assert.ok(btn, '暂停按钮存在');
   assert.equal(btn.textContent, '暂停今天的主动');

@@ -69,7 +69,7 @@ async function mountWithFreshList() {
   root.querySelector('.settings__model-refresh').click();
   await tick();
   assert.equal(llm.discoverCalls.length, 1, '长 key 刷新真出站');
-  assert.match(metaOf(root), /刚拉到的列表（.*共 3 个）/, '前置态 meta 为刚拉到');
+  assert.match(metaOf(root), /共 3 个模型/, '前置态 meta 为刚拉到');
   assert.equal(staleOf(root), false, '前置态无 stale');
   return { llm, root, settings, keyInput };
 }
@@ -134,7 +134,7 @@ test('R12C 自动路粘全恢复 + 删空不挂短 key meta', async () => {
   await debounce();
   assert.equal(llm.discoverCalls.length, 2, '粘全后自动路真出站');
   assert.equal(llm.discoverCalls[1].key, 'sk-long-enough-key-2');
-  assert.match(metaOf(root), /刚拉到的列表（.*共 3 个）/, '恢复后 meta 回刚拉到');
+  assert.match(metaOf(root), /共 3 个模型/, '恢复后 meta 回刚拉到');
   assert.equal(staleOf(root), false, '恢复后 stale 标注清除');
   assert.doesNotMatch(root.textContent, /这个 key 太短了/, '恢复后字段级错误清除');
   // 再改短被闸后删空：meta 不再挂「key 太短」与空框矛盾，

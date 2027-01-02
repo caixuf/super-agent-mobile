@@ -106,7 +106,7 @@ test('R11C 短 key 点刷新被闸：meta 就近明说没拉新列表，不挂�
   root.querySelector('.settings__model-refresh').click();
   await tick();
   assert.equal(llm.discoverCalls.length, 1, '长 key 刷新真出站');
-  assert.match(meta(), /刚拉到的列表（.*共 3 个）/, '前置态 meta 为刚拉到');
+  assert.match(meta(), /共 3 个模型/, '前置态 meta 为刚拉到');
   // 换短 key 点刷新：被闸，meta 就近明说、清刚拉到表述
   keyInput.value = 'abc';
   dom.fire(keyInput, 'input');
@@ -136,7 +136,7 @@ test('R11C 短 key 点刷新被闸：meta 就近明说没拉新列表，不挂�
   root.querySelector('.settings__model-refresh').click();
   await tick();
   assert.equal(llm.discoverCalls.length, 2, '粘全后刷新真出站');
-  assert.match(meta(), /刚拉到的列表（.*共 3 个）/, '恢复后 meta 回刚拉到');
+  assert.match(meta(), /共 3 个模型/, '恢复后 meta 回刚拉到');
   assert.doesNotMatch(root.querySelector('.settings__model-list').className,
     /--stale/, '恢复后 stale 标注清除');
   settings.destroy();

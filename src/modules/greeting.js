@@ -568,17 +568,15 @@ export function formatGreetingLedger(ledger, at = Date.now(), { short = false } 
   // 卡面简化版：只报今天第几次，账本细节（上限口径/静默/下次）放设置
   if (short) return `今天她第 ${ledger.countToday} 次主动找你`;
   const quiet = `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默`;
-  const total = Number.isFinite(ledger.totalToday) && ledger.totalToday > ledger.countToday
-    ? `全形象合计 ${ledger.totalToday} 次（上限按每位形象算）` : '';
   if (ledger.pausedToday) {
-    return [`今天已暂停主动，明天 ${String(ledger.quietEnd).padStart(2, '0')}:00 后恢复`,
-      `今天主动了 ${ledger.countToday}/${ledger.dailyCap} 次`, total]
-      .filter(Boolean).join(' · ');
+    return `今天已暂停主动，明天 ${String(ledger.quietEnd).padStart(2, '0')}:00 后恢复`;
   }
   const next = ledger.nextEarliestAt === null ? ''
     : ledger.nextEarliestAt <= at ? '现在就可能开口'
       : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再开口`;
-  return [`今天她主动了 ${ledger.countToday}/${ledger.dailyCap} 次`, total, next, quiet]
+  const today = ledger.countToday > 0
+    ? `今天她主动找过你 ${ledger.countToday} 次` : '今天她还没主动找你';
+  return [today, next, `深夜 ${quiet.replace(' 静默', '')} 不打扰`]
     .filter(Boolean).join(' · ');
 }
 

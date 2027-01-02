@@ -67,10 +67,10 @@ export function pickApkAsset(release) {
 
 function humanHttpError(status) {
   if (status === 403 || status === 429) {
-    return 'GitHub 查得太勤被限流了，过一会儿再试';
+    return '查得太勤了，过一会儿再试';
   }
   if (status === 404) return '还没查到正式版发布';
-  return `GitHub 返回了 ${status}，稍后再试`;
+  return '没查成，稍后再试';
 }
 
 /** 「3 分钟前 / 2 小时前 / 刚刚」，缓存明说用。 */
@@ -213,7 +213,7 @@ export function cachedUpdateResult({ currentVersion, storage, now } = {}) {
       ? `这是${formatCheckedAgo(cache.checkedAt, nowMs)}查到的缓存结果，`
         + '可能不是最新；点「检查更新」再对一次。'
       : `这是${formatCheckedAgo(cache.checkedAt, nowMs)}查到的结果，`
-        + '点「检查更新」可再对一次（刚查过不会重复查，免得被 GitHub 限流）。',
+        + '点「检查更新」可再对一次。',
     ...(cache.backoffUntil > nowMs
       ? { rateLimited: true, retryAt: cache.backoffUntil } : {}),
   };
@@ -235,31 +235,31 @@ export function updatePresentation(result, { currentVersion, now } = {}) {
   const fromCache = !!r.cached && !r.cacheVerified;
   const ago = r.checkedAt ? formatCheckedAgo(r.checkedAt, nowMs) : '';
   const checkLabel = r.rateLimited
-    ? `检查更新（限流中，${humanWait((r.retryAt || nowMs) - nowMs)}后再查）`
+    ? `检查更新（查得太勤，${humanWait((r.retryAt || nowMs) - nowMs)}后再查）`
     : stale ? '重新检查更新' : '检查更新';
   if (r.status === 'update') {
     const size = formatSize(r.asset?.size);
     const installLabel = r.cacheVerified
-      ? `下载并安装 v${r.latest}（刚跟 GitHub 对过）`
+      ? `下载并安装 v${r.latest}（刚确认过）`
       : fromCache
-        ? `安装缓存的 v${r.latest}（${ago}查到${stale ? '，可能不是最新' : ''}）`
+        ? `安装 v${r.latest}（${ago}查到${stale ? '，可能不是最新' : ''}）`
         : `下载并安装 v${r.latest}`;
     const headline = fromCache
-      ? `缓存里有新版 v${r.latest}${size ? `（${size}）` : ''}`
+      ? `有新版 v${r.latest}${size ? `（${size}）` : ''}`
         + `${currentVersion ? `，你现在是 v${currentVersion}` : ''}；`
         + `这是${ago}查到的${stale ? '，可能已经有更新的版' : ''}。`
         + (r.rateLimited
-          ? `GitHub 限流中，${humanWait((r.retryAt || nowMs) - nowMs)}后才能再查；想装缓存版点安装钮。`
+          ? `查得太勤，${humanWait((r.retryAt || nowMs) - nowMs)}后才能再查；想装这一版点安装钮。`
           : '想确认最新先点「检查更新」，想直接装缓存版点安装钮。')
       : `有新版 v${r.latest}${size ? `（${size}）` : ''}，点安装钮就能装。`;
     return { headline, installLabel, checkLabel, stale, fromCache };
   }
   if (r.status === 'latest') {
     const headline = r.ahead
-      ? `你装的 v${currentVersion} 比 GitHub 最新版 v${r.latest} 还新，不用升。`
+      ? `你装的 v${currentVersion} 比最新版 v${r.latest} 还新，不用升。`
         + (stale ? `（这是${ago}查到的缓存，可能不是最新。）` : '')
       : stale
-        ? `缓存里说已是最新 v${r.latest}，但那是${ago}查的，可能不是最新；点「重新检查更新」再对一次。`
+        ? `上次查已是最新 v${r.latest}，但那是${ago}查的，可能不是最新；点「重新检查更新」再对一次。`
         : `已经是最新版 v${r.latest} 了，不用升。`;
     return { headline, installLabel: '', checkLabel, stale, fromCache };
   }
@@ -310,13 +310,13 @@ async function checkForUpdateInner({
   if (cache && cache.backoffUntil > nowMs) {
     const wait = humanWait(cache.backoffUntil - nowMs);
     const hit = cachedResult(
-      `GitHub 被限流了，这是${formatCheckedAgo(cache.checkedAt, nowMs)}`
+      `查得太勤，这是${formatCheckedAgo(cache.checkedAt, nowMs)}`
       + `查到的结果，可能不是最新；${wait}后再查。`,
       { rateLimited: true, retryAt: cache.backoffUntil });
     if (hit) return hit;
     return {
       status: 'error', rateLimited: true, retryAt: cache.backoffUntil,
-      message: `GitHub 查得太勤被限流了，${wait}后再试（这段时间点多少次都不会真查，免得越查越限）。`,
+      message: `查得太勤，${wait}后再试。`,
     };
   }
   // TTL 新鲜期内零请求，直接用缓存并明说刚查过。
@@ -324,7 +324,7 @@ async function checkForUpdateInner({
     && nowMs - cache.checkedAt < UPDATE_CACHE_TTL_MS) {
     const hit = cachedResult(
       `这是${formatCheckedAgo(cache.checkedAt, nowMs)}刚查到的，`
-      + '没重复查 GitHub（查太勤会被限流）。');
+      + '刚查过，没重复查。');
     if (hit) return hit;
   }
   const doFetch = fetchImpl || globalThis.fetch;
@@ -343,16 +343,16 @@ async function checkForUpdateInner({
     });
   } catch {
     return cachedResult(
-      `连不上 GitHub，这是${formatCheckedAgo(cache?.checkedAt, nowMs)}`
+      `连不上，这是${formatCheckedAgo(cache?.checkedAt, nowMs)}`
       + '查到的结果，可能不是最新。', { offline: true })
-      || { status: 'error', message: '连不上 GitHub，检查下网络再试' };
+      || { status: 'error', message: '连不上，检查下网络再试' };
   }
   if (res?.status === 304 && cache?.release) {
     // 没新版：刷新检查时刻（TTL 重新计时），结果仍是缓存那份，明说。
     saveCache(store, { ...cache, checkedAt: nowMs, failures: 0, backoffUntil: 0 });
-    const hit = cachedResult('刚跟 GitHub 对过，没有更新的发布（条件请求，不耗额度）。');
+    const hit = cachedResult('刚确认过，没有更新的发布。');
     return hit ? { ...hit, checkedAt: nowMs, cacheAgeMs: 0, cacheStale: false, cacheVerified: true }
-      : { status: 'error', message: 'GitHub 返回看不懂，稍后再试' };
+      : { status: 'error', message: '没查成，稍后再试' };
   }
   if (!res?.ok) {
     if (res?.status === 403 || res?.status === 429) {
@@ -365,20 +365,20 @@ async function checkForUpdateInner({
       });
       const wait = humanWait(backoffUntil - nowMs);
       const hit = cachedResult(
-        `GitHub 被限流了，这是${formatCheckedAgo(cache?.checkedAt, nowMs)}`
+        `查得太勤，这是${formatCheckedAgo(cache?.checkedAt, nowMs)}`
         + `查到的结果，可能不是最新；${wait}后再查。`,
         { rateLimited: true, retryAt: backoffUntil });
       if (hit) return hit;
       return {
         status: 'error', rateLimited: true, retryAt: backoffUntil,
-        message: `GitHub 查得太勤被限流了，${wait}后再试。`,
+        message: `查得太勤，${wait}后再试。`,
       };
     }
     return { status: 'error', message: humanHttpError(res?.status) };
   }
   let release;
   try { release = await res.json(); } catch {
-    return { status: 'error', message: 'GitHub 返回看不懂，稍后再试' };
+    return { status: 'error', message: '没查成，稍后再试' };
   }
   const result = resultFromRelease(release, currentVersion);
   if (parseVersion(String(release?.tag_name ?? '').replace(/^v/, ''))) {
@@ -426,10 +426,10 @@ export async function currentAppVersion() {
 export async function downloadAndInstall(asset, onProgress) {
   const plugin = nativePlugin();
   if (!plugin?.downloadAndInstall) {
-    throw new Error('自升级只能在安卓 App 里用，网页版去 GitHub 下载');
+    throw new Error('自升级只能在安卓 App 里用，网页版装不了');
   }
   if (!isTrustedDownloadUrl(asset?.url)) {
-    throw new Error('下载地址不是 GitHub 的，不敢装');
+    throw new Error('下载地址对不上，不敢装');
   }
   let handle = null;
   if (typeof onProgress === 'function' && plugin.addListener) {

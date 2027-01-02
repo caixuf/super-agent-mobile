@@ -43,8 +43,7 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
     statusCard.append(el('b', null, '离线兜底'),
       el('small', null, '断网时可用本地小模型兜底，聊天内容不出手机'));
     const hint = el('p', 'settings__hint',
-      '大模型优先，平时永远先走你的云端大模型，本地只作离线兜底，不抢主聊：回复短、只记得最近几轮、'
-      + '生成时手机会发热耗电。模型不占安装包，下载后可随时删除。');
+      '平时先走云端大模型，本地只在断网时兜底：回复短、只记得最近几轮。');
     section.append(statusCard);
 
     // 每次 build 现读 getter：桥晚注入后 refresh 重建能拿到真桥。
@@ -55,15 +54,14 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
         const row = el('div', 'settings__local-llm-row');
         const tx = el('div', 'settings__local-llm-tx');
         tx.append(
-          el('b', null,
-            `${model.tierLabel} · ${model.label} · ${formatBytes(model.approxBytes)}`),
-          el('small', null, model.note),
+          el('b', null, `${model.tierLabel} · ${formatBytes(model.approxBytes)}`),
+          el('small', null, `${model.label}。${model.note}`),
           el('small', 'settings__local-llm-state', '在安卓 App 里下载'));
         row.append(tx);
         section.append(row);
       }
       section.append(el('p', 'settings__hint',
-        '本地模型只能在安卓 App 里下载和使用（网页版跑不了端侧模型），现在先用云端模型聊天吧。'), hint);
+        '本地模型只能在安卓 App 里下载和使用。'), hint);
       inner = { paint() {}, destroy() {}, hasBridge: false };
       return;
     }
@@ -99,8 +97,8 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
       const row = el('div', 'settings__local-llm-row');
       const tx = el('div', 'settings__local-llm-tx');
       const title = el('b', null,
-        `${model.tierLabel} · ${model.label} · ${formatBytes(model.approxBytes)}`);
-      const sub = el('small', null, model.note);
+        `${model.tierLabel} · ${formatBytes(model.approxBytes)}`);
+      const sub = el('small', null, `${model.label}。${model.note}`);
       const state = el('small', 'settings__local-llm-state');
       state.setAttribute('role', 'status');
       const bar = el('div', 'settings__local-llm-bar');
@@ -191,7 +189,6 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
           text = armed
             ? `离线兜底已开启 · 平时走云端大模型${loaded ? '（本地已加载）' : ''}`
             : '已下载 · 兜底还没开';
-          if (e.sha256Verified) text += ' · 文件校验通过';
         }
         state.textContent = text;
         bar.hidden = !(e.state === 'downloading' || e.state === 'paused');
@@ -205,10 +202,7 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
       }
       const st = snap.lastStats;
       const usage = manager.storageUsage();
-      const statsTx = st?.decodeTokPerSec
-        ? `上次生成 ${st.genTokens} token，速度约 ${st.decodeTokPerSec} tok/s`
-          + (st.firstTokenMs >= 0 ? `，首字 ${(st.firstTokenMs / 1000).toFixed(1)} 秒。` : '。')
-        : '';
+      const statsTx = ''; // 生成速度是内部账，不上屏
       usageLine.textContent = (usage.totalBytes > 0
         ? `本地模型共占 ${usage.formatted}（含没下完的部分）。`
         : '还没下载本地模型，不占空间。') + statsTx;

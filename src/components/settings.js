@@ -38,7 +38,8 @@ import { ASSISTANT_PRESETS } from '../modules/avatar.js';
 import { customPersonaStore } from '../modules/custom-persona.js';
 import { createMoments } from '../modules/moments.js';
 import { mountCompanionSettings } from './companion-settings.js';
-import { readTtsMode } from '../modules/greeting.js';
+import { readTtsMode, createGreeting } from '../modules/greeting.js';
+import { createProactive } from '../modules/proactive.js';
 import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
 import {
   HARD_LINES, defaultSystemPrompt,
@@ -155,7 +156,19 @@ export function mountSettings(root, props) {
       tx.append(det);
     }
     box.replaceChildren(ic, tx);
+    // 列表页点测一下/切换时反馈必须在列表页可见：详情状态镜像一份
+    // 到列表页状态行，不许写进隐藏页静默（体验席阻塞）。
+    if (llmCardRef && box === llmCardRef.status
+      && inModelView
+      && modelListStatusRef) {
+      modelListStatusRef.hidden = false;
+      modelListStatusRef.dataset.kind = kind;
+      modelListStatusRef.replaceChildren(
+        ...[...box.childNodes].map((n) => n.cloneNode(true)));
+    }
   }
+  let modelListStatusRef = null;
+  let inModelView = false;
   // 缓存时间戳中文格式（R4 P2）：与全 App「12月21日」口径一致，
   // 不用美式 toLocaleString。跨年才带年份。
   function fmtCacheTime(ts) {
@@ -229,7 +242,7 @@ export function mountSettings(root, props) {
     btn.setAttribute('role', 'radio');
     btn.dataset.themePick = key;
     const tx = el('span', 'settings__theme-tx');
-    tx.append(el('b', null, key === 'xiaotao' ? '浅色（桃白）' : '深色'),
+    tx.append(el('b', null, THEMES[key].label),
       el('small', null, t.desc));
     const check = el('span', 'settings__theme-check');
     check.append(iconEl('check', { className: 'settings__icon' }));
@@ -284,8 +297,9 @@ export function mountSettings(root, props) {
       btn.dataset.on = String(on);
     }
     for (const btn of Object.values(themeBtns)) btn.disabled = !hasThemeCb;
-    themeNow.textContent = hasThemeCb
-      ? `当前：${t.label}`
+    // 对勾已标当前，不再复读「当前：浅色」；无回调才明说不可切。
+    themeNow.hidden = hasThemeCb;
+    themeNow.textContent = hasThemeCb ? ''
       : `当前：${t.label}（主题切换需要宿主回调 onThemeChange，未接入时不可切换）`;
     paintSettingsValues();
     if (fromUser) p.onThemeChange(theme);
@@ -303,21 +317,22 @@ export function mountSettings(root, props) {
   const llmBase = makeField({
     id: `${uid}-llm-base`, label: 'API 地址', inputMode: 'url',
     placeholder: 'https://api.example.com/v1',
-    hint: '已按这家预填好；自定义时填服务商给的地址。',
+    hint: '已按这家预填好。',
   });
   const llmModel = makeField({
     id: `${uid}-llm-model`, label: '模型名', placeholder: '填 key 后自动出列表，点选即可',
-    hint: '上面列表点选即可；拉不到时手填，要和服务商给的模型名一字不差。',
+    hint: '点选上面的列表，或手填。',
   });
   const llmKey = makeField({
     id: `${uid}-llm-key`, label: 'API Key（只存本机）', secret: true, secretLabel: 'API Key',
     placeholder: '粘贴你的 API Key',
-    hint: '只存这台手机，测试和聊天只发给上面这个地址。',
+    hint: '只存这台手机。',
   });
   const llmBtns = makeButtons({ saveLabel: '保存并测试', testLabel: '测试连接', clearLabel: '清除' });
   // 供应商区在 settings-provider.js、配置卡状态机在 settings-config.js；
   // 本文件只装配。llmStateRef/privateMode 先声明供回调闭包引用。
   let llmStateRef = null;
+  let llmCardRef = null; // 列表页反馈镜像用（setStatus 定义在前）
   const llmStoreRef = p.llm || defaultLlm;
   let privateMode = typeof p.privateMode === 'boolean'
     ? p.privateMode
@@ -328,7 +343,12 @@ export function mountSettings(root, props) {
   // 是宿主从 llm.privateMode 派生的 bool，unknown 时同样为 false，
   // 靠 props 永远看不见 unknown 态。
   const isPrivateModeUnknown = () => llmStoreRef.privateModeUnknown === true;
+  const modelListStatus = el('div', 'settings__status settings__model-list-status');
+  modelListStatus.setAttribute('aria-live', 'polite');
+  modelListStatus.hidden = true;
+  modelListStatusRef = modelListStatus;
   const providerSection = mountProviderSection({
+    listStatusBox: modelListStatus,
     signal, later, setStatus, fmtCacheTime, fetchImpl, transport,
     fields: { base: llmBase, key: llmKey, model: llmModel },
     statusBox: llmCard.status,
@@ -358,6 +378,7 @@ export function mountSettings(root, props) {
     providerSection.modelPanel, llmModel.wrap,
     llmBtns.row, llmBtns.confirm, llmCard.status);
   llmCard.card.classList.add('settings__model-detail');
+  llmCardRef = llmCard;
 
   // 列表页顶部状态卡：当前供应商+模型+连接状态一眼清，带测试钮。
   const modelStatusCard = el('section', 'settings__model-status');
@@ -383,8 +404,7 @@ export function mountSettings(root, props) {
     document.createTextNode('测一下'));
   modelStatusFoot.append(modelStatusLine, modelTestBtn);
   modelStatusCard.append(modelStatusMain, modelStatusFoot);
-  const modelIntro = el('p', 'settings__model-intro',
-    '用自己的模型 API 真聊真记，记忆库本体不出手机，key 只存这台手机。');
+  const modelIntro = el('p', 'settings__model-intro', 'key 只存这台手机。');
   const openProviderRow = (providerId) => {
     const row = root.querySelector(`[data-provider-id="${providerId}"]`);
     if (row) row.click();
@@ -407,7 +427,7 @@ export function mountSettings(root, props) {
     const cfg = (llmStateRef?.store || llmStoreRef).cfg || {};
     const provider = providerById(cfg.providerId || cfg.presetId);
     const st = llmStateRef;
-    modelStatusTile.textContent = String(provider?.label || '?')
+    modelStatusTile.textContent = String(provider?.label || '桃')
       .trim().charAt(0).toUpperCase();
     modelStatusName.textContent = provider?.label
       || (cfg.base ? '自定义供应商' : '还没配置模型');
@@ -425,13 +445,13 @@ export function mountSettings(root, props) {
     else if (st?.configured && privateMode) {
       kind = 'warn'; pill = '私密暂停'; line = '私密模式开着，远程模型暂停；配置没有丢。';
     } else if (st?.configured) {
-      kind = 'info'; pill = '已配置'; line = '还没测过连接，点「测一下」确认真的能通。';
+      kind = 'info'; pill = '还没测试'; line = '点「测一下」确认真的能通。';
     } else if (cfg.base || cfg.key || cfg.model) {
       kind = 'warn'; pill = '配置不完整'; line = '还差一点，点进这家补齐。';
     } else { line = '不填也能本地记/查记忆；填好就能真聊。'; }
     setBadge(modelStatusPill, kind, pill);
     modelStatusLine.textContent = line;
-    modelTestBtn.disabled = !!st?.testing;
+    modelTestBtn.disabled = !!st?.testing || (!st?.configured && !st?.dirty);
     modelTestBtn.lastChild.textContent = st?.testing ? '测试中…' : '测一下';
   }
 
@@ -440,12 +460,12 @@ export function mountSettings(root, props) {
   // 折进「高级」保留能力(日程主机任务仍读这份配置), 不再与连接中心并列抢填。
   const syncCard = makeCard({
     iconName: 'sync', title: '连接主机（可选增强）',
-    desc: '不连主机 App 也全功能独立运行。配对和连接统一在连接中心完成，这里只看状态，不用两边填。',
+    desc: '不连也能全功能用；配对在连接中心。',
   });
   const syncBase = makeField({
     id: `${uid}-sync-base`, label: '主机地址', inputMode: 'url',
     placeholder: 'http://100.x.x.x:8765',
-    hint: '家里主机的 Workbench 地址，局域网 / Tailscale 都行。',
+    hint: '局域网 / Tailscale 都行。',
   });
   const syncToken = makeField({
     id: `${uid}-sync-token`, label: '连接密码（主机给你的，只存本机，可选）', secret: true, secretLabel: '连接密码',
@@ -465,7 +485,7 @@ export function mountSettings(root, props) {
   const syncAdvanced = el('div', 'settings__sync-advanced');
   syncAdvanced.hidden = true;
   syncAdvanced.append(
-    el('p', 'settings__hint', '这是给日程页主机任务用的旧同步地址；一般不用填，连接中心配对即可。两处填了以这里保存的为准看主机任务。'),
+    el('p', 'settings__hint', '给日程页主机任务用的，一般不用填。'),
     syncBase.wrap, syncToken.wrap, syncBtns.row, syncBtns.confirm,
   );
   syncAdvancedBtn.addEventListener('click', () => {
@@ -477,12 +497,13 @@ export function mountSettings(root, props) {
   syncActions.append(syncGotoBtn, syncAdvancedBtn);
   syncCard.card.classList.add('settings__card--list');
   syncSummary.classList.add('settings__status-card');
+  syncCard.badge.remove(); // 状态只在摘要行说一遍
   syncCard.card.append(syncSummary, syncActions, syncAdvanced, syncCard.status);
 
   // ---------- 数据与私密(路线图隐私原则) ----------
   const privacyCard = makeCard({
     iconName: 'shield', title: '数据与私密',
-    desc: '什么发出去、什么只留本地，这里说清；开关即时生效。',
+    desc: '开关即时生效。',
   });
   function flowRow(iconName, where, what) {
     const row = el('div', 'settings__flow-row');
@@ -494,11 +515,11 @@ export function mountSettings(root, props) {
     return { row, whatEl };
   }
   const flowModel = flowRow('send', '发给模型 API',
-    '聊天时：当次对话 + 本地找到的相关记忆，地址就是上面你填的那个。');
+    '当次对话 + 相关记忆，发给你填的那个地址。');
   const flowLocal = flowRow('lock', '只留本地',
-    '记忆库本体、附件、API Key / 连接密码，只存这台手机。');
+    '记忆库、附件、key，只存这台手机。');
   const flowHost = flowRow('home', '连主机时',
-    '任务与同步数据只在你自己的设备之间流动。');
+    '只在你自己的设备之间流动。');
   const flowList = el('div', 'settings__flow');
   flowList.append(flowModel.row, flowLocal.row, flowHost.row);
 
@@ -506,7 +527,7 @@ export function mountSettings(root, props) {
   const privateTx = el('div', 'settings__switch-tx');
   privateTx.append(
     el('b', null, '私密模式'),
-    el('small', null, '开启后暂停记忆写入与同步/派单；有本地模型端点就切本地，没有则拒绝发送聊天。'),
+    el('small', null, '开后暂停记忆写入，聊天不走远程。'),
   );
   const privateSwitch = el('button', 'settings__switch');
   privateSwitch.type = 'button';
@@ -519,7 +540,7 @@ export function mountSettings(root, props) {
   const autoMemTx = el('div', 'settings__switch-tx');
   autoMemTx.append(
     el('b', null, '自动记住'),
-    el('small', null, '开着时，聊天里学到的事直接记住，不用逐条确认；和已记住的冲突时仍会让你裁决。关掉则每条都要你确认。'),
+    el('small', null, '学到的事直接记住，不用逐条确认。'),
   );
   const autoMemSwitch = el('button', 'settings__switch');
   autoMemSwitch.type = 'button';
@@ -569,18 +590,18 @@ export function mountSettings(root, props) {
     privateSwitch.setAttribute('aria-checked', String(privateMode));
     privateSwitch.dataset.on = String(privateMode);
     setBadge(privacyCard.badge, privateMode || isPrivateModeUnknown() ? 'warn' : 'muted',
-      privateMode ? '私密模式开 · 本地'
-        : isPrivateModeUnknown() ? '私密状态未确认 · 按私密开处理' : '私密模式关');
+      privateMode ? '私密开着'
+        : isPrivateModeUnknown() ? '状态未确认 · 按私密开处理' : '私密关着');
     pillPrivate.hidden = !privateMode;
     if (privateMode) setPill(pillPrivate, 'warn', '私密模式 · 本地');
     flowModel.whatEl.textContent = privateMode
       ? (hasLocalEndpoint()
         ? '私密模式开着：已切本地模型端点，不发远程 API。'
         : '私密模式开着：记忆写入与同步/派单已暂停；本地端点未设置，聊天将被拒绝发送（不走远程）。')
-      : '聊天时：当次对话 + 本地找到的相关记忆，地址就是上面你填的那个。';
+      : '当次对话 + 相关记忆，发给你填的那个地址。';
     flowHost.whatEl.textContent = syncStateRef?.configured
-      ? '任务与同步数据只在你自己的设备之间流动。'
-      : '还没连主机，这条不发生；连了也只在你自己的设备之间流动。';
+      ? '只在你自己的设备之间流动。'
+      : '还没连主机，这条不发生。';
   }
   let syncStateRef = null;
   // 私密状态卡单源（开关点击/外部 update 共用，不两处写文案漂移）。
@@ -698,14 +719,14 @@ export function mountSettings(root, props) {
   // ---------- 操控手机 L1+L2（无障碍代操作，安全闸见 phone-control.js） ----------
   const phoneCard = makeCard({
     iconName: 'shield', title: '操控手机',
-    desc: '经你同意，她能替你点按、滑动、填表；全程可见、悬浮钮可急停，支付/密码/验证码页自动停手交还你。',
+    desc: '经你同意，她能替你点按、填表；随时可急停。',
   });
   const phoneSteps = el('ol', 'settings__phone-steps');
-  for (const step of [
-    '点下面按钮去无障碍设置，找到「小桃操控」打开；',
-    '若提示「受限设置」：先到 设置→应用→小桃→右上角三点→允许受限设置，验锁屏后再回来打开（ColorOS 在应用管理里）；',
-    '回到聊天说「替我定个明早7点闹钟」或「替我打开设置看看」，她会先弹确认卡开会话（步数有上限、每步本地审计可查）；屏幕文字会发给你配置的模型 API 理解，支付/密码页她自动停手。',
-  ]) phoneSteps.append(el('li', null, step));
+  phoneSteps.append(el('li', null, '点下面按钮去无障碍设置，找到「小桃操控」打开；'));
+  const restricted = el('details', 'settings__phone-fold');
+  restricted.append(el('summary', null, '提示「受限设置」怎么办'),
+    el('p', null, '设置→应用→小桃→右上角三点→允许受限设置，验锁屏后再回来打开。'));
+  phoneSteps.append(el('li', null, '回聊天说要她办的事，她先弹确认卡再动手；支付/密码页自动停手。'));
   const phoneBtnRow = el('div', 'settings__btn-row');
   const phoneOpenBtn = el('button', 'settings__btn settings__btn--primary', '去开无障碍服务');
   phoneOpenBtn.type = 'button';
@@ -785,7 +806,7 @@ export function mountSettings(root, props) {
       : '还没有操控记录。'));
   }, { signal });
   phoneCard.card.classList.add('settings__card--list');
-  phoneCard.card.append(phoneSteps, phoneBtnRow, phoneAuditBox, phoneCard.status);
+  phoneCard.card.append(phoneSteps, restricted, phoneBtnRow, phoneAuditBox, phoneCard.status);
 
 
   // ---------- 「我的」低密度首屏 + 二级页（2026-12-22 重做） ----------
@@ -802,13 +823,18 @@ export function mountSettings(root, props) {
   // 设置菜单右值刷新（波5三轮）：setRows 建好后赋值，进设置页现读
   // 真状态（模型/主题/声音/连接/私密…），不挂静态假值。
   let paintSettingsValues = () => {};
+  let paintAccount = () => {};
+  let paintNotify = () => {};
   function showView(name, backTo) {
     const target = views.get(name);
     if (!target) return;
     if (backTo) target.backTo = backTo;
     for (const [key, v] of views) v.wrap.hidden = key !== name;
     currentView = name;
+    inModelView = name === 'model';
     if (name === 'settings') paintSettingsValues();
+    if (name === 'account') paintAccount();
+    if (name === 'notify') paintNotify();
     if (name === 'model') { paintModelStatus(); providerSection.refreshProfiles(); }
     // 进操控手机页现查无障碍状态，不吃挂载时的旧徽章。
     if (name === 'phone') void refreshPhoneBadge();
@@ -967,11 +993,11 @@ export function mountSettings(root, props) {
   // 设计稿 v2 屏1：左浅灰图标牌+名称，右值+›；分组灰标题。
   const setRow = (iconName, title, onClick) => entryRow(iconName, title, onClick);
   const setRows = {
-    account: setRow('user', '账号与安全', () => goto('user-avatar')),
-    notify: setRow('bell', '新消息通知', () => goto('secretary')),
+    account: setRow('user', '账号与安全', () => showView('account')),
+    notify: setRow('bell', '新消息通知', () => showView('notify')),
     companion: setRow('heart', '陪伴设置', () => showView('companion')),
     voice: setRow('mic', '声音', () => showView('voice')),
-    theme: setRow('moon', '深色模式', () => showView('theme')),
+    theme: setRow('moon', '外观', () => showView('theme')),
     appIcon: setRow('image', 'App 图标', () => showView('app-icon')),
     model: setRow('key', '模型 API', () => showView('model')),
     localLlm: setRow('arrow-down', '本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
@@ -994,14 +1020,19 @@ export function mountSettings(root, props) {
     };
     let tts = 'unknown';
     try { tts = readTtsMode(localStorage); } catch { /* 存储不可读按未确认 */ }
-    setVal('voice', tts === 'auto' ? '自动朗读开' : tts === 'manual' ? '自动朗读关' : '未确认');
+    setVal('voice', tts === 'auto' ? '朗读开' : tts === 'manual' ? '朗读关' : '未确认');
     setVal('theme', theme === 'nova' ? '开' : '关');
-    setVal('companion', avatarStore.getIntimacy() === 'companion' ? '暧昧陪伴' : '普通助理');
+    try {
+      const paused = createGreeting().ledger(
+        avatarStore.currentAssistant().presetId).pausedToday
+        || createProactive().ledger().pausedToday;
+      setVal('companion', paused ? '今天已暂停' : '正常陪伴');
+    } catch { setVal('companion', ''); }
     const cfg = llmStoreRef.cfg || {};
     setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
-    setVal('host', syncStateRef?.configured ? '已配置' : '未连接');
-    setVal('privacy', privateMode ? '私密开' : isPrivateModeUnknown() ? '未确认' : '私密关');
-    setVal('localLlm', cfg.localBase ? '已设置' : '未设置');
+    setVal('host', syncStateRef?.configured ? '已连接' : '还没连');
+    setVal('privacy', privateMode ? '私密开着' : isPrivateModeUnknown() ? '未确认' : '私密关着');
+    setVal('localLlm', cfg.localBase ? '已设置' : '还没下');
     setVal('phone', phoneCard.badge.textContent || '');
     setVal('appIcon', APP_ICONS.find((i) => i.id === savedAppIcon())?.name || '');
     try {
@@ -1012,7 +1043,9 @@ export function mountSettings(root, props) {
       const a = avatarStore.currentAssistant();
       setVal('emotion', emotion.snapshot(a.presetId || 'xiaotao').moodLabel || '');
     } catch { setVal('emotion', ''); }
-    try { setVal('storage', `约 ${fmtBytes(storageTotal()) ?? '—'}`); } catch { setVal('storage', ''); }
+    try { setVal('storage', fmtStorage(storageTotal())); } catch { setVal('storage', ''); }
+    try { setVal('notify', createProactive().settings().enabled ? '开' : '关'); } catch { setVal('notify', ''); }
+    try { setVal('account', avatarStore.currentUser().name || ''); } catch { setVal('account', ''); }
     try { updateSection.version?.().then((v) => { if (v) setVal('about', `v${v}`); }).catch(() => {}); } catch { /* 更新区未装配 */ }
   };
   paintSettingsValues();
@@ -1025,10 +1058,12 @@ export function mountSettings(root, props) {
     return wrap;
   };
   settingsView.append(
-    menuGroup([setRows.account, setRows.notify, setRows.companion, setRows.voice], '账号与通知'),
+    menuGroup([setRows.account, setRows.notify], '账号与通知'),
+    menuGroup([setRows.companion, setRows.voice, setRows.emotion], '陪伴与声音'),
     menuGroup([setRows.theme, setRows.appIcon], '外观'),
     menuGroup([setRows.model, setRows.localLlm, setRows.host, setRows.phone], '模型与连接'),
-    menuGroup([setRows.privacy, setRows.storage, setRows.prompt, setRows.emotion, setRows.about], '数据'));
+    menuGroup([setRows.privacy, setRows.storage, setRows.prompt], '数据'),
+    menuGroup([setRows.about], '关于'));
 
   // ---------- App 图标（v1.1 可换图标） ----------
   const iconSection = el('section', 'settings__icon-section');
@@ -1076,11 +1111,7 @@ export function mountSettings(root, props) {
 
   // ---------- 系统提示词（全文可见可编辑可重置） ----------
   const promptSection = el('section', 'settings__prompt-section');
-  const promptHint = el('p', 'settings__hint',
-    '这是发给模型的系统提示词全文，只写人设、记忆使用和工具规则。'
-    + '改了按你的来并存手机本地；恢复默认回到出厂版（人设随当前形象）。'
-    + '每轮召回的记忆片段另行附在提示词之后，不在这段文本里；'
-    + '自定义版若缺新版说话规则（不写括号旁白那条），生效时会自动补在末尾，不改你存的文本。');
+  const promptHint = el('p', 'settings__hint', '改了只对当前好友生效，存在这台手机。');
   const hardLines = el('p', 'settings__hint settings__hard-lines',
     `硬线仅三条：${HARD_LINES.join('；')}。`);
   const promptInput = el('textarea', 'settings__prompt-input');
@@ -1101,14 +1132,9 @@ export function mountSettings(root, props) {
       : defaultSystemPrompt(avatarStore.personaPrompt());
     const st = systemPromptOverrideStatus(undefined, botId);
     promptStatus.textContent = !st.hasOverride
-      ? `当前是出厂默认版（人设随${botName}与相处模式；改了只对她生效）。`
-      : `当前是${botName}的自定义版（只对她生效，其他形象不受影响）。`
-        + (st.missingStyleRule
-          ? '这份缺新版说话规则（不写括号旁白），生效时已自动补在末尾；想跟随人设更新点恢复默认。'
-          : '')
-        + (st.frozenDefaultLike
-          ? '这份看起来是旧版默认的整段快照，人设和规则更新不会跟随，建议恢复默认。'
-          : '');
+      ? '当前是出厂默认版。'
+      : `当前是${botName}的自定义版，只对她生效。`
+        + (st.frozenDefaultLike ? '这份是旧版快照，建议恢复默认。' : '');
     paintPromptRows();
   }
   const promptSave = el('button', 'settings__prompt-btn settings__prompt-btn--primary m-press', '保存');
@@ -1125,7 +1151,21 @@ export function mountSettings(root, props) {
   }, { signal });
   const promptReset = el('button', 'settings__danger-row m-press-soft', '恢复默认');
   promptReset.type = 'button';
+  let promptResetArmed = false;
   promptReset.addEventListener('click', () => {
+    // 不可逆：手写全文一击没了不行，先确认一次（体验席阻塞）。
+    if (!promptResetArmed) {
+      promptResetArmed = true;
+      promptReset.textContent = '再点一次，确认恢复默认';
+      promptStatus.textContent = '恢复后你写的自定义提示词会被删掉，不能撤销。';
+      later(() => {
+        promptResetArmed = false;
+        promptReset.textContent = '恢复默认';
+      }, 6000);
+      return;
+    }
+    promptResetArmed = false;
+    promptReset.textContent = '恢复默认';
     resetSystemPrompt(undefined, avatarStore.currentAssistant().presetId);
     promptInput.value = defaultSystemPrompt(avatarStore.personaPrompt());
     paintPrompt();
@@ -1149,9 +1189,9 @@ export function mountSettings(root, props) {
     promptStatus, promptHint, hardLines);
 
   // 详情页：一页一件事，技术内容全在这里，首屏不摊开。
-  const themePage = subPage('theme', '主题装扮', [themeCard.card]);
+  const themePage = subPage('theme', '外观', [themeCard.card]);
   const modelPage = subPage('model', '模型 API', [
-    modelStatusCard, modelIntro,
+    modelStatusCard, modelListStatus, modelIntro,
     providerSection.savedSection, providerSection.providerList,
   ]);
   const modelDetailPage = subPage('model-detail', '供应商', [llmCard.card]);
@@ -1197,7 +1237,7 @@ export function mountSettings(root, props) {
       emotionMood.textContent = s.moodLabel;
       emotionTier.val.textContent = s.tierName || '';
       emotionLast.val.textContent = last?.at ? relLabel(last.at) : '还没聊过';
-      emotionLine.textContent = '不显示分数和进度条，像真人一样只给感受。';
+      if (!emotionLine.dataset.touched) emotionLine.textContent = '';
     } catch {
       emotionMood.textContent = '心情暂时读不到';
       emotionLine.textContent = '心情暂时读不到（本地存储不可用）';
@@ -1205,11 +1245,27 @@ export function mountSettings(root, props) {
   }
   const emotionReset = el('button', 'settings__danger-row m-press-soft', '重置相处状态');
   emotionReset.type = 'button';
+  let emotionResetArmed = false;
   emotionReset.addEventListener('click', () => {
+    // 不可逆：长期相处状态一击清零不行，先确认一次。
+    if (!emotionResetArmed) {
+      emotionResetArmed = true;
+      emotionReset.textContent = '再点一次，确认重置';
+      emotionLine.dataset.touched = '1';
+      emotionLine.textContent = '重置后她的心情和相处状态回到初识，不能撤销。';
+      later(() => {
+        emotionResetArmed = false;
+        emotionReset.textContent = '重置相处状态';
+      }, 6000);
+      return;
+    }
+    emotionResetArmed = false;
+    emotionReset.textContent = '重置相处状态';
     try {
       const a = avatarStore.currentAssistant();
       emotion.reset(a.presetId || 'xiaotao');
       paintEmotion();
+      emotionLine.dataset.touched = '1';
       emotionLine.textContent = '已重置回平静。';
     } catch (e) { emotionLine.textContent = e?.message || '没重置成'; }
   }, { signal });
@@ -1227,7 +1283,7 @@ export function mountSettings(root, props) {
   const updateSection = mountUpdateSection({ toast: p.toast });
   const updatePage = subPage('update', '版本与更新', [updateSection.el]);
   // 陪伴设置：主动开关共享一份（好友页同账）+ 皮肤解耦说明
-  const companionStatus = el('p', 'settings__hint');
+  const companionStatus = el('p', 'settings__hint settings__companion-status');
   companionStatus.setAttribute('role', 'status');
   const companionMount = mountCompanionSettings({
     store: avatarStore, moments: p.moments || null,
@@ -1237,11 +1293,143 @@ export function mountSettings(root, props) {
       else if (typeof p.onGoto === 'function') p.onGoto('chat');
     },
   });
-  const companionSkinRow = entryRow('sparkles', '主题皮肤',
-    () => showView('theme', 'companion'));
-  companionSkinRow.sub.textContent = '只换 App 颜色，不换好友';
+  // 反馈上移可见区（sticky 顶部），不埋四屏之下；主题只有一个
+  // 入口（设置→外观），陪伴页不再埋第二入口。
   const companionPage = subPage('companion', '陪伴设置',
-    [companionMount.el, companionStatus, companionSkinRow.btn]);
+    [companionStatus, companionMount.el]);
+
+  // ---------- 账号与安全 / 新消息通知（真子页，名实相符） ----------
+  // 旧版两入口直跳头像页/秘书页，标签撒谎（双席阻塞）。现做独立
+  // 子页：只列真实存在的东西，不编应用锁/密码；头像昵称、秘书
+  // 作为子页内的真入口保留。
+  const switchRowOf = (label, sub, get, set) => {
+    const row = el('div', 'settings__switch-row');
+    const tx = el('div', 'settings__switch-tx');
+    tx.append(el('b', null, label));
+    if (sub) tx.append(el('small', null, sub));
+    const sw = el('button', 'settings__switch');
+    sw.type = 'button';
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-label', label);
+    sw.append(el('i', 'settings__switch-knob'));
+    const paint = () => {
+      const on = !!get();
+      sw.setAttribute('aria-checked', String(on));
+      sw.dataset.on = String(on);
+    };
+    sw.addEventListener('click', async () => { await set(!get()); paint(); }, { signal });
+    row.append(tx, sw);
+    paint();
+    return { row, sw, paint };
+  };
+  const accountSection = el('section', 'settings__account-section');
+  const accountProfileBtn = el('button', 'settings__entry-row m-press-soft');
+  accountProfileBtn.type = 'button';
+  accountProfileBtn.setAttribute('aria-label', '我的头像与昵称');
+  const accountImg = el('img', 'settings__account-img');
+  accountImg.alt = '';
+  const accountTx = el('span', 'settings__profile-tx');
+  const accountName = el('b', 'settings__entry-title');
+  accountTx.append(accountName, el('small', 'settings__profile-sub', '头像与昵称'));
+  accountProfileBtn.append(accountImg, accountTx,
+    iconEl('chev', { className: 'settings__icon settings__chev' }));
+  accountProfileBtn.addEventListener('click', () => goto('user-avatar'), { signal });
+  const accountGroup = el('nav', 'settings__entries');
+  accountGroup.append(accountProfileBtn);
+  const accountPrivateRow = entryRow('lock', '私密模式', () => showView('privacy', 'account'));
+  const accountKeyRow = entryRow('key', '模型 API Key', () => showView('model', 'account'));
+  const accountSafeGroup = el('nav', 'settings__entries');
+  accountSafeGroup.append(accountPrivateRow.btn, accountKeyRow.btn);
+  accountSection.append(
+    el('h3', 'settings__group-title', '资料'), accountGroup,
+    el('h3', 'settings__group-title', '安全'), accountSafeGroup,
+    el('p', 'settings__hint',
+      '小桃没有账号和密码：你的数据和 key 都只存在这台手机，换手机用备份搬过去。'));
+  paintAccount = () => {
+    try {
+      const u = avatarStore.currentUser();
+      if (accountImg.getAttribute('src') !== u.src) accountImg.src = u.src;
+      accountName.textContent = u.name;
+    } catch { accountName.textContent = '我'; }
+    accountPrivateRow.value.textContent = privateMode ? '开' : '关';
+    accountPrivateRow.value.hidden = false;
+    const cfg = llmStoreRef.cfg || {};
+    accountKeyRow.value.textContent = cfg.key ? '已保存'
+      : cfg.localBase ? '本地模型' : '未配置';
+    accountKeyRow.value.hidden = false;
+  };
+  const accountPage = subPage('account', '账号与安全', [accountSection]);
+
+  const notifyCare = createProactive();
+  const notifyStatus = el('p', 'settings__hint settings__companion-status');
+  notifyStatus.setAttribute('role', 'status');
+  const notifySay = (msg) => { notifyStatus.textContent = msg || ''; };
+  const notifySwitches = [];
+  const notifySwitch = (label, sub, get, set, { depends = false } = {}) => {
+    const item = switchRowOf(label, sub, get, async (on) => {
+      await set(on);
+      for (const s of notifySwitches) s.paint();
+    });
+    item.depends = depends;
+    const basePaint = item.paint;
+    item.paint = () => {
+      basePaint();
+      const off = depends && !notifyCare.settings().enabled;
+      item.sw.disabled = off;
+      item.row.classList.toggle('settings__switch-row--disabled', off);
+    };
+    notifySwitches.push(item);
+    return item;
+  };
+  const sig = (key) => ({
+    get: () => !!notifyCare.settings().signals[key],
+    set: (on) => notifyCare.updateSettings({ signals: { [key]: on } }),
+  });
+  const notifyGroup = el('div', 'settings__switch-group');
+  notifyGroup.append(
+    notifySwitch('让她主动惦记我', '久未聊、提醒、日程时轻轻叫你',
+      () => notifyCare.settings().enabled,
+      async (on) => {
+        if (on) {
+          const native = globalThis.Capacitor?.Plugins?.Secretary;
+          if (native?.requestPermission) {
+            try {
+              const r = await native.requestPermission({ id: 'notifications' });
+              if (r?.status && r.status !== 'granted') {
+                notifySay('通知权限没给，她叫不到你；去系统设置开通知再来');
+                return;
+              }
+            } catch { /* 权限桥异常不拦开启 */ }
+          }
+        }
+        notifyCare.updateSettings({ enabled: on });
+        notifySay(on ? '好，她会惦记你了：深夜静默、每天最多 3 条'
+          : '已关，她不会主动打扰');
+      }).row,
+    notifySwitch('提醒与任务报信', '提醒到点、后台任务办完时报信',
+      () => notifyCare.settings().signals.reminder
+        && notifyCare.settings().signals.task,
+      (on) => notifyCare.updateSettings({ signals: { reminder: on, task: on } }),
+      { depends: true }).row,
+    notifySwitch('情绪高点发通知', '她开心或低落时发一条找你',
+      sig('emotion').get, sig('emotion').set, { depends: true }).row,
+    notifySwitch('饭点下班发通知', '饭点、下班时段关心你一句',
+      sig('time-context').get, sig('time-context').set, { depends: true }).row,
+    notifySwitch('深夜催睡', '22:30 后还聊着时催你休息',
+      sig('late-night').get, sig('late-night').set, { depends: true }).row);
+  const notifyMore = el('nav', 'settings__entries');
+  notifyMore.append(
+    entryRow('bell', '贴身秘书', () => goto('secretary')).btn,
+    entryRow('heart', '陪伴设置', () => showView('companion', 'notify')).btn);
+  const notifySection = el('section', 'settings__notify-section');
+  notifySection.append(notifyStatus,
+    el('h3', 'settings__group-title', '通知开关'), notifyGroup,
+    el('h3', 'settings__group-title', '更多'), notifyMore,
+    el('p', 'settings__hint', '深夜 23:00–07:00 静默，不会吵你。提醒和日程在贴身秘书里管。'));
+  paintNotify = () => { for (const s of notifySwitches) s.paint(); };
+  paintNotify();
+  const notifyPage = subPage('notify', '新消息通知', [notifySection]);
+
   // 声音页：自动朗读真开关 + 真试听
   const voiceStatus = el('p', 'settings__hint');
   voiceStatus.setAttribute('role', 'status');
@@ -1317,7 +1505,7 @@ export function mountSettings(root, props) {
   // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
   // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
   root.append(meView, settingsView, themePage, modelPage, modelDetailPage, localLlmPage, hostPage,
-    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, companionPage, voicePage, hero);
+    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, companionPage, voicePage, accountPage, notifyPage, hero);
   root.dataset.meView = 'me';
 
   function goto(route) {
@@ -1344,21 +1532,27 @@ export function mountSettings(root, props) {
     if (p.storage && Number.isFinite(p.storage.total)) return p.storage.total;
     return storageParts().reduce((s, x) => s + x.bytes, 0);
   }
+  function fmtStorage(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '还没存什么';
+    if (bytes < 1024) return '不到 1 KB';
+    return `约 ${fmtBytes(bytes) ?? '—'}`;
+  }
   function renderStorageSub() {
-    if (storageSubEl) storageSubEl.textContent = `约 ${fmtBytes(storageTotal()) ?? '—'} · 记忆与对话都存在这台手机`;
+    if (storageSubEl) storageSubEl.textContent = `${fmtStorage(storageTotal())} · 都存在这台手机`;
   }
   function renderStorage() {
     // 设计稿 v2 屏16：顶部状态卡总占用 + 占用分组右值行
     const status = el('div', 'settings__status-card');
-    status.append(el('b', null, `约 ${fmtBytes(storageTotal()) ?? '—'}`),
+    status.append(el('b', null, fmtStorage(storageTotal())),
       el('small', null, '全部存在这台手机，不出手机'));
     const group = el('div', 'settings__info-group');
     for (const { label, bytes } of storageParts()) {
       const r = infoRow(label);
-      r.val.textContent = `约 ${fmtBytes(bytes) ?? '—'}`;
+      r.val.textContent = fmtStorage(bytes);
       group.append(r.row);
     }
-    const note = el('p', 'settings__hint', '按本机存储长度估算；模型与同步的 Key 也只在这里，不出手机。');
+    const note = el('p', 'settings__hint',
+      '只算聊天、记忆这些文字数据，不含下载的模型文件。想清理去「数据与私密」。');
     storageDetail.replaceChildren(status,
       el('h3', 'settings__group-title settings__group-title--in', '占用'), group, note);
     renderStorageSub();

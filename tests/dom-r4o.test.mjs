@@ -187,7 +187,7 @@ test('settings 表单顺序+缓存中文时间戳+发现失败英文收详情', 
   walk(root);
   assert.deepEqual(order, ['base', 'key', 'panel', 'model']);
   // 缓存时间戳中文格式
-  assert.match(root.textContent, /缓存列表（(2026年)?12月21日 09:05 拉的/);
+  assert.match(root.textContent, /点选即可；想更新点「刷新列表」/, '缓存 meta 人话无内部账');
   assert.doesNotMatch(root.textContent, /12\/21\/2026/);
   // 刷新失败：英文原文只在技术详情折叠里，屏面人话+方向「下面」
   const refreshBtn = root.querySelector('.settings__model-refresh');
@@ -210,7 +210,7 @@ test('settings 表单顺序+缓存中文时间戳+发现失败英文收详情', 
   assert.match(surface, /原因见上方模型列表面板/, '状态卡指向面板');
   assert.equal(root.textContent.split('连不上对方拉模型列表').length - 1, 1,
     '全屏真因只一遍');
-  assert.match(root.textContent, /手填模型名/, '手填兜底明说');
+  assert.match(root.textContent, /手动填模型名|或手填/, '手填兜底明说');
   assert.doesNotMatch(root.textContent, /上面手填模型名/, '方向不指错（模型名在列表下方）');
   settings.destroy();
 });

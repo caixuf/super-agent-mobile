@@ -19,9 +19,7 @@ export function mountUpdateSection({ toast } = {}) {
   const versionLine = el('p', 'settings__update-version', '正在读当前版本…');
   aboutHead.append(aboutTile, aboutName, versionLine);
   const hint = el('p', 'settings__hint',
-    '新版发布在 GitHub，这里点一下就能查、能下、能装，'
-    + '不用再去浏览器下载安装包。覆盖安装聊天和记忆都在；'
-    + '最后系统会弹确认窗，点一下「更新」就行。');
+    '有新版时在这里就能更新，聊天和记忆都在；最后系统会弹确认窗，点一下就行。');
   const status = el('p', 'settings__hint');
   status.setAttribute('role', 'status');
   const notes = el('pre', 'settings__update-notes');
@@ -79,7 +77,7 @@ export function mountUpdateSection({ toast } = {}) {
     current = await currentAppVersion();
     versionLine.textContent = current
       ? `当前版本 v${current.versionName}`
-      : '当前版本：网页版（装 App 后这里能看版本号）';
+      : '网页版';
     // 进页先展示上次缓存结论（零请求，不耗 GitHub 额度）；
     // 没有缓存才提示点检查。被限流时这里看到的也是明说的旧结果。
     const cached = cachedUpdateResult({
@@ -87,7 +85,7 @@ export function mountUpdateSection({ toast } = {}) {
     });
     if (cached) renderResult(cached);
     else if (!hasUpdateBridge()) {
-      say('自升级在安卓 App 里用；这里只能查有没有新版。');
+      say('这里只能看看有没有新版，更新要在安卓 App 里。');
     }
   }
 
@@ -97,7 +95,7 @@ export function mountUpdateSection({ toast } = {}) {
     checkBtn.disabled = true;
     installBtn.hidden = true;
     notes.hidden = true;
-    say('正在对一下 GitHub 最新版…');
+    say('正在看看有没有新版…');
     try {
       // TTL 内/限流静默期 checkForUpdate 直接回缓存结论并明说，
       // 这里不另设闸，文案以 cacheNote 为准。

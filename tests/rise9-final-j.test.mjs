@@ -248,14 +248,14 @@ test('J P2 两本账拆行、静默只报一遍', () => {
   assert.ok(ledger, '频率账在');
   const lines = ledger.textContent.split('\n').filter(Boolean);
   assert.equal(lines.length, 2, `两本账拆两行：${ledger.textContent}`);
-  assert.match(lines[0], /主动了|主动问候/);
-  assert.match(lines[1], /主动通知今天发了/);
-  assert.equal((ledger.textContent.match(/静默/g) || []).length, 1,
+  assert.match(lines[0], /主动找/);
+  assert.match(lines[1], /主动通知/);
+  assert.equal((ledger.textContent.match(/不打扰/g) || []).length, 1,
     `静默只报一遍：${ledger.textContent}`);
   // 格式化函数可关静默段（默认仍带，旧口径不变）
   const led = care.ledger();
-  assert.match(formatProactiveLedger(led), /静默/);
-  assert.doesNotMatch(formatProactiveLedger(led, Date.now(), { quiet: false }), /静默/);
+  assert.match(formatProactiveLedger(led), /不打扰/);
+  assert.doesNotMatch(formatProactiveLedger(led, Date.now(), { quiet: false }), /不打扰/);
   resetWorld();
 });
 

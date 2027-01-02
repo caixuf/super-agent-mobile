@@ -20,7 +20,6 @@ import {
   authHeaders, readBodyCapped, cancelResponseBody, MODELS_RESPONSE_MAX_BYTES,
   isPrivateBase, modelsUrl,
 } from '../modules/providers.js';
-import { transportLabel } from '../modules/native-http.js';
 
 function hostOf(base) {
   try { return new URL(base).host; } catch { return ''; }
@@ -172,7 +171,7 @@ export function createConfigState(kind, deps) {
       else if (state.configured) setPill(pillSync, 'info', '主机已配置');
       else setPill(pillSync, 'muted', '独立运行 · 未连主机');
       syncSummary.textContent = state.configured
-        ? `已配置主机 ${hostOf(state.snapshot.base) || ''}，状态看右上角；改连接去连接中心。`
+        ? `已连上主机 ${hostOf(state.snapshot.base) || ''}。`
         : '还没连主机，App 独立运行不受影响。想连就去连接中心配对。';
     }
     deps.onRefresh?.(kind, state);
@@ -210,9 +209,9 @@ export function createConfigState(kind, deps) {
     fields.secret.hintEl.textContent = orphanSecret
       ? `已保存的${S.secretGap}没有绑定${S.boundAddr}（旧配置不完整）：留空不能保存也不能测试，重新填${S.refill}；若就是${S.same}，先点「清除」清掉旧配置再填。`
       : state.snapshot.hasSecret
-        ? `已保存的不会回显；留空保存保持不变，填新值则替换。换${S.peer}要填${S.newSecret}，旧${S.secretGap}不会带过去。`
+        ? '已保存，留空不改；填新值则替换。'
         : isLlm
-          ? '只存这台手机，测试和聊天只发给上面这个地址。'
+          ? '只存这台手机。'
           : '主机开了鉴权才需要填；只存这台手机。';
     for (const f of Object.values(fields)) f.setError('');
     btns.confirm.hidden = true;
@@ -513,13 +512,11 @@ export function createConfigState(kind, deps) {
     refresh();
     setStatus(ui.status, {
       kind: 'busy', title: '正在测试连接…',
-      detail: `向 ${hostOf(v.base)} 发一个只读请求，最多等 ${Math.round(testTimeoutMs / 1000)} 秒。`
-        + (isLlm ? 'Key 只放在请求头里，不进地址。' : ''),
+      detail: '最多等几秒。',
     });
     const ctrl = new AbortController();
     state.inflight = ctrl;
     const timeoutId = later(() => ctrl.abort(new Error('timeout')), testTimeoutMs);
-    const started = performance.now();
     const finish = (result) => {
       state.testing = false;
       state.inflight = null;
@@ -532,7 +529,6 @@ export function createConfigState(kind, deps) {
         // 通道明说（R16 P3）：测试实际走的通道随结果呈现，
         // web-fetch 回落受 CORS 约束明说，不静默冒充桥面。
         detail: [result.detail,
-          transport ? `通道：${transportLabel(transport)}。` : '',
           wasDirty && result.ok ? '测的是当前填写，记得点保存。' : '']
           .filter(Boolean).join(' '),
       });
@@ -581,7 +577,6 @@ export function createConfigState(kind, deps) {
         redirect: 'error',
         cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
       }));
-      const ms = Math.max(1, Math.round(performance.now() - started));
       if (!res.ok) {
         cancelResponseBody(res); // 错误体不读，主动断流不悬连接
         const c = classifyHttp(res.status, kind);
@@ -597,7 +592,7 @@ export function createConfigState(kind, deps) {
         cancelResponseBody(res);
         finish({ ok: false, statusKind: 'error', label: '返回过大',
           title: '对方返回内容过大',
-          detail: `返回超过 ${Math.round(MODELS_RESPONSE_MAX_BYTES / 1024)}KB 上限，已断开：核对地址是不是填错了服务。` });
+          detail: '返回内容大得不正常，已断开：核对地址是不是填错了服务。' });
         return;
       }
       let data = null;
@@ -607,7 +602,7 @@ export function createConfigState(kind, deps) {
         if (truncated) {
           finish({ ok: false, statusKind: 'error', label: '返回过大',
             title: '对方返回内容过大',
-            detail: `返回超过 ${Math.round(MODELS_RESPONSE_MAX_BYTES / 1024)}KB 上限，已断开：核对地址是不是填错了服务。` });
+            detail: '返回内容大得不正常，已断开：核对地址是不是填错了服务。' });
           return;
         }
         if (source === 'none' && typeof res.json === 'function') {
@@ -623,7 +618,7 @@ export function createConfigState(kind, deps) {
         if (data?.type === 'message' || Array.isArray(data?.content)) {
           finish({ ok: true, statusKind: 'ok',
             title: `连接成功 · ${v.model} 可用`,
-            detail: `耗时 ${ms} ms · 最小消息真测通过，保存后就能聊。` });
+            detail: '已经真发一条消息测过，保存后就能聊。' });
         } else {
           finish({ ok: false, statusKind: 'error', label: '协议不对',
             title: '通了，但返回的不是消息格式',
@@ -648,7 +643,7 @@ export function createConfigState(kind, deps) {
         }
         finish({ ok: true, statusKind: 'ok',
           title: `连接成功 · ${v.model} 可用`,
-          detail: `耗时 ${ms} ms${ids.length ? ` · 对方共 ${ids.length} 个模型` : ''}。` });
+          detail: '这家能连上，保存后就能聊。' });
       } else {
         const tasks = Array.isArray(data) ? data : (Array.isArray(data?.tasks) ? data.tasks : null);
         if (!tasks) {
@@ -659,7 +654,7 @@ export function createConfigState(kind, deps) {
         }
         finish({ ok: true, statusKind: 'ok',
           title: '主机连接成功',
-          detail: `耗时 ${ms} ms · 主机现有 ${tasks.length} 条任务，「日程」页能看到。` });
+          detail: `主机现有 ${tasks.length} 条任务，「日程」页能看到。` });
       }
     } catch (err) {
       if (ctrl.signal.aborted && ctrl.signal.reason?.message === 'timeout') {
@@ -676,7 +671,7 @@ export function createConfigState(kind, deps) {
         finish({ ok: false, statusKind: 'error', label: '连不上',
           title: '连不上对方',
           detail: isLlm
-            ? '可能是地址不对、服务没开，或被跨域（CORS）拦截：先在浏览器里打开这个地址确认能通。'
+            ? '可能是地址不对、服务没开，或被浏览器拦下：先在浏览器里打开这个地址确认能通。'
             : '可能是主机没开、地址不对，或不在同一网络：确认主机 Workbench 在跑且地址可达。' });
       }
     } finally {

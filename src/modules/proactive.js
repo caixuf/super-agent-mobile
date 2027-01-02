@@ -1104,12 +1104,13 @@ export function formatProactiveLedger(ledger, at = Date.now(), { quiet: showQuie
   if (!ledger?.enabled) return '主动通知关着';
   const quiet = showQuiet
     ? `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默` : '';
-  if (ledger.pausedToday) {
-    return `主动通知今天已暂停 · 今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条（全形象合计）`;
-  }
+  if (ledger.pausedToday) return '主动通知今天已暂停';
   const next = ledger.nextEarliestAt === null ? ''
     : ledger.nextEarliestAt <= at ? '现在就可能发'
       : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再发`;
-  return [`主动通知今天发了 ${ledger.sentToday}/${ledger.dailyCap} 条（全形象合计，提醒/日程这类要紧事最多多发 2 条）`,
-    next, quiet].filter(Boolean).join(' · ');
+  const today = ledger.sentToday > 0
+    ? `主动通知今天发了 ${ledger.sentToday} 条` : '主动通知开着，今天还没发';
+  return [today, next,
+    quiet ? `深夜 ${quiet.replace(' 静默', '')} 不打扰` : '']
+    .filter(Boolean).join(' · ');
 }

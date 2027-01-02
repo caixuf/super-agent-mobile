@@ -84,7 +84,7 @@ test('checkForUpdate 错误人话：限流/断网/无资产', async () => {
   const limited = await checkForUpdate({
     fetchImpl: fetchOf({}, { ok: false, status: 403 }), currentVersion: '1.3.6',
   });
-  assert.match(limited.message, /限流/);
+  assert.match(limited.message, /查得太勤/);
   const offline = await checkForUpdate({
     fetchImpl: async () => { throw new Error('x'); }, currentVersion: '1.3.6',
   });
@@ -141,7 +141,7 @@ test('缓存 TTL：新鲜期内零请求，明说刚查过；过 TTL 带 ETag �
   assert.equal(r2.cached, true);
   assert.equal(r2.latest, '1.3.7');
   assert.match(r2.cacheNote, /刚查到/);
-  assert.match(r2.cacheNote, /限流/);
+  assert.doesNotMatch(r2.cacheNote, /限流|GitHub/, '内部账不上屏');
 
   t += UPDATE_CACHE_TTL_MS; // 过 TTL：条件请求
   const r3 = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
@@ -179,7 +179,7 @@ test('限流：有缓存用旧结果明说+退避静默期零请求；Retry-Afte
   assert.equal(r.cached, true);
   assert.equal(r.rateLimited, true);
   assert.equal(r.retryAt, t + 1800 * 1000, 'Retry-After 定静默期');
-  assert.match(r.cacheNote, /被限流了/);
+  assert.match(r.cacheNote, /查得太勤/);
   assert.match(r.cacheNote, /可能不是最新/);
   assert.match(r.cacheNote, /约 30 分钟/);
 
@@ -219,7 +219,7 @@ test('限流无缓存：明说等多久且静默期零请求；X-RateLimit-Reset
   assert.match(r.message, /约 15 分钟/);
   const again = await checkForUpdate({ fetchImpl, currentVersion: '1.3.6', storage, now });
   assert.equal(fetches, 1, '无缓存限流后也不狂查');
-  assert.match(again.message, /点多少次都不会真查/);
+  assert.match(again.message, /查得太勤/);
 });
 
 test('断网用缓存明说；cachedUpdateResult 零请求读缓存；清缓存后真查', async () => {
@@ -242,7 +242,7 @@ test('断网用缓存明说；cachedUpdateResult 零请求读缓存；清缓存�
   });
   assert.equal(offline.status, 'latest');
   assert.equal(offline.cached, true);
-  assert.match(offline.cacheNote, /连不上 GitHub/);
+  assert.match(offline.cacheNote, /连不上/);
   assert.match(offline.cacheNote, /可能不是最新/);
 
   assert.equal(clearUpdateCache(storage), true);
@@ -287,13 +287,13 @@ test('P1-6 安装钮文案：真查/刚查缓存/过期缓存/限流缓存四档
   const justCached = updatePresentation(
     { ...base, cached: true, checkedAt: t - 2 * 60000 },
     { currentVersion: '1.4.5', now });
-  assert.match(justCached.installLabel, /安装缓存的 v1\.4\.6（2 分钟前查到）/);
+  assert.match(justCached.installLabel, /安装 v1\.4\.6（2 分钟前查到）/);
   assert.doesNotMatch(justCached.installLabel, /可能不是最新/);
 
   const stale = updatePresentation(
     { ...base, cached: true, checkedAt: t - 2 * 3600000 },
     { currentVersion: '1.4.5', now });
-  assert.match(stale.installLabel, /安装缓存的 v1\.4\.6（2 小时前查到，可能不是最新）/);
+  assert.match(stale.installLabel, /安装 v1\.4\.6（2 小时前查到，可能不是最新）/);
   assert.match(stale.headline, /可能已经有更新的版/);
   assert.match(stale.headline, /你现在是 v1\.4\.5/);
   assert.equal(stale.checkLabel, '重新检查更新', '检查钮与安装钮文案分开');
@@ -303,13 +303,13 @@ test('P1-6 安装钮文案：真查/刚查缓存/过期缓存/限流缓存四档
     { ...base, cached: true, checkedAt: t - 60000, rateLimited: true, retryAt: t + 30 * 60000 },
     { currentVersion: '1.4.5', now });
   assert.match(limited.installLabel, /可能不是最新/, '限流缓存哪怕刚查也明说');
-  assert.match(limited.checkLabel, /限流中.*约 30 分钟后再查/);
-  assert.match(limited.headline, /想装缓存版点安装钮/);
+  assert.match(limited.checkLabel, /查得太勤.*约 30 分钟后再查/);
+  assert.match(limited.headline, /想装这一版点安装钮/);
 
   const verified = updatePresentation(
     { ...base, cached: true, cacheVerified: true, checkedAt: t },
     { currentVersion: '1.4.5', now });
-  assert.match(verified.installLabel, /刚跟 GitHub 对过/);
+  assert.match(verified.installLabel, /刚确认过/);
   assert.equal(verified.stale, false);
 });
 
@@ -318,7 +318,7 @@ test('P1-6 过期缓存的「已最新」不说成定论；cachedUpdateResult �
   const staleLatest = updatePresentation(
     { status: 'latest', latest: '1.4.5', cached: true, checkedAt: t - 3 * 3600000 },
     { currentVersion: '1.4.5', now: () => t });
-  assert.match(staleLatest.headline, /缓存里说已是最新/);
+  assert.match(staleLatest.headline, /上次查已是最新/);
   assert.match(staleLatest.headline, /可能不是最新/);
   assert.doesNotMatch(staleLatest.headline, /^已经是最新版/);
 
@@ -332,5 +332,5 @@ test('P1-6 过期缓存的「已最新」不说成定论；cachedUpdateResult �
   assert.equal(peek.cacheStale, true);
   assert.match(peek.cacheNote, /可能不是最新/);
   const pres = updatePresentation(peek, { currentVersion: '1.3.6', now: () => clock });
-  assert.match(pres.installLabel, /安装缓存的 v1\.3\.7.*可能不是最新/);
+  assert.match(pres.installLabel, /安装 v1\.3\.7.*可能不是最新/);
 });

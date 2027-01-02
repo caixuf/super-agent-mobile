@@ -129,9 +129,12 @@ test('P3-3 llm.transport getter 与 settings 测试结果通道标签接线', as
     'llm 不许回退静默 defaultFetch');
   assert.doesNotMatch(read('src/modules/providers.js'), /defaultFetch\(\)/);
   assert.doesNotMatch(read('src/components/settings.js'), /defaultFetch\(\)/);
-  assert.match(read('src/components/settings-config.js'),
-    /通道：\$\{transportLabel\(transport\)\}/,
-    'settings 测试连接结果明说通道');
+  // 2027-01-02 双席评审：通道/CORS 是内部账，不上设置屏面
+  // （transport 仍在 API 面明说，连接中心健康卡保留）。
+  assert.doesNotMatch(read('src/components/settings-config.js'),
+    /通道：|耗时 \$\{ms\}/, 'settings 测试结果不露通道/耗时内部账');
+  assert.doesNotMatch(read('src/components/settings-provider.js'),
+    /通道：/, '模型列表 meta 不露通道内部账');
   assert.match(read('src/components/settings-provider.js'),
     /transport === 'injected' \? fetchImpl : undefined/,
     '发现层自解析真实通道，不冒充 injected');

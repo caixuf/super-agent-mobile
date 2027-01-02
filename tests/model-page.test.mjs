@@ -80,7 +80,7 @@ test('列表页：状态卡一眼清 + 常用/国内/国际/自定义分组行�
   const card = root.querySelector('.settings__model-status');
   assert.match(card.textContent, /MiniMax 国内/);
   assert.match(card.textContent, /MiniMax-M4/);
-  assert.match(card.textContent, /已配置/);
+  assert.match(card.textContent, /还没测试/, '未测主信号是还没测试');
   assert.doesNotMatch(card.textContent, /已连接/);
   assert.ok(btnByText(root, '测一下'), '状态卡有测试钮');
   // 分组标题与行数（16 家全在，region 归类）。作用域收模型页内：
@@ -102,7 +102,7 @@ test('列表页：状态卡一眼清 + 常用/国内/国际/自定义分组行�
   assert.match(saved[1].textContent, /deepseek-flash/);
   // 行右值：当前家=当前模型，已保存家=保存的模型，没配=未配置
   const rowVal = (id) => root.querySelector(`[data-provider-id="${id}"] .settings__provider-value`);
-  assert.match(rowVal('minimax-cn').textContent, /MiniMax-M4/);
+  assert.ok(rowVal('minimax-cn').querySelector('svg'), '当前家只打勾去重，模型名在状态卡');
   assert.equal(rowVal('minimax-cn').dataset.kind, 'current');
   assert.match(rowVal('deepseek').textContent, /deepseek-flash/);
   assert.equal(rowVal('deepseek').dataset.kind, 'saved');
@@ -145,7 +145,7 @@ test('点行进详情：详情头 note+实测一句，表单预填，保存并�
   assert.ok(detail && !detail.hidden, '详情子页可见');
   assert.match(root.querySelector('.settings__provider-head-name').textContent, /DeepSeek/);
   assert.match(root.querySelector('.settings__provider-head-verified').textContent,
-    /拿真 key 测过/);
+    /这家我们测过/);
   const byId = (suf) => root.querySelectorAll('.prim-field__input')
     .find((i) => i.id.endsWith(suf));
   assert.equal(byId('-llm-base').value, 'https://api.deepseek.com/anthropic',
@@ -204,11 +204,8 @@ test('状态卡测一下：已配置真测并回状态，未配置进详情', as
   const root2 = freshRoot();
   const settings2 = mount(root2, fakeLlm({ configured: false }),
     async () => { throw new Error('未配置不许发请求'); });
-  btnByText(root2, '测一下').click();
-  await tick();
-  const detailVisible = root2.querySelectorAll('.settings__subpage')
-    .some((v) => !v.hidden && v.querySelector('.settings__provider-head'));
-  assert.ok(detailVisible, '未配置点测一下进详情填 key');
+  // 2027-01-02 双席评审：未配置测一下禁用，不给假测试入口
+  assert.equal(btnByText(root2, '测一下').disabled, true, '未配置测一下禁用');
   settings2.destroy();
 });
 

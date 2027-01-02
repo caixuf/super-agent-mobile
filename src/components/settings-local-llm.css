@@ -9,14 +9,14 @@
 }
 .settings__local-llm-tx { display: grid; gap: .15rem; min-width: 0; }
 .settings__local-llm-tx small { color: var(--st-muted); font-size: var(--fs-xs, .75rem); }
-.settings__local-llm-state { color: var(--st-accent-text) !important; }
+.settings__local-llm-state { color: var(--st-muted); }
 .settings__local-llm-bar {
   height: .375rem; margin-top: .35rem; overflow: hidden;
-  border-radius: 999px; background: var(--st-accent-softer);
+  border-radius: 999px; background: var(--st-surface-2);
 }
 .settings__local-llm-bar i {
   display: block; height: 100%; width: 0;
-  border-radius: inherit; background: var(--st-grad);
+  border-radius: inherit; background: var(--set-switch);
   transition: width .3s ease;
 }
 .settings__local-llm-btns {

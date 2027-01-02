@@ -68,7 +68,7 @@ test('R4 P0 settings 点供应商行不带旧 key 自动发现；列表无未实
   kimiBtn.click();
   await tick();
   assert.match(root.querySelector('.settings__provider-head-verified').textContent,
-    /还没拿真 key 测过/);
+    /这家还没测过/);
   assert.doesNotMatch(root.querySelector('.settings__provider-list').textContent, /未实测/);
   // 点 DeepSeek：base 切过去，但不触发发现、旧 key 不出站，明说
   root.querySelector('[data-provider-id="deepseek"]').click();

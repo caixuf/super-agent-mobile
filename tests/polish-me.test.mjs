@@ -82,8 +82,8 @@ test('核心入口 goto：朋友圈/收藏/秘书走路由，设置进二级页�
   const setTitles = root.querySelectorAll('.settings__settings-page .settings__entry-title')
     .map((e) => e.textContent);
   assert.deepEqual(setTitles, ['账号与安全', '新消息通知', '陪伴设置', '声音',
-    '深色模式', 'App 图标', '模型 API', '本地模型', '连接主机',
-    '操控手机', '数据与私密', '本地数据', '系统提示词', '她的心情', '关于小桃']);
+    '她的心情', '外观', 'App 图标', '模型 API', '本地模型', '连接主机',
+    '操控手机', '数据与私密', '本地数据', '系统提示词', '关于小桃']);
   // 本地模型下载入口：二级页双档目录+离线兜底口径（无桥明说 App 内下载）
   entryByTitle(root, '本地模型').click();
   assert.deepEqual(visibleViews(root), ['本地模型']);
@@ -94,7 +94,7 @@ test('核心入口 goto：朋友圈/收藏/秘书走路由，设置进二级页�
   entryByTitle(root, '模型 API').click();
   assert.deepEqual(visibleViews(root), ['模型 API']);
   assert.match(visibleSubpage(root).textContent,
-    /用自己的模型 API/, '供应商表单只在模型详情页');
+    /key 只存这台手机/, '供应商表单只在模型详情页');
   // 返回链：详情 → 设置 → 我的
   document.dispatchEvent({ type: 'sa:subview-back' });
   assert.deepEqual(visibleViews(root), ['设置']);

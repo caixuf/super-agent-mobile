@@ -144,7 +144,8 @@ test('账本口径：问候全形象合计明说、通知高价值+2明说、nex
   const led = g.ledger('xiaotao', at(11));
   assert.equal(led.countToday, 1);
   assert.equal(led.totalToday, 2, '全形象合计');
-  assert.match(formatGreetingLedger(led, at(11)), /全形象合计 2 次（上限按每位形象算）/);
+  assert.match(formatGreetingLedger(led, at(11)), /今天她主动找过你 1 次/);
+  assert.doesNotMatch(formatGreetingLedger(led, at(11)), /全形象合计|上限/, '内部账不上屏');
   assert.equal(formatGreetingLedger(led, at(11), { short: true }), '今天她第 1 次主动找你');
   g.pauseToday(at(12));
   assert.equal(g.ledger('xiaotao', at(12)).nextEarliestAt, at(7, 0, 24),
@@ -157,8 +158,9 @@ test('账本口径：问候全形象合计明说、通知高价值+2明说、nex
 
   const p = createProactive({ storage: memStorage() });
   p.updateSettings({ enabled: true });
-  assert.match(formatProactiveLedger(p.ledger(at(14)), at(14)),
-    /全形象合计，提醒\/日程这类要紧事最多多发 2 条/);
+  assert.match(formatProactiveLedger(p.ledger(at(14)), at(14)), /主动通知/);
+  assert.doesNotMatch(formatProactiveLedger(p.ledger(at(14)), at(14)),
+    /全形象合计|多发 2 条/, '内部账不上屏');
   p.pauseToday(at(14));
   assert.equal(p.ledger(at(14)).nextEarliestAt, at(7, 0, 24));
 });
