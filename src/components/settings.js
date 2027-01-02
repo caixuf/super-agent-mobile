@@ -30,6 +30,7 @@ import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
 import { el, iconEl, fmtBytes, mountField } from './primitives.js';
 import { resolveOutboundFetch } from '../modules/native-http.js';
+import { providerById } from '../modules/providers.js';
 import { mountInlineConfirm } from './states.js';
 import { avatarStore } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
@@ -290,7 +291,11 @@ export function mountSettings(root, props) {
     if (fromUser) p.onThemeChange(theme);
   }
 
-  // ---------- 模型 API 卡 ----------
+  // ---------- 模型 API：列表页（状态卡+分组行）/ 详情子页 ----------
+  // 2027-01-02 重做（用户「模型界面好垃圾」）：旧版供应商胶囊墙+
+  // 表单全摊一页。现列表页只看状态与选家，填 key/选模型/保存
+  // 测试全进供应商详情子页（与波5子界面同导航：showView+backTo）。
+  // llmCard 只作详情容器与 badge/status 载体（状态机口径不变）。
   const llmCard = makeCard({
     iconName: 'key', title: '用自己的模型 API',
     desc: '填你自己的模型 API 就能真聊真记；记忆库本体不出手机，发给模型的只有当次对话与本地找到的相关记忆。',
@@ -298,18 +303,18 @@ export function mountSettings(root, props) {
   const llmBase = makeField({
     id: `${uid}-llm-base`, label: 'API 地址', inputMode: 'url',
     placeholder: 'https://api.example.com/v1',
-    hint: '选供应商会自动填好；自定义时填服务商给的地址。',
+    hint: '已按这家预填好；自定义时填服务商给的地址。',
   });
   const llmModel = makeField({
-    id: `${uid}-llm-model`, label: '模型名', placeholder: '选供应商填 key 后自动出列表',
-    hint: '不用手填：填 key 后上面自动出现模型列表，点选即可；拉不到时也可在这里手填，要和服务商给的模型名一字不差。',
+    id: `${uid}-llm-model`, label: '模型名', placeholder: '填 key 后自动出列表，点选即可',
+    hint: '上面列表点选即可；拉不到时手填，要和服务商给的模型名一字不差。',
   });
   const llmKey = makeField({
     id: `${uid}-llm-key`, label: 'API Key（只存本机）', secret: true, secretLabel: 'API Key',
     placeholder: '粘贴你的 API Key',
-    hint: '只存这台手机。粘上 key 后约 1 秒会自动向上面这家地址拉一次模型列表（只带 key，不带对话）；测试和聊天也只发给这个地址。',
+    hint: '只存这台手机，测试和聊天只发给上面这个地址。',
   });
-  const llmBtns = makeButtons({ saveLabel: '保存模型配置', testLabel: '测试连接', clearLabel: '清除' });
+  const llmBtns = makeButtons({ saveLabel: '保存并测试', testLabel: '测试连接', clearLabel: '清除' });
   // 供应商区在 settings-provider.js、配置卡状态机在 settings-config.js；
   // 本文件只装配。llmStateRef/privateMode 先声明供回调闭包引用。
   let llmStateRef = null;
@@ -334,11 +339,101 @@ export function mountSettings(root, props) {
       llmStateRef?.fillFromStore({ keepStatus: true });
       llmStateRef?.refresh();
     },
+    onOpenProvider: (provider) => {
+      const detail = views.get('model-detail');
+      if (detail) {
+        detail.title = provider.label;
+        const titleEl = detail.wrap.querySelector('.settings__page-title');
+        if (titleEl) titleEl.textContent = provider.label;
+      }
+      showView('model-detail', 'model');
+    },
   });
-  llmCard.card.append(providerSection.savedSection,
-    providerSection.presetRow, providerSection.presetHint,
-    llmBase.wrap, llmKey.wrap, providerSection.modelPanel, llmModel.wrap,
+  // 详情子页内容：供应商头（+状态徽章）→ 这家已保存 → 地址 →
+  // Key → 模型列表 → 模型名 → 保存并测试/测试/清除 → 状态反馈。
+  providerSection.detailHead.querySelector('.settings__provider-head-top').append(llmCard.badge);
+  llmCard.card.replaceChildren(providerSection.detailHead,
+    providerSection.detailSaved,
+    llmBase.wrap, llmKey.wrap, providerSection.presetHint,
+    providerSection.modelPanel, llmModel.wrap,
     llmBtns.row, llmBtns.confirm, llmCard.status);
+  llmCard.card.classList.add('settings__model-detail');
+
+  // 列表页顶部状态卡：当前供应商+模型+连接状态一眼清，带测试钮。
+  const modelStatusCard = el('section', 'settings__model-status');
+  const modelStatusMain = el('button', 'settings__model-status-main m-press-soft');
+  modelStatusMain.type = 'button';
+  modelStatusMain.setAttribute('aria-label', '当前模型，点进供应商详情');
+  const modelStatusTile = el('span', 'settings__provider-tile settings__provider-tile--big', '?');
+  modelStatusTile.setAttribute('aria-hidden', 'true');
+  const modelStatusTx = el('span', 'settings__model-status-tx');
+  const modelStatusName = el('b', 'settings__model-status-name', '还没配置模型');
+  const modelStatusModel = el('small', 'settings__model-status-model',
+    '选一家填上 key 就能真聊');
+  modelStatusTx.append(modelStatusName, modelStatusModel);
+  const modelStatusPill = el('span', 'settings__badge');
+  modelStatusPill.setAttribute('role', 'status');
+  modelStatusMain.append(modelStatusTile, modelStatusTx, modelStatusPill,
+    iconEl('chev', { className: 'settings__icon settings__chev' }));
+  const modelStatusFoot = el('div', 'settings__model-status-foot');
+  const modelStatusLine = el('span', 'settings__model-status-line');
+  const modelTestBtn = el('button', 'settings__model-test-btn m-press-soft');
+  modelTestBtn.type = 'button';
+  modelTestBtn.append(iconEl('refresh', { className: 'settings__icon' }),
+    document.createTextNode('测一下'));
+  modelStatusFoot.append(modelStatusLine, modelTestBtn);
+  modelStatusCard.append(modelStatusMain, modelStatusFoot);
+  const modelIntro = el('p', 'settings__model-intro',
+    '用自己的模型 API 真聊真记，记忆库本体不出手机，key 只存这台手机。');
+  const openProviderRow = (providerId) => {
+    const row = root.querySelector(`[data-provider-id="${providerId}"]`);
+    if (row) row.click();
+    else showView('model-detail', 'model');
+  };
+  modelStatusMain.addEventListener('click', () => {
+    const cfg = llmStoreRef.cfg || {};
+    openProviderRow(providerById(cfg.providerId || cfg.presetId)?.id || 'minimax-cn');
+  }, { signal });
+  modelTestBtn.addEventListener('click', () => {
+    // 没配好/有未保存草稿：进详情处理，不在列表页测一份假的。
+    if (!llmStateRef?.configured || llmStateRef?.dirty) {
+      const cfg = llmStoreRef.cfg || {};
+      openProviderRow(providerById(cfg.providerId || cfg.presetId)?.id || 'minimax-cn');
+      return;
+    }
+    llmBtns.testBtn.click();
+  }, { signal });
+  function paintModelStatus() {
+    const cfg = (llmStateRef?.store || llmStoreRef).cfg || {};
+    const provider = providerById(cfg.providerId || cfg.presetId);
+    const st = llmStateRef;
+    modelStatusTile.textContent = String(provider?.label || '?')
+      .trim().charAt(0).toUpperCase();
+    modelStatusName.textContent = provider?.label
+      || (cfg.base ? '自定义供应商' : '还没配置模型');
+    modelStatusModel.textContent = cfg.model
+      ? cfg.model
+      : '选一家填上 key 就能真聊';
+    let kind = 'muted'; let pill = '未配置'; let line = '';
+    if (st?.testing) { kind = 'busy'; pill = '测试中…'; line = '正在向这家发一个只读请求…'; }
+    else if (st?.lastTest?.ok && !st.dirty) {
+      kind = 'ok'; pill = '已连接'; line = `上次测试 ${st.lastTest.at} 通过，可以直接聊。`;
+    } else if (st?.lastTest && !st.dirty) {
+      kind = 'error'; pill = '连接异常';
+      line = `上次测试没通（${st.lastTest.label}），点进这家看原因。`;
+    } else if (st?.dirty) { kind = 'warn'; pill = '有未保存修改'; line = '详情页里有改动还没保存。'; }
+    else if (st?.configured && privateMode) {
+      kind = 'warn'; pill = '私密暂停'; line = '私密模式开着，远程模型暂停；配置没有丢。';
+    } else if (st?.configured) {
+      kind = 'info'; pill = '已配置'; line = '还没测过连接，点「测一下」确认真的能通。';
+    } else if (cfg.base || cfg.key || cfg.model) {
+      kind = 'warn'; pill = '配置不完整'; line = '还差一点，点进这家补齐。';
+    } else { line = '不填也能本地记/查记忆；填好就能真聊。'; }
+    setBadge(modelStatusPill, kind, pill);
+    modelStatusLine.textContent = line;
+    modelTestBtn.disabled = !!st?.testing;
+    modelTestBtn.lastChild.textContent = st?.testing ? '测试中…' : '测一下';
+  }
 
   // ---------- 主机卡: 呈现收敛(R1 P1 双入口) ----------
   // 连接/配对的唯一入口是连接中心; 这里只展示状态 + 跳转。旧同步地址表单
@@ -714,6 +809,7 @@ export function mountSettings(root, props) {
     for (const [key, v] of views) v.wrap.hidden = key !== name;
     currentView = name;
     if (name === 'settings') paintSettingsValues();
+    if (name === 'model') { paintModelStatus(); providerSection.refreshProfiles(); }
     // 进操控手机页现查无障碍状态，不吃挂载时的旧徽章。
     if (name === 'phone') void refreshPhoneBadge();
     root.dataset.meView = name;
@@ -1054,7 +1150,11 @@ export function mountSettings(root, props) {
 
   // 详情页：一页一件事，技术内容全在这里，首屏不摊开。
   const themePage = subPage('theme', '主题装扮', [themeCard.card]);
-  const modelPage = subPage('model', '模型 API', [llmCard.card]);
+  const modelPage = subPage('model', '模型 API', [
+    modelStatusCard, modelIntro,
+    providerSection.savedSection, providerSection.providerList,
+  ]);
+  const modelDetailPage = subPage('model-detail', '供应商', [llmCard.card]);
   const hostPage = subPage('host', '连接主机', [syncCard.card]);
   const privacyPage = subPage('privacy', '数据与私密', [privacyCard.card]);
   const phonePage = subPage('phone', '操控手机', [phoneCard.card]);
@@ -1216,7 +1316,7 @@ export function mountSettings(root, props) {
 
   // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
   // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
-  root.append(meView, settingsView, themePage, modelPage, localLlmPage, hostPage,
+  root.append(meView, settingsView, themePage, modelPage, modelDetailPage, localLlmPage, hostPage,
     privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, companionPage, voicePage, hero);
   root.dataset.meView = 'me';
 
@@ -1271,6 +1371,7 @@ export function mountSettings(root, props) {
     isPrivateMode: () => privateMode, isPrivateModeUnknown,
     clearLater: (id) => { clearTimeout(id); timers.delete(id); },
     llmCard, syncCard, llmBtns, syncBtns,
+    onRefresh: (kind) => { if (kind === 'llm') paintModelStatus(); },
     llmFields: { base: llmBase, model: llmModel, secret: llmKey },
     syncFields: { base: syncBase, secret: syncToken },
     onNotifyConfig: (kind, configured) => {
@@ -1286,6 +1387,7 @@ export function mountSettings(root, props) {
   };
   const llmState = createConfigState('llm', configDeps);
   llmStateRef = llmState;
+  paintModelStatus(); // 初始 refresh 时 llmStateRef 未赋值，补画一次真状态
   try { providerSection.showCachedModels(); } catch { /* 私密态进屏不炸，关私密路径保持可达 */ }
   providerSection.refreshProfiles();
   const syncState = createConfigState('sync', configDeps);

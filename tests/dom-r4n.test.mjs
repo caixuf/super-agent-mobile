@@ -51,7 +51,7 @@ const SAVED_MM = {
   model: 'MiniMax-M3.1-Flash', protocol: 'anthropic', providerId: 'minimax-cn',
 };
 
-test('R4 P0 settings 点供应商按钮不带旧 key 自动发现；未实测角标', async () => {
+test('R4 P0 settings 点供应商行不带旧 key 自动发现；列表无未实测黄牌', async () => {
   const root = freshRoot();
   const llm = fakeLlm({ ...SAVED_MM });
   const settings = mountSettings(root, {
@@ -59,11 +59,17 @@ test('R4 P0 settings 点供应商按钮不带旧 key 自动发现；未实测角
     counts: { memoryActive: 0, memoryCandidate: 0, tasksOpen: 0, needYou: 0 },
     storage: { total: 0, parts: [] },
   });
-  // 未实测角标：Kimi 有、MiniMax 国内（已实测）无
+  // 2027-01-02 重做：列表行不挂「未实测」黄牌，实测状态只在
+  // 供应商详情头人话一句（点 Kimi 进详情才说还没真 key 测过）。
   const kimiBtn = root.querySelector('[data-provider-id="kimi-cn"]');
   const mmBtn = root.querySelector('[data-provider-id="minimax-cn"]');
-  assert.match(kimiBtn.textContent, /未实测/);
+  assert.doesNotMatch(kimiBtn.textContent, /未实测/);
   assert.doesNotMatch(mmBtn.textContent, /未实测/);
+  kimiBtn.click();
+  await tick();
+  assert.match(root.querySelector('.settings__provider-head-verified').textContent,
+    /还没拿真 key 测过/);
+  assert.doesNotMatch(root.querySelector('.settings__provider-list').textContent, /未实测/);
   // 点 DeepSeek：base 切过去，但不触发发现、旧 key 不出站，明说
   root.querySelector('[data-provider-id="deepseek"]').click();
   await tick();
