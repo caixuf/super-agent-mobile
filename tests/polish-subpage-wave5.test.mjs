@@ -538,8 +538,8 @@ test('波5三轮·设置右值真状态/晚安行/色温与创建底部静态闸
     ?.querySelector('.settings__entry-value')?.textContent;
   assert.equal(rowVal('外观'), '浅色', '外观右值报浅色/深色（R2）');
   assert.equal(rowVal('模型 API'), 'mock-1', '当前模型右值');
-  assert.equal(rowVal('连接主机'), '还没连');
-  assert.equal(rowVal('数据与私密'), '关');
+  assert.equal(rowVal('连接主机'), '未连接');
+  assert.equal(rowVal('数据与私密'), '私密关着');
   assert.ok(rowVal('声音'), '声音右值在场');
   // 设计稿 v2：设置页底部晚安入口删，晚安归陪伴设置节奏行
   const settingsPage = root.querySelector('.settings__settings-page');

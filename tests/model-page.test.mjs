@@ -100,13 +100,13 @@ test('列表页：状态卡一眼清 + 常用/国内/国际/自定义分组行�
   assert.equal(saved.length, 1);
   assert.doesNotMatch(saved[0].textContent, /当前使用|MiniMax-M4/);
   assert.match(saved[0].textContent, /deepseek-flash/);
-  // 行右值：当前家=当前模型，已保存家=保存的模型，没配=未配置
+  // 行右值：当前家打勾，已保存家=保存的模型，没配留空（R3 去复读）
   const rowVal = (id) => root.querySelector(`[data-provider-id="${id}"] .settings__provider-value`);
   assert.ok(rowVal('minimax-cn').querySelector('svg'), '当前家只打勾去重，模型名在状态卡');
   assert.equal(rowVal('minimax-cn').dataset.kind, 'current');
   assert.match(rowVal('deepseek').textContent, /deepseek-flash/);
   assert.equal(rowVal('deepseek').dataset.kind, 'saved');
-  assert.match(rowVal('openai').textContent, /未配置/);
+  assert.equal(rowVal('openai').textContent, '', '没配过的行右值留空');
   // 黄牌全清：整个列表页无「未实测」
   assert.doesNotMatch(root.querySelector('.settings__provider-list').textContent, /未实测/);
   assert.doesNotMatch(card.textContent, /未实测/);
@@ -118,7 +118,7 @@ test('未配置态：状态卡明说未配置，常用组不占位', async () =>
   const settings = mount(root, fakeLlm({ configured: false }));
   const card = root.querySelector('.settings__model-status');
   assert.match(card.textContent, /还没配置模型/);
-  assert.match(card.textContent, /未配置/);
+  assert.doesNotMatch(card.textContent, /未配置/, '空态只说一遍，pill 不复读');
   assert.equal(root.querySelector('.settings__saved-models').hidden, true);
   const titles = root.querySelector('.settings__provider-list')
     .querySelectorAll('.settings__group-title')
@@ -206,8 +206,8 @@ test('状态卡测一下：已配置真测并回状态，未配置进详情', as
   const root2 = freshRoot();
   const settings2 = mount(root2, fakeLlm({ configured: false }),
     async () => { throw new Error('未配置不许发请求'); });
-  // 2027-01-02 双席评审：未配置测一下禁用，不给假测试入口
-  assert.equal(btnByText(root2, '测一下').disabled, true, '未配置测一下禁用');
+  // R3：未配置测一下直接隐藏，不给假按钮
+  assert.equal(btnByText(root2, '测一下').hidden, true, '未配置测一下隐藏');
   settings2.destroy();
 });
 

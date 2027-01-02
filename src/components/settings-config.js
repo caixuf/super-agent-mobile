@@ -192,7 +192,7 @@ export function createConfigState(kind, deps) {
       else setPill(pillSync, 'muted', '独立运行 · 未连主机');
       syncSummary.textContent = state.configured
         ? `已连上主机 ${hostOf(state.snapshot.base) || ''}。`
-        : '还没连主机，App 独立运行不受影响。想连就去连接中心配对。';
+        : '还没连主机。';
     }
     deps.onRefresh?.(kind, state);
   }
@@ -259,14 +259,15 @@ export function createConfigState(kind, deps) {
             ? `已保存的${S.secretGap}没有绑定${S.boundAddr}：填${isLlm ? '地址' : '主机地址'}时要重新填${S.refill}，留空保存/测试会被拒绝。`
             : isLlm ? '补齐保存后就能真聊；现在本地记/查记忆不受影响。' : '补齐主机地址后保存即可。',
         });
-      } else {
+      } else if (isLlm) {
         setStatus(ui.status, {
           kind: 'info',
-          title: isLlm ? '还没配置模型' : '还没连主机',
-          detail: isLlm
-            ? '填好就能真聊真记；不填也能本地记/查记忆。'
-            : 'App 独立运行不受影响，连主机只是增强。',
+          title: '还没配置模型',
+          detail: '填好就能真聊真记；不填也能本地记/查记忆。',
         });
+      } else {
+        // 主机未连只在摘要行说一遍（R3 三遍收一遍），状态盒不复读
+        ui.status.hidden = true;
       }
     }
     refresh();

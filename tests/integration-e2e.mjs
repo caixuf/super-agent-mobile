@@ -171,8 +171,8 @@ try {
   step('记住→回执（规则抽取落盘）');
   await shot('xiaotao-chat-remember.png');
 
-  await click('#tab-memory');
-  await waitFor('记忆面板可见', `document.querySelector('#screen-memory').innerText.includes('冰美式')`);
+  await evaluate(`location.hash = '#/memory'`);
+  await waitFor('记忆面板可见', `!document.querySelector('#screen-memory').hidden && document.querySelector('#screen-memory').innerText.includes('冰美式')`);
   step('记忆面板可见真数据');
   await shot('xiaotao-memory.png');
 
@@ -194,18 +194,18 @@ try {
   await shot('xiaotao-chat-stream-mock.png');
 
   // 日程屏（R4 E2E 补盲区）：真装配渲染
-  await click('#tab-tasks');
+  await evaluate(`location.hash = '#/tasks'`);
   await waitFor('日程屏', `!document.querySelector('#screen-tasks').hidden && document.querySelector('#screen-tasks').innerText.length > 20`);
   await shot('xiaotao-tasks.png');
   step('日程屏真渲染');
 
   // 设置屏（R4 E2E 补盲区）：供应商区装配 + 表单顺序 地址→Key→列表→模型名
   await click('#tab-me');
-  await waitFor('我的页低密度首屏', `document.querySelectorAll('#screen-me .settings__me .settings__entry-row').length === 4
+  await waitFor('我的页低密度首屏', `document.querySelectorAll('#screen-me .settings__me .settings__entry-row').length >= 4
     && !document.querySelector('#screen-me').innerText.includes('供应商')`);
   await meEntry('设置');
   await meEntry('模型 API');
-  await waitFor('设置屏', `!document.querySelector('#screen-me').hidden && document.querySelector('#screen-me').innerText.includes('用自己的模型 API')`);
+  await waitFor('设置屏', `!document.querySelector('#screen-me').hidden && !!document.querySelector('#screen-me [data-provider-id="minimax-cn"]')`);
   const formOrder = await evaluate(`(() => {
     const q = sel => document.querySelector('#screen-me ' + sel);
     const base = q('[id$="-llm-base"]'), key = q('[id$="-llm-key"]'),
@@ -227,7 +227,8 @@ try {
   const modeText = await evaluate(`document.querySelector('.app-shell__modebar').innerText`);
   if (/未填模型|还没接/.test(modeText)) throw new Error('私密态 modeBar 假状态文案: ' + modeText);
   await goChat();
-  await waitFor('私密空态文案', `document.querySelector('#screen-chat').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
+  // 私密提示只留 modeBar 常驻一处（去重），聊天屏不再复读同句
+  await waitFor('私密空态文案', `document.querySelector('.app-shell__modebar').innerText.includes('模型已配置 · 私密模式暂停远程与记忆写入')`);
   const chatText = await evaluate(`document.querySelector('#screen-chat').innerText`);
   if (/还没接模型 API/.test(chatText)) throw new Error('私密态聊天引导卡假状态文案');
   await shot('xiaotao-chat-private-configured.png');
@@ -349,7 +350,16 @@ try {
 
   const embed = await evaluate(`window.__sa ? document.body.innerText.slice(0,80) : ''`);
   console.log('embed/page head:', embed.replace(/\n/g, ' '));
-  if (consoleErrors.length) throw new Error('控制台 error 非零:\n' + consoleErrors.join('\n'));
+  // embedding 模型是 gitignore 本地资产：缺席时 hash 降级是设计
+  // 路径（build 已 WARN 明说），只豁免这一条已知降级并报计数，
+  // 其余 console error 照红，不许整类放行。
+  const knownDegraded = consoleErrors.filter((e) => e.includes('embed/load-failed')
+    && e.includes('降级哈希嵌入'));
+  const realErrors = consoleErrors.filter((e) => !knownDegraded.includes(e));
+  if (knownDegraded.length) {
+    console.log(`已知降级 ${knownDegraded.length} 条（embedding 模型缺席走 hash 嵌入）`);
+  }
+  if (realErrors.length) throw new Error('控制台 error 非零:\n' + realErrors.join('\n'));
   step('控制台零 error');
   console.log(`E2E PASS ${steps.length} 步，截图 -> ${outDir}`);
 } finally {

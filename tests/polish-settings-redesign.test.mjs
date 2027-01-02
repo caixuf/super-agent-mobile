@@ -38,7 +38,7 @@ test('设置菜单：分组灰标题+图标牌+右值，底部无晚安', async 
   const { root, h } = await mount();
   const page = root.querySelector('.settings__settings-page');
   const titles = [...page.querySelectorAll('.settings__group-title')].map((e) => e.textContent);
-  assert.deepEqual(titles, ['账号与通知', '陪伴与声音', '外观', '模型与连接', '数据', '关于']);
+  assert.deepEqual(titles, ['账号与通知', '陪伴与声音', '显示', '模型与连接', '数据', '关于']);
   for (const row of page.querySelectorAll('.settings__entry-row')) {
     assert.ok(row.querySelector('.settings__entry-chip svg'), '每行左图标牌');
   }
@@ -72,7 +72,9 @@ test('账号/通知真子页：名实相符，通知开关真存在', async () =
   const notify = root.querySelector('[aria-label="新消息通知"]');
   assert.equal(notify.hidden, false, '进通知子页不跳秘书页');
   const switches = notify.querySelectorAll('.settings__switch[role="switch"]');
-  assert.ok(switches.length >= 4, '真通知开关行');
+  // R3 去双份：通知页只留主开关，细项归陪伴页
+  assert.equal(switches.length, 1, '通知页只留主开关');
+  assert.match(notify.textContent, /细项在陪伴设置里调/);
   assert.match(notify.textContent, /让她主动惦记我/);
   h.destroy?.();
 });

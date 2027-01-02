@@ -3,8 +3,8 @@
 // 模块，两个入口读同一账；refresh() 在进页时重画，防双入口状态漂移。
 // 类名沿用 avatar-picker__care-*（既有测试/CSS 钉子不漂移）。
 import { el } from './primitives.js';
-import { createProactive, formatProactiveLedger } from '../modules/proactive.js';
-import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
+import { createProactive } from '../modules/proactive.js';
+import { createGreeting, humanTime, readTtsMode } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 
 export function mountCompanionSettings({ store, proactive, greeting: greetingProp, moments = null, say = () => {}, onGoodnight = null } = {}) {
@@ -33,6 +33,7 @@ const careToggle = (label, sub, get, set, { dependsOn = null } = {}) => {
   row.addEventListener('click', async () => {
     await set(!get());
     for (const p of togglePaints) p();
+    paintLedger(); // 总闸开关后账本即时重画，不报过时的下次
   });
   paint();
   togglePaints.push(paint);
@@ -81,19 +82,19 @@ careRows.append(
     (on) => {
       greeting.updateSettings({ silence: on });
       say(on ? '好，冷场了她会先开口' : '已关，沉默时她不再主动开口', 'ok');
-    }),
+    }, { dependsOn: () => greeting.settings().enabled }),
   careToggle('情绪高点她先开口', '在 App 里主动跟你说一句',
     () => greeting.settings().emotion,
     (on) => {
       greeting.updateSettings({ emotion: on });
       say(on ? '好，她情绪上来会主动找你' : '已关，她不再因情绪主动开口', 'ok');
-    }),
+    }, { dependsOn: () => greeting.settings().enabled }),
   careToggle('饭点下班她先开口', '在 App 里关心一句',
     () => greeting.settings().timeContext,
     (on) => {
       greeting.updateSettings({ timeContext: on });
       say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
-    }),
+    }, { dependsOn: () => greeting.settings().enabled }),
   careToggle('主动开口时出声', '手动档不出声，卡片会明说；打开先试听一句',
     () => greeting.settings().speak,
     async (on) => {
@@ -120,7 +121,7 @@ careRows.append(
       } catch (e) {
         say(`开关开了，但刚才没念出来：${e?.message || '语音没准备好'}。她主动开口时先出文字`, 'error');
       }
-    }),
+    }, { dependsOn: () => greeting.settings().enabled }),
   careToggle('吃醋联动', '独立聊天线；你去找别人她可能吃醋',
     () => loadJealousy(localStorage).enabled,
     (on) => {
@@ -233,16 +234,39 @@ const paintLedger = () => {
   const pid = store.currentAssistant().presetId;
   const gl = greeting.ledger(pid);
   const pl = care.ledger();
-  // 两本账拆行（J线 P2）：问候账一行、通知账一行，不挤
-  // 一行分号串；静默时段只报一遍——问候账已报则通知账
-  // 省静默段，问候关着没报静默时通知账照报。
-  const greetLine = formatGreetingLedger(gl);
-  const careLine = pl.enabled
-    ? formatProactiveLedger(pl, Date.now(), { quiet: !greetLine.includes('不打扰') })
-    : '';
-  ledgerLine.textContent = [greetLine, careLine].filter(Boolean).join('\n');
+  // 账本收成一句人话（R3 UI）：今天几次+下次+深夜不打扰，
+  // 不再两行调度账；静默时段只报一遍。
+  const quiet = `深夜 ${String(gl.quietStart).padStart(2, '0')}:00–${String(gl.quietEnd).padStart(2, '0')}:00 不打扰`;
+  const nextAt = [gl.enabled ? gl.nextEarliestAt : null,
+    pl.enabled ? pl.nextEarliestAt : null]
+    .filter((t) => Number.isFinite(t)).sort((a, b) => a - b)[0];
+  const next = nextAt === undefined ? ''
+    : nextAt <= Date.now() + 5 * 60000 ? '现在就可能找你'
+      : `下次最早${humanTime(nextAt, Date.now())} 找你`;
+  let line;
+  if (gl.pausedToday || pl.pausedToday) {
+    line = `今天已暂停主动，明天 ${String(gl.quietEnd).padStart(2, '0')}:00 后恢复。`;
+  } else if (gl.enabled && pl.enabled) {
+    const today = gl.countToday > 0
+      ? `今天她主动找过你 ${gl.countToday} 次` : '今天她还没主动找你';
+    const sent = pl.sentToday > 0 ? `发过 ${pl.sentToday} 条通知` : '还没发过通知';
+    line = `${today}、${sent}${next ? `，${next}` : ''}，${quiet}。`;
+  } else if (gl.enabled) {
+    const today = gl.countToday > 0
+      ? `今天她主动找过你 ${gl.countToday} 次` : '今天她还没主动找你';
+    line = `${today}${next ? `，${next}` : ''}，${quiet}。`;
+  } else if (pl.enabled) {
+    const sent = pl.sentToday > 0
+      ? `主动通知今天发了 ${pl.sentToday} 条` : '主动通知开着，今天还没发';
+    line = `${sent}${next ? `，${next}` : ''}，${quiet}。`;
+  } else {
+    line = '她不会主动找你，想聊时你先开口就行。';
+  }
+  ledgerLine.textContent = line;
   const paused = gl.pausedToday || pl.pausedToday;
-  pauseBtn.textContent = paused ? '恢复今天的主动' : '暂停今天的主动';
+  // 暂停钮明说管哪一套（问候+通知），不靠猜（R3）
+  pauseBtn.textContent = paused
+    ? '恢复今天的主动（问候和通知）' : '暂停今天的主动（问候和通知）';
   pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
 };
 pauseBtn.addEventListener('click', async () => {
@@ -288,10 +312,21 @@ pauseBtn.addEventListener('click', async () => {
       : '好，今天她又会主动惦记你了', 'ok');
   }
 });
+// 分组卡下圆角（R3 UI）：每组最后一行打标，CSS 给下圆角
+{
+  const kids = [...careRows.children];
+  kids.forEach((node, i) => {
+    const nextNode = kids[i + 1];
+    if (node.classList?.contains('avatar-picker__care-row')
+      && (!nextNode || nextNode.classList?.contains('settings__group-title'))) {
+      node.classList.add('avatar-picker__care-row--group-end');
+    }
+  });
+}
 paintLedger();
 wrap.append(pauseBtn, ledgerLine, careRows);
 wrap.append(el('p', 'avatar-picker__hint',
-  '深夜 23:00–07:00 静默，不会吵你。主动通知每天最多 3 条。'));
+  '主动通知每天最多 3 条，间隔至少 2 小时。'));
 
   return {
     el: wrap,

@@ -249,7 +249,7 @@ export function mountProviderSection(deps) {
     btn.dataset.providerId = provider.id;
     const rowTx = el('span', 'settings__provider-tx');
     rowTx.append(el('b', 'settings__provider-name', provider.label));
-    const rowValue = el('span', 'settings__provider-value', '未配置');
+    const rowValue = el('span', 'settings__provider-value', '');
     btn.append(letterTile(provider.label), rowTx, rowValue,
       iconEl('chev', { className: 'settings__icon settings__chev' }));
     btn.addEventListener('click', () => {
@@ -730,8 +730,8 @@ export function mountProviderSection(deps) {
       }
     }, 900);
   }, { signal });
-  // 列表行右值/当前标记：当前家显当前模型，已保存过显保存的
-  // 模型（带已配置点），没配过显「未配置」。只读 cfg/profiles
+  // 列表行右值/当前标记：当前家打勾，已保存过显保存的模型，
+  // 没配过留空。只读 cfg/profiles
   // 掩码版，不碰 key。
   function refreshProviderRows(baseValue) {
     let cfg = {}; let profiles = [];
@@ -761,9 +761,9 @@ export function mountProviderSection(deps) {
         row.value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }));
       } else if (saved) {
         row.value.append(document.createTextNode(`已保存 · ${saved.model}`));
-      } else {
-        row.value.append(document.createTextNode('未配置'));
       }
+      // 没配过的行不报「未配置」（R3：整列复读）——右值只报
+      // 当前/已保存，空着就是没配。
       row.value.dataset.kind = isCurrent ? 'current' : saved ? 'saved' : 'none';
     }
   }

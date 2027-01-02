@@ -183,16 +183,16 @@ test('R2 CSS 静态闸：禁用可读/绿横幅克制/圆角12/占位裁切/头�
   assert.ok(r2.length > 500, 'R2 段存在');
   assert.match(r2, /switch-row--disabled,\s*\n\.avatar-picker__care-row--disabled\{opacity:1\}/,
     '禁用态不再整行 .45 洗白');
-  assert.match(r2, /data-on="true"\]::before,[\s\S]{0,220}set-switch\) 38%/,
-    '禁用开态轨留可辨的灰绿');
+  assert.doesNotMatch(css, /set-switch\) 38%/,
+    'R3 删半绿：禁用轨不再灰绿');
   assert.match(r2, /status\[data-kind="ok"\]\{\s*\n\s*background:var\(--set-plate\)/,
     '成功反馈灰底，不整块绿');
   assert.match(r2, /\.settings__model-row\{/, '模型列表行');
   assert.match(r2, /model-row-check\{color:var\(--set-check\)/, '选中桃粉对勾');
   assert.match(r2, /settings__field input\{padding:0/, '占位裁切修：input 不叠 padding');
   assert.match(r2, /border-radius:12px\}/, '卡圆角收 12');
-  assert.match(r2, /settings__account-img\{filter:saturate\(\.3\)\}/,
-    '账号头像降饱和');
+  assert.match(css, /settings__account-img--preset\{filter:grayscale\(1\)\}/,
+    'R3 账号预设头像灰阶去红棕');
   assert.match(r2, /settings__subpage \.settings__hint\{margin:12px 20px\}/,
     '脚注边距统一 20');
 });

@@ -66,17 +66,17 @@ test('设置页：频率账一行 + 暂停/恢复今天真切换 greeting+proact
   assert.match(ledger.textContent, /深夜 23:00–07:00 不打扰/);
   const btn = root.querySelector('.avatar-picker__pause-today');
   assert.ok(btn, '暂停按钮存在');
-  assert.equal(btn.textContent, '暂停今天的主动');
+  assert.equal(btn.textContent, '暂停今天的主动（问候和通知）');
 
   btn.click();
   assert.equal(createGreeting({ storage: localStorage }).isPausedToday(), true);
   assert.equal(createProactive({ storage: localStorage }).isPausedToday(), true);
-  assert.equal(btn.textContent, '恢复今天的主动');
+  assert.equal(btn.textContent, '恢复今天的主动（问候和通知）');
   assert.match(ledger.textContent, /今天已暂停/);
 
   btn.click();
   assert.equal(createGreeting({ storage: localStorage }).isPausedToday(), false);
-  assert.equal(btn.textContent, '暂停今天的主动');
+  assert.equal(btn.textContent, '暂停今天的主动（问候和通知）');
   // 出声开关行存在且默认关
   const speakRow = [...root.querySelectorAll('.avatar-picker__care-row')]
     .find((n) => n.textContent.includes('主动开口时出声'));

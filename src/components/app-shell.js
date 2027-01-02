@@ -289,11 +289,11 @@ export function mountAppShell(root, props) {
   let lastSegs = [];
   function paintModebar() {
     const segs = lastSegs;
-    // 模型横幅只在消息/聊天/我（模型相关）出现，子页不每屏挂
-    // （波3）；设置内模型子页标题带「模型」仍显示，其余子页隐藏。
+    // 模型横幅只在消息/聊天/我根页出现，子页不每屏挂（波3）；
+    // 模型子页本身已在处理这件事，横幅再挂就是同屏复读（R3）。
     const route = store.get().route;
     const bannerRoute = route === 'home' || route === 'chat' || route === 'me';
-    const inSubview = subviewTitle !== null && !/模型/.test(subviewTitle);
+    const inSubview = subviewTitle !== null;
     modebar.hidden = segs.length === 0 || !bannerRoute || inSubview;
     const stacked = segs.length >= 2 && segs.some((g) => g.cls.includes('is-long'));
     const segNode = (seg) => {

@@ -1402,7 +1402,7 @@ p.settings__status-card{margin:14px}
 /* ===== 设置 R2 阻塞修复（2027-01-02 双席复评 UI8.4/体验7.6）=====
    禁用态可读、绿横幅克制、模型列表行、占位裁切、圆角收 12、
    脚注边距统一 20、账号头像克制。 */
-/* 通知/陪伴禁用态：文字可读灰不洗白，开/关靠旋钮位置+轨深浅可辨 */
+/* 通知/陪伴禁用态：文字可读灰不洗白，开/关靠旋钮位置读（轨灰见 R3 段） */
 .settings__switch-row--disabled,
 .avatar-picker__care-row--disabled{opacity:1}
 .settings__switch-row--disabled .settings__switch-tx b,
@@ -1411,12 +1411,6 @@ p.settings__status-card{margin:14px}
 .settings__switch-row--disabled .settings__switch-tx small,
 .avatar-picker__care-row--disabled .avatar-picker__care-text small{
   color:color-mix(in srgb,var(--wx-gray) 82%,var(--surface))}
-.settings__switch-row--disabled .settings__switch[data-on="true"]::before,
-.avatar-picker__care-row--disabled[aria-checked="true"] .avatar-picker__care-switch::before{
-  background:color-mix(in srgb,var(--set-switch) 38%,var(--wx-gray))}
-.settings__switch-row--disabled .settings__switch[data-on="false"]::before,
-.avatar-picker__care-row--disabled[aria-checked="false"] .avatar-picker__care-switch::before{
-  background:color-mix(in srgb,var(--wx-gray) 22%,var(--surface))}
 /* 成功反馈克制：灰底小字+绿图标，不再整块绿横幅 */
 .settings__subpage .settings__status[data-kind="ok"]{
   background:var(--set-plate);color:var(--text)}
@@ -1486,14 +1480,56 @@ p.settings__status-card{margin:14px}
 .settings__theme-now{margin:12px 20px}
 .settings__model-detail .settings__group-title{margin-inline:2px}
 .settings__detail-saved .settings__group-title{margin-inline:2px}
-/* 账号页头像块克制：降饱和+发丝边，不再全屏唯一饱和色 */
-.settings__account-img{
-  filter:saturate(.45);border:.5px solid var(--wx-hairline)}
+/* 账号页头像块克制：发丝边（去色见 R3 段灰阶） */
+.settings__account-img{border:.5px solid var(--wx-hairline)}
 /* 详情页边距与全站对齐（卡 14/组标题 20）+ 按钮不换行 */
 .settings__page-body .settings__model-detail{padding-inline:14px;box-sizing:border-box}
 .settings__model-detail .settings__group-title{margin-inline:6px}
 .settings__model-detail .settings__btn{white-space:nowrap}
-.settings__account-img{filter:saturate(.3)}
 /* 账号页私密真开关行：与同组入口行同面，首行不叠发丝线 */
 .settings__account-section .settings__switch-row{
   background:var(--surface);border-top:0;border-radius:12px 12px 0 0}
+
+/* ===== 设置 R3 必须修（2027-01-02 双席复评 UI8.7/体验8.5）=====
+   禁用灰轨、边距圆角一档、账号对齐去红棕、暂停钮可点性。 */
+/* 1 禁用开关灰轨：删 38% 半绿，开/关靠旋钮位置读（微信式） */
+.settings__switch-row--disabled .settings__switch[data-on="true"]::before,
+.avatar-picker__care-row--disabled[aria-checked="true"] .avatar-picker__care-switch::before,
+.settings__switch-row--disabled .settings__switch[data-on="false"]::before,
+.avatar-picker__care-row--disabled[aria-checked="false"] .avatar-picker__care-switch::before{
+  background:color-mix(in srgb,var(--wx-gray) 26%,var(--surface))}
+/* 2 边距一档：模型页卡片内缩 14 与全站齐（不再贴屏边） */
+.settings__subpage[aria-label="模型 API"] .settings__model-status{margin:0 14px}
+.settings__subpage[aria-label="模型 API"] .settings__provider-rows{margin:0 14px}
+.settings__subpage[aria-label="模型 API"] .settings__saved-note{margin:8px 20px 0}
+/* 陪伴分组卡下圆角：组末行补 0 0 12 12，单行组整圈 12 */
+.companion-settings .avatar-picker__care-row--group-end{
+  border-radius:0 0 12px 12px}
+.companion-settings .settings__group-title--in+.avatar-picker__care-row--group-end{
+  border-radius:12px}
+/* 供应商详情按钮与字段同宽：详情已内缩 14，按钮行/状态不再叠一层 */
+.settings__model-detail .settings__btn-row{padding-inline:0}
+.settings__model-detail .settings__status{margin-inline:0}
+/* 模型空态隐藏件真隐藏（badge/foot/test 的 display 不许盖 hidden） */
+.settings__model-status .settings__badge[hidden],
+.settings__model-status-foot[hidden],
+.settings__model-test-btn[hidden]{display:none}
+/* 4 账号页：私密行分隔线内缩到标题竖线，入口行分隔线同档 */
+.settings__account-section .settings__switch-row{
+  position:relative;gap:11px}
+.settings__account-section .settings__switch-row::after{
+  content:"";position:absolute;left:57px;right:0;bottom:0;height:1px;
+  background:var(--wx-hairline);transform:scaleY(.5);transform-origin:bottom}
+.settings__account-section .settings__entry-row::after,
+.settings__notify-section .settings__entry-row::after{left:57px}
+/* 预设字母头像灰阶去红棕，真照片不滤 */
+.settings__account-img{filter:none}
+.settings__account-img--preset{filter:grayscale(1)}
+/* 账号页私密反馈盒贴安全组 */
+.settings__account-status{margin:10px 14px 0}
+.settings__account-status[hidden]{display:none}
+/* 6 暂停钮：整行居中文字钮+按压态，可点性不靠猜；账本一句 */
+.avatar-picker__pause-today{
+  text-align:center;font-weight:500;cursor:pointer}
+.avatar-picker__pause-today:active{background:var(--press-bg)}
+.avatar-picker__ledger{white-space:normal}

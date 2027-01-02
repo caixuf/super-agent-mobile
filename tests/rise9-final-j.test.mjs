@@ -234,8 +234,8 @@ test('J P2 钩子误杀修：陪伴/征询/处境短句判钩子，派活仍过�
   }
 });
 
-// ------------------------------------------------ P2 两本账拆行
-test('J P2 两本账拆行、静默只报一遍', () => {
+// ------------------------------------------------ P2 账本一句（R3 收口）
+test('J P2 账本收一句、静默只报一遍', () => {
   resetWorld();
   const care = createProactive({ storage: localStorage });
   care.updateSettings({ enabled: true });
@@ -246,10 +246,12 @@ test('J P2 两本账拆行、静默只报一遍', () => {
   openCompanion(root);
   const ledger = root.querySelector('.avatar-picker__ledger');
   assert.ok(ledger, '频率账在');
-  const lines = ledger.textContent.split('\n').filter(Boolean);
-  assert.equal(lines.length, 2, `两本账拆两行：${ledger.textContent}`);
-  assert.match(lines[0], /主动找/);
-  assert.match(lines[1], /主动通知/);
+  // R3：两本账收成一句人话，不再两行调度账
+  assert.doesNotMatch(ledger.textContent, /\n/, '账本不再拆行');
+  assert.equal((ledger.textContent.match(/。/g) || []).length, 1,
+    `账本一句：${ledger.textContent}`);
+  assert.match(ledger.textContent, /主动找/);
+  assert.match(ledger.textContent, /通知/);
   assert.equal((ledger.textContent.match(/不打扰/g) || []).length, 1,
     `静默只报一遍：${ledger.textContent}`);
   // 格式化函数可关静默段（默认仍带，旧口径不变）
