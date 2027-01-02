@@ -16,20 +16,32 @@ export function mountCompanionSettings({ store, proactive, greeting: greetingPro
 const care = proactive;
 const careRows = el('div', 'avatar-picker__care');
 const togglePaints = [];
-const careToggle = (label, sub, get, set, { dependsOn = null } = {}) => {
+const careToggle = (label, sub, get, set,
+  { dependsOn = null, dependsLabel = '', master = false } = {}) => {
   const row = el('button', 'avatar-picker__care-row m-press-soft');
   row.type = 'button';
   row.setAttribute('role', 'switch');
+  // 总闸显形（R4 UI）：总闸行加粗、子行缩进，层级一眼分清；
+  // 吃醋等独立行不缩进，不再像渲染 bug。
+  if (master) row.classList.add('avatar-picker__care-row--master');
+  if (dependsOn) row.classList.add('avatar-picker__care-row--child');
+  const hint = dependsOn
+    ? el('small', 'avatar-picker__care-hint',
+      `先打开「${dependsLabel}」才能调`)
+    : null;
+  if (hint) hint.hidden = true;
   const paint = () => {
     row.setAttribute('aria-checked', get() ? 'true' : 'false');
     // 依赖型开关：主开关关着就置灰，不让用户拨了没效果靠读小字。
     const off = dependsOn ? !dependsOn() : false;
     row.disabled = off;
     row.classList.toggle('avatar-picker__care-row--disabled', off);
+    if (hint) hint.hidden = !off;
   };
   row.append(el('span', 'avatar-picker__care-text',
     ''), el('span', 'avatar-picker__care-switch'));
   row.firstChild.append(el('b', '', label), el('small', '', sub));
+  if (hint) row.firstChild.append(hint);
   row.addEventListener('click', async () => {
     await set(!get());
     for (const p of togglePaints) p();
@@ -50,7 +62,11 @@ const requestCarePerm = async (id) => {
 const greeting = greetingProp || createGreeting();
 // 设计稿 v2 屏4：分组灰标题 + 节奏行（晚安/早安普通列表行，
 // 右值是真静默时段；晚安点按走 onGoodnight，设置页底部入口已删）。
-const groupTitle = (text) => el('h3', 'settings__group-title settings__group-title--in', text);
+const groupTitle = (text, anchor = '') => {
+  const h = el('h3', 'settings__group-title settings__group-title--in', text);
+  if (anchor) h.dataset.companionGroup = anchor;
+  return h;
+};
 const rhythmRow = (label, sub, valueText, onClick) => {
   const row = el('button', 'avatar-picker__care-row companion-settings__rhythm m-press-soft');
   row.type = 'button';
@@ -70,31 +86,31 @@ const goodnightRow = rhythmRow('晚安招呼', '回聊天跟她道晚安', '点�
 });
 careRows.append(
   groupTitle('节奏'), goodnightRow.row,
-  groupTitle('主动招呼'),
+  groupTitle('主动招呼', 'greeting'),
   careToggle('进 App 主动问候', '打开 App 她先开口，早上也一样',
     () => greeting.settings().enabled,
     (on) => {
       greeting.updateSettings({ enabled: on });
       say(on ? '好，进 App 她会先跟你打招呼' : '已关，进 App 她不再主动问候', 'ok');
-    }),
+    }, { master: true }),
   careToggle('沉默时她先开口', '25 分钟没说话她先开口，聊得越久她越惦记你，深夜 23 点后静默',
     () => greeting.settings().silence,
     (on) => {
       greeting.updateSettings({ silence: on });
       say(on ? '好，冷场了她会先开口' : '已关，沉默时她不再主动开口', 'ok');
-    }, { dependsOn: () => greeting.settings().enabled }),
+    }, { dependsOn: () => greeting.settings().enabled, dependsLabel: '进 App 主动问候' }),
   careToggle('情绪高点她先开口', '在 App 里主动跟你说一句',
     () => greeting.settings().emotion,
     (on) => {
       greeting.updateSettings({ emotion: on });
       say(on ? '好，她情绪上来会主动找你' : '已关，她不再因情绪主动开口', 'ok');
-    }, { dependsOn: () => greeting.settings().enabled }),
+    }, { dependsOn: () => greeting.settings().enabled, dependsLabel: '进 App 主动问候' }),
   careToggle('饭点下班她先开口', '在 App 里关心一句',
     () => greeting.settings().timeContext,
     (on) => {
       greeting.updateSettings({ timeContext: on });
       say(on ? '好，到饭点下班她会惦记你' : '已关，不再按时段主动关心', 'ok');
-    }, { dependsOn: () => greeting.settings().enabled }),
+    }, { dependsOn: () => greeting.settings().enabled, dependsLabel: '进 App 主动问候' }),
   careToggle('主动开口时出声', '手动档不出声，卡片会明说；打开先试听一句',
     () => greeting.settings().speak,
     async (on) => {
@@ -121,14 +137,14 @@ careRows.append(
       } catch (e) {
         say(`开关开了，但刚才没念出来：${e?.message || '语音没准备好'}。她主动开口时先出文字`, 'error');
       }
-    }, { dependsOn: () => greeting.settings().enabled }),
+    }, { dependsOn: () => greeting.settings().enabled, dependsLabel: '进 App 主动问候' }),
   careToggle('吃醋联动', '独立聊天线；你去找别人她可能吃醋',
     () => loadJealousy(localStorage).enabled,
     (on) => {
       saveJealousy(localStorage, on);
       say(on ? '吃醋联动开啦，她们会互相惦记' : '已关，各聊各的互不打扰', 'ok');
     }),
-  groupTitle('主动惦记'),
+  groupTitle('主动惦记', 'proactive'),
   careToggle('让她主动惦记我', '久未聊、提醒、日程时轻轻叫你',
     () => care.settings().enabled,
     async (on) => {
@@ -147,34 +163,34 @@ careRows.append(
       }
       care.updateSettings({ enabled: on });
       say(on ? '好，她会惦记你了：深夜静默、每天最多 3 条' : '已关，她不会主动打扰', 'ok');
-    }),
+    }, { master: true }),
   careToggle('被冷落的她也会惦记你', '至少 12 小时没聊的好友偶尔找你，共用每天上限',
     () => care.settings().haremIdle,
     (on) => {
       care.updateSettings({ haremIdle: on });
       say(on ? '好，被冷落的她久了也会惦记你（共用每天上限）' : '已关，只有正在聊的好友会主动找你', 'ok');
     },
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('久未聊想念', '超过 8 小时没聊问候一句，聊得越久她越早惦记你',
     () => care.settings().signals.idle,
     (on) => care.updateSettings({ signals: { idle: on } }),
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('提醒与任务报信', '提醒到点、后台任务办完时报信',
     () => care.settings().signals.reminder && care.settings().signals.task,
     (on) => care.updateSettings({ signals: { reminder: on, task: on } }),
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('深夜催睡', '22:30 后还聊着时催你休息',
     () => care.settings().signals['late-night'],
     (on) => care.updateSettings({ signals: { 'late-night': on } }),
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('情绪高点发系统通知', '不在 App 里时，弹一条通知找你',
     () => care.settings().signals.emotion,
     (on) => care.updateSettings({ signals: { emotion: on } }),
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('饭点下班发系统通知', '不在 App 里时，饭点下班弹通知',
     () => care.settings().signals['time-context'],
     (on) => care.updateSettings({ signals: { 'time-context': on } }),
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   ...(moments ? [
     groupTitle('朋友圈'),
     careToggle('她自己发朋友圈', '她自己记录日常发动态',
@@ -195,7 +211,7 @@ careRows.append(
       care.updateSettings({ signals: { calendar: on } });
       say(on ? '好，下一场日程会提前叫你' : '已关，她不再看日程', 'ok');
     },
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('帮我留意重要短信', '快递、账单短信提醒你看，正文不上传',
     () => care.settings().signals.sms,
     async (on) => {
@@ -205,7 +221,7 @@ careRows.append(
       care.updateSettings({ signals: { sms: on } });
       say(on ? '好，有快递或重要短信我提醒你' : '已关，她不再看短信', 'ok');
     },
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('出门前说天气', '下雨降温提前说，只用粗位置',
     () => care.settings().signals.weather,
     async (on) => {
@@ -215,14 +231,14 @@ careRows.append(
       care.updateSettings({ signals: { weather: on } });
       say(on ? '好，下雨降温我提前说' : '已关，不再报天气', 'ok');
     },
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
   careToggle('到家跟我打招呼', '判断到家/出门，不记轨迹',
     () => care.settings().signals.place,
     (on) => {
       care.updateSettings({ signals: { place: on } });
       say(on ? '好，到家出门我招呼你（先在秘书里设好位置提醒）' : '已关', 'ok');
     },
-    { dependsOn: () => care.settings().enabled }),
+    { dependsOn: () => care.settings().enabled, dependsLabel: '让她主动惦记我' }),
 );
 // 暂停/恢复 + 频率账提关怀区顶部（先看到能不能停、今天几次，
 // 再往下是分项开关）。暂停走装配层同一通路事件：世代作废在途
@@ -244,7 +260,10 @@ const paintLedger = () => {
     : nextAt <= Date.now() + 5 * 60000 ? '现在就可能找你'
       : `下次最早${humanTime(nextAt, Date.now())} 找你`;
   let line;
-  if (gl.pausedToday || pl.pausedToday) {
+  if (!gl.enabled && !pl.enabled) {
+    // 两总闸都关：暂停与否都不影响今天，账本只说这一句真话
+    line = '她不会主动找你，想聊时你先开口就行。';
+  } else if (gl.pausedToday || pl.pausedToday) {
     line = `今天已暂停主动，明天 ${String(gl.quietEnd).padStart(2, '0')}:00 后恢复。`;
   } else if (gl.enabled && pl.enabled) {
     const today = gl.countToday > 0
@@ -264,6 +283,9 @@ const paintLedger = () => {
   }
   ledgerLine.textContent = line;
   const paused = gl.pausedToday || pl.pausedToday;
+  // 两总闸都关时暂停是假动作（R4 体验）：藏钮，不埋「开了总闸
+  // 还被暂停层压着」的雷；任一总闸开着才给暂停/恢复。
+  pauseBtn.hidden = !gl.enabled && !pl.enabled;
   // 暂停钮明说管哪一套（问候+通知），不靠猜（R3）
   pauseBtn.textContent = paused
     ? '恢复今天的主动（问候和通知）' : '暂停今天的主动（问候和通知）';
@@ -307,9 +329,13 @@ pauseBtn.addEventListener('click', async () => {
       : '恢复没存上，再点一次试试', 'error');
   } else if (wantPause && result.nativeOk === false) {
     say('今天的主动已暂停，但系统里那条预约没取消成，关掉 App 后可能还会收到一条；打开 App 后会再清', 'error');
+  } else if (wantPause) {
+    say('好，今天她不再主动找你了，明天自动恢复', 'ok');
   } else {
-    say(wantPause ? '好，今天她不再主动找你了，明天自动恢复'
-      : '好，今天她又会主动惦记你了', 'ok');
+    // 恢复文案说真话（R4 体验）：总闸关着就不许报「又会惦记你」
+    const anyMaster = greeting.settings().enabled || care.settings().enabled;
+    say(anyMaster ? '好，今天她又会主动惦记你了'
+      : '已恢复，但主动开关还关着，她不会主动找你', 'ok');
   }
 });
 // 分组卡下圆角（R3 UI）：每组最后一行打标，CSS 给下圆角
@@ -331,5 +357,13 @@ wrap.append(el('p', 'avatar-picker__hint',
   return {
     el: wrap,
     refresh() { for (const paint of togglePaints) paint(); paintLedger(); },
+    // 通知页指路直达分组（R4 体验）：滚到组标题，不让用户翻页找
+    scrollToGroup(anchor) {
+      const target = wrap.querySelector(`[data-companion-group="${anchor}"]`);
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'start' });
+      }
+      return !!target;
+    },
   };
 }

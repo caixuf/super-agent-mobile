@@ -136,9 +136,10 @@ test('R3-4 账号页：私密行图标牌对齐、头像灰阶、数据组、私
   await tick();
   const box = account.querySelector('.settings__account-status');
   assert.equal(box.hidden, false, '成功反馈写账号页本页');
-  assert.match(box.textContent, /私密模式已开启/);
-  assert.match(box.textContent, /聊天将被拒绝发送/, '后果明说');
-  assert.match(row.textContent, /聊天现在发不出去/, '副文案同步后果');
+  // R4：警告盒人话一遍，副标题不再复读后果
+  assert.match(box.textContent, /没设本地模型，聊天现在发不出去/, '后果明说');
+  assert.doesNotMatch(box.textContent, /派单|端点|拒绝发送/, '内部账清零');
+  assert.doesNotMatch(row.textContent, /聊天现在发不出去/, '副文案不复读');
   sw.click();
   await tick();
   assert.match(box.textContent, /私密模式已关闭/);
@@ -196,13 +197,14 @@ test('R3-7 返回恢复滚动位置，进新页回顶', async () => {
   h.destroy?.();
 });
 
-test('R3-8 proactive 去双份：通知页只留主开关+跳转，细项归陪伴页', async () => {
+test('R3-8 proactive 去双份：通知页纯指路无开关，细项归陪伴页', async () => {
   const { root, h } = mount();
   rowByTitle(root, '设置').click();
   rowByTitle(root, '新消息通知').click();
   const notify = pageOf(root, '新消息通知');
-  assert.equal(notify.querySelectorAll('.settings__switch[role="switch"]').length, 1,
-    '通知页只留主开关');
+  // R4：总闸只留陪伴页一处，通知页零开关
+  assert.equal(notify.querySelectorAll('.settings__switch[role="switch"]').length, 0,
+    '通知页无开关，总闸只在陪伴页');
   for (const t of ['提醒与任务报信', '情绪高点发系统通知',
     '饭点下班发系统通知', '深夜催睡']) {
     assert.ok(careByLabel(root, t), `陪伴页保留 ${t}`);

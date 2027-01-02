@@ -95,7 +95,7 @@ test('返回落点不污染：模型经账号、陪伴经通知后菜单进，�
   rowByTitle(root, '新消息通知').click();
   const notify = root.querySelector('[aria-label="新消息通知"]');
   [...notify.querySelectorAll('.settings__entry-row')]
-    .find((b) => b.textContent.includes('陪伴设置')).click();
+    .find((b) => b.textContent.includes('让她主动惦记我')).click();
   assert.equal(root.dataset.meView, 'companion');
   clickBack(root);
   assert.equal(root.dataset.meView, 'notify', '陪伴返回通知（来路保留）');
@@ -106,17 +106,21 @@ test('返回落点不污染：模型经账号、陪伴经通知后菜单进，�
   h.destroy?.();
 });
 
-test('通知两份同步：通知页关主开关，进陪伴页现读置灰（含补全 8 开关）', async () => {
+test('通知指路同步：通知页无开关，点只读行进陪伴页关总闸置灰（含补全 8 开关）', async () => {
   const { root, h } = mount();
   rowByTitle(root, '设置').click();
   rowByTitle(root, '新消息通知').click();
   const notify = root.querySelector('[aria-label="新消息通知"]');
-  const master = notify.querySelector('[aria-label="让她主动惦记我"]');
-  if (master.getAttribute('aria-checked') !== 'true') master.click();
-  master.click(); // 关主开关
-  assert.equal(master.getAttribute('aria-checked'), 'false');
-  clickBack(root);
-  rowByTitle(root, '陪伴设置').click();
+  // R4：总闸只留陪伴页，通知页是只读状态行+跳转
+  assert.equal(notify.querySelectorAll('.settings__switch[role="switch"]').length, 0,
+    '通知页零开关');
+  rowByTitle(notify, '让她主动惦记我').click();
+  assert.equal(root.dataset.meView, 'companion', '点指路行直达陪伴页');
+  const masterRow = [...root.querySelectorAll('.avatar-picker__care-row')]
+    .find((r) => r.textContent.includes('让她主动惦记我'));
+  if (masterRow.getAttribute('aria-checked') !== 'true') masterRow.click();
+  masterRow.click(); // 关总闸
+  assert.equal(masterRow.getAttribute('aria-checked'), 'false');
   const care = [...root.querySelectorAll('.avatar-picker__care-row')];
   const byLabel = (t) => care.find((r) => r.textContent.includes(t));
   assert.equal(byLabel('让她主动惦记我').getAttribute('aria-checked'), 'false',
@@ -145,7 +149,8 @@ test('供应商详情进门：不误报未保存、模型名不串家、说明�
     '这家保存过回填这家的模型，不串 deepseek-flash');
   const detail = root.querySelector('.settings__model-detail');
   assert.doesNotMatch(detail.textContent, /有未保存修改/, '进门不误报');
-  assert.match(detail.textContent, /还没切换到这家/);
+  assert.match(detail.textContent, /未启用/, '徽章未X式');
+  assert.doesNotMatch(detail.textContent, /还没切换到这家|已选 MiniMax/);
   assert.doesNotMatch(detail.textContent, /旧 key 不会带过来，填这家的 key。/,
     '占位与脚注不复读');
   assert.doesNotMatch(detail.textContent, /粘上 key 后模型列表会自动出现，点选即可/);
@@ -156,7 +161,7 @@ test('供应商详情进门：不误报未保存、模型名不串家、说明�
   root.querySelector('[data-provider-id="deepseek"]').click();
   assert.equal(modelInput.value, 'deepseek-flash');
   assert.doesNotMatch(detail.textContent, /有未保存修改/);
-  assert.match(detail.textContent, /当前用的就是 DeepSeek/);
+  assert.doesNotMatch(detail.textContent, /当前用的就是/, '名字不三重复');
   h.destroy?.();
 });
 

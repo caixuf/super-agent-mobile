@@ -155,7 +155,7 @@ export function createConfigState(kind, deps) {
     if (state.testing) setBadge(badge, 'busy', '测试中…');
     else if (state.dirty && state.lastTest?.ok && state.formIsSavedConfig) setBadge(badge, 'warn', '连接通了 · 未保存');
     else if (state.dirty) setBadge(badge, 'warn', '有未保存修改');
-    else if (!state.formIsSavedConfig) setBadge(badge, 'info', '还没切换到这家');
+    else if (!state.formIsSavedConfig) setBadge(badge, 'info', '未启用');
     else if (state.lastTest?.ok) setBadge(badge, 'ok', `已连接 · ${state.lastTest.at}`);
     else if (state.lastTest) setBadge(badge, 'error', `连接失败 · ${state.lastTest.label}`);
     else if (state.configured) setBadge(badge, 'info', '已配置');

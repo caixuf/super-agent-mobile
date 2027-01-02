@@ -257,8 +257,11 @@ try {
      && document.querySelector('.app-shell__modebar').innerText.includes('私密模式暂停远程')
      && !document.querySelector('#screen-me .settings__alert-line')`);
   await click('.app-shell__modebar button');
-  await waitFor('私密详情页明说已暂停',
-    `document.querySelector('#screen-me').innerText.includes('已暂停')`);
+  // R4 文案：警告盒人话一遍「私密开着：…」，后果在开关副标题
+  // 「开后暂停记忆写入」一处，不再找旧「已暂停」复读句。
+  await waitFor('私密详情页明说私密开着+暂停记忆写入',
+    `document.querySelector('#screen-me').innerText.includes('私密开着')
+     && document.querySelector('#screen-me').innerText.includes('暂停记忆写入')`);
   await meBack(); // 回首屏
   await meEntry('设置');
   await meEntry('连接主机');
@@ -364,7 +367,25 @@ try {
   console.log(`E2E PASS ${steps.length} 步，截图 -> ${outDir}`);
 } finally {
   ws.close();
-  chrome.kill();
   server.close();
-  rmSync(profile, { recursive: true, force: true });
+  // 清理竞态修（R4 体验）：kill 后 Chrome 子进程还在写 profile，
+  // 立刻 rmSync 撞 ENOTEMPTY 把 PASS 翻成 FAIL。先等进程真退出
+  // （超时升级 SIGKILL），再带重试删；实在删不掉明说留 tmp，
+  // 不许清理失败冒充 E2E 本体失败。
+  const waitExit = (ms) => Promise.race([
+    new Promise((r) => chrome.once('exit', r)),
+    sleep(ms).then(() => false),
+  ]);
+  if (chrome.exitCode === null) {
+    chrome.kill();
+    if (await waitExit(3000) === false && chrome.exitCode === null) {
+      chrome.kill('SIGKILL');
+      await waitExit(2000);
+    }
+  }
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (e) {
+    console.warn(`e2e 清理警告：profile 未删净（${profile}）：${e?.code || e?.message || e}`);
+  }
 }

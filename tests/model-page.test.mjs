@@ -143,7 +143,9 @@ test('点行进详情：详情头 note+实测一句，表单预填，保存并�
     || root.querySelectorAll('.settings__subpage')
       .find((v) => !v.hidden && v.querySelector('.settings__provider-head'));
   assert.ok(detail && !detail.hidden, '详情子页可见');
-  assert.match(root.querySelector('.settings__provider-head-name').textContent, /DeepSeek/);
+  // R4：名字只在导航标题一遍，页头不再大字复读
+  assert.equal(root.querySelector('.settings__provider-head-name'), null);
+  assert.match(detail.querySelector('.settings__page-title').textContent, /DeepSeek/);
   // 说明砍半（R2）：note 首句+实测并一段，不再单独一行
   assert.match(root.querySelector('.settings__provider-head-note').textContent,
     /这家测过，填上就能用/);

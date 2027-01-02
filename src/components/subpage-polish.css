@@ -1533,3 +1533,33 @@ p.settings__status-card{margin:14px}
   text-align:center;font-weight:500;cursor:pointer}
 .avatar-picker__pause-today:active{background:var(--press-bg)}
 .avatar-picker__ledger{white-space:normal}
+
+/* ===== 设置 R4 必须修（2027-01-02 双席复评 UI8.7/体验8.8）=====
+   总闸显形、禁用字可读、高级钮可点、详情头徽章靠右。 */
+/* 4 陪伴总闸显形：总闸标题加粗、子行缩进、禁用时明说先开总闸 */
+.companion-settings .avatar-picker__care-row--master .avatar-picker__care-text b{
+  font-weight:600}
+.companion-settings .avatar-picker__care-row--child{padding-left:28px}
+.avatar-picker__care-hint{color:var(--wx-gray)}
+.avatar-picker__care-hint[hidden]{display:none}
+/* 锚点跳转落点不贴顶栏 */
+.companion-settings [data-companion-group]{scroll-margin-top:12px}
+/* 4 禁用小字对比度回调：轨灰保留，文字回到可读灰（浅深同式） */
+.settings__switch-row--disabled .settings__switch-tx b,
+.avatar-picker__care-row--disabled .avatar-picker__care-text b{
+  color:color-mix(in srgb,var(--text) 72%,var(--surface))}
+.settings__switch-row--disabled .settings__switch-tx small,
+.avatar-picker__care-row--disabled .avatar-picker__care-text small{
+  color:color-mix(in srgb,var(--wx-gray) 72%,var(--text))}
+/* 6 两总闸都关暂停钮真隐藏（display:block 不许盖 hidden） */
+.avatar-picker__pause-today[hidden]{display:none}
+/* 5 主机高级钮：灰面+箭头，可点性不靠猜；展开箭头转下 */
+.settings__subpage[aria-label="连接主机"] .settings__sync-advanced-btn{
+  background:var(--set-plate);color:var(--text);cursor:pointer}
+.settings__sync-advanced-chev{
+  width:16px;height:16px;color:var(--wx-gray);
+  transition:transform .18s ease}
+.settings__sync-advanced-btn[aria-expanded="true"] .settings__sync-advanced-chev{
+  transform:rotate(90deg)}
+/* 2 供应商详情头：名字只在导航标题，徽章靠右与字母牌分开 */
+.settings__provider-head-top .settings__badge{margin-left:auto}

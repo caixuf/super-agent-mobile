@@ -102,7 +102,7 @@ test('R4 P0 为上一家填的 key 切供应商作废，不发给新家', async 
   await tick();
   assert.equal(keyInput.value, '', '上一家的 key 切家作废');
   assert.equal(llm.discoverCalls.length, 0, '作废 key 不发给新家');
-  assert.match(root.textContent, /为上一家填的 key 已清空/);
+  assert.match(root.textContent, /上一家的 key 已清空/);
   settings.destroy();
 });
 

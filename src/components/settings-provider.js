@@ -53,11 +53,11 @@ export function mountProviderSection(deps) {
   // 保存过的自动进列表页「常用」组置顶，点行整套换（地址/key/
   // 协议），不用每次改地址填 key。删除要确认（删的是这条已保存
   // 配置连同它的 key，当前在用的不给删，先切走）。
-  const TILE_LETTER = { '阿里百炼国内': '百', '阿里云 Token Plan': '云' };
+  // 字母牌统一品牌首字（R4 UI）：不再抽中间字（百/云像占位符），
+  // 中英文都取名称首字，区分靠旁边的全名。
   const letterTile = (text, cls = 'settings__provider-tile') => {
     const tile = el('span', cls,
-      TILE_LETTER[String(text || '').trim()]
-      || String(text || '?').trim().charAt(0).toUpperCase() || '?');
+      String(text || '?').trim().charAt(0).toUpperCase() || '?');
     tile.setAttribute('aria-hidden', 'true');
     return tile;
   };
@@ -207,16 +207,16 @@ export function mountProviderSection(deps) {
   const detailHead = el('div', 'settings__provider-head');
   const detailTop = el('div', 'settings__provider-head-top');
   const detailTile = letterTile('?', 'settings__provider-tile settings__provider-tile--big');
-  const detailName = el('b', 'settings__provider-head-name');
   const detailNote = el('p', 'settings__provider-head-note');
   const detailVerified = el('p', 'settings__provider-head-verified');
-  detailTop.append(detailTile, detailName);
+  // 名字只在导航标题出现一遍（R4 UI 三重复）：页头只留字母牌+
+  // 状态徽章，说明在下方 note。
+  detailTop.append(detailTile);
   detailHead.append(detailTop, detailNote, detailVerified);
   function paintDetailHead(provider) {
     if (!provider) return;
-    detailTile.textContent = TILE_LETTER[String(provider.label || '').trim()]
-      || String(provider.label || '?').trim().charAt(0).toUpperCase();
-    detailName.textContent = provider.label;
+    detailTile.textContent = String(provider.label || '?')
+      .trim().charAt(0).toUpperCase();
     // 说明砍半（R2 UI）：note 只取首句（画图/额度等第二句不上屏），
     // 实测状态并进同一段，不再三行说明墙。
     const sentences = String(provider.note || '').split('。').filter(Boolean);
@@ -343,20 +343,23 @@ export function mountProviderSection(deps) {
       llmBase.setError(''); llmModel.setError('');
       // 预填定基线：进门不算改动，不误报未保存（R2 体验）
       deps.onEnterProviderForm?.(isCurrentSaved);
-      setStatus(statusBox, isCurrentSaved && !keyCleared && !baseCleared
-        ? { kind: 'info', title: `当前用的就是 ${provider.label}` }
-        : {
-          kind: 'info', title: `已选 ${provider.label}`,
-          detail: baseCleared
-            ? '上一家的地址已清空，填你自己的地址。'
-            : keyCleared
-              ? '刚才为上一家填的 key 已清空，不会发给这家。'
-              : savedProfile
-                ? '这家保存过，点上面一行就能整套切换。'
-                : savedCfg.key
-                  ? '已保存的旧 key 不会发给这家；粘上这家的 key，模型列表会自动出现。'
-                  : '粘上这家的 key，模型列表会自动出现。',
-        });
+      // info 盒只报新闻（R4 UI）：名字在导航标题、填 key 出列表
+      // 在模型名占位各说一遍，这里不再复读；没新闻就不挂盒子。
+      if (baseCleared) {
+        setStatus(statusBox, { kind: 'info', title: '上一家的地址已清空',
+          detail: '填你自己的地址。' });
+      } else if (keyCleared) {
+        setStatus(statusBox, { kind: 'info', title: '上一家的 key 已清空',
+          detail: '不会发给这家，填这家的 key 就行。' });
+      } else if (!isCurrentSaved && savedProfile) {
+        setStatus(statusBox, { kind: 'info', title: '这家保存过',
+          detail: '点上面一行就能整套切换。' });
+      } else if (!isCurrentSaved && savedCfg.key) {
+        setStatus(statusBox, { kind: 'info', title: '旧 key 不会带过来',
+          detail: '已保存的旧 key 不会发给这家，填这家的 key。' });
+      } else {
+        statusBox.hidden = true;
+      }
       refreshProfiles(); // 详情页「这家已保存的」随当前家刷新
       deps.onOpenProvider?.(provider);
       onStateChange?.();

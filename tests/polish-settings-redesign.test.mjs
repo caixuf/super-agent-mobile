@@ -72,8 +72,8 @@ test('账号/通知真子页：名实相符，通知开关真存在', async () =
   const notify = root.querySelector('[aria-label="新消息通知"]');
   assert.equal(notify.hidden, false, '进通知子页不跳秘书页');
   const switches = notify.querySelectorAll('.settings__switch[role="switch"]');
-  // R3 去双份：通知页只留主开关，细项归陪伴页
-  assert.equal(switches.length, 1, '通知页只留主开关');
+  // R4 去双份到底：通知页纯指路零开关，总闸只在陪伴页
+  assert.equal(switches.length, 0, '通知页零开关');
   assert.match(notify.textContent, /细项在陪伴设置里调/);
   assert.match(notify.textContent, /让她主动惦记我/);
   h.destroy?.();
