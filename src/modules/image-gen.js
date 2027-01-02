@@ -17,7 +17,11 @@
 //   「可能已扣费」，重试与否由用户当场决定。
 // 探活实证（2026-12-21，家里 WSL CCP Plan key）：generations
 // 1K 1:1 真调用 200、8.3 秒、1024×1024 jpeg，URL 立即下载成功
-// （report/avatar-v11/probe/）；edits 仅 mock 覆盖，真调用未探。
+// （report/avatar-v11/probe/）。edits 真探 2027-01-02：Plan key
+// 1:1/3:4 均 200（8~12 秒，data[].url/size/revised_prompt），
+// 请求形态（images[].image_url+area/aspect_ratio/output_format）
+// 官方现行口径无误；标准 key 两端点均 402 insufficient_balance
+// (1008)——聊天能聊≠生图有余额，402 回执须明说换 Plan key/充值。
 // DeepSeek/Kimi 无画图接口；其余家未适配/未实测，目录 imageGen
 // 标记明说（providers.js），能力判定单源走 imageGenCapability。
 //
@@ -173,7 +177,7 @@ function classifyStatus(status, detail, key, providerLabel = 'MiniMax 国内') {
   }
   if (status === 402) {
     return new ImageGenError('balance',
-      `账户余额不足（402）：去 ${providerLabel} 后台充值后再生成`, opts);
+      `账户余额不足（402）：去 ${providerLabel} 后台充值，或换有生图额度的 Plan key 再生成（聊天能聊不代表生图有余额）`, opts);
   }
   if (status === 429) {
     return new ImageGenError('rate-limit',
