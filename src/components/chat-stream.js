@@ -42,7 +42,8 @@ function rememberedLine(state, n) {
 }
 import { contentEventState } from '../modules/avatar-state.js';
 import { latestEmotion, avatarStateForEmotion } from '../modules/expression.js';
-import { readContext, contextGuidance } from '../modules/context-signals.js';
+import { readContext, contextGuidance, nowGuide } from '../modules/context-signals.js';
+import { normalizeSources } from '../modules/web-tools.js';
 import { createProactive } from '../modules/proactive.js';
 import { icon as primIcon, dayLabel } from './primitives.js';
 
@@ -262,6 +263,7 @@ export function mountChatStream(el, props = {}) {
           retryText: m.retryText || '',
           imageIds: Array.isArray(m.imageIds) ? m.imageIds.filter((x) => typeof x === 'string') : [],
           webWidgets: normalizeWidgets(m.webWidgets),
+          sources: normalizeSources(m.sources),
           retryImageIds: Array.isArray(m.retryImageIds) ? m.retryImageIds.filter((x) => typeof x === 'string') : [],
           personaDraftId: typeof m.personaDraftId === 'string' ? m.personaDraftId : '',
           personaDraftDone: m.personaDraftDone === true,
@@ -406,6 +408,7 @@ export function mountChatStream(el, props = {}) {
         id, src: deps.visionStore.get(id)?.dataUrl || null,
       })),
       webWidgets: m.webWidgets || [],
+      sources: m.sources || [],
       // 删本地图不挂气泡常驻钮：走长按菜单「删除」（见
       // openMessageMenu，连本地图片仓一起删、撤销可恢复）。
     };
@@ -1131,6 +1134,7 @@ export function mountChatStream(el, props = {}) {
     const protocol = cfg.protocol || 'openai';
     const toolImages = []; // run_code 等本地工具出的图（dataUrl）
     const toolWebWidgets = []; // show_web 互动页面（沙箱 iframe）
+    const toolSources = []; // web_search 来源（气泡小芯片，不进正文）
     const loop = createPiToolLoop({
       chatWithTools: deps.chatWithTools,
       chatStream: deps.chatStream,
@@ -1143,6 +1147,11 @@ export function mountChatStream(el, props = {}) {
         if (Array.isArray(r?.webWidgets)) {
           for (const w of normalizeWidgets(r.webWidgets)) {
             if (toolWebWidgets.length < 2) toolWebWidgets.push(w);
+          }
+        }
+        if (Array.isArray(r?.sources)) {
+          for (const src of normalizeSources(r.sources)) {
+            if (toolSources.length < 8 && !toolSources.some((x) => x.url === src.url)) toolSources.push(src);
           }
         }
         if (Array.isArray(r?.images)) {
@@ -1186,7 +1195,7 @@ export function mountChatStream(el, props = {}) {
       const res = await loop.run({
         systemPrompt: sys, messages: history, onDelta, signal: abortCtl?.signal,
       });
-      return { text: res.text, executedTools: res.executedTools || [], images: toolImages, webWidgets: toolWebWidgets };
+      return { text: res.text, executedTools: res.executedTools || [], images: toolImages, webWidgets: toolWebWidgets, sources: toolSources };
     } finally {
       if (activePiLoop === loop) activePiLoop = null;
     }
@@ -1534,6 +1543,7 @@ export function mountChatStream(el, props = {}) {
       lastChatAt: priorAssistant ? Number(priorAssistant.at || 0) : 0,
     });
     const sys = effectiveSystemPrompt(meta().persona, undefined, state.presetId)
+      + nowGuide(Date.now(), { lastChatAt: priorAssistant ? Number(priorAssistant.at || 0) : 0 })
       + (personaGuide ? `\n${personaGuide}` : '') + ctxGuide
       + (openGuide ? `\n${openGuide}` : '')
       + (emotionTurn ? `\n${emotionTurn.guidance}` : '')
@@ -1668,11 +1678,13 @@ export function mountChatStream(el, props = {}) {
       let executedTools = [];
       let toolImages = [];
       let toolWebWidgets = [];
+      let toolSources = [];
       if (deps.toolLayer && deps.chatWithTools) {
         const loopRes = await runToolLoop(sys, history, onDelta);
         full = loopRes.text; executedTools = loopRes.executedTools || [];
         toolImages = loopRes.images || [];
         toolWebWidgets = loopRes.webWidgets || [];
+        toolSources = loopRes.sources || [];
       } else {
         full = abortSupported
           ? await deps.chatStream([{ role: 'system', content: sys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1696,6 +1708,7 @@ export function mountChatStream(el, props = {}) {
             retryFull = r.text; executedTools = r.executedTools || executedTools;
             toolImages = [...toolImages, ...(r.images || [])].slice(0, 4);
           toolWebWidgets = [...toolWebWidgets, ...(r.webWidgets || [])].slice(0, 2);
+          toolSources = [...toolSources, ...(r.sources || [])].slice(0, 8);
           } else {
             retryFull = abortSupported
               ? await deps.chatStream([{ role: 'system', content: retrySys }, ...history], onDelta, { signal: abortCtl.signal })
@@ -1792,6 +1805,7 @@ export function mountChatStream(el, props = {}) {
       }
       if (toolWebWidgets.length) {
         out.webWidgets = normalizeWidgets([...(out.webWidgets || []), ...toolWebWidgets]);
+        if (toolSources.length) out.sources = normalizeSources([...(out.sources || []), ...toolSources]);
       }
       lastReplyText = finalText;
       // 定稿末句表情再对一次（清洗后文本为准，流式尾巴可能被剥）

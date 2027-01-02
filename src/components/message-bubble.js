@@ -13,6 +13,7 @@
 // M4 收敛：图标走 C14 primitives 单份。
 import { icon as primIcon, fmtTime, renderInlineMd, bindScrollFade } from './primitives.js';
 import { buildWidgetDocument, normalizeWidgets, WEB_LIMITS } from '../modules/web-widget.js';
+import { normalizeSources } from '../modules/web-tools.js';
 
 // 气泡朗读全局互斥（评审 P2 串扰）：同一时刻只许一条在读。
 // A 读时点 B，A 的按钮状态同步复位（不再假装还在读/停止
@@ -71,6 +72,7 @@ export function mountMessageBubble(el, props = {}) {
     avatarAlt: props.avatarAlt || '',
     images: Array.isArray(props.images) ? props.images : [],
     webWidgets: normalizeWidgets(props.webWidgets),
+    sources: normalizeSources(props.sources),
     // 线 B 对稿形态：引用块 / 语音条 / 生图进度 / 借能力结构卡 /
     // 已读与发送失败（屏 02/07/08/11/33）。
     quote: props.quote || null,
@@ -169,6 +171,8 @@ export function mountMessageBubble(el, props = {}) {
   imagesEl.className = 'message-bubble__images';
   const widgetsEl = document.createElement('div');
   widgetsEl.className = 'message-bubble__widgets';
+  const sourcesEl = document.createElement('div');
+  sourcesEl.className = 'message-bubble__sources';
   const quoteEl = document.createElement('div');
   quoteEl.className = 'message-bubble__quote';
   const capsuleEl = document.createElement('div');
@@ -179,7 +183,7 @@ export function mountMessageBubble(el, props = {}) {
   voiceEl.type = 'button';
   voiceEl.className = 'message-bubble__voice';
   bubble.append(imagesEl, widgetsEl, quoteEl, capsuleEl, progressEl,
-    voiceEl, textSpan, cursor, typing);
+    voiceEl, textSpan, cursor, typing, sourcesEl);
   voiceEl.addEventListener('click', async () => {
     if (!state.voice) return;
     if (voicePlaying) {
@@ -445,6 +449,24 @@ export function mountMessageBubble(el, props = {}) {
         window.addEventListener('message', frame._onMsg);
         render._widgetFrames.push(frame);
         widgetsEl.append(frame);
+      }
+    }
+    const srcKey = state.sources.map((x) => x.url).join('|');
+    if (srcKey !== render._srcKey) {
+      render._srcKey = srcKey;
+      sourcesEl.replaceChildren();
+      sourcesEl.hidden = state.sources.length === 0;
+      for (const src of state.sources) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'message-bubble__source-chip';
+        chip.textContent = src.date ? `${src.host} · ${src.date.slice(5)}` : src.host;
+        chip.title = src.title;
+        chip.setAttribute('aria-label', `来源 ${src.title}，点开网页`);
+        chip.addEventListener('click', () => {
+          try { window.open(src.url, '_blank', 'noopener,noreferrer'); } catch { /* 打不开不炸 */ }
+        });
+        sourcesEl.append(chip);
       }
     }
     el.dataset.status = state.status;
@@ -713,6 +735,7 @@ export function mountMessageBubble(el, props = {}) {
       if (next.onSpeak !== undefined) onSpeak = next.onSpeak;
       if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
       if (next.webWidgets !== undefined) state.webWidgets = normalizeWidgets(next.webWidgets);
+      if (next.sources !== undefined) state.sources = normalizeSources(next.sources);
       if (next.quote !== undefined) state.quote = next.quote || null;
       if (next.voice !== undefined) state.voice = next.voice || null;
       if (next.kind !== undefined) state.kind = next.kind || '';

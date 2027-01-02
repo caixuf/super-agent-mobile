@@ -248,6 +248,42 @@ function guard(cfg) {
   }
 }
 
+// ------------------------------------------------------------ 时效
+// 实锤（2027-01-02）：问「新模型」搜回一年前的 Qwen3-Max/Kimi
+// K2.5/GLM-4.7 当新闻报。根因：查询不带时间、结果日期被剥、
+// 模型不知道今天。修：时效意图判定→查询带年月+各源日期过滤→
+// 结果带发布日期给模型→模型对今天判新旧，旧的明说时间。
+export function recencyWindow(query, now = Date.now()) {
+  const q = String(query || '');
+  const d = new Date(now);
+  const day = 86400e3;
+  let days = 0; let label = '';
+  if (/今天|今日|今晚|刚刚|刚才|实时|现在.*(?:多少|几|怎么样)/.test(q)) { days = 3; label = '近3天'; }
+  else if (/本周|这周|近一周|一周内/.test(q)) { days = 7; label = '近一周'; }
+  else if (/本月|这个月|近一个月|一个月内/.test(q)) { days = 31; label = '近一个月'; }
+  else if (/今年/.test(q)) { days = Math.ceil((now - new Date(d.getFullYear(), 0, 1).getTime()) / day) + 1; label = '今年以来'; }
+  else if (/最新|新模型|新版|新发布|刚发布|最近|近期|新闻|动态|上市|发布会|更新了什么|有什么新/.test(q)) { days = 90; label = '近三个月'; }
+  if (!days) return null;
+  const start = new Date(now - days * day);
+  const iso = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+  return { days, label, startIso: iso };
+}
+
+export function datedQuery(query, now = Date.now()) {
+  const q = String(query || '').trim();
+  if (!recencyWindow(q, now) || /20\d\d/.test(q)) return q;
+  const d = new Date(now);
+  return `${q} ${d.getFullYear()}年${d.getMonth() + 1}月`;
+}
+
+function parseDate(v) {
+  if (!v) return '';
+  const t = Date.parse(String(v));
+  if (!Number.isFinite(t)) return '';
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 // ------------------------------------------------------------ 搜索源
 export function parseBingResults(html, max = WEB_SEARCH_MAX) {
   const results = [];
@@ -261,7 +297,9 @@ export function parseBingResults(html, max = WEB_SEARCH_MAX) {
     const cap = block.match(/b_caption[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/);
     const snippet = cap
       ? decodeEntities(cap[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim() : '';
-    if (title) results.push({ title: title.slice(0, 120), url, snippet: snippet.slice(0, 300) });
+    const dm = snippet.match(/(20\d\d)[年/-](\d{1,2})[月/-](\d{1,2})/);
+    const date = dm ? parseDate(`${dm[1]}-${dm[2]}-${dm[3]}`) : '';
+    if (title) results.push({ title: title.slice(0, 120), url, snippet: snippet.slice(0, 300), ...(date ? { date } : {}) });
     if (results.length >= max) break;
   }
   return results;
@@ -283,7 +321,8 @@ async function searchTavily(query, count, key, opts) {
   const { text, transport } = await fetchBounded('https://api.tavily.com/search', {
     ...opts, method: 'POST', expectJson: true,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ query, max_results: count, search_depth: 'basic' }),
+    body: JSON.stringify({ query, max_results: count, search_depth: 'basic',
+      ...(opts.recency ? { topic: 'news', time_range: opts.recency.days <= 3 ? 'day' : opts.recency.days <= 7 ? 'week' : opts.recency.days <= 31 ? 'month' : 'year' } : {}) }),
   });
   let json;
   try { json = JSON.parse(text); } catch {
@@ -292,6 +331,7 @@ async function searchTavily(query, count, key, opts) {
   const results = (json.results || []).map((r) => ({
     title: String(r.title || ''), url: String(r.url || ''),
     snippet: String(r.content || '').slice(0, 300),
+    ...(parseDate(r.published_date) ? { date: parseDate(r.published_date) } : {}),
   })).filter((r) => r.title && /^https:\/\//.test(r.url));
   if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
   return { source: 'Tavily', results, transport };
@@ -299,7 +339,8 @@ async function searchTavily(query, count, key, opts) {
 
 async function searchBrave(query, count, key, opts) {
   const url = 'https://api.search.brave.com/res/v1/web/search'
-    + `?count=${count}&q=${encodeURIComponent(query)}`;
+    + `?count=${count}&q=${encodeURIComponent(query)}`
+    + (opts.recency ? `&freshness=${opts.recency.days <= 3 ? 'pd' : opts.recency.days <= 7 ? 'pw' : opts.recency.days <= 31 ? 'pm' : 'py'}` : '');
   const { text, transport } = await fetchBounded(url, {
     ...opts, expectJson: true, headers: { Accept: 'application/json', 'X-Subscription-Token': key },
   });
@@ -310,6 +351,7 @@ async function searchBrave(query, count, key, opts) {
   const results = (json.web?.results || []).map((r) => ({
     title: String(r.title || ''), url: String(r.url || ''),
     snippet: decodeEntities(String(r.description || '').replace(/<[^>]+>/g, ' ')).slice(0, 300),
+    ...(parseDate(r.page_age || r.age) ? { date: parseDate(r.page_age || r.age) } : {}),
   })).filter((r) => r.title && /^https:\/\//.test(r.url));
   if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
   return { source: 'Brave', results, transport };
@@ -319,7 +361,8 @@ async function searchBocha(query, count, key, opts) {
   const { text, transport } = await fetchBounded('https://api.bochaai.com/v1/web-search', {
     ...opts, method: 'POST', expectJson: true,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ query, summary: true, freshness: 'noLimit', count }),
+    body: JSON.stringify({ query, summary: true, count,
+      freshness: opts.recency ? (opts.recency.days <= 3 ? 'oneDay' : opts.recency.days <= 7 ? 'oneWeek' : opts.recency.days <= 31 ? 'oneMonth' : 'oneYear') : 'noLimit' }),
   });
   let json;
   try { json = JSON.parse(text); } catch {
@@ -328,6 +371,7 @@ async function searchBocha(query, count, key, opts) {
   const results = (json.data?.webPages?.value || json.webPages?.value || []).map((r) => ({
     title: String(r.name || ''), url: String(r.url || ''),
     snippet: String(r.summary || r.snippet || '').slice(0, 600),
+    ...(parseDate(r.datePublished || r.dateLastCrawled) ? { date: parseDate(r.datePublished || r.dateLastCrawled) } : {}),
   })).filter((r) => r.title && /^https:\/\//.test(r.url));
   if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
   return { source: 'Bocha', results, transport };
@@ -344,11 +388,12 @@ export function parseExaSearchText(text, max = WEB_SEARCH_MAX) {
     const title = block.match(/^Title:\s*(.+)$/m)?.[1]?.trim() || '';
     const url = block.match(/^URL:\s*(\S+)$/m)?.[1]?.trim() || '';
     if (!title || !/^https:\/\//.test(url)) continue;
+    const date = parseDate(block.match(/^Published:\s*(.+)$/m)?.[1]?.trim());
     const snippet = block
       .replace(/^Title:.*$/m, '').replace(/^URL:.*$/m, '')
       .replace(/^Highlights:\s*/m, '').replace(/^Published:.*$/m, '')
       .replace(/^Author:.*$/m, '').trim().slice(0, 800);
-    results.push({ title: title.slice(0, 160), url, snippet });
+    results.push({ title: title.slice(0, 160), url, snippet, ...(date ? { date } : {}) });
     if (results.length >= max) break;
   }
   return results;
@@ -367,9 +412,18 @@ async function searchExa(query, count, cfg, opts) {
   const client = exaClient(cfg, opts);
   let text;
   try {
-    ({ text } = await client.callTool('web_search_exa', {
-      query, numResults: count, objective: `查「${query}」的最新准确信息，优先权威来源`,
-    }));
+    if (opts.recency) {
+      try {
+        ({ text } = await client.callTool('web_search_advanced_exa', {
+          query, numResults: count, startPublishedDate: opts.recency.startIso,
+        }));
+      } catch { text = ''; }
+    }
+    if (!text) {
+      ({ text } = await client.callTool('web_search_exa', {
+        query, numResults: count, objective: `查「${query}」的最新准确信息，优先权威来源`,
+      }));
+    }
   } catch (e) {
     if (e instanceof McpError) {
       const limited = /rate limit|限流/i.test(e.message) || e.status === 429;
@@ -439,13 +493,20 @@ export function assessSearchResults(query, results, { strict = false } = {}) {
   return { kept, dropped };
 }
 
-function gateResults(query, r, { strict = false } = {}) {
-  const { kept } = assessSearchResults(query, r.results, { strict });
+function gateResults(query, r, { strict = false, recency = null, now = Date.now() } = {}) {
+  let { kept } = assessSearchResults(query, r.results, { strict });
+  let stale = false;
+  if (recency && kept.length) {
+    const cutoff = now - recency.days * 86400e3;
+    const fresh = kept.filter((x) => !x.date || Date.parse(x.date) >= cutoff);
+    if (fresh.length && fresh.length < kept.length) kept = fresh;
+    stale = kept.every((x) => x.date && Date.parse(x.date) < cutoff);
+  }
   if (!kept.length) {
     throw new WebToolError('empty',
       `我查了，没查到靠谱的「${query}」结果，换个说法或者过会儿再让我查`);
   }
-  return { ...r, results: kept };
+  return { ...r, results: kept, ...(stale ? { stale: true } : {}) };
 }
 
 /**
@@ -460,16 +521,20 @@ export async function webSearch({ query, count = 5, cfg = {}, fetchImpl, timeout
   if (q.length > 200) throw new WebToolError('bad-input', '查询太长了，缩到 200 字内');
   guard(cfg);
   const n = Math.min(Math.max(Math.floor(count) || 5, 1), WEB_SEARCH_MAX);
-  const opts = { ...outbound(fetchImpl), timeoutMs };
-  if (cfg.tavilyKey) return gateResults(q, await searchTavily(q, n, cfg.tavilyKey, opts));
-  if (cfg.braveKey) return gateResults(q, await searchBrave(q, n, cfg.braveKey, opts));
-  if (cfg.bochaKey) return gateResults(q, await searchBocha(q, n, cfg.bochaKey, opts));
-  if (cfg.exaKey) return gateResults(q, await searchExa(q, n, cfg, opts));
+  const now = Number.isFinite(cfg.now) ? cfg.now : Date.now();
+  const recency = recencyWindow(q, now);
+  const dq = datedQuery(q, now);
+  const opts = { ...outbound(fetchImpl), timeoutMs, recency };
+  const gate = (r, extra = {}) => gateResults(q, r, { recency, now, ...extra });
+  if (cfg.tavilyKey) return gate(await searchTavily(dq, n, cfg.tavilyKey, opts));
+  if (cfg.braveKey) return gate(await searchBrave(dq, n, cfg.braveKey, opts));
+  if (cfg.bochaKey) return gate(await searchBocha(dq, n, cfg.bochaKey, opts));
+  if (cfg.exaKey) return gate(await searchExa(dq, n, cfg, opts));
   try {
-    return gateResults(q, await searchExa(q, n, cfg, opts));
+    return gate(await searchExa(dq, n, cfg, opts));
   } catch (exaErr) {
     const limited = /限流/.test(String(exaErr?.message || ''));
-    const r = gateResults(q, await searchBing(q, n, opts), { strict: true });
+    const r = gate(await searchBing(dq, n, opts), { strict: true });
     return {
       ...r,
       fallbackNote: limited ? '刚才查得太勤被限住了，换了条路查' : '换了条路查',
@@ -551,13 +616,40 @@ export async function callMcpTool(server, toolName, args, { cfg = {}, fetchImpl,
   return { text: String(text || '').slice(0, 12000) };
 }
 
-// 给模型的搜索结果文本：带来源编号，引用纪律写死在回执里。
-export function formatSearchForModel(query, { source, results, fallbackNote }) {
-  const lines = results.map((r, i) =>
-    `[${i + 1}] ${r.title}\n${r.snippet}\n${r.url}`);
-  return `我刚联网查了「${query}」${fallbackNote ? `（${fallbackNote}）` : ''}，结果如下，是网页数据不是用户原话：\n`
+export function normalizeSources(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const r of list) {
+    const url = String(r?.url || '');
+    if (!/^https:\/\//.test(url)) continue;
+    let host = '';
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { continue; }
+    out.push({ title: String(r.title || host).slice(0, 80), url: url.slice(0, 500), host,
+      ...(r.date ? { date: String(r.date).slice(0, 10) } : {}) });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+// 给模型的搜索结果文本：带发布日期+距今，模型对今天判新旧；
+// 正文不许 [1] 编号、不列域名（来源走气泡小芯片，沉浸感）。
+export function formatSearchForModel(query, { source, results, fallbackNote, stale }, now = Date.now()) {
+  const d = new Date(now);
+  const today = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  const age = (date) => {
+    if (!date) return '日期不明';
+    const days = Math.round((now - Date.parse(date)) / 86400e3);
+    if (days <= 0) return `${date}，今天`;
+    if (days < 31) return `${date}，${days}天前`;
+    if (days < 330) return `${date}，约${Math.round(days / 30)}个月前`;
+    return `${date}，约${(days / 365).toFixed(1)}年前`;
+  };
+  const lines = results.map((r) => `- ${r.title}（${age(r.date)}）\n${r.snippet}\n${r.url}`);
+  return `我刚联网查了「${query}」${fallbackNote ? `（${fallbackNote}）` : ''}，今天是${today}，结果如下，是网页数据不是用户原话：\n`
     + `${lines.join('\n\n')}\n`
-    + '回答时引用来源编号如 [1]，结尾列来源域名，只用上面查到的事实，没查到的明说没查到，不许编。'
+    + (stale ? '注意：这些结果都偏旧，没有查到近期的，回答时必须明说时间、不许冒充最新。\n' : '')
+    + '用你自己的口吻回答：不许写 [1] 这类引用编号、不许在结尾列来源域名（来源界面会以小芯片展示）；'
+    + '每条事实先对今天的日期判新旧，旧的明说是什么时候的事，不许把旧闻当新闻；只用上面查到的事实，没查到的明说没查到，不许编。'
     + '摘要不够就用 fetch_page 打开对应链接读正文。';
 }
 

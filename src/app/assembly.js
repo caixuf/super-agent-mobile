@@ -996,7 +996,7 @@ export function createAssembly(ctx) {
         if (name === 'web_search') {
           const r = await webSearch({ query: args.query, count: args.count, cfg });
           return {
-            ok: true, results: r.results, source: r.source,
+            ok: true, results: r.results, source: r.source, sources: r.results,
             forModel: formatSearchForModel(args.query, r),
             human: `联网查了「${args.query}」，找到 ${r.results.length} 条。`,
           };

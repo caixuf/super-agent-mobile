@@ -74,8 +74,8 @@ test('web_search 免key走 Exa MCP，SSE 解析出结果', async () => {
   assert.match(seenUrl, /mcp\.exa\.ai/);
   assert.equal(seenTool, 'web_search_exa');
   assert.match(r.results[0].snippet, /最高 12 度/);
-  assert.match(formatSearchForModel('上海天气', r), /\[1\] 上海天气预报/);
-  assert.match(formatSearchForModel('上海天气', r), /引用来源编号/);
+  assert.match(formatSearchForModel('上海天气', r), /- 上海天气预报/);
+  assert.match(formatSearchForModel('上海天气', r), /不许写 \[1\]/);
 });
 
 test('Exa keyless 限流回落必应并明说', async () => {
