@@ -38,6 +38,7 @@ import { ASSISTANT_PRESETS } from '../modules/avatar.js';
 import { customPersonaStore } from '../modules/custom-persona.js';
 import { createMoments } from '../modules/moments.js';
 import { mountCompanionSettings } from './companion-settings.js';
+import { readWebToolsConfig, writeWebToolsConfig } from '../modules/web-tools.js';
 import { readTtsMode, createGreeting } from '../modules/greeting.js';
 import { createProactive } from '../modules/proactive.js';
 import { APP_ICONS, currentAppIcon, savedAppIcon, setAppIcon } from '../modules/app-icon.js';
@@ -1060,6 +1061,7 @@ export function mountSettings(root, props) {
     model: setRow('key', '模型 API', () => showView('model', 'settings')),
     localLlm: setRow('arrow-down', '本地模型', () => { localLlmSection.refresh(); showView('local-llm', 'settings'); }),
     host: setRow('monitor', '连接主机', () => showView('host', 'settings')),
+    web: setRow('compass', '联网搜索', () => showView('web', 'settings')),
     phone: setRow('smartphone', '操控手机', () => showView('phone', 'settings')),
     privacy: setRow('lock', '数据与私密', () => showView('privacy', 'settings')),
     storage: setRow('database', '本地数据', () => { renderStorage(); showView('storage', 'settings'); }),
@@ -1090,6 +1092,7 @@ export function mountSettings(root, props) {
     const cfg = llmStoreRef.cfg || {};
     setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
     setVal('host', syncStateRef?.configured ? '已连接' : '未连接');
+    try { const w = readWebToolsConfig(); setVal('web', !w.enabled ? '关' : (w.tavilyKey || w.braveKey) ? '增强源' : '开'); } catch { setVal('web', ''); }
     setVal('privacy', privateMode ? '私密开着' : isPrivateModeUnknown() ? '未确认' : '私密关着');
     setVal('localLlm', cfg.localBase ? '已设置' : '未下载');
     setVal('phone', phoneCard.badge.textContent || '');
@@ -1120,7 +1123,7 @@ export function mountSettings(root, props) {
     menuGroup([setRows.account, setRows.notify], '账号与通知'),
     menuGroup([setRows.companion, setRows.voice, setRows.emotion], '陪伴与声音'),
     menuGroup([setRows.theme, setRows.appIcon], '显示'),
-    menuGroup([setRows.model, setRows.localLlm, setRows.host, setRows.phone], '模型与连接'),
+    menuGroup([setRows.model, setRows.localLlm, setRows.web, setRows.host, setRows.phone], '模型与连接'),
     menuGroup([setRows.privacy, setRows.storage, setRows.prompt], '数据'),
     menuGroup([setRows.about], '关于'));
 
@@ -1581,6 +1584,48 @@ export function mountSettings(root, props) {
     el('p', 'settings__hint', '每位好友的音色在她的资料页单独设置。'),
   ]);
 
+  // ---------- 联网搜索（web_search/fetch_page 内置工具） ----------
+  const webSection = el('section', 'settings__web-section');
+  const webSwitch = switchRowOf('联网搜索', '查实时信息、读网页链接；私密模式开着时自动停',
+    () => readWebToolsConfig().enabled,
+    async (on) => { writeWebToolsConfig({ enabled: on }); paintSettingsValues(); },
+    { iconName: 'compass' });
+  const webHint = el('p', 'settings__hint',
+    '默认免配置走必应搜索。想更稳可以填 Tavily 或 Brave 的 key，填了优先走它，按对方额度计费。key 只存在这台手机。');
+  const tavilyField = makeField({
+    id: `${uid}-web-tavily`, label: 'Tavily Key（可选）', secret: true,
+    secretLabel: 'Tavily Key', placeholder: '已保存，留空不改',
+  });
+  const braveField = makeField({
+    id: `${uid}-web-brave`, label: 'Brave Key（可选）', secret: true,
+    secretLabel: 'Brave Key', placeholder: '已保存，留空不改',
+  });
+  const webStatus = el('p', 'settings__hint');
+  webStatus.setAttribute('role', 'status');
+  const webSave = el('button', 'settings__cta m-press', '保存');
+  webSave.type = 'button';
+  webSave.addEventListener('click', () => {
+    const patch = {};
+    if (tavilyField.input.value.trim()) patch.tavilyKey = tavilyField.input.value.trim();
+    if (braveField.input.value.trim()) patch.braveKey = braveField.input.value.trim();
+    writeWebToolsConfig(patch);
+    tavilyField.input.value = ''; braveField.input.value = '';
+    tavilyField.remask(); braveField.remask();
+    paintSettingsValues();
+    webStatus.textContent = Object.keys(patch).length
+      ? '已保存，之后联网搜索优先走增强源。' : '没填新 key，原来的保留不变。';
+  }, { signal });
+  const webClear = el('button', 'settings__danger-row m-press-soft', '清除增强源 Key');
+  webClear.type = 'button';
+  webClear.addEventListener('click', () => {
+    writeWebToolsConfig({ tavilyKey: '', braveKey: '' });
+    paintSettingsValues();
+    webStatus.textContent = '已清除，回到免配置必应搜索。';
+  }, { signal });
+  webSection.append(webSwitch.row, webHint, tavilyField.wrap, braveField.wrap,
+    webSave, webStatus, webClear);
+  const webPage = subPage('web', '联网搜索', [webSection]);
+
   function paintProfile() {
     const u = avatarStore.currentUser();
     const a = avatarStore.currentAssistant();
@@ -1611,7 +1656,7 @@ export function mountSettings(root, props) {
   // 单次装配（旧三行 append 互相搬节点是整页摊开的根因，勿回潮）：
   // 首屏 + 设置菜单 + 各详情页（hidden）+ hero pill 载体（视觉隐藏）。
   root.append(meView, settingsView, themePage, modelPage, modelDetailPage, localLlmPage, hostPage,
-    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, companionPage, voicePage, accountPage, notifyPage, hero);
+    privacyPage, phonePage, emotionPage, iconPage, promptPage, storagePage, updatePage, companionPage, voicePage, accountPage, notifyPage, webPage, hero);
   root.dataset.meView = 'me';
 
   function goto(route) {
