@@ -7,21 +7,13 @@
 super-agent 主机后，她还能把重活派给主机办——但出场陪你的始终只有她。
 
 <p>
-  <img src="docs/assets/readme/home.jpg" width="200" alt="首页：糖糖问候与今日待办">
-  <img src="docs/assets/readme/photo.jpg" width="200" alt="她发照片：说一句，她把照片发进聊天">
-  <img src="docs/assets/readme/moments.jpg" width="200" alt="她的朋友圈：自动发日常与场景配图">
-  <img src="docs/assets/readme/voice.jpg" width="200" alt="语音：按住说话，她也能朗读回复">
-</p>
-<p>
-  <img src="docs/assets/readme/settings.jpg" width="200" alt="设置：主题、模型、本地模型、连接与私密">
-  <img src="docs/assets/readme/local-model.jpg" width="200" alt="本地模型：离线兜底双档，断网也能聊">
+  <img src="docs/assets/readme/photo-v1817.jpg" width="200" alt="她发照片：真人形象，聊天里说一句就发">
+  <img src="docs/assets/readme/moments-v1817.png" width="200" alt="她的朋友圈：多好友动态流">
+  <img src="docs/assets/readme/settings-v1817.png" width="200" alt="设置：分组列表行，右值一眼看清状态">
+  <img src="docs/assets/readme/model-v1817.png" width="200" alt="模型 API：供应商列表行，点选切换">
 </p>
 
-<p>
-  <img src="docs/assets/readme/home-v1626.png" width="200" alt="v1.6.26 首页：作息生活动态与主动问候">
-</p>
-
-<sub>上墙为真机实拍（OnePlus 16，2026-12-23，状态栏已裁切）；v1.6.26 首页图为 e2e 真渲染截图（2026-12-26），真机新截图待补。</sub>
+<sub>v1.8.17 界面（2027-01-02）：设置/模型为真渲染截图，朋友圈与真人照片为真机实拍裁切。</sub>
 
 ## 她能做什么
 
@@ -38,6 +30,12 @@ super-agent 主机后，她还能把重活派给主机办——但出场陪你�
   还能上传照片生成专属形象——生成前必须确认照片里的人是本人或已获
   本人同意，原图与生成图只存本地，可彻底删除。
 - **看图聊天**：发照片给她，她能看懂再回你。
+- **联网搜索与网页阅读**：内置搜索工具（免配置默认源，可填
+  Tavily/Brave/博查 Key 增强，也可填任意 MCP 服务地址扩工具），
+  问新模型、天气、新闻她会先查再答，来源以可点小芯片附在气泡下；
+  搜索带时效过滤，旧闻不会冒充最新。私密模式下不联网。
+- **时间观念**：她知道今天几号、现在几点、隔了多久没聊，
+  招呼和提醒都对着真实时钟，不机械报时。
 - **她发照片**：说「发一张照片」，她把照片发进聊天；发过之后说
   「继续」轮下一款造型、「换场景」只换场景，锚点其余不变。
   内置生图迭代预设默认启用：所有形象生图（聊天发照片、朋友圈
