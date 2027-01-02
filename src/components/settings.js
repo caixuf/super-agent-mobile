@@ -1141,7 +1141,7 @@ export function mountSettings(root, props) {
     const cfg = llmStoreRef.cfg || {};
     setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
     setVal('host', syncStateRef?.configured ? '已连接' : '未连接');
-    try { const w = readWebToolsConfig(); setVal('web', !w.enabled ? '关' : w.tavilyKey ? '开·Tavily' : w.braveKey ? '开·Brave' : '开·必应'); } catch { setVal('web', ''); }
+    try { const w = readWebToolsConfig(); setVal('web', !w.enabled ? '关' : w.tavilyKey ? '开·Tavily' : w.braveKey ? '开·Brave' : w.bochaKey ? '开·Bocha' : w.exaKey ? '开·Exa' : '开·Exa免配置'); } catch { setVal('web', ''); }
     setVal('privacy', privateMode ? '私密开着' : isPrivateModeUnknown() ? '未确认' : '私密关着');
     setVal('localLlm', cfg.localBase ? '已设置' : '未下载');
     setVal('phone', phoneCard.badge.textContent || '');
@@ -1666,15 +1666,19 @@ export function mountSettings(root, props) {
     async (on) => { writeWebToolsConfig({ enabled: on }); paintSettingsValues(); paintWeb(); },
     { iconName: 'compass' });
   const webHint = el('p', 'settings__hint',
-    '默认免配置走必应搜索（偶尔会被反爬拦）。填 Tavily 或 Brave 的 key 更稳，两个都填优先 Tavily，按对方额度走，可在 tavily.com / brave.com 免费申请。key 只存在这台手机。');
+    '默认免配置走 Exa 搜索（限流时自动回落必应）。填 Tavily / Brave / Bocha（博查，中文源）/ Exa 的 key 更稳，按对方额度走。key 只存在这台手机。');
   const webSourceRow = infoRow('当前来源');
   const paintWeb = () => {
     const w = readWebToolsConfig();
     webSourceRow.val.textContent = !w.enabled ? '已关'
-      : w.tavilyKey ? 'Tavily' : w.braveKey ? 'Brave' : '必应（免配置）';
+      : w.tavilyKey ? 'Tavily' : w.braveKey ? 'Brave' : w.bochaKey ? 'Bocha'
+        : w.exaKey ? 'Exa（key）' : 'Exa（免配置，限流回落必应）';
     tavilyField.input.placeholder = w.tavilyKey ? '已保存，留空不改' : '粘贴 key（可选）';
     braveField.input.placeholder = w.braveKey ? '已保存，留空不改' : '粘贴 key（可选）';
-    webClear.hidden = !(w.tavilyKey || w.braveKey);
+    bochaField.input.placeholder = w.bochaKey ? '已保存，留空不改' : '粘贴 key（可选）';
+    exaField.input.placeholder = w.exaKey ? '已保存，留空不改' : '粘贴 key（可选，提额）';
+    webClear.hidden = !(w.tavilyKey || w.braveKey || w.bochaKey || w.exaKey);
+    paintMcpList();
     webSection.classList.toggle('settings__web-section--off', !w.enabled);
   };
   const tavilyField = makeField({
@@ -1685,6 +1689,14 @@ export function mountSettings(root, props) {
     id: `${uid}-web-brave`, label: 'Brave Key（可选）', secret: true,
     secretLabel: 'Brave Key', placeholder: '已保存，留空不改',
   });
+  const bochaField = makeField({
+    id: `${uid}-web-bocha`, label: 'Bocha 博查 Key（可选）', secret: true,
+    secretLabel: 'Bocha Key', placeholder: '已保存，留空不改',
+  });
+  const exaField = makeField({
+    id: `${uid}-web-exa`, label: 'Exa Key（可选）', secret: true,
+    secretLabel: 'Exa Key', placeholder: '已保存，留空不改',
+  });
   const webStatus = el('p', 'settings__hint');
   webStatus.setAttribute('role', 'status');
   const webSave = el('button', 'settings__cta m-press', '保存');
@@ -1693,14 +1705,18 @@ export function mountSettings(root, props) {
     const patch = {};
     if (tavilyField.input.value.trim()) patch.tavilyKey = tavilyField.input.value.trim();
     if (braveField.input.value.trim()) patch.braveKey = braveField.input.value.trim();
+    if (bochaField.input.value.trim()) patch.bochaKey = bochaField.input.value.trim();
+    if (exaField.input.value.trim()) patch.exaKey = exaField.input.value.trim();
     writeWebToolsConfig(patch);
     tavilyField.input.value = ''; braveField.input.value = '';
-    tavilyField.remask(); braveField.remask();
+    bochaField.input.value = ''; exaField.input.value = '';
+    tavilyField.remask(); braveField.remask(); bochaField.remask(); exaField.remask();
     paintSettingsValues(); paintWeb();
     webStatus.textContent = Object.keys(patch).length
       ? '已保存，点「测一下」验 key 通不通。'
-      : (readWebToolsConfig().tavilyKey || readWebToolsConfig().braveKey)
-        ? '没填新 key，原来的保留不变。' : '还没填 key，现在走免配置必应。';
+      : (readWebToolsConfig().tavilyKey || readWebToolsConfig().braveKey
+        || readWebToolsConfig().bochaKey || readWebToolsConfig().exaKey)
+        ? '没填新 key，原来的保留不变。' : '还没填 key，现在走免配置 Exa。';
   }, { signal });
   const webClear = el('button', 'settings__danger-row m-press-soft', '清除增强源 Key');
   webClear.type = 'button';
@@ -1710,14 +1726,14 @@ export function mountSettings(root, props) {
     if (!webClearArmed) {
       webClearArmed = true;
       webClear.textContent = '再点一次，确认清除';
-      webStatus.textContent = '清除后回到必应，key 删了找不回。';
+      webStatus.textContent = '清除后回到免配置 Exa，key 删了找不回。';
       return;
     }
     webClearArmed = false;
     webClear.textContent = '清除增强源 Key';
-    writeWebToolsConfig({ tavilyKey: '', braveKey: '' });
+    writeWebToolsConfig({ tavilyKey: '', braveKey: '', bochaKey: '', exaKey: '' });
     paintSettingsValues(); paintWeb();
-    webStatus.textContent = '已清除，回到免配置必应搜索。';
+    webStatus.textContent = '已清除，回到免配置 Exa 搜索。';
   }, { signal });
   const webTest = el('button', 'settings__btn settings__btn--ghost m-press', '测一下');
   webTest.type = 'button';
@@ -1729,10 +1745,70 @@ export function mountSettings(root, props) {
       webStatus.textContent = `通了，${r.source} 返回 ${r.results.length} 条。`;
     } catch (e) { webStatus.textContent = e?.message || '没测通'; }
   }, { signal });
+  // 通用 MCP：填任意 MCP server URL，测通后工具注册进聊天工具表。
+  const mcpTitle = el('h3', 'settings__group-title settings__group-title--in', 'MCP 工具');
+  const mcpHint = el('p', 'settings__hint',
+    '填 MCP server 的 https 地址（如 Exa 的 https://mcp.exa.ai/mcp），测通后它的工具就能在聊天里用。私密模式开着时停用。');
+  const mcpList = el('div', 'settings__info-group');
+  const paintMcpList = () => {
+    mcpList.replaceChildren();
+    for (const sv of readWebToolsConfig().mcpServers) {
+      const row = infoRow(sv.name);
+      try { row.val.textContent = new URL(sv.url).host; } catch { row.val.textContent = ''; }
+      const del = el('button', 'settings__btn settings__btn--ghost m-press', '移除');
+      del.type = 'button';
+      del.addEventListener('click', async () => {
+        const w = readWebToolsConfig();
+        writeWebToolsConfig({ mcpServers: w.mcpServers.filter((x) => x.id !== sv.id) });
+        paintWeb();
+        await globalThis.__xiaotaoRefreshMcp?.();
+        webStatus.textContent = `已移除 MCP「${sv.name}」，它的工具下线了。`;
+      }, { signal });
+      row.row.append(del);
+      mcpList.append(row.row);
+    }
+    mcpList.hidden = !readWebToolsConfig().mcpServers.length;
+  };
+  const mcpNameField = makeField({
+    id: `${uid}-mcp-name`, label: 'MCP 名称', placeholder: '如 Exa 搜索',
+  });
+  const mcpUrlField = makeField({
+    id: `${uid}-mcp-url`, label: 'MCP 地址（https）', placeholder: 'https://…/mcp',
+  });
+  const mcpKeyField = makeField({
+    id: `${uid}-mcp-key`, label: 'MCP Key（可选）', secret: true,
+    secretLabel: 'MCP Key', placeholder: '粘贴 key（可选）',
+  });
+  const mcpAdd = el('button', 'settings__btn settings__btn--ghost m-press', '测通并添加 MCP');
+  mcpAdd.type = 'button';
+  mcpAdd.addEventListener('click', async () => {
+    const url = mcpUrlField.input.value.trim();
+    const name = mcpNameField.input.value.trim() || 'MCP';
+    if (!url) { webStatus.textContent = '先填 MCP 地址。'; return; }
+    webStatus.textContent = '正在连 MCP 测工具…';
+    try {
+      const { discoverMcpTools } = await import('../modules/web-tools.js');
+      const server = {
+        id: `mcp-${Date.now().toString(36)}`, name, url,
+        apiKey: mcpKeyField.input.value.trim(),
+      };
+      const tools = await discoverMcpTools(server, { cfg: readWebToolsConfig() });
+      if (!tools.length) { webStatus.textContent = '连上了，但这个 MCP 没报工具，没添加。'; return; }
+      const w = readWebToolsConfig();
+      writeWebToolsConfig({ mcpServers: [...w.mcpServers, server] });
+      mcpNameField.input.value = ''; mcpUrlField.input.value = ''; mcpKeyField.input.value = '';
+      mcpKeyField.remask();
+      paintWeb();
+      await globalThis.__xiaotaoRefreshMcp?.();
+      webStatus.textContent = `添加成功，「${name}」${tools.length} 个工具已进聊天工具表。`;
+    } catch (e) { webStatus.textContent = `MCP 没测通：${e?.message || e}`; }
+  }, { signal });
   const webSourceGroup = el('div', 'settings__info-group');
   webSourceGroup.append(webSourceRow.row);
-  webSection.append(webSwitch.row, webSourceGroup, webHint, tavilyField.wrap, braveField.wrap,
-    webSave, webTest, webStatus, webClear);
+  webSection.append(webSwitch.row, webSourceGroup, webHint,
+    tavilyField.wrap, braveField.wrap, bochaField.wrap, exaField.wrap,
+    webSave, webTest, webStatus, webClear,
+    mcpTitle, mcpHint, mcpList, mcpNameField.wrap, mcpUrlField.wrap, mcpKeyField.wrap, mcpAdd);
   paintWeb();
   const webPage = subPage('web', '联网搜索', [webSection]);
 

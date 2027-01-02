@@ -138,7 +138,37 @@ description: '', params: Object.freeze({}),
 ]);
 
 const byName = new Map(TOOL_REGISTRY.map((t) => [t.name, t]));
-export const availableTools = () => TOOL_REGISTRY.filter((t) => t.available);
+// 通用 MCP 动态工具（用户填 MCP URL 注册，2027-01-02）：
+// name=mcp__<server>__<tool>，inputSchema 原样下发模型，
+// 执行走 deps.mcpTools，私密闸同联网工具。注册表静态面不动。
+const externalTools = new Map();
+export function registerExternalTools(list) {
+  let n = 0;
+  for (const t of list || []) {
+    if (!t?.name || byName.has(t.name)) continue;
+    const tool = Object.freeze({
+      name: t.name, label: t.label || t.name,
+      description: String(t.description || '').slice(0, 600),
+      permission: 'read', endpoint: 'local://mcp', available: true,
+      external: true, serverId: t.serverId || '', remoteName: t.remoteName || t.name,
+      inputSchema: (t.inputSchema && typeof t.inputSchema === 'object')
+        ? t.inputSchema : { type: 'object', properties: {} },
+      params: Object.freeze({}),
+    });
+    externalTools.set(t.name, tool);
+    byName.set(t.name, tool);
+    n += 1;
+  }
+  return n;
+}
+export function clearExternalTools() {
+  for (const name of externalTools.keys()) byName.delete(name);
+  externalTools.clear();
+}
+export const availableTools = () => [
+  ...TOOL_REGISTRY.filter((t) => t.available),
+  ...externalTools.values(),
+];
 
 // ---------------------------------------------------------------- 参数校验
 // 模型给的参数一律不可信：未知工具/未知字段/类型错/超长一律拒绝并明说，
@@ -151,6 +181,19 @@ return { ok: false, error: `${tool.label}暂不可用：${tool.unavailableReason
 }
 const input = args && typeof args === 'object' &&!Array.isArray(args)? args: null;
 if (!input) return { ok: false, error: `${tool.label}参数必须是对象，已拒绝`};
+if (tool.external) {
+  // MCP 工具参数形态由 server schema 定，客户端只守总量与必填在场，
+  // 不透传超大参数；具体类型由 server 校验并回错明说。
+  if (JSON.stringify(input).length > 4000) {
+    return { ok: false, error: `${tool.label}参数过长，已拒绝`};
+  }
+  for (const req of tool.inputSchema.required || []) {
+    if (input[req] === undefined || input[req] === null || input[req] === '') {
+      return { ok: false, error: `${tool.label}缺必填参数「${req}」，已拒绝`};
+    }
+  }
+  return { ok: true, tool, args: input };
+}
 const out = {};
 for (const key of Object.keys(input)) {
 if (!Object.hasOwn(tool.params, key)) {
@@ -189,6 +232,7 @@ return { ok: true, tool, args: out};
 // ---------------------------------------------------------------- 双通道①
 // 原生 function calling：同一注册表生成两协议规格。
 function jsonSchemaOf(tool) {
+if (tool.external) return tool.inputSchema;
 const properties = {};
 const required = [];
 for (const [key, spec] of Object.entries(tool.params)) {
@@ -281,7 +325,10 @@ return null;
 // 仍注入路由口径：什么自己聊、什么派后台、未连接诚实降级）。
 export function toolPromptSection({ connected = false, configured = false} = {}) {
 const lines = availableTools().map((t) => {
-const ps = Object.entries(t.params)
+const ps = t.external
+? Object.entries(t.inputSchema.properties || {})
+  .map(([k, s]) => `${k}${(t.inputSchema.required || []).includes(k) ? '' : '?'}: ${String(s?.description || s?.type || '').slice(0, 80)}`).join('；')
+: Object.entries(t.params)
 .map(([k, s]) => `${k}${s.required? '': '?'}: ${s.desc}`).join('；');
 return `- ${t.name}（${t.label}）：${t.description}${ps? ` 参数：${ps}`: ''}`;
 });
@@ -1191,6 +1238,14 @@ if (tool.name === 'web_search' || tool.name === 'fetch_page') {
     return { ok: false, error: 'web-tools-not-enabled', forModel: msg, human: msg };
   }
   return await deps.webTools.execute(tool.name, args);
+}
+if (tool.external) {
+  // 通用 MCP 工具：手机直连用户填的 MCP server，私密闸已在上方拦。
+  if (!deps.mcpTools?.execute) {
+    const msg = 'MCP 工具还没接上，这次办不了，明说不要假装办过。';
+    return { ok: false, error: 'mcp-not-enabled', forModel: msg, human: msg };
+  }
+  return await deps.mcpTools.execute(tool, args);
 }
 try {
 if (tool.name === 'delegate_task') {

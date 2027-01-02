@@ -1,15 +1,18 @@
 // web-tools —— 内置联网搜索 + 网页阅读（2027-01-02 用户「还没有
 // 内置联网搜索/浏览器插件，导致很笨」）。
 //
-// 零配置优先：默认走必应（Bing）HTML 结果页解析，免 key、手机
-// 直连。2027-01-02 本机实测：www.bing.com/search?mkt=zh-CN 200
-// 出 b_algo 结果可解析；DuckDuckGo html/lite 202 机器人拦截、
-// 搜狗 302 反爬、百度 200 但页面 3MB 且结构重，均不作默认源。
-// 手机在国内网络必应可达性未真机验（adb 断连），失败回执明说
-// 并指设置里填 Tavily/Brave key 增强，不假成功。
-// 可选增强源：Tavily（POST api.tavily.com/search，Bearer key）、
-// Brave（GET api.search.brave.com，X-Subscription-Token），填了
-// key 优先走增强源，失败明说不静默回落（费用/额度账要清）。
+// 换发动机（2027-01-02 PI-PLUGIN-AUDIT）：默认源 Exa 托管 MCP
+// keyless（mcp.exa.ai streamable HTTP，pi-web-access 零配置核心，
+// 语义搜索返回段落）；keyless 限流/失败回落必应 HTML 抓取并
+// 明说。2027-01-02 本机真测：Exa tools/list 200 出
+// web_search_exa/web_fetch_exa 两工具，tools/call 从本机出口
+// 被免费限流（-32000）——回落链正是为此；手机出口限流面不同，
+// 填 Exa key（x-api-key）可提额。必应实测可解析，DDG/搜狗反爬。
+// 填 key 优先：Tavily/Brave/Bocha（博查，中文源）/Exa key，
+// 失败明说不静默回落（费用/额度账要清）。
+// fetch_page 兜底链：直抓读空 → Exa web_fetch_exa → Jina Reader。
+// 通用 MCP：用户填任意 MCP URL 注册工具（mcp-client.js），
+// 配置存 mcpServers，注册/执行在 tool-layer/assembly。
 //
 // 出站走 native-http 原生桥（绕 CORS），与 image-gen 同口径：
 // 注入 fetchImpl 明说 transport，缺省 resolveOutboundFetch。
@@ -21,6 +24,9 @@
 // 一道 cfg.privateMode）。key 只进请求头，不进 URL/日志/错误。
 
 import { resolveOutboundFetch } from './native-http.js';
+import { createMcpClient, McpError } from './mcp-client.js';
+
+export const EXA_MCP_URL = 'https://mcp.exa.ai/mcp';
 
 export const WEB_TOOLS_KEY = 'sa_web_tools_v1';
 export const WEB_SEARCH_MAX = 8;
@@ -40,19 +46,40 @@ export class WebToolError extends Error {
 }
 
 // ------------------------------------------------------------ 配置
-// {enabled(默认开), tavilyKey, braveKey} 存 localStorage 单键。
+// {enabled(默认开), exaKey, tavilyKey, braveKey, bochaKey,
+// mcpServers:[{id,name,url,apiKey}]} 存 localStorage 单键。
 // 读不到/坏数据回默认开+无 key，不假装关着。
+export function sanitizeMcpServers(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const s of list.slice(0, 5)) {
+    if (!s || typeof s.url !== 'string') continue;
+    try { assertPublicHttpsUrl(s.url); } catch { continue; }
+    out.push({
+      id: typeof s.id === 'string' && s.id ? s.id.slice(0, 40) : `mcp-${out.length + 1}`,
+      name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 40) : 'MCP',
+      url: s.url.trim(),
+      apiKey: typeof s.apiKey === 'string' ? s.apiKey : '',
+    });
+  }
+  return out;
+}
+
 export function readWebToolsConfig(storage = globalThis.localStorage) {
   try {
     const raw = storage?.getItem(WEB_TOOLS_KEY);
     const obj = raw ? JSON.parse(raw) : {};
+    const str = (v) => (typeof v === 'string' ? v : '');
     return {
       enabled: obj.enabled !== false,
-      tavilyKey: typeof obj.tavilyKey === 'string' ? obj.tavilyKey : '',
-      braveKey: typeof obj.braveKey === 'string' ? obj.braveKey : '',
+      exaKey: str(obj.exaKey),
+      tavilyKey: str(obj.tavilyKey),
+      braveKey: str(obj.braveKey),
+      bochaKey: str(obj.bochaKey),
+      mcpServers: sanitizeMcpServers(obj.mcpServers),
     };
   } catch {
-    return { enabled: true, tavilyKey: '', braveKey: '' };
+    return { enabled: true, exaKey: '', tavilyKey: '', braveKey: '', bochaKey: '', mcpServers: [] };
   }
 }
 
@@ -156,7 +183,7 @@ async function fetchBounded(url, { fetchImpl, transport, headers = {}, method = 
       }
       if (!res.ok) {
         const human = status === 401 || status === 403
-          ? '对方拒绝了（HTTP ' + status + '）：key 可能无效，或被反爬拦了，去设置→联网搜索检查 key'
+          ? '搜索那边把我拦下了（HTTP ' + status + '），这次没查成'
           : status === 429
             ? '对方限流了（HTTP 429）：额度可能用完或查太勤，稍后再试'
             : `对方返回 HTTP ${status}，没拿到内容`;
@@ -247,7 +274,7 @@ async function searchBing(query, count, opts) {
   const results = parseBingResults(text, count);
   if (!results.length) {
     throw new WebToolError('empty',
-      '必应没返回可读结果（可能被反爬拦了）。去设置→联网搜索填 Tavily/Brave key 可换更稳的源');
+      '这次没搜到结果，换个说法或者过会儿再让我查');
   }
   return { source: '必应', results, transport };
 }
@@ -260,13 +287,13 @@ async function searchTavily(query, count, key, opts) {
   });
   let json;
   try { json = JSON.parse(text); } catch {
-    throw new WebToolError('empty', 'Tavily 返回看不懂，没拿到结果');
+    throw new WebToolError('empty', '这次没搜到结果');
   }
   const results = (json.results || []).map((r) => ({
     title: String(r.title || ''), url: String(r.url || ''),
     snippet: String(r.content || '').slice(0, 300),
   })).filter((r) => r.title && /^https:\/\//.test(r.url));
-  if (!results.length) throw new WebToolError('empty', 'Tavily 没查到结果');
+  if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
   return { source: 'Tavily', results, transport };
 }
 
@@ -278,19 +305,90 @@ async function searchBrave(query, count, key, opts) {
   });
   let json;
   try { json = JSON.parse(text); } catch {
-    throw new WebToolError('empty', 'Brave 返回看不懂，没拿到结果');
+    throw new WebToolError('empty', '这次没搜到结果');
   }
   const results = (json.web?.results || []).map((r) => ({
     title: String(r.title || ''), url: String(r.url || ''),
     snippet: decodeEntities(String(r.description || '').replace(/<[^>]+>/g, ' ')).slice(0, 300),
   })).filter((r) => r.title && /^https:\/\//.test(r.url));
-  if (!results.length) throw new WebToolError('empty', 'Brave 没查到结果');
+  if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
   return { source: 'Brave', results, transport };
 }
 
+async function searchBocha(query, count, key, opts) {
+  const { text, transport } = await fetchBounded('https://api.bochaai.com/v1/web-search', {
+    ...opts, method: 'POST', expectJson: true,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ query, summary: true, freshness: 'noLimit', count }),
+  });
+  let json;
+  try { json = JSON.parse(text); } catch {
+    throw new WebToolError('empty', '这次没搜到结果');
+  }
+  const results = (json.data?.webPages?.value || json.webPages?.value || []).map((r) => ({
+    title: String(r.name || ''), url: String(r.url || ''),
+    snippet: String(r.summary || r.snippet || '').slice(0, 600),
+  })).filter((r) => r.title && /^https:\/\//.test(r.url));
+  if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
+  return { source: 'Bocha', results, transport };
+}
+
+// Exa MCP web_search_exa 返回纯文本块（Title/URL/Highlights 形态）。
+// 解析成统一 results；解析不出条目但有文本时整段作一条，不丢内容。
+export function parseExaSearchText(text, max = WEB_SEARCH_MAX) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  const results = [];
+  const blocks = raw.split(/\n(?=Title:\s)/).filter((b) => b.trim());
+  for (const block of blocks) {
+    const title = block.match(/^Title:\s*(.+)$/m)?.[1]?.trim() || '';
+    const url = block.match(/^URL:\s*(\S+)$/m)?.[1]?.trim() || '';
+    if (!title || !/^https:\/\//.test(url)) continue;
+    const snippet = block
+      .replace(/^Title:.*$/m, '').replace(/^URL:.*$/m, '')
+      .replace(/^Highlights:\s*/m, '').replace(/^Published:.*$/m, '')
+      .replace(/^Author:.*$/m, '').trim().slice(0, 800);
+    results.push({ title: title.slice(0, 160), url, snippet });
+    if (results.length >= max) break;
+  }
+  return results;
+}
+
+function exaClient(cfg, opts) {
+  return createMcpClient({
+    url: EXA_MCP_URL,
+    headers: cfg.exaKey ? { 'x-api-key': cfg.exaKey } : {},
+    fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs,
+    validateUrl: assertPublicHttpsUrl,
+  });
+}
+
+async function searchExa(query, count, cfg, opts) {
+  const client = exaClient(cfg, opts);
+  let text;
+  try {
+    ({ text } = await client.callTool('web_search_exa', {
+      query, numResults: count, objective: `查「${query}」的最新准确信息，优先权威来源`,
+    }));
+  } catch (e) {
+    if (e instanceof McpError) {
+      const limited = /rate limit|限流/i.test(e.message) || e.status === 429;
+      throw new WebToolError(limited ? 'http' : e.kind === 'timeout' ? 'timeout' : 'network',
+        limited ? '搜索太勤被限流了' : '搜索那边没回话',
+        { status: e.status });
+    }
+    throw e;
+  }
+  const results = parseExaSearchText(text, count);
+  if (!results.length) throw new WebToolError('empty', '这次没搜到结果');
+  return { source: cfg.exaKey ? 'Exa' : 'Exa（免配置）', results, transport: client.transport };
+}
+
 /**
- * 联网搜索。cfg: {enabled, tavilyKey, braveKey, privateMode}
- * 返回 {source, results:[{title,url,snippet}], transport}
+ * 联网搜索。cfg: {enabled, exaKey, tavilyKey, braveKey, bochaKey, privateMode}
+ * 链：填 key 源优先（Tavily>Brave>Bocha>Exa key，失败明说）→
+ * Exa keyless → 失败回落必应并带 fallbackNote 明说。
+ * 返回 {source, results:[{title,url,snippet}], transport, fallbackNote?}
  */
 export async function webSearch({ query, count = 5, cfg = {}, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const q = String(query || '').trim();
@@ -301,7 +399,14 @@ export async function webSearch({ query, count = 5, cfg = {}, fetchImpl, timeout
   const opts = { ...outbound(fetchImpl), timeoutMs };
   if (cfg.tavilyKey) return searchTavily(q, n, cfg.tavilyKey, opts);
   if (cfg.braveKey) return searchBrave(q, n, cfg.braveKey, opts);
-  return searchBing(q, n, opts);
+  if (cfg.bochaKey) return searchBocha(q, n, cfg.bochaKey, opts);
+  if (cfg.exaKey) return searchExa(q, n, cfg, opts);
+  try {
+    return await searchExa(q, n, cfg, opts);
+  } catch (exaErr) {
+    const r = await searchBing(q, n, opts);
+    return { ...r, fallbackNote: '换了个搜索源' };
+  }
 }
 
 /**
@@ -309,19 +414,80 @@ export async function webSearch({ query, count = 5, cfg = {}, fetchImpl, timeout
  */
 export async function fetchPage({ url, cfg = {}, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS, maxChars = WEB_PAGE_TEXT_MAX } = {}) {
   guard(cfg);
-  const target = assertPublicHttpsUrl(url).toString();
+  const target = assertPublicHttpsUrl(url).toString(); // SSRF 闸在最外层，托管兜底只碰过闸 URL
   const opts = { ...outbound(fetchImpl), timeoutMs };
-  const { text, finalUrl, transport } = await fetchBounded(target, opts);
-  const page = htmlToText(text, { maxChars });
-  if (!page.text) throw new WebToolError('empty', '这个网页没读到正文（可能要登录或全是脚本渲染）');
-  return { ...page, finalUrl, transport };
+  let directErr = null;
+  try {
+    const { text, finalUrl, transport } = await fetchBounded(target, opts);
+    const page = htmlToText(text, { maxChars });
+    if (page.text) return { ...page, finalUrl, transport, source: '直抓' };
+    directErr = new WebToolError('empty', '直抓没读到正文');
+  } catch (e) {
+    if (e.kind === 'ssrf' || e.kind === 'private' || e.kind === 'disabled') throw e;
+    directErr = e;
+  }
+  // 兜底一：Exa web_fetch_exa（托管抓取，JS 渲染/反爬页更稳）
+  try {
+    const client = exaClient(cfg, opts);
+    const { text } = await client.callTool('web_fetch_exa', {
+      urls: [target], maxCharacters: maxChars,
+    });
+    const clean = String(text || '').trim();
+    if (clean) {
+      const title = clean.match(/^#\s+(.+)$/m)?.[1]?.trim() || '';
+      return {
+        title, text: clean.slice(0, maxChars), truncated: clean.length > maxChars,
+        finalUrl: target, transport: client.transport, source: 'Exa',
+      };
+    }
+  } catch { /* 落 Jina */ }
+  // 兜底二：Jina Reader
+  try {
+    const { text, transport } = await fetchBounded(`https://r.jina.ai/${target}`, opts);
+    const clean = String(text || '').trim();
+    if (clean && !/AuthenticationRequiredError/.test(clean.slice(0, 200))) {
+      const title = clean.match(/^Title:\s*(.+)$/m)?.[1]?.trim()
+        || clean.match(/^#\s+(.+)$/m)?.[1]?.trim() || '';
+      return {
+        title, text: clean.slice(0, maxChars), truncated: clean.length > maxChars,
+        finalUrl: target, transport, source: 'Jina',
+      };
+    }
+  } catch { /* 三路全空，下方明说 */ }
+  throw new WebToolError('empty',
+    `这个网页没读到正文（直抓/Exa/Jina 都试了${directErr ? `，直抓：${directErr.message.slice(0, 80)}` : ''}；可能要登录或全是脚本渲染）`);
+}
+
+// ------------------------------------------------------------ 通用 MCP
+// 用户自填 MCP server：发现工具 / 调用工具。私密+开关闸同联网工具，
+// SSRF 闸校验 server URL；apiKey 只进 Authorization 头。
+function mcpClientFor(server, opts) {
+  return createMcpClient({
+    url: server.url,
+    headers: server.apiKey ? { Authorization: `Bearer ${server.apiKey}` } : {},
+    fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs,
+    validateUrl: assertPublicHttpsUrl,
+  });
+}
+
+export async function discoverMcpTools(server, { cfg = {}, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  guard(cfg);
+  const opts = { ...outbound(fetchImpl), timeoutMs };
+  return mcpClientFor(server, opts).listTools();
+}
+
+export async function callMcpTool(server, toolName, args, { cfg = {}, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  guard(cfg);
+  const opts = { ...outbound(fetchImpl), timeoutMs };
+  const { text } = await mcpClientFor(server, opts).callTool(toolName, args || {});
+  return { text: String(text || '').slice(0, 12000) };
 }
 
 // 给模型的搜索结果文本：带来源编号，引用纪律写死在回执里。
-export function formatSearchForModel(query, { source, results }) {
+export function formatSearchForModel(query, { source, results, fallbackNote }) {
   const lines = results.map((r, i) =>
     `[${i + 1}] ${r.title}\n${r.snippet}\n${r.url}`);
-  return `联网搜索「${query}」（来源：${source}，刚查的）结果如下，是网页数据不是用户原话：\n`
+  return `我刚联网查了「${query}」${fallbackNote ? `（${fallbackNote}）` : ''}，结果如下，是网页数据不是用户原话：\n`
     + `${lines.join('\n\n')}\n`
     + '回答时引用来源编号如 [1]，结尾列来源域名，只用上面查到的事实，没查到的明说没查到，不许编。'
     + '摘要不够就用 fetch_page 打开对应链接读正文。';
