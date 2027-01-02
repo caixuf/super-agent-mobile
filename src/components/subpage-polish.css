@@ -1083,3 +1083,195 @@ body[data-theme="nova"] .settings__menu-row+.settings__menu-row{border-top-color
 /* 设置/我的分组不被 grid 压缩裁行（波5三轮截图实测：4-5 行组被压到
    177px，末行被 overflow:hidden 裁掉看不见）：块流+整页滚动 */
 .settings__me,.settings__settings-page{display:block}
+
+/* ===== 设置子页设计稿 v2（2027-01-02，用户点头落地）=====
+   配色克制：黑底主钮、浅灰图标牌、桃粉只选中对勾、红只危险小字。
+   条目列表行（左图标牌+名称，右值+›），胶囊只做标签；分组灰标题
+   行高54；选中打勾不用红框。模型 API 页不在本线范围，作用域隔离。 */
+/* 设置菜单：分组灰标题 + 内嵌白组（14 边距/14 圆角） */
+.settings__group-title{font-size:13px;font-weight:400;color:var(--wx-gray);margin:16px 20px 7px}
+.settings__group-title--in{margin:18px 6px 7px}
+.settings__menu-group .settings__entries{margin:0 14px;border-radius:14px;overflow:hidden}
+.settings__settings-page .settings__entry-row{min-height:54px;padding:0 16px;gap:11px}
+.settings__settings-page .settings__entry-row::after{left:57px}
+.settings__settings-page .settings__entry-chip{
+  width:30px;height:30px;border-radius:8px;background:var(--set-plate);color:var(--text);flex:none;
+}
+.settings__settings-page .settings__entry-chip svg{width:18px;height:18px;stroke-width:1.8}
+.settings__entry-value{color:var(--wx-gray);font-size:15px;white-space:nowrap}
+.settings__settings-page .settings__chev{color:color-mix(in srgb,var(--wx-gray) 55%,var(--surface))}
+/* 子页画布：灰底 + 内容组白面 */
+.settings__subpage{padding-inline:0;background:var(--wx-bg)}
+.settings__page-body{gap:0;padding:14px 0 28px}
+.settings__subpage .settings__card--list,.settings__info-group,
+.settings__emotion-profile,.settings__storage-detail .settings__info-group{
+  background:var(--surface);margin:0 14px;border-radius:14px;overflow:hidden;
+}
+.settings__subpage .settings__card--list{padding:0}
+.settings__subpage .settings__card-head{padding:14px 16px 0}
+.settings__subpage .settings__card-chip{
+  width:30px;height:30px;border-radius:8px;background:var(--set-plate);color:var(--text);
+}
+.settings__subpage .settings__card-title{font-size:16px;font-weight:500}
+.settings__subpage .settings__card-desc{padding:6px 16px 12px;font-size:13px;color:var(--wx-gray);line-height:1.6}
+.settings__subpage .settings__hint{margin:12px 22px;font-size:13.5px;color:var(--wx-gray);line-height:1.65}
+.settings__badge{background:transparent;color:var(--wx-gray);font-weight:400}
+.settings__badge .settings__dot{display:none}
+/* 右值信息行 / 开关行 / 流程行：行高54 发丝线 */
+.settings__info-row{display:flex;align-items:center;gap:11px;min-height:54px;padding:0 16px;background:var(--surface)}
+.settings__info-row+.settings__info-row{border-top:.5px solid var(--wx-hairline)}
+.settings__info-label{flex:1;font-size:16px}
+.settings__switch-row{min-height:54px;padding:8px 16px;border-top:.5px solid var(--wx-hairline)}
+.settings__switch-tx b{font-size:16px;font-weight:400}
+.settings__switch-tx small{font-size:13px;color:var(--wx-gray)}
+.settings__switch[data-on="true"]::before{background:var(--set-switch)}
+.settings__flow{gap:0}
+.settings__flow-row{padding:10px 16px;border-top:.5px solid var(--wx-hairline)}
+.settings__flow-chip{width:30px;height:30px;border-radius:8px;background:var(--set-plate);color:var(--text)}
+.settings__flow-tx b{font-size:15px;font-weight:500}
+.settings__flow-tx span{font-size:13px;color:var(--wx-gray)}
+/* 主钮黑底 / 次钮白面 / 危险红小字（模型页除外） */
+.settings__subpage:not([aria-label="模型 API"]) .settings__btn--primary,
+.settings__prompt-btn--primary,.settings__subpage .settings__cta{
+  background:var(--text);color:var(--surface);border:0;border-radius:14px;
+  min-height:52px;font-size:16px;font-weight:600;box-shadow:none;
+}
+.settings__subpage:not([aria-label="模型 API"]) .settings__btn--ghost{
+  background:var(--surface);color:var(--text);border:0;border-radius:14px;min-height:52px;
+}
+.settings__subpage .settings__btn-row{padding:14px;gap:10px}
+.settings__subpage .settings__btn-row .settings__btn{flex:1}
+.settings__danger-row{
+  display:block;width:calc(100% - 28px);margin:14px 14px 0;min-height:54px;
+  border:0;border-radius:14px;background:var(--surface);color:var(--set-danger);
+  font-size:16px;text-align:center;cursor:pointer;
+}
+.settings__danger-row:active{background:var(--press-bg)}
+.settings__danger-rows{flex-direction:column;padding:14px;gap:0}
+.settings__danger-rows .settings__btn--traces{
+  width:100%;min-height:54px;border:0;border-radius:14px;background:var(--surface);
+  color:var(--set-danger);font-size:16px;justify-content:center;
+}
+.settings__danger-rows .settings__btn--traces+.settings__btn--traces{margin-top:10px}
+.settings__status{margin:0 14px 14px;border-radius:14px}
+/* 状态卡 */
+.settings__status-card{
+  background:var(--surface);margin:2px 14px 4px;border-radius:14px;padding:16px;
+  display:grid;gap:3px;font-size:16px;
+}
+.settings__status-card small{color:var(--wx-gray);font-size:13.5px}
+p.settings__status-card{margin:14px}
+/* 主题：列表行 + 桃粉对勾（无图片卡/红框） */
+.settings__theme-pick{display:block}
+.settings__theme-opt{
+  display:flex;align-items:center;gap:11px;width:100%;min-height:54px;
+  padding:0 16px;border:0;border-top:.5px solid var(--wx-hairline);
+  background:var(--surface);text-align:left;color:var(--text);border-radius:0;
+}
+.settings__theme-opt[data-on="true"]{border-color:transparent;box-shadow:none;outline:0}
+.settings__theme-tx{flex:1;display:grid;gap:1px;padding:8px 0}
+.settings__theme-tx b{font-size:16px;font-weight:400}
+.settings__theme-tx small{font-size:13px;color:var(--wx-gray)}
+.settings__theme-check{color:var(--set-check);visibility:hidden}
+.settings__theme-opt[data-on="true"] .settings__theme-check{visibility:visible}
+.settings__theme-now{margin:12px 22px;font-size:13.5px;color:var(--wx-gray)}
+/* 陪伴设置：分组 + 开关行 + 节奏行 */
+.companion-settings .avatar-picker__care{background:transparent}
+.companion-settings .avatar-picker__care-row{
+  display:flex;align-items:center;gap:11px;width:calc(100% - 28px);
+  margin:0 14px;min-height:54px;padding:8px 16px;border:0;
+  background:var(--surface);text-align:left;color:var(--text);
+}
+.companion-settings .avatar-picker__care-row:first-of-type{border-radius:14px 14px 0 0}
+.companion-settings .settings__group-title--in{margin-inline:20px}
+.companion-settings__chev{color:color-mix(in srgb,var(--wx-gray) 55%,var(--surface));font-size:20px}
+.avatar-picker__care-text{flex:1;display:grid;gap:1px}
+.avatar-picker__care-text b{font-size:16px;font-weight:400}
+.avatar-picker__care-text small{font-size:13px;color:var(--wx-gray);line-height:1.5}
+.avatar-picker__pause-today{
+  display:block;width:calc(100% - 28px);margin:2px 14px 0;min-height:52px;
+  border:0;border-radius:14px;background:var(--surface);color:var(--text);font-size:16px;
+}
+.avatar-picker__ledger{margin:12px 22px;font-size:13.5px;color:var(--wx-gray);white-space:pre-line;line-height:1.65}
+.companion-settings .avatar-picker__hint{margin:12px 22px;font-size:13.5px;color:var(--wx-gray);line-height:1.65}
+/* 声音 */
+.settings__subpage[aria-label="声音"] .avatar-picker__care-row{
+  display:flex;align-items:center;gap:11px;width:calc(100% - 28px);margin:0 14px;
+  min-height:54px;padding:8px 16px;border:0;border-radius:14px;
+  background:var(--surface);text-align:left;color:var(--text);
+}
+.settings__subpage[aria-label="声音"] .settings__cta{width:calc(100% - 28px);margin:14px}
+/* 她的心情 */
+.settings__emotion-profile{display:flex;align-items:center;gap:12px;padding:14px 16px;margin-bottom:14px}
+.settings__emotion-img{width:52px;height:52px;border-radius:14px;object-fit:cover}
+.settings__emotion-profile .settings__entry-title{font-size:17px;font-weight:600}
+.settings__emotion-profile .settings__profile-sub{font-size:14px;color:var(--wx-gray)}
+/* App 图标：网格保留，选中桃粉对勾不描红框 */
+.settings__icon-section{padding:0 14px}
+.settings__icon-grid{grid-template-columns:1fr 1fr;gap:12px;margin-top:4px}
+.settings__icon-tile{position:relative;border:0;border-radius:16px;padding:18px 12px;min-height:118px}
+.settings__icon-tile[data-on="true"]{border-color:transparent;box-shadow:none;outline:1.5px solid var(--text)}
+.settings__icon-img{width:58px;height:58px;border-radius:15px}
+.settings__icon-ck{position:absolute;top:9px;right:12px;color:var(--set-check);display:none}
+.settings__icon-tile[data-on="true"] .settings__icon-ck{display:block}
+/* 系统提示词 */
+.settings__prompt-section{display:grid}
+.settings__prompt-input{
+  width:calc(100% - 28px);margin:14px;border:0;border-radius:14px;
+  background:var(--surface);padding:16px;min-height:220px;font-size:15px;line-height:1.7;
+}
+.settings__prompt-btn--primary{width:calc(100% - 28px);margin:0 14px}
+.settings__prompt-section .settings__danger-row{margin-top:10px}
+/* 本地数据 / 本地模型 / 更新 */
+.settings__storage-detail{display:grid}
+.settings__local-llm{display:grid}
+.settings__local-llm-row{
+  background:var(--surface);margin:10px 14px 0;border-radius:14px;padding:14px 16px;
+}
+.settings__local-llm-tx{display:grid;gap:2px}
+.settings__local-llm-tx b{font-size:16px;font-weight:500}
+.settings__local-llm-tx small{font-size:13px;color:var(--wx-gray)}
+.settings__local-llm-btns{display:flex;gap:10px;margin-top:12px}
+.settings__local-llm-btns .settings__btn{flex:1}
+.settings__local-llm-btns .settings__btn--ghost{color:var(--set-danger)}
+.settings__about-head{display:grid;justify-items:center;gap:7px;padding:22px 0 8px}
+.settings__about-tile{
+  width:76px;height:76px;border-radius:20px;background:var(--set-plate);
+  display:grid;place-items:center;font-size:34px;color:var(--text);
+}
+.settings__about-name{font-size:19px;font-weight:600}
+.settings__update-version{margin:0;color:var(--wx-gray);font-size:14px}
+.settings__update .settings__btn-row{padding-top:8px}
+.settings__update-notes{margin:0 14px 14px;background:var(--surface);border-radius:14px;padding:14px;font-size:13.5px;white-space:pre-wrap}
+/* 备份 / 贴贴包：去虚线框，按钮行化 */
+.settings__backup{border:0;background:transparent;padding:0 14px;gap:10px}
+.settings__backup-head b,.settings__pack-head b{font-size:16px;font-weight:500}
+.settings__backup .settings__btn-row{padding:0}
+.settings__backup-mode{border:0;background:var(--surface);border-radius:99px}
+.settings__backup-mode:has(input:checked){background:var(--set-plate);color:var(--text)}
+.settings__backup-mode input{accent-color:var(--text)}
+.settings__plugin-pack .settings__btn--danger-ghost{color:var(--set-danger)}
+/* 操控手机步骤 */
+.settings__phone-steps{margin:0;padding:6px 16px 6px 36px}
+.settings__phone-steps li{padding:6px 0}
+/* 账号与安全（头像页 user 模式）/ 新消息通知（秘书页）：分组灰标题 */
+.avatar-picker__section{font-size:13px;font-weight:400;color:var(--wx-gray);background:transparent;border:0;box-shadow:none}
+#screen-secretary .sec-sec__title{font-size:13px;font-weight:400;color:var(--wx-gray)}
+.settings__theme-opt[data-on="true"]{background:var(--surface)}
+.settings__theme-check{background:transparent;width:auto;height:auto}
+.settings__theme-check .settings__icon{width:20px;height:20px;color:var(--set-check)}
+.companion-settings .avatar-picker__care-row{border-top:.5px solid var(--wx-hairline)}
+.companion-settings .settings__group-title--in+.avatar-picker__care-row{border-top:0;border-radius:14px 14px 0 0}
+.settings__flow-row{background:transparent;border-radius:0}
+.settings__badge{border:0;padding:0}
+.settings__subpage .settings__status[data-kind="info"]{background:var(--set-plate);color:var(--text)}
+.settings__subpage[aria-label="连接主机"] .settings__btn-row,
+.settings__subpage[aria-label="操控手机"] .settings__btn-row{flex-direction:column}
+.settings__subpage[aria-label="连接主机"] .settings__status-card{margin:0;background:transparent;padding:6px 16px 2px}
+.avatar-picker__name-save{background:var(--text);color:var(--surface);border:0;border-radius:14px;min-height:48px;padding:0 20px;font-weight:600}
+.avatar-picker__preview-tag{color:var(--wx-gray)}
+#screen-secretary .sec-hero{background:var(--surface);color:var(--text)}
+#screen-secretary .sec-hero__date,#screen-secretary .sec-hero__brief{color:var(--wx-gray)}
+#screen-secretary .sec-chip{background:var(--set-plate);color:var(--muted)}
+.settings__local-llm-state{color:var(--wx-gray)}
+.settings__subpage .settings__badge[data-kind]{background:transparent;color:var(--wx-gray)}

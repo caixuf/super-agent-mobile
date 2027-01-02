@@ -541,14 +541,17 @@ test('波5三轮·设置右值真状态/晚安行/色温与创建底部静态闸
   assert.equal(rowVal('连接主机'), '未连接');
   assert.equal(rowVal('数据与私密'), '私密关');
   assert.ok(rowVal('声音'), '声音右值在场');
-  assert.match(root.textContent, /说晚安/, '晚安入口保留');
+  // 设计稿 v2：设置页底部晚安入口删，晚安归陪伴设置节奏行
+  const settingsPage = root.querySelector('.settings__settings-page');
+  assert.doesNotMatch(settingsPage.textContent, /说晚安/, '设置页无晚安入口');
+  assert.match(root.textContent, /晚安招呼/, '陪伴设置节奏行保留晚安');
   h.destroy?.();
   // 静态闸：chevron 可见/行高 token/晚安行/双钮降一个/白面不拉伸/
   // 创建底部 wx 灰+禁用可见/聊天底与提示带 wx 灰
   assert.match(wave5, /\.settings__chev\{opacity:1;color:var\(--wx-gray\)/, 'chevron 可见');
   assert.match(wave5, /\.settings__me,\.settings__settings-page\{display:block\}/, '设置分组不被 grid 裁行');
   assert.match(wave5, /\.settings__settings-page \.settings__entry-row\{\s*min-height:var\(--wx-row-h/, '设置行高 56 token');
-  assert.match(wave5, /\.settings__settings-page \.settings__cta\{[^}]*background:var\(--surface\);color:var\(--accent-text\)/, '晚安收敛微信式行');
+  assert.match(wave5, /\.settings__group-title\{font-size:13px/, '设计稿v2分组灰标题');
   assert.match(wave5, /\.mem-panel__list\{flex:none\}/, '待确认白面只包内容');
   assert.match(wave5, /article:not\(:first-of-type\) \.mem-item__approve\{\s*background:var\(--accent-soft\)/, '双玫红降一个');
   assert.match(wave5, /\.avatar-picker__create-actions\{\s*background:var\(--wx-bg\)/, '创建底部 wx 灰无暖缝');

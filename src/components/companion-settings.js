@@ -7,7 +7,7 @@ import { createProactive, formatProactiveLedger } from '../modules/proactive.js'
 import { createGreeting, formatGreetingLedger, readTtsMode } from '../modules/greeting.js';
 import { loadJealousy, saveJealousy } from '../modules/chat-threads.js';
 
-export function mountCompanionSettings({ store, proactive, greeting: greetingProp, moments = null, say = () => {} } = {}) {
+export function mountCompanionSettings({ store, proactive, greeting: greetingProp, moments = null, say = () => {}, onGoodnight = null } = {}) {
   const wrap = el('section', 'companion-settings');
   wrap.setAttribute('aria-label', '陪伴与主动惦记');
   proactive = proactive || createProactive();
@@ -38,7 +38,41 @@ const requestCarePerm = async (id) => {
   } catch { return false; }
 };
 const greeting = greetingProp || createGreeting();
+// 设计稿 v2 屏4：分组灰标题 + 节奏行（晚安/早安普通列表行，
+// 右值是真静默时段；晚安点按走 onGoodnight，设置页底部入口已删）。
+const groupTitle = (text) => el('h3', 'settings__group-title settings__group-title--in', text);
+const rhythmRow = (label, valueText, onClick) => {
+  const row = el('button', 'avatar-picker__care-row companion-settings__rhythm m-press-soft');
+  row.type = 'button';
+  const tx = el('span', 'avatar-picker__care-text');
+  tx.append(el('b', '', label));
+  const val = el('span', 'settings__entry-value', valueText);
+  const chev = el('span', 'companion-settings__chev', '›');
+  row.append(tx, val, chev);
+  row.addEventListener('click', onClick);
+  return { row, val };
+};
+const hh = (h) => `${String(h).padStart(2, '0')}:00`;
+const goodnightRow = rhythmRow('晚安招呼', '', () => {
+  if (typeof onGoodnight === 'function') onGoodnight();
+  else say('回聊天跟她说晚安，她会陪你收尾今天', 'ok');
+});
+const morningRow = rhythmRow('早安招呼', '', () => {
+  const on = !greeting.settings().enabled;
+  greeting.updateSettings({ enabled: on });
+  paintRhythm();
+  say(on ? '好，早上进 App 她会先跟你打招呼' : '已关，早安招呼停了', 'ok');
+});
+function paintRhythm() {
+  const g = greeting.settings();
+  goodnightRow.val.textContent = hh(g.quietStart);
+  morningRow.val.textContent = g.enabled ? `${hh(g.quietEnd)} 后` : '关';
+}
+paintRhythm();
+togglePaints.push(paintRhythm);
 careRows.append(
+  groupTitle('节奏'), goodnightRow.row, morningRow.row,
+  groupTitle('主动招呼'),
   careToggle('进 App 主动问候', '打开 App 或切回来时她先开口，结合时段/日程/天气；同日每时段至多一次',
     () => greeting.settings().enabled,
     (on) => {
@@ -96,6 +130,7 @@ careRows.append(
       saveJealousy(localStorage, on);
       say(on ? '吃醋联动开啦，她们会互相惦记' : '已关，各聊各的互不打扰', 'ok');
     }),
+  groupTitle('主动惦记'),
   careToggle('让她主动惦记我', '久未聊、提醒、日程、重要短信、天气变化时轻轻叫你',
     () => care.settings().enabled,
     async (on) => {
@@ -137,6 +172,7 @@ careRows.append(
     () => care.settings().signals['time-context'],
     (on) => care.updateSettings({ signals: { 'time-context': on } })),
   ...(moments ? [
+    groupTitle('朋友圈'),
     careToggle('她自己发朋友圈', '她会自己记录日常发到朋友圈；私密模式开着时先不发',
       () => moments.snapshot().auto,
       (on) => { moments.setAuto(on); say(on ? '好，她会自己发动态了' : '关啦，她不会自己发动态了', 'ok'); }),
@@ -145,6 +181,7 @@ careRows.append(
       (on) => { moments.setSceneImage?.(on); say(on ? '场景生图开啦' : '场景生图关啦，配图用预设图', 'ok'); }),
   ] : []),
   // 本地情境四路：逐项开关，开启时才申请对应权限；拒绝明说降级。
+  groupTitle('她能知道的'),
   careToggle('知道我的日程', '读本地日历提前预告下一场；日程标题会告诉她（发给你的模型）',
     () => care.settings().signals.calendar,
     async (on) => {

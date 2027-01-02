@@ -38,12 +38,14 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
   function build() {
     inner?.destroy();
     section.replaceChildren();
+    // 设计稿 v2 屏9：顶部状态卡 + 说明收底部小字
+    const statusCard = el('div', 'settings__status-card');
+    statusCard.append(el('b', null, '离线兜底'),
+      el('small', null, '断网时可用本地小模型兜底，聊天内容不出手机'));
     const hint = el('p', 'settings__hint',
-      '下载到手机本地的小模型，断网也能聊，聊天内容不出手机。'
-      + '平时永远先走你的云端大模型，它是离线兜底，只在断网或云端连不上时顶上：'
-      + '回复短、只记得最近几轮、生成时手机会发热耗电，聪明程度比不上大模型。'
-      + '模型不占安装包，下载后可随时删除。');
-    section.append(hint);
+      '大模型优先，平时永远先走你的云端大模型，本地只作离线兜底，不抢主聊：回复短、只记得最近几轮、'
+      + '生成时手机会发热耗电。模型不占安装包，下载后可随时删除。');
+    section.append(statusCard);
 
     // 每次 build 现读 getter：桥晚注入后 refresh 重建能拿到真桥。
     const manager = localLlm?.manager || null;
@@ -61,7 +63,7 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
         section.append(row);
       }
       section.append(el('p', 'settings__hint',
-        '本地模型只能在安卓 App 里下载和使用（网页版跑不了端侧模型），现在先用云端模型聊天吧。'));
+        '本地模型只能在安卓 App 里下载和使用（网页版跑不了端侧模型），现在先用云端模型聊天吧。'), hint);
       inner = { paint() {}, destroy() {}, hasBridge: false };
       return;
     }
@@ -168,7 +170,7 @@ export function mountLocalLlmSection({ localLlm, confirmDlg, toast } = {}) {
     }
 
     const usageLine = el('p', 'settings__hint');
-    section.append(statusLine, usageLine);
+    section.append(statusLine, usageLine, hint);
 
     function paint() {
       const snap = manager.getSnapshot();

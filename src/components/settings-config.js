@@ -140,7 +140,7 @@ export function createConfigState(kind, deps) {
     else if (state.dirty) setBadge(badge, 'warn', '有未保存修改');
     else if (state.lastTest?.ok) setBadge(badge, 'ok', `已连接 · ${state.lastTest.at}`);
     else if (state.lastTest) setBadge(badge, 'error', `连接失败 · ${state.lastTest.label}`);
-    else if (state.configured) setBadge(badge, 'info', '已配置 · 未测试');
+    else if (state.configured) setBadge(badge, 'info', '已配置');
     else if (state.snapshot.base || state.snapshot.hasSecret) setBadge(badge, 'warn', '配置不完整');
     else setBadge(badge, 'muted', isLlm ? '未配置' : '未配置 · 独立运行');
 
@@ -169,7 +169,7 @@ export function createConfigState(kind, deps) {
       if (state.testing) setPill(pillSync, 'busy', '同步测试中…');
       else if (state.lastTest?.ok && !state.dirty) setPill(pillSync, 'ok', '主机已连接');
       else if (state.lastTest && !state.dirty) setPill(pillSync, 'error', '主机连接失败');
-      else if (state.configured) setPill(pillSync, 'info', '主机已配置 · 未测试');
+      else if (state.configured) setPill(pillSync, 'info', '主机已配置');
       else setPill(pillSync, 'muted', '独立运行 · 未连主机');
       syncSummary.textContent = state.configured
         ? `已配置主机 ${hostOf(state.snapshot.base) || ''}，状态看右上角；改连接去连接中心。`

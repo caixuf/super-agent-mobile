@@ -210,12 +210,13 @@ export function mountSettings(root, props) {
     };
   }
 
-  // ---------- 主题选择 ----------
+  // ---------- 主题选择（设计稿 v2 屏6：列表行+桃粉对勾，无红框/图片卡） ----------
   const themeCard = makeCard({
-    iconName: 'spark', title: '主题装扮',
-    desc: '皮肤只换 App 颜色，不换好友：她还是她，聊天和记忆都不动。切换立即生效。',
+    iconName: 'moon', title: '外观',
+    desc: '换主题不换人，好友形象不受影响。切换立即生效。',
   });
   themeCard.badge.remove();
+  themeCard.card.classList.add('settings__card--list');
   const themeGroup = el('div', 'settings__theme-pick');
   themeGroup.setAttribute('role', 'radiogroup');
   themeGroup.setAttribute('aria-label', '选择主题');
@@ -226,16 +227,12 @@ export function mountSettings(root, props) {
     btn.type = 'button';
     btn.setAttribute('role', 'radio');
     btn.dataset.themePick = key;
-    const img = el('img', 'settings__theme-thumb');
-    img.src = assetsBase + t.thumb;
-    img.alt = '';
-    img.width = 348; img.height = 468;
-    img.loading = 'lazy';
     const tx = el('span', 'settings__theme-tx');
-    tx.append(el('b', null, t.label), el('small', null, t.desc));
+    tx.append(el('b', null, key === 'xiaotao' ? '浅色（桃白）' : '深色'),
+      el('small', null, t.desc));
     const check = el('span', 'settings__theme-check');
     check.append(iconEl('check', { className: 'settings__icon' }));
-    btn.append(img, tx, check);
+    btn.append(tx, check);
     btn.addEventListener('click', () => applyTheme(key, true), { signal });
     themeBtns[key] = btn;
     themeGroup.append(btn);
@@ -258,13 +255,8 @@ export function mountSettings(root, props) {
   themeNow.setAttribute('aria-live', 'polite');
   themeCard.card.append(themeGroup, themeNow);
 
-  const cta = el('button', 'settings__cta');
-  cta.type = 'button';
-  cta.append(iconEl('moon', { className: 'settings__icon' }), el('span', 'settings__cta-tx'));
-  cta.addEventListener('click', () => {
-    if (typeof p.onGoodnight === 'function') p.onGoodnight();
-    else if (typeof p.onGoto === 'function') p.onGoto('chat');
-  }, { signal });
+  // 设计稿 v2：设置页底部「说晚安」入口删掉，晚安只归陪伴设置
+  // 「节奏」分组普通列表行（companion-settings），与早安同级。
 
   function applyTheme(key, fromUser) {
     // onThemeChange 必填契约（R3 P2-1）：无回调时用户点主题不许只改本屏
@@ -284,7 +276,6 @@ export function mountSettings(root, props) {
     heroImg.src = assetsBase + t.hero;
     heroNameTx.textContent = t.name;
     heroSub.textContent = t.sub;
-    cta.querySelector('.settings__cta-tx').textContent = `和${avatarStore.currentAssistant().name}说晚安`; // 主题解绑：晚安对象跟形象不跟皮肤
     for (const [k, btn] of Object.entries(themeBtns)) {
       const on = k === theme;
       btn.setAttribute('aria-checked', String(on));
@@ -389,6 +380,8 @@ export function mountSettings(root, props) {
     syncAdvancedBtn.textContent = open ? '收起高级同步设置' : '高级：直接填同步地址';
   }, { signal });
   syncActions.append(syncGotoBtn, syncAdvancedBtn);
+  syncCard.card.classList.add('settings__card--list');
+  syncSummary.classList.add('settings__status-card');
   syncCard.card.append(syncSummary, syncActions, syncAdvanced, syncCard.status);
 
   // ---------- 数据与私密(路线图隐私原则) ----------
@@ -461,7 +454,16 @@ export function mountSettings(root, props) {
   tracesAllBtn.type = 'button';
   tracesAllBtn.replaceChildren(iconEl('trash', { className: 'settings__icon' }), document.createTextNode('清除全部本机数据'));
   tracesBtns.row.append(tracesAllBtn);
-  privacyCard.card.append(flowList, privateRow, autoMemRow, pluginPackBox, backupBox, tracesBtns.row, tracesBtns.confirm, privacyCard.status);
+  // 设计稿 v2 屏11：私密 / 备份 / 贴贴包分组，不再一锅烩；
+  // 清除痕迹收底部红色行（确认仍走卡内确认条）。
+  privacyCard.card.classList.add('settings__card--list');
+  const groupTitle = (text) => el('h3', 'settings__group-title settings__group-title--in', text);
+  tracesBtns.row.classList.add('settings__danger-rows');
+  privacyCard.card.append(
+    groupTitle('私密'), flowList, privateRow, autoMemRow,
+    groupTitle('备份'), backupBox,
+    groupTitle('贴贴包'), pluginPackBox,
+    tracesBtns.row, tracesBtns.confirm, privacyCard.status);
 
   const hasLocalEndpoint = () => !!(llmStoreRef.cfg && llmStoreRef.cfg.localBase);
 
@@ -636,7 +638,7 @@ export function mountSettings(root, props) {
     if (signal.aborted) return;
     if (refreshPhoneFused()) return; // 已急停优先展示解除入口，2s 轮询同步
     const native = globalThis.Capacitor?.Plugins?.PhoneControl;
-    if (!native?.status) { setBadge(phoneCard.badge, 'warn', '非安卓端'); return; }
+    if (!native?.status) { setBadge(phoneCard.badge, 'warn', '未开启'); return; }
     try {
       const st = await native.status();
       // 已开启但服务实例还没连上（进程被杀/OEM 延迟绑定）：明说已开启，
@@ -687,6 +689,7 @@ export function mountSettings(root, props) {
       ? rows.slice(-10).map((r) => `${new Date(r.at).toLocaleTimeString()} ${r.action} ${r.basis || ''} → ${r.result}`).join('\n')
       : '还没有操控记录。'));
   }, { signal });
+  phoneCard.card.classList.add('settings__card--list');
   phoneCard.card.append(phoneSteps, phoneBtnRow, phoneAuditBox, phoneCard.status);
 
 
@@ -785,6 +788,14 @@ export function mountSettings(root, props) {
     return { btn, sub, value };
   }
 
+  // 右值信息行（设计稿 v2：名称左、灰值右，无 chevron 不装可点）
+  const infoRow = (label) => {
+    const row = el('div', 'settings__info-row');
+    const val = el('span', 'settings__entry-value');
+    row.append(el('span', 'settings__info-label', label), val);
+    return { row, val };
+  };
+
   // ---- 首屏 ----
   const meView = el('section', 'settings__view settings__me');
   meView.setAttribute('aria-label', '我的');
@@ -857,62 +868,71 @@ export function mountSettings(root, props) {
   views.set('settings', { wrap: settingsView, backTo: 'me', title: '设置' });
   const settingsMenu = el('nav', 'settings__entries');
   settingsMenu.setAttribute('aria-label', '设置菜单');
-  const setRow = (title, onClick) => entryRow('', title, onClick, null, { icon: false });
-  const setRows = [
-    setRow('账号与安全', () => goto('user-avatar')),
-    setRow('新消息通知', () => goto('secretary')),
-    setRow('陪伴设置', () => showView('companion')),
-    setRow('声音', () => showView('voice')),
-    setRow('深色模式', () => showView('theme')),
-    setRow('模型 API', () => showView('model')),
-    setRow('连接主机', () => showView('host')),
-    setRow('数据与私密', () => showView('privacy')),
-    setRow('本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
-    setRow('操控手机', () => showView('phone')),
-    setRow('她的心情', () => showView('emotion', 'settings')),
-    setRow('App 图标', () => showView('app-icon')),
-    setRow('系统提示词', () => showView('prompt')),
-    setRow('本地数据', () => { renderStorage(); showView('storage'); }),
-    setRow('关于小桃', () => { updateSection.refresh(); showView('update'); }),
-  ];
-  storageSubEl = setRows[13].sub;
-  // 右值真状态（波5三轮）：只报读得到的，读不到留空不编。
+  // 设计稿 v2 屏1：左浅灰图标牌+名称，右值+›；分组灰标题。
+  const setRow = (iconName, title, onClick) => entryRow(iconName, title, onClick);
+  const setRows = {
+    account: setRow('user', '账号与安全', () => goto('user-avatar')),
+    notify: setRow('bell', '新消息通知', () => goto('secretary')),
+    companion: setRow('heart', '陪伴设置', () => showView('companion')),
+    voice: setRow('mic', '声音', () => showView('voice')),
+    theme: setRow('moon', '深色模式', () => showView('theme')),
+    appIcon: setRow('image', 'App 图标', () => showView('app-icon')),
+    model: setRow('key', '模型 API', () => showView('model')),
+    localLlm: setRow('arrow-down', '本地模型', () => { localLlmSection.refresh(); showView('local-llm'); }),
+    host: setRow('monitor', '连接主机', () => showView('host')),
+    phone: setRow('smartphone', '操控手机', () => showView('phone')),
+    privacy: setRow('lock', '数据与私密', () => showView('privacy')),
+    storage: setRow('database', '本地数据', () => { renderStorage(); showView('storage'); }),
+    prompt: setRow('pencil', '系统提示词', () => showView('prompt')),
+    emotion: setRow('smile', '她的心情', () => showView('emotion', 'settings')),
+    about: setRow('info', '关于小桃', () => { updateSection.refresh(); showView('update'); }),
+  };
+  storageSubEl = setRows.storage.sub;
+  // 右值真状态：只报读得到的，读不到留空不编（设计稿示例值不照抄）。
   paintSettingsValues = () => {
-    const setVal = (i, text) => {
-      const v = setRows[i]?.value;
+    const setVal = (key, text) => {
+      const v = setRows[key]?.value;
       if (!v) return;
       v.textContent = text || '';
       v.hidden = !text;
     };
     let tts = 'unknown';
     try { tts = readTtsMode(localStorage); } catch { /* 存储不可读按未确认 */ }
-    setVal(3, tts === 'auto' ? '自动朗读开' : tts === 'manual' ? '自动朗读关' : '未确认');
-    setVal(4, theme === 'nova' ? '开' : '关');
+    setVal('voice', tts === 'auto' ? '自动朗读开' : tts === 'manual' ? '自动朗读关' : '未确认');
+    setVal('theme', theme === 'nova' ? '开' : '关');
+    setVal('companion', avatarStore.getIntimacy() === 'companion' ? '暧昧陪伴' : '普通助理');
     const cfg = llmStoreRef.cfg || {};
-    setVal(5, cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
-    setVal(6, syncStateRef?.configured ? '已配置' : '未连接');
-    setVal(7, privateMode ? '私密开' : isPrivateModeUnknown() ? '未确认' : '私密关');
-    setVal(8, cfg.localBase ? '已设置' : '未设置');
-    setVal(11, APP_ICONS.find((i) => i.id === savedAppIcon())?.name || '');
+    setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
+    setVal('host', syncStateRef?.configured ? '已配置' : '未连接');
+    setVal('privacy', privateMode ? '私密开' : isPrivateModeUnknown() ? '未确认' : '私密关');
+    setVal('localLlm', cfg.localBase ? '已设置' : '未设置');
+    setVal('phone', phoneCard.badge.textContent || '');
+    setVal('appIcon', APP_ICONS.find((i) => i.id === savedAppIcon())?.name || '');
     try {
-      setVal(12, getSystemPromptOverride(undefined,
+      setVal('prompt', getSystemPromptOverride(undefined,
         avatarStore.currentAssistant().presetId).trim() ? '自定义' : '默认');
-    } catch { setVal(12, ''); }
-    try { setVal(13, `约 ${fmtBytes(storageTotal()) ?? '—'}`); } catch { setVal(13, ''); }
+    } catch { setVal('prompt', ''); }
+    try {
+      const a = avatarStore.currentAssistant();
+      setVal('emotion', emotion.snapshot(a.presetId || 'xiaotao').moodLabel || '');
+    } catch { setVal('emotion', ''); }
+    try { setVal('storage', `约 ${fmtBytes(storageTotal()) ?? '—'}`); } catch { setVal('storage', ''); }
+    try { updateSection.version?.().then((v) => { if (v) setVal('about', `v${v}`); }).catch(() => {}); } catch { /* 更新区未装配 */ }
   };
   paintSettingsValues();
   const menuGroup = (rows, label) => {
+    const wrap = el('div', 'settings__menu-group');
     const nav = el('nav', 'settings__entries');
     nav.setAttribute('aria-label', label);
     for (const r of rows) nav.append(r.btn);
-    return nav;
+    wrap.append(el('h3', 'settings__group-title', label), nav);
+    return wrap;
   };
   settingsView.append(
-    menuGroup(setRows.slice(0, 4), '账号与通知'),
-    menuGroup(setRows.slice(4, 5), '外观'),
-    menuGroup(setRows.slice(5, 9), '模型与数据'),
-    menuGroup(setRows.slice(9, 14), '更多'),
-    menuGroup(setRows.slice(14), '关于'), cta);
+    menuGroup([setRows.account, setRows.notify, setRows.companion, setRows.voice], '账号与通知'),
+    menuGroup([setRows.theme, setRows.appIcon], '外观'),
+    menuGroup([setRows.model, setRows.localLlm, setRows.host, setRows.phone], '模型与连接'),
+    menuGroup([setRows.privacy, setRows.storage, setRows.prompt, setRows.emotion, setRows.about], '数据'));
 
   // ---------- App 图标（v1.1 可换图标） ----------
   const iconSection = el('section', 'settings__icon-section');
@@ -939,7 +959,9 @@ export function mountSettings(root, props) {
     const img = el('img', 'settings__icon-img');
     img.src = `${assetsBase}icons/${icon.id}.png`;
     img.alt = '';
-    b.append(img, el('b', '', icon.name), el('small', '', icon.sub));
+    const tileCheck = el('span', 'settings__icon-ck');
+    tileCheck.append(iconEl('check', { className: 'settings__icon' }));
+    b.append(tileCheck, img, el('b', '', icon.name), el('small', '', icon.sub));
     b.addEventListener('click', async () => {
       try {
         await setAppIcon(icon.id);
@@ -970,6 +992,7 @@ export function mountSettings(root, props) {
   promptInput.setAttribute('aria-label', '系统提示词全文');
   const promptStatus = el('p', 'settings__hint');
   promptStatus.setAttribute('role', 'status');
+  let paintPromptRows = () => {};
   function paintPrompt() {
     // bot 为中心：提示词覆盖按形象分账，这里编的是当前形象那份
     const botId = avatarStore.currentAssistant().presetId;
@@ -990,8 +1013,9 @@ export function mountSettings(root, props) {
         + (st.frozenDefaultLike
           ? '这份看起来是旧版默认的整段快照，人设和规则更新不会跟随，建议恢复默认。'
           : '');
+    paintPromptRows();
   }
-  const promptSave = el('button', 'settings__prompt-btn m-press', '保存提示词');
+  const promptSave = el('button', 'settings__prompt-btn settings__prompt-btn--primary m-press', '保存');
   promptSave.type = 'button';
   promptSave.addEventListener('click', () => {
     try {
@@ -1003,7 +1027,7 @@ export function mountSettings(root, props) {
         ? '已保存，之后聊天按你的提示词来。' : '已恢复默认提示词。';
     } catch (e) { promptStatus.textContent = e?.message || '没存上'; }
   }, { signal });
-  const promptReset = el('button', 'settings__prompt-btn m-press-soft', '恢复默认');
+  const promptReset = el('button', 'settings__danger-row m-press-soft', '恢复默认');
   promptReset.type = 'button';
   promptReset.addEventListener('click', () => {
     resetSystemPrompt(undefined, avatarStore.currentAssistant().presetId);
@@ -1011,10 +1035,22 @@ export function mountSettings(root, props) {
     paintPrompt();
     promptStatus.textContent = '已恢复出厂默认提示词。';
   }, { signal });
-  const promptBtnRow = el('div', 'settings__prompt-btns');
-  promptBtnRow.append(promptSave, promptReset);
+  const promptNow = infoRow('当前');
+  const promptWho = infoRow('适用好友');
+  const promptGroup = el('div', 'settings__info-group');
+  promptGroup.append(promptNow.row, promptWho.row);
+  paintPromptRows = () => {
+    const bot = avatarStore.currentAssistant();
+    try {
+      promptNow.val.textContent = getSystemPromptOverride(undefined, bot.presetId).trim()
+        ? '自定义' : '默认';
+    } catch { promptNow.val.textContent = ''; }
+    promptWho.val.textContent = bot.name;
+  };
   paintPrompt();
-  promptSection.append(promptHint, hardLines, promptInput, promptBtnRow, promptStatus);
+  paintPromptRows();
+  promptSection.append(promptGroup, promptInput, promptSave, promptReset,
+    promptStatus, promptHint, hardLines);
 
   // 详情页：一页一件事，技术内容全在这里，首屏不摊开。
   const themePage = subPage('theme', '主题装扮', [themeCard.card]);
@@ -1027,34 +1063,58 @@ export function mountSettings(root, props) {
   storageDetail.hidden = false; // 本地数据详情页常显（旧菜单内折叠退场）
   const storagePage = subPage('storage', '本地数据', [storageDetail]);
 
-  // ---------- 她的心情（情绪引擎可查可重置，P0-①） ----------
+  // ---------- 她的心情（设计稿 v2 屏13：去分数/进度条，只给感受） ----------
   const emotionSection = el('section', 'settings__emotion-section');
-  const emotionHint = el('p', 'settings__hint',
-    '她有自己的心情：夸她会开心、吐槽她先共情、深夜催你睡。情绪只存手机本地，不连后端也生效；好感度会随时间慢慢淡，刷屏夸奖涨得越来越慢。');
+  const emotionProfile = el('div', 'settings__emotion-profile');
+  const emotionImg = el('img', 'settings__emotion-img');
+  emotionImg.alt = '';
+  const emotionTx = el('span', 'settings__profile-tx');
+  const emotionName = el('b', 'settings__entry-title');
+  const emotionMood = el('small', 'settings__profile-sub');
+  emotionTx.append(emotionName, emotionMood);
+  emotionProfile.append(emotionImg, emotionTx);
+  const emotionTier = infoRow('相处状态');
+  const emotionLast = infoRow('最近互动');
+  const emotionGroup = el('div', 'settings__info-group');
+  emotionGroup.append(emotionTier.row, emotionLast.row);
   const emotionLine = el('p', 'settings__hint');
   emotionLine.setAttribute('role', 'status');
   emotionLine.dataset.emotionLine = '1';
+  const relLabel = (at) => {
+    const mins = Math.max(0, Math.round((Date.now() - at) / 60000));
+    if (mins < 2) return '刚刚';
+    if (mins < 60) return `${mins} 分钟前`;
+    if (mins < 1440) return `${Math.round(mins / 60)} 小时前`;
+    return `${Math.round(mins / 1440)} 天前`;
+  };
   function paintEmotion() {
     try {
       const a = avatarStore.currentAssistant();
       const s = emotion.snapshot(a.presetId || 'xiaotao');
       const last = emotion.audit(a.presetId || 'xiaotao', 1)[0];
-      const why = last ? ` · 最近一次${last.delta >= 0 ? '涨' : '跌'} ${Math.abs(last.delta)}（${{ praise: '夸她', casual: '闲聊', hostile: '语气冲', frustrated: '有点急', neutral: '陪她聊' }[last.reason] || last.reason}）` : '';
-      emotionLine.textContent = `${a.name}现在心情：${s.moodLabel} · 好感度 ${s.affinity >= 0 ? '+' : ''}${s.affinity}（${s.tierName}）${why}`;
-    } catch { emotionLine.textContent = '心情暂时读不到（本地存储不可用）'; }
+      if (emotionImg.getAttribute('src') !== a.src) emotionImg.src = a.src;
+      emotionName.textContent = a.name;
+      emotionMood.textContent = s.moodLabel;
+      emotionTier.val.textContent = s.tierName || '';
+      emotionLast.val.textContent = last?.at ? relLabel(last.at) : '还没聊过';
+      emotionLine.textContent = '不显示分数和进度条，像真人一样只给感受。';
+    } catch {
+      emotionMood.textContent = '心情暂时读不到';
+      emotionLine.textContent = '心情暂时读不到（本地存储不可用）';
+    }
   }
-  const emotionReset = el('button', 'settings__prompt-btn m-press-soft', '重置当前形象的心情');
+  const emotionReset = el('button', 'settings__danger-row m-press-soft', '重置相处状态');
   emotionReset.type = 'button';
   emotionReset.addEventListener('click', () => {
     try {
       const a = avatarStore.currentAssistant();
       emotion.reset(a.presetId || 'xiaotao');
       paintEmotion();
-      emotionLine.textContent += ' · 已重置回平静';
+      emotionLine.textContent = '已重置回平静。';
     } catch (e) { emotionLine.textContent = e?.message || '没重置成'; }
   }, { signal });
   paintEmotion();
-  emotionSection.append(emotionHint, emotionLine, emotionReset);
+  emotionSection.append(emotionProfile, emotionGroup, emotionReset, emotionLine);
   const emotionPage = subPage('emotion', '她的心情', [emotionSection]);
   // 本地模型（local-llm）：二级页下载入口（旧折叠组设计已退场，
   // 与集成线 subPage 架构对齐）；无原生桥时区内明说网页版不可用
@@ -1072,6 +1132,10 @@ export function mountSettings(root, props) {
   const companionMount = mountCompanionSettings({
     store: avatarStore, moments: p.moments || null,
     say: (msg) => { companionStatus.textContent = msg || ''; },
+    onGoodnight: () => {
+      if (typeof p.onGoodnight === 'function') p.onGoodnight();
+      else if (typeof p.onGoto === 'function') p.onGoto('chat');
+    },
   });
   const companionSkinRow = entryRow('sparkles', '主题皮肤',
     () => showView('theme', 'companion'));
@@ -1111,9 +1175,16 @@ export function mountSettings(root, props) {
     catch (e) { voiceStatus.textContent = e?.message || '没念出来'; }
   }, { signal });
   paintVoice();
+  // 设计稿 v2 屏5：开关行 + 音色分组右值行 + 黑底试听。
+  const voiceGroup = el('div', 'settings__info-group');
+  const voiceNow = infoRow('当前音色'); voiceNow.val.textContent = 'MiniMax 云端';
+  const voiceOffline = infoRow('断网时'); voiceOffline.val.textContent = '本地兜底';
+  voiceGroup.append(voiceNow.row, voiceOffline.row);
   const voicePage = subPage('voice', '声音', [
-    el('p', 'settings__hint', '她的声音优先走 MiniMax 云端合成，断网本地兜底。每位好友的音色在她的资料页看。'),
-    voiceAutoRow, voiceTry, voiceStatus,
+    voiceAutoRow,
+    el('h3', 'settings__group-title settings__group-title--in', '音色'),
+    voiceGroup, voiceTry, voiceStatus,
+    el('p', 'settings__hint', '每位好友的音色在她的资料页单独设置。'),
   ]);
 
   function paintProfile() {
@@ -1177,13 +1248,19 @@ export function mountSettings(root, props) {
     if (storageSubEl) storageSubEl.textContent = `约 ${fmtBytes(storageTotal()) ?? '—'} · 记忆与对话都存在这台手机`;
   }
   function renderStorage() {
-    const rows = storageParts().map(({ label, bytes }) => {
-      const row = el('div', 'settings__storage-row');
-      row.append(el('span', null, label), el('b', null, `约 ${fmtBytes(bytes) ?? '—'}`));
-      return row;
-    });
+    // 设计稿 v2 屏16：顶部状态卡总占用 + 占用分组右值行
+    const status = el('div', 'settings__status-card');
+    status.append(el('b', null, `约 ${fmtBytes(storageTotal()) ?? '—'}`),
+      el('small', null, '全部存在这台手机，不出手机'));
+    const group = el('div', 'settings__info-group');
+    for (const { label, bytes } of storageParts()) {
+      const r = infoRow(label);
+      r.val.textContent = `约 ${fmtBytes(bytes) ?? '—'}`;
+      group.append(r.row);
+    }
     const note = el('p', 'settings__hint', '按本机存储长度估算；模型与同步的 Key 也只在这里，不出手机。');
-    storageDetail.replaceChildren(...rows, note);
+    storageDetail.replaceChildren(status,
+      el('h3', 'settings__group-title settings__group-title--in', '占用'), group, note);
     renderStorageSub();
   }
 

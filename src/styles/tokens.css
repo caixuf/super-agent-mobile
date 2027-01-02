@@ -191,6 +191,11 @@ body[data-theme="xiaotao"] {
   --wx-hairline-w: 0.5px;      /* 分割线 */
   --wx-radius: 8px;            /* 子界面圆角 */
   --wx-sub-size: 13px;         /* 次级文字字号 */
+  /* 设置子页设计稿 v2：桃粉只选中对勾、红只危险、图标牌浅灰、开关 iOS 绿 */
+  --set-check: #c2436b;
+  --set-danger: #e5484d;
+  --set-plate: #f2f2f4;
+  --set-switch: #34c759;
   --overlay: rgb(27 21 24 / 0.44);
   --skeleton: #e9e2e0;
   --skeleton-shine: rgb(255 255 255 / 0.65);
@@ -301,6 +306,10 @@ body[data-theme="nova"] {
   --wx-hairline-w: 0.5px;
   --wx-radius: 8px;
   --wx-sub-size: 13px;
+  --set-check: #e88bb0;
+  --set-danger: #ff8589;
+  --set-plate: #2c2c2e;
+  --set-switch: #30d158;
   --overlay: rgb(10 6 8 / 0.62);
   --skeleton: #2c2126;
   --skeleton-shine: rgb(255 255 255 / 0.10);

@@ -12,7 +12,12 @@ import {
 
 export function mountUpdateSection({ toast } = {}) {
   const section = el('section', 'settings__update');
+  // 设计稿 v2 屏17：居中图标+名字+版本，检查更新列表行
+  const aboutHead = el('div', 'settings__about-head');
+  const aboutTile = el('span', 'settings__about-tile', '桃');
+  const aboutName = el('b', 'settings__about-name', '小桃');
   const versionLine = el('p', 'settings__update-version', '正在读当前版本…');
+  aboutHead.append(aboutTile, aboutName, versionLine);
   const hint = el('p', 'settings__hint',
     '新版发布在 GitHub，这里点一下就能查、能下、能装，'
     + '不用再去浏览器下载安装包。覆盖安装聊天和记忆都在；'
@@ -37,7 +42,7 @@ export function mountUpdateSection({ toast } = {}) {
   const btnRow = el('div', 'settings__btn-row');
   btnRow.append(checkBtn, installBtn, resumeBtn);
 
-  section.append(versionLine, hint, status, notes, bar, btnRow);
+  section.append(aboutHead, btnRow, status, notes, bar, hint);
 
   let current = null; // {versionName, versionCode, canInstall} | null
   let pending = null; // checkForUpdate 的 update 结果
@@ -160,5 +165,8 @@ export function mountUpdateSection({ toast } = {}) {
   });
 
   refresh();
-  return { el: section, refresh };
+  return {
+    el: section, refresh,
+    version: async () => (await currentAppVersion())?.versionName || '',
+  };
 }
