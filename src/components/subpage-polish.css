@@ -1570,3 +1570,45 @@ p.settings__status-card{margin:14px}
 .settings__web-section .settings__cta{width:100%;margin:14px 0 8px;border-radius:14px;background:#111;color:#fff;min-height:50px}
 .settings__web-section .settings__danger-row{width:100%;margin-top:6px}
 .settings__web-section--off .settings__field,.settings__web-section--off .settings__cta{opacity:.45;pointer-events:none}
+
+/* ===== 设置 R5 必须修（2027-01-02 双席复评 UI8.8顶封/体验8.8）=====
+   组头一句禁用提示、暂停钮降权、字母牌区分字、警告独立盒、
+   通知静默行图标对齐、副标题折行不留孤字。 */
+/* 2 禁用提示只在组头一遍：白面内嵌行，与子行同卡 */
+.companion-settings .avatar-picker__care-group-hint{
+  margin:0 14px;padding:7px 16px;background:var(--surface);
+  color:var(--wx-gray);font-size:13px;line-height:1.5;
+  border-top:.5px solid var(--wx-hairline)}
+.companion-settings .avatar-picker__care-group-hint[hidden]{display:none}
+.companion-settings .settings__group-title--in+.avatar-picker__care-group-hint{
+  border-top:0;border-radius:12px 12px 0 0}
+/* 7 暂停钮权重降：临时动作不占 C 位，恢复态才提色 */
+.avatar-picker__pause-today{
+  min-height:44px;font-size:14.5px;color:var(--wx-gray);
+  background:var(--set-plate)}
+.avatar-picker__pause-today[aria-pressed="true"]{color:var(--accent-text)}
+/* 7 字母牌区分字：双字牌字号收一档不挤 */
+.settings__provider-tile--duo{font-size:12.5px;letter-spacing:.02em}
+.settings__provider-tile--big.settings__provider-tile--duo{font-size:14px}
+/* 供应商详情页头中段小字（地区·协议） */
+.settings__provider-head-sub{color:var(--wx-gray);font-size:13px}
+/* 两钮语义说明贴按钮行 */
+.settings__model-detail .settings__btn-note{margin:8px 2px 0}
+/* 4 私密警告独立盒边距（隐私页卡内/账号页同档） */
+.settings__private-warn{margin:10px 14px 0}
+.settings__private-warn[hidden]{display:none}
+.settings__account-section .settings__private-warn{margin:10px 14px 0}
+/* 6 通知页信息行图标牌与入口行同尺寸，标题左缘一条线 */
+.settings__notify-section .settings__info-row .settings__entry-chip{
+  width:32px;height:32px;flex:none}
+.settings__notify-section .settings__info-row .settings__entry-chip svg{
+  width:20px;height:20px}
+/* 7 副标题折行均衡，不留孤字行 */
+.avatar-picker__care-text small,
+.settings__switch-tx small{text-wrap:balance}
+/* 主机页连上后三行（真能力，与连接中心同口径） */
+.settings__host-perks{margin:6px 16px 14px}
+.settings__host-perk{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:11px 0;border-top:.5px solid var(--wx-hairline);font-size:15px}
+.settings__host-perk span:last-child{color:var(--wx-gray);font-size:13.5px}

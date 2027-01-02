@@ -23,7 +23,7 @@
 import { PROVIDERS } from '../llm.js';
 // 注入的 fake store 无 discoverModels 时的纯发现兜底（真 store 走
 // llm.discoverModels 同闸+缓存）；目录/发现逻辑单一真相源在 providers.js。
-import { discoverModels as discoverModelsPure, providerById, isPrivateBase } from '../modules/providers.js';
+import { discoverModels as discoverModelsPure, providerById, providerTileText, isPrivateBase } from '../modules/providers.js';
 import { el, iconEl, bindScrollFade, refreshScrollFade } from './primitives.js';
 
 const originOf = (url) => { try { return new URL(String(url || '').trim()).origin; } catch { return ''; } };
@@ -53,11 +53,12 @@ export function mountProviderSection(deps) {
   // 保存过的自动进列表页「常用」组置顶，点行整套换（地址/key/
   // 协议），不用每次改地址填 key。删除要确认（删的是这条已保存
   // 配置连同它的 key，当前在用的不给删，先切走）。
-  // 字母牌统一品牌首字（R4 UI）：不再抽中间字（百/云像占位符），
-  // 中英文都取名称首字，区分靠旁边的全名。
+  // 字母牌（R5 UI）：首字+区分字，同 vendor 不撞牌
+  // （providerTileText 单源：阿·百/阿·云、M·国/M·际…）。
   const letterTile = (text, cls = 'settings__provider-tile') => {
-    const tile = el('span', cls,
-      String(text || '?').trim().charAt(0).toUpperCase() || '?');
+    const t = String(text || '?');
+    const tile = el('span', cls, t);
+    if (t.length > 1) tile.classList.add('settings__provider-tile--duo');
     tile.setAttribute('aria-hidden', 'true');
     return tile;
   };
@@ -91,9 +92,11 @@ export function mountProviderSection(deps) {
     const value = el('span', 'settings__provider-value');
     if (p.current) value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }));
     value.append(document.createTextNode(p.current ? '当前使用' : '点选切换'));
-    const vendor = providerById(p.providerId)?.label || '';
+    const vendor = providerById(p.providerId);
     main.append(letterTile(
-      vendor && !vendor.startsWith('自定义') ? vendor : p.model), tx, value);
+      vendor && !vendor.label.startsWith('自定义')
+        ? providerTileText(vendor)
+        : String(p.model || '?').trim().charAt(0).toUpperCase()), tx, value);
     main.addEventListener('click', async () => {
       if (p.current) return;
       try {
@@ -207,27 +210,34 @@ export function mountProviderSection(deps) {
   const detailHead = el('div', 'settings__provider-head');
   const detailTop = el('div', 'settings__provider-head-top');
   const detailTile = letterTile('?', 'settings__provider-tile settings__provider-tile--big');
+  // 页头中段不空着（R5 UI）：地区·协议小字，名字仍只在导航标题
+  const detailSub = el('span', 'settings__provider-head-sub');
   const detailNote = el('p', 'settings__provider-head-note');
   const detailVerified = el('p', 'settings__provider-head-verified');
   // 名字只在导航标题出现一遍（R4 UI 三重复）：页头只留字母牌+
   // 状态徽章，说明在下方 note。
-  detailTop.append(detailTile);
+  detailTop.append(detailTile, detailSub);
   detailHead.append(detailTop, detailNote, detailVerified);
   function paintDetailHead(provider) {
     if (!provider) return;
-    detailTile.textContent = String(provider.label || '?')
-      .trim().charAt(0).toUpperCase();
+    detailTile.textContent = providerTileText(provider);
+    detailTile.classList.toggle('settings__provider-tile--duo',
+      detailTile.textContent.length > 1);
+    detailSub.textContent = [
+      { cn: '国内', intl: '国际', custom: '自定义' }[provider.region] || '',
+      provider.protocol === 'anthropic' ? 'Anthropic 兼容' : 'OpenAI 兼容',
+    ].filter(Boolean).join(' · ');
     // 说明砍半（R2 UI）：note 只取首句（画图/额度等第二句不上屏），
     // 实测状态并进同一段，不再三行说明墙。
     const sentences = String(provider.note || '').split('。').filter(Boolean);
     const kept = sentences.filter((s, i) => i === 0 || s.startsWith('注意'));
     const note = kept.length ? `${kept.join('。')}。` : '';
     const verified = provider.source === 'custom'
-      ? ''
+      ? 'key 只存这台手机。'
       : provider.verified
-        ? '这家测过，填上就能用。'
-        : '这家还没测过，列表拉不到时手填模型名也能用。';
-    detailNote.textContent = [note, verified, 'key 只存这台手机。'].filter(Boolean).join('');
+        ? '这家测过，填上就能用；key 只存这台手机。'
+        : '这家还没测过，列表拉不到时手填模型名也能用；key 只存这台手机。';
+    detailNote.textContent = [note, verified].filter(Boolean).join('');
     detailNote.hidden = !detailNote.textContent;
     detailVerified.textContent = '';
     detailVerified.hidden = true;
@@ -250,7 +260,7 @@ export function mountProviderSection(deps) {
     const rowTx = el('span', 'settings__provider-tx');
     rowTx.append(el('b', 'settings__provider-name', provider.label));
     const rowValue = el('span', 'settings__provider-value', '');
-    btn.append(letterTile(provider.label), rowTx, rowValue,
+    btn.append(letterTile(providerTileText(provider)), rowTx, rowValue,
       iconEl('chev', { className: 'settings__icon settings__chev' }));
     btn.addEventListener('click', () => {
       const prevProviderId = providerById(pendingPresetId)?.id || pendingPresetId;
@@ -761,12 +771,15 @@ export function mountProviderSection(deps) {
       row.value.replaceChildren();
       if (isCurrent) {
         // 当前模型名已在顶部状态卡+常用组说过，这里只打勾去重。
-        row.value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }));
+        row.value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }),
+          document.createTextNode('当前'));
       } else if (saved) {
         row.value.append(document.createTextNode(`已保存 · ${saved.model}`));
+      } else {
+        // 每行给状态右值（R6 UI）：没配过明说未配置，不靠整列
+        // 空白猜；当前打勾/已保存模型名与之同列可扫。
+        row.value.append(document.createTextNode('未配置'));
       }
-      // 没配过的行不报「未配置」（R3：整列复读）——右值只报
-      // 当前/已保存，空着就是没配。
       row.value.dataset.kind = isCurrent ? 'current' : saved ? 'saved' : 'none';
     }
   }

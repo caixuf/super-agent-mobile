@@ -262,6 +262,23 @@ export const PROVIDERS = [
 ];
 export const DEFAULT_PROVIDER_ID = 'minimax-cn';
 
+// 字母牌区分字（R5 UI）：同 vendor/同首字不许同牌并列——
+// 阿里两家、MiniMax/Kimi 国内国际、Open 四家、自定义两家
+// 各带区分字；其余取名称首字。列表/详情/状态卡共用一份。
+const PROVIDER_TILE_TEXT = {
+  'minimax-cn': 'M·国', 'minimax-intl': 'M·际',
+  'kimi-cn': 'K·国', 'kimi-intl': 'K·际',
+  'alibaba-cn': '阿·百', 'aliyun-token-plan': '阿·云',
+  openai: 'OA', openrouter: 'OR', 'opencode-go': 'OC',
+  'opendesign-cn': 'OD',
+  'custom-openai': '自·O', 'custom-anthropic': '自·A',
+};
+export function providerTileText(provider) {
+  if (!provider) return '?';
+  return PROVIDER_TILE_TEXT[provider.id]
+    || String(provider.label || '?').trim().charAt(0).toUpperCase() || '?';
+}
+
 // 旧模型预设 id → 供应商 id（已保存配置的 presetId 迁移读法，不丢选择）
 export const PROVIDER_ID_ALIASES = {
   'minimax-flash': 'minimax-cn',

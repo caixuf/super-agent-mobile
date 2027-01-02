@@ -190,8 +190,10 @@ export function createConfigState(kind, deps) {
       else if (state.lastTest && !state.dirty) setPill(pillSync, 'error', '主机连接失败');
       else if (state.configured) setPill(pillSync, 'info', '主机已配置');
       else setPill(pillSync, 'muted', '独立运行 · 未连主机');
+      // 只看配置不报已连上（R6 体验三态同口径）：连没连上看
+      // 连接中心探活，这里只报配置事实。
       syncSummary.textContent = state.configured
-        ? `已连上主机 ${hostOf(state.snapshot.base) || ''}。`
+        ? `已配置主机 ${hostOf(state.snapshot.base) || ''}，连没连上去连接中心看。`
         : '还没连主机。';
     }
     deps.onRefresh?.(kind, state);

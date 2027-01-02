@@ -373,6 +373,7 @@ export function createProps(ctx) {
         // M7/M8：主题只抛回调由壳写；私密模式经后端 llm.setPrivateMode，
         // 清痕经装配层回调——settings 不再直写 sa_private_v1 / sa_chat_v1。
         llm, sync, moments, privateMode: !!llm.privateMode,
+        connectState: s.connectState, // 主机右值三态真探活（R6）
         onPrivateModeChange: cb.onPrivateModeChange, onClearTraces: cb.onClearTraces,
         // 记忆备份导出/导入（R5 收工关键路径）：引擎 exportBackup/
         // importBackup 经 props 注入 settings，导入成功后 refreshAll
@@ -419,7 +420,7 @@ export const ROUTE_DEPS = {
   chat: ['theme', 'counts', 'online', 'chatFriendId', 'activeFriendId', 'searchLocate', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'assistant', 'user', 'persona', 'intimacy', 'localLlmEnabled'],
   memory: ['theme', 'counts', 'online', 'writePause', 'privateMode'],
   tasks: ['theme', 'counts', 'online', 'syncConfigured'],
-  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'assistant', 'user', 'intimacy'],
+  me: ['theme', 'counts', 'online', 'llmConfigured', 'llmSavedConfigured', 'privateMode', 'syncConfigured', 'connectState', 'assistant', 'user', 'intimacy'],
   secretary: ['theme', 'counts', 'online', 'assistant'],
   connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured', 'assistant'],
   avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],

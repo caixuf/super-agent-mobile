@@ -30,7 +30,7 @@ import { sync as defaultSync } from '../api.js';
 // 共享层收敛（R2 M4）：图标/el/field/fmtBytes 走 C14，卡内确认走 C12。
 import { el, iconEl, fmtBytes, mountField } from './primitives.js';
 import { resolveOutboundFetch } from '../modules/native-http.js';
-import { providerById } from '../modules/providers.js';
+import { providerById, providerTileText } from '../modules/providers.js';
 import { mountInlineConfirm } from './states.js';
 import { avatarStore } from '../modules/avatar.js';
 import { emotion } from '../modules/emotion.js';
@@ -400,11 +400,13 @@ export function mountSettings(root, props) {
   // 详情子页内容：供应商头（+状态徽章）→ 这家已保存 → 地址 →
   // Key → 模型列表 → 模型名 → 保存并测试/测试/清除 → 状态反馈。
   providerSection.detailHead.querySelector('.settings__provider-head-top').append(llmCard.badge);
+  const llmBtnNote = el('p', 'settings__hint settings__btn-note',
+    '「保存并测试」存下再测；「测试连接」只测不存。');
   llmCard.card.replaceChildren(providerSection.detailHead,
     providerSection.detailSaved,
     llmBase.wrap, llmKey.wrap,
     providerSection.modelPanel, llmModel.wrap,
-    llmBtns.row, llmBtns.confirm, llmCard.status);
+    llmBtns.row, llmBtnNote, llmBtns.confirm, llmCard.status);
   llmCard.card.classList.add('settings__model-detail');
   llmCardRef = llmCard;
 
@@ -454,8 +456,9 @@ export function mountSettings(root, props) {
     const cfg = (llmStateRef?.store || llmStoreRef).cfg || {};
     const provider = providerById(cfg.providerId || cfg.presetId);
     const st = llmStateRef;
-    modelStatusTile.textContent = String(provider?.label || '桃')
-      .trim().charAt(0).toUpperCase();
+    modelStatusTile.textContent = provider ? providerTileText(provider) : '桃';
+    modelStatusTile.classList.toggle('settings__provider-tile--duo',
+      modelStatusTile.textContent.length > 1);
     modelStatusName.textContent = provider?.label
       || (cfg.base ? '自定义供应商' : '还没配置模型');
     modelStatusModel.textContent = cfg.model
@@ -538,7 +541,19 @@ export function mountSettings(root, props) {
   syncCard.card.classList.add('settings__card--list');
   syncSummary.classList.add('settings__status-card');
   syncCard.badge.remove(); // 状态只在摘要行说一遍
-  syncCard.card.append(syncSummary, syncActions, syncAdvanced, syncCard.status);
+  // 下半屏补真内容（R5 UI）：连上后能干什么，与连接中心同口径
+  const syncPerks = el('div', 'settings__host-perks');
+  for (const [label, value] of [
+    ['重活派给主机', '多子代理并行 · 长任务'],
+    ['记忆同步', '加密同步到主机'],
+    ['主机不在时', '独立助理照常'],
+  ]) {
+    const r = el('div', 'settings__host-perk');
+    r.append(el('span', null, label), el('span', null, value));
+    syncPerks.append(r);
+  }
+  syncCard.card.append(syncSummary, syncActions, syncPerks,
+    syncAdvanced, syncCard.status);
 
   // ---------- 数据与私密(路线图隐私原则) ----------
   const privacyCard = makeCard({
@@ -615,11 +630,16 @@ export function mountSettings(root, props) {
   privacyCard.card.classList.add('settings__card--list');
   const groupTitle = (text) => el('h3', 'settings__group-title settings__group-title--in', text);
   tracesBtns.row.classList.add('settings__danger-rows');
+  // 私密警告独立盒（R5 体验）：不与清痕/自动记住共用反馈盒，
+  // 次要成功反馈顶不掉「聊天发不出去」这个最重要状态。
+  const privacyWarnBox = el('div', 'settings__status settings__private-warn');
+  privacyWarnBox.setAttribute('aria-live', 'polite');
+  privacyWarnBox.hidden = true;
   privacyCard.card.append(
     groupTitle('私密'), flowList, privateRow, autoMemRow,
     groupTitle('备份'), backupBox,
     groupTitle('贴贴包'), pluginPackBox,
-    tracesBtns.row, tracesBtns.confirm, privacyCard.status);
+    tracesBtns.row, tracesBtns.confirm, privacyWarnBox, privacyCard.status);
 
   const hasLocalEndpoint = () => !!(llmStoreRef.cfg && llmStoreRef.cfg.localBase);
 
@@ -644,12 +664,21 @@ export function mountSettings(root, props) {
       : '还没连主机，这条不发生。';
   }
   let syncStateRef = null;
+  // 连接主机右值三态（R6 体验）：已连接只认真探活（connectState
+  // connected，与抽屉同口径），配过没连上老实报已配置未连接，
+  // 不把「已配置」借「已连接」的名。账号页与设置菜单共用一份。
+  const hostStateText = () => {
+    if (p.connectState === 'connected') return '已连接';
+    const configured = !!syncStateRef?.configured
+      || ['connecting', 'offline', 'auth-failed'].includes(p.connectState);
+    return configured ? '已配置未连接' : '未配置';
+  };
   // 私密反馈单源（R4 双席）：人话一遍、成功自动收、警告按当前
   // 状态派生——跨页关掉/设好本地模型后旧盒子不许还挂着说假话。
   const privateBoxTimers = new WeakMap();
   const PRIVATE_WARN = {
     kind: 'warn', title: '没设本地模型，聊天现在发不出去',
-    detail: '去「本地模型」设好就能聊；她不会偷偷走外面的服务。',
+    detail: '去「本地模型」设好就能聊，不会偷走远程。',
   };
   function armPrivateBoxAutoHide(box, kind) {
     const old = privateBoxTimers.get(box);
@@ -665,31 +694,37 @@ export function mountSettings(root, props) {
     }
   }
   function showPrivateStatus(box = privacyCard.status) {
+    // 警告归独立盒（syncPrivateBoxes 派生），反馈盒只报刚拨的
+    // 结果并自动收，不再与警告抢同一个盒子。
     const st = privateMode
-      ? (hasLocalEndpoint()
-        ? { kind: 'info', title: '私密模式已开启',
-            detail: '聊天只走本地模型，她先不记新事；关掉就恢复。' }
-        : PRIVATE_WARN)
+      ? { kind: 'info', title: '私密模式已开启',
+          detail: hasLocalEndpoint()
+            ? '聊天只走本地模型，她先不记新事；关掉就恢复。'
+            : '她先不记新事；关掉就恢复。' }
       : { kind: 'info', title: '私密模式已关闭',
           detail: '恢复正常聊天，她也会继续记新事。' };
     setStatus(box, st);
     armPrivateBoxAutoHide(box, st.kind);
   }
-  // 进页/配置变化时按当前真状态对账反馈盒：警告只在仍成立时留，
-  // 过期错误进页清掉；刚拨完的成功/失败反馈不被对账冲掉。
-  function syncPrivateBox(box, { fromEnter = false } = {}) {
+  // 警告盒按当前真状态派生：成立就挂、不成立就收，
+  // 与任何反馈互不干扰（R5 体验）。
+  function syncPrivateWarnBox(box) {
     if (!box) return;
-    if (fromEnter && box.dataset.kind === 'error') box.hidden = true;
     if (privateMode && !hasLocalEndpoint()) {
-      if (box.hidden || box.dataset.kind === 'warn') {
-        setStatus(box, PRIVATE_WARN);
-        armPrivateBoxAutoHide(box, 'warn');
-      }
-    } else if (box.dataset.kind === 'warn') {
+      if (box.hidden || box.dataset.kind !== 'warn') setStatus(box, PRIVATE_WARN);
+    } else {
       box.hidden = true;
     }
   }
+  // 进页对账反馈盒：过期错误清掉；刚拨完的反馈不被对账冲掉。
+  function syncPrivateBox(box, { fromEnter = false } = {}) {
+    if (!box) return;
+    if (fromEnter && box.dataset.kind === 'error') box.hidden = true;
+    if (box.dataset.kind === 'warn') box.hidden = true; // 警告已独立成盒
+  }
   function syncPrivateBoxes(opts) {
+    syncPrivateWarnBox(privacyWarnBox);
+    syncPrivateWarnBox(accountWarnStatus);
     syncPrivateBox(privacyCard.status, opts);
     syncPrivateBox(accountPrivateStatus, opts);
   }
@@ -793,6 +828,8 @@ export function mountSettings(root, props) {
         setStatus(privacyCard.status, { kind: 'error', title: '清痕结果未证实',
           detail: '清痕没有返回验证报告，不敢说已清净；请重试。' });
       }
+      armPrivateBoxAutoHide(privacyCard.status,
+        privacyCard.status.dataset.kind);
       renderStorageSub();
     } catch {
       setStatus(privacyCard.status, {
@@ -916,6 +953,7 @@ export function mountSettings(root, props) {
   let paintSettingsValues = () => {};
   let paintAccount = () => {};
   let accountPrivateStatus = null; // 账号页私密反馈盒（装配在后）
+  let accountWarnStatus = null; // 账号页私密警告独立盒（装配在后）
   let paintNotify = () => {};
   let companionMountRef = null; // 陪伴页装配在后，进页刷新经此引用
   const armedDisarmers = []; // 两段确认武装态：离页即解除（R2 顺手）
@@ -1133,14 +1171,18 @@ export function mountSettings(root, props) {
     // 外观右值报浅色/深色，不报深色开关的开/关（R2 UI 新造名实不符）
     setVal('theme', theme === 'nova' ? '深色' : '浅色');
     try {
-      const paused = createGreeting().ledger(
+      const greet = createGreeting();
+      const care = createProactive();
+      const paused = greet.ledger(
         avatarStore.currentAssistant().presetId).pausedToday
-        || createProactive().ledger().pausedToday;
-      setVal('companion', paused ? '今天已暂停' : '正常陪伴');
+        || care.ledger().pausedToday;
+      const anyMaster = greet.settings().enabled || care.settings().enabled;
+      setVal('companion', paused && anyMaster ? '今天已暂停'
+        : anyMaster ? '正常陪伴' : '主动关着');
     } catch { setVal('companion', ''); }
     const cfg = llmStoreRef.cfg || {};
     setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
-    setVal('host', syncStateRef?.configured ? '已连接' : '未连接');
+    setVal('host', hostStateText());
     try { const w = readWebToolsConfig(); setVal('web', !w.enabled ? '关' : w.tavilyKey ? '开·Tavily' : w.braveKey ? '开·Brave' : w.bochaKey ? '开·Bocha' : w.exaKey ? '开·Exa' : '开·Exa免配置'); } catch { setVal('web', ''); }
     setVal('privacy', privateMode ? '私密开着' : isPrivateModeUnknown() ? '未确认' : '私密关着');
     setVal('localLlm', cfg.localBase ? '已设置' : '未下载');
@@ -1155,7 +1197,13 @@ export function mountSettings(root, props) {
       setVal('emotion', emotion.snapshot(a.presetId || 'xiaotao').moodLabel || '');
     } catch { setVal('emotion', ''); }
     try { setVal('storage', fmtStorage(storageTotal())); } catch { setVal('storage', ''); }
-    try { setVal('notify', createProactive().settings().enabled ? '主动开' : '主动关'); } catch { setVal('notify', ''); }
+    // 主页右值与通知页同口径（R6 UI）：两闸分开报，不用一个
+    // 「主动关」盖住问候还开着，点进去对不上账。
+    try {
+      const careOn = createProactive().settings().enabled;
+      const greetOn = createGreeting().settings().enabled;
+      setVal('notify', `惦记${careOn ? '开' : '关'} · 问候${greetOn ? '开' : '关'}`);
+    } catch { setVal('notify', ''); }
     try { setVal('account', avatarStore.currentUser().name || ''); } catch { setVal('account', ''); }
     try { updateSection.version?.().then((v) => { if (v) setVal('about', `v${v}`); }).catch(() => {}); } catch { /* 更新区未装配 */ }
   };
@@ -1484,6 +1532,11 @@ export function mountSettings(root, props) {
   accountPrivateStatus = el('div', 'settings__status settings__account-status');
   accountPrivateStatus.setAttribute('aria-live', 'polite');
   accountPrivateStatus.hidden = true;
+  // 警告独立盒（R5 体验）：与反馈分开挂，互不顶掉
+  accountWarnStatus = el('div',
+    'settings__status settings__account-status settings__private-warn');
+  accountWarnStatus.setAttribute('aria-live', 'polite');
+  accountWarnStatus.hidden = true;
   // 下半屏补真内容（R3 UI）：数据去向两行直达，不做三行目录页
   const accountPrivacyRow = entryRow('shield', '数据与私密',
     () => showView('privacy', 'account'));
@@ -1491,13 +1544,20 @@ export function mountSettings(root, props) {
     () => { renderStorage(); showView('storage', 'account'); });
   const accountDataGroup = el('nav', 'settings__entries');
   accountDataGroup.append(accountPrivacyRow.btn, accountStorageRow.btn);
+  const accountLocalRow = entryRow('arrow-down', '本地模型',
+    () => { localLlmSection.refresh(); showView('local-llm', 'account'); });
+  const accountHostRow = entryRow('monitor', '连接主机',
+    () => showView('host', 'account'));
+  const accountDeviceGroup = el('nav', 'settings__entries');
+  accountDeviceGroup.append(accountLocalRow.btn, accountHostRow.btn);
   accountSection.append(
     el('h3', 'settings__group-title', '资料'), accountGroup,
     el('h3', 'settings__group-title', '安全'), accountSafeGroup,
-    accountPrivateStatus,
+    accountWarnStatus, accountPrivateStatus,
     el('h3', 'settings__group-title', '数据'), accountDataGroup,
-    el('p', 'settings__hint',
-      '小桃没有账号和密码：你的数据和 key 都只存在这台手机，换手机用备份搬过去。'));
+    el('h3', 'settings__group-title', '这台手机'), accountDeviceGroup,
+    // 脚注收一行（R5 UI）：换手机搬数据在备份区已说，不复读
+    el('p', 'settings__hint', '小桃没有账号和密码，数据只存这台手机。'));
   paintAccount = ({ fromEnter = false } = {}) => {
     try {
       const u = avatarStore.currentUser();
@@ -1517,8 +1577,9 @@ export function mountSettings(root, props) {
           : '只用本地模型，不发远程 API')
         : (hasLocalEndpoint()
           ? '只用本地模型，不发远程 API'
-          : '开后只用本地模型；没设本地模型时聊天会停');
+          : '开后只用本地模型，没设会停聊');
     }
+    syncPrivateWarnBox(accountWarnStatus);
     syncPrivateBox(accountPrivateStatus, { fromEnter });
     const cfg = llmStoreRef.cfg || {};
     accountKeyRow.value.textContent = cfg.key ? '已保存'
@@ -1531,6 +1592,10 @@ export function mountSettings(root, props) {
       accountStorageRow.value.textContent = fmtStorage(storageTotal());
       accountStorageRow.value.hidden = false;
     } catch { accountStorageRow.value.hidden = true; }
+    accountLocalRow.value.textContent = cfg.localBase ? '已设置' : '未设置';
+    accountLocalRow.value.hidden = false;
+    accountHostRow.value.textContent = hostStateText();
+    accountHostRow.value.hidden = false;
   };
   const accountPage = subPage('account', '账号与安全', [accountSection]);
 
@@ -1547,11 +1612,16 @@ export function mountSettings(root, props) {
   };
   const notifyPermRow = entryRow('bell', '系统通知权限', async () => {
     const native = globalThis.Capacitor?.Plugins?.Secretary;
-    if (native?.openAppSettings) {
-      try { await native.openAppSettings(); } catch { /* 跳不过去下面明说 */ }
+    if (!native?.openAppSettings) {
+      notifySay('在 App 里才能开系统通知，装上后回来这里看', 'error');
+      return;
+    }
+    try {
+      await native.openAppSettings();
       notifySay('已打开系统设置，回来这里会自动刷新', 'ok');
-    } else {
-      notifySay('网页版没有系统通知，装 App 后在这里看', 'error');
+    } catch {
+      // 跳不过去如实报（R5 体验），不报假「已打开」
+      notifySay('没打开系统设置，手动去：设置 → 应用 → 小桃 → 通知', 'error');
     }
   });
   const notifyPermHint = el('p', 'settings__hint',
@@ -1563,23 +1633,32 @@ export function mountSettings(root, props) {
     () => gotoCompanionGroup('proactive'));
   const notifyGreetingRow = entryRow('smile', '进 App 主动问候',
     () => gotoCompanionGroup('greeting'));
-  const notifySecretaryRow = entryRow('bell', '贴身秘书',
+  const notifySecretaryRow = entryRow('calendar', '贴身秘书',
     () => goto('secretary'));
+  notifySecretaryRow.value.textContent = '提醒和日程';
+  notifySecretaryRow.value.hidden = false;
   const notifyCareGroup = el('nav', 'settings__entries');
   notifyCareGroup.append(notifyCareRow.btn, notifyGreetingRow.btn,
     notifySecretaryRow.btn);
-  const notifyQuiet = infoRow('深夜静默');
-  notifyQuiet.val.textContent = '23:00–07:00';
+  // 三行只报主动惦记（care）一套的节奏（R6 体验）：行面+组题
+  // 双标作用域，不冒充全 App 规矩（问候上限/静默是另一套账）。
+  // 深夜静默带图标牌（R5 UI）：标题左缘与上方图标行同一竖线
+  const notifyQuiet = infoRow('惦记深夜静默');
+  notifyQuiet.row.insertBefore(chipOf('clock', 'settings__entry-chip'), notifyQuiet.row.firstChild);
+  const notifyCap = infoRow('惦记每天最多');
+  notifyCap.row.insertBefore(chipOf('bell-off', 'settings__entry-chip'), notifyCap.row.firstChild);
+  const notifyGap = infoRow('惦记两次间隔至少');
+  notifyGap.row.insertBefore(chipOf('refresh', 'settings__entry-chip'), notifyGap.row.firstChild);
   const notifyQuietGroup = el('div', 'settings__info-group');
-  notifyQuietGroup.append(notifyQuiet.row);
+  notifyQuietGroup.append(notifyQuiet.row, notifyCap.row, notifyGap.row);
   const notifySection = el('section', 'settings__notify-section');
   notifySection.append(notifyStatus,
     el('h3', 'settings__group-title', '系统通知'), notifyPermGroup,
     notifyPermHint,
     el('h3', 'settings__group-title', '她主动找你'), notifyCareGroup,
-    el('h3', 'settings__group-title', '安静时段'), notifyQuietGroup,
-    el('p', 'settings__hint',
-      '主动惦记的细项在陪伴设置里调，一处说了算；提醒和日程在贴身秘书里管。'));
+    el('h3', 'settings__group-title', '主动惦记的节奏'), notifyQuietGroup,
+    // 脚注收一行（R5 UI）
+    el('p', 'settings__hint', '细项在陪伴设置里调，提醒在贴身秘书里管。'));
   paintNotify = () => {
     // 只读状态行现读真值，点按去陪伴页拨开关（总闸只留一处）
     const careOn = notifyCare.settings().enabled;
@@ -1591,11 +1670,22 @@ export function mountSettings(root, props) {
     } catch { /* 读不到按关报，不编 */ }
     notifyGreetingRow.value.textContent = greetOn ? '开' : '关';
     notifyGreetingRow.value.hidden = false;
+    // 静默时段/上限/间隔现读真值（R5 体验顺手），不写死
+    try {
+      const cs = notifyCare.settings();
+      const hh = (h) => `${String(h).padStart(2, '0')}:00`;
+      notifyQuiet.val.textContent = `${hh(cs.quietStart)}–${hh(cs.quietEnd)}`;
+      notifyCap.val.textContent = `${cs.dailyCap} 条`;
+      const gapH = cs.minGapMs / 3600000;
+      notifyGap.val.textContent = gapH >= 1
+        ? `${Number.isInteger(gapH) ? gapH : gapH.toFixed(1)} 小时`
+        : `${Math.round(cs.minGapMs / 60000)} 分钟`;
+    } catch { /* 读不到留空，不编 */ }
     // 系统通知权限真状态：原生桥 permissionStatus 现查；
     // 无桥（网页版）明说不可用，不假报已允许。
     const native = globalThis.Capacitor?.Plugins?.Secretary;
     if (!native?.permissionStatus) {
-      notifyPermRow.value.textContent = '网页版不可用';
+      notifyPermRow.value.textContent = '装 App 后可看';
       notifyPermRow.value.hidden = false;
       notifyPermHint.hidden = true;
       return;
@@ -1613,6 +1703,14 @@ export function mountSettings(root, props) {
   };
   paintNotify();
   const notifyPage = subPage('notify', '新消息通知', [notifySection]);
+  // 去系统设置开完回来自动刷新（R5 体验）：承诺了就接上，
+  // 不让用户退出重进才看到新状态。
+  const refreshNotifyOnResume = () => {
+    if (!document.hidden && currentView === 'notify') paintNotify();
+  };
+  document.addEventListener('visibilitychange', refreshNotifyOnResume, { signal });
+  window.addEventListener('focus', refreshNotifyOnResume, { signal });
+  window.addEventListener('pageshow', refreshNotifyOnResume, { signal });
 
   // 声音页：自动朗读真开关 + 真试听
   const voiceStatus = el('p', 'settings__hint');
@@ -1947,6 +2045,8 @@ export function mountSettings(root, props) {
   return {
     update(nextProps) {
       const next = nextProps || {};
+      const hostChanged = 'connectState' in next
+        && next.connectState !== p.connectState;
       p = { ...p, ...next };
       if (next.theme && next.theme !== theme) applyTheme(next.theme, false);
       if (typeof next.privateMode === 'boolean' && next.privateMode !== privateMode) {
@@ -1970,6 +2070,8 @@ export function mountSettings(root, props) {
       syncState.adoptStore(next.sync);
       renderStorageSub();
       paintProfile();
+      // 主机连上/掉线时右值即时跟上（R6 三态），不等人退出重进
+      if (hostChanged) { paintSettingsValues(); paintAccount(); }
     },
     destroy() {
       if (globalThis.__saOpenMeView === openMeView) delete globalThis.__saOpenMeView;

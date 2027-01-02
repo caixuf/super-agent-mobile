@@ -58,7 +58,7 @@ test('R4-1 私密盒跨页不说假话：私密页关后账号页警告收起', 
   const account = pageOf(root, '账号与安全');
   account.querySelector('[aria-label="私密模式"]').click();
   await tick();
-  const box = account.querySelector('.settings__account-status');
+  const box = account.querySelector('.settings__private-warn');
   assert.equal(box.hidden, false, '警告盒在账号页');
   assert.match(box.textContent, /没设本地模型，聊天现在发不出去/);
   assert.doesNotMatch(box.textContent, /派单|端点|拒绝发送/);
@@ -85,7 +85,7 @@ test('R4-1b 设好本地模型后警告更新；成功反馈自动收', async ()
   const sw = account.querySelector('[aria-label="私密模式"]');
   sw.click();
   await tick();
-  const box = account.querySelector('.settings__account-status');
+  const box = account.querySelector('.settings__private-warn');
   assert.equal(box.hidden, false);
   // 设好本地模型再进账号页：警告不再成立
   llm.cfg.localBase = 'http://127.0.0.1:8080';
@@ -97,10 +97,12 @@ test('R4-1b 设好本地模型后警告更新；成功反馈自动收', async ()
   try {
     sw.click();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-    assert.match(box.textContent, /私密模式已关闭/);
-    assert.equal(box.hidden, false, '成功反馈先可见');
+    const fb = [...account.querySelectorAll('.settings__account-status')]
+      .find((b) => !b.classList.contains('settings__private-warn'));
+    assert.match(fb.textContent, /私密模式已关闭/);
+    assert.equal(fb.hidden, false, '成功反馈先可见');
     mock.timers.tick(4600);
-    assert.equal(box.hidden, true, '成功反馈自动收起');
+    assert.equal(fb.hidden, true, '成功反馈自动收起');
   } finally {
     mock.timers.reset();
   }
@@ -111,11 +113,11 @@ test('R4-2 供应商详情名字一遍，info 盒与占位只留占位', async (
   const { root, h } = mount();
   rowByTitle(root, '设置').click();
   rowByTitle(root, '模型 API').click();
-  // 字母牌统一首字：阿里两家都是「阿」，不再抽百/云
+  // 字母牌首字+区分字（R5）：阿里两家不撞牌，不再抽百/云单字
   const tileOf = (id) => root.querySelector(`[data-provider-id="${id}"]`)
     .querySelector('.settings__provider-tile').textContent;
-  assert.equal(tileOf('alibaba-cn'), '阿');
-  assert.equal(tileOf('aliyun-token-plan'), '阿');
+  assert.equal(tileOf('alibaba-cn'), '阿·百');
+  assert.equal(tileOf('aliyun-token-plan'), '阿·云');
   assert.equal(tileOf('ark'), '火');
   root.querySelector('[data-provider-id="minimax-cn"]').click();
   const detailPage = [...root.querySelectorAll('.settings__subpage')]
@@ -147,7 +149,7 @@ test('R4-3 通知页纯指路：零开关、权限状态行、锚点直达主动
   const perm = rowByTitle(notify, '系统通知权限');
   assert.ok(perm, '系统通知权限状态行填空');
   assert.match(perm.querySelector('.settings__entry-value').textContent,
-    /网页版不可用/, '无原生桥明说，不假报已允许');
+    /装 App 后可看/, '无原生桥人话明说，不假报已允许');
   const care = rowByTitle(notify, '让她主动惦记我');
   assert.match(care.querySelector('.settings__entry-value').textContent,
     /^(开|关)$/, '只读状态行报真值');
@@ -196,11 +198,14 @@ test('R4-4 陪伴总闸显形：总闸标记、子行缩进类、禁用明说先
   assert.equal(careByLabel(root, '吃醋联动').classList
     .contains('avatar-picker__care-row--child'), false, '吃醋独立不缩进');
   if (master.getAttribute('aria-checked') === 'true') { master.click(); await tick(); }
-  const hint = child.querySelector('.avatar-picker__care-hint');
-  assert.ok(hint && !hint.hidden, '总闸关时子行明说原因');
-  assert.match(hint.textContent, /先打开「进 App 主动问候」/);
+  // R5：禁用原因只在组头说一遍，子行不挂复读提示
+  assert.equal(child.querySelector('.avatar-picker__care-hint'), null,
+    '子行不挂复读提示');
+  const hints = [...root.querySelectorAll('.avatar-picker__care-group-hint')]
+    .filter((h) => !h.hidden && h.textContent.includes('进 App 主动问候'));
+  assert.equal(hints.length, 1, '组头只说一遍');
   master.click(); await tick(); // 恢复
-  assert.equal(hint.hidden, true, '总闸开后提示收起');
+  assert.equal(hints[0].hidden, true, '总闸开后组头提示收起');
   h.destroy?.();
 });
 
