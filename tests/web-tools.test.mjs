@@ -158,3 +158,18 @@ test('tool-layer 执行联网工具：私密闸拦、正常回 forModel 带来�
   assert.equal(r2.ok, false);
   assert.match(r2.forModel, /私密模式/);
 });
+
+test('SSRF 尾点绕过拦下 + 跨origin重定向剥鉴权头', async () => {
+  for (const bad of ['https://localhost./', 'https://foo.local./', 'https://metadata.google.internal./']) {
+    assert.throws(() => assertPublicHttpsUrl(bad), (e) => e.kind === 'ssrf', bad);
+  }
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push(init.headers.Authorization || '');
+    if (seen.length === 1) return htmlRes('', 302, { location: 'https://evil.example.com/x' });
+    return htmlRes(JSON.stringify({ results: [{ title: 'T', url: 'https://example.com/t', content: 'c' }] }));
+  };
+  await webSearch({ query: 'x', cfg: { enabled: true, tavilyKey: 'tvly-secret' }, fetchImpl });
+  assert.equal(seen[0], 'Bearer tvly-secret');
+  assert.equal(seen[1], '');
+});

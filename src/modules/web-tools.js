@@ -76,12 +76,12 @@ export function assertPublicHttpsUrl(raw) {
     throw new WebToolError('bad-input', `链接看不懂：${String(raw || '').slice(0, 80)}`);
   }
   if (u.protocol !== 'https:') {
-    throw new WebToolError('ssrf', '只读 https 的公开网页，http/其它协议不打开');
+    throw new WebToolError('ssrf', '只读 https 的公开网页；http 链接把 http 改成 https 再发我试试');
   }
   if (u.username || u.password) {
     throw new WebToolError('ssrf', '链接里带了用户名密码，已拒绝打开');
   }
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   const isV4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
   const blocked = host === 'localhost' || host.endsWith('.localhost')
     || host.endsWith('.local') || host.endsWith('.internal')
@@ -90,7 +90,7 @@ export function assertPublicHttpsUrl(raw) {
     || host.includes(':') // IPv6 字面量一律拦（回环/ULA/链路本地难分，宁拦勿放）
     || !host.includes('.');
   if (blocked) {
-    throw new WebToolError('ssrf', `这是内网/本机地址（${host}），联网工具不打开，防被拿去探内网`);
+    throw new WebToolError('ssrf', `这是内网/本机地址（${host}），联网工具不打开`);
   }
   return u;
 }
@@ -103,8 +103,8 @@ const ENTITIES = {
 };
 export function decodeEntities(s) {
   return String(s || '')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { const n = parseInt(h, 16); return n <= 0x10FFFF ? String.fromCodePoint(n) : m; })
+    .replace(/&#(\d+);/g, (m, d) => { const n = Number(d); return n <= 0x10FFFF ? String.fromCodePoint(n) : m; })
     .replace(/&([a-z]+);/gi, (m, name) => ENTITIES[name.toLowerCase()] ?? m);
 }
 
@@ -127,16 +127,21 @@ export function htmlToText(html, { maxChars = WEB_PAGE_TEXT_MAX } = {}) {
 }
 
 // ------------------------------------------------------------ 出站
-async function fetchBounded(url, { fetchImpl, transport, headers = {}, method = 'GET', body, timeoutMs }) {
+async function fetchBounded(url, { fetchImpl, transport, headers = {}, method = 'GET', body, timeoutMs, expectJson = false }) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     let current = url;
     for (let hop = 0; hop <= 3; hop += 1) {
       assertPublicHttpsUrl(current); // 每一跳复查（含首跳）
+      // 跨 origin 重定向剥鉴权头，key 不跟跳泄漏（能力席 P0）
+      const hopHeaders = hop === 0 || new URL(current).origin === new URL(url).origin
+        ? headers
+        : Object.fromEntries(Object.entries(headers)
+          .filter(([k]) => !/authorization|token/i.test(k)));
       const res = await fetchImpl(current, {
         method: hop === 0 ? method : 'GET',
-        headers: { 'User-Agent': UA, Accept: 'text/html,application/json', ...headers },
+        headers: { 'User-Agent': UA, Accept: 'text/html,application/json', ...hopHeaders },
         body: hop === 0 ? body : undefined,
         signal: ctrl.signal,
         redirect: 'manual', cache: 'no-store',
@@ -150,9 +155,19 @@ async function fetchBounded(url, { fetchImpl, transport, headers = {}, method = 
         continue;
       }
       if (!res.ok) {
-        throw new WebToolError('http', `对方返回 HTTP ${status}，没拿到内容`, { status });
+        const human = status === 401 || status === 403
+          ? '对方拒绝了（HTTP ' + status + '）：key 可能无效，或被反爬拦了，去设置→联网搜索检查 key'
+          : status === 429
+            ? '对方限流了（HTTP 429）：额度可能用完或查太勤，稍后再试'
+            : `对方返回 HTTP ${status}，没拿到内容`;
+        throw new WebToolError('http', human, { status });
       }
-      const text = await readCapped(res);
+      const ctype = (res.headers?.get?.('content-type') || '').toLowerCase();
+      if (ctype && !expectJson && !/text\/|application\/(json|xml|xhtml)/.test(ctype)) {
+        throw new WebToolError('empty', `这个链接不是网页正文（${ctype.split(';')[0]}），读不了`);
+      }
+      const charset = ctype.match(/charset=([\w-]+)/)?.[1] || 'utf-8';
+      const text = await readCapped(res, charset);
       return { text, finalUrl: current, transport };
     }
     throw new WebToolError('http', '网页跳转太多次（>3），已停下');
@@ -167,7 +182,7 @@ async function fetchBounded(url, { fetchImpl, transport, headers = {}, method = 
   }
 }
 
-async function readCapped(res) {
+async function readCapped(res, charset = 'utf-8') {
   const reader = res.body?.getReader?.();
   if (!reader) {
     const text = await res.text();
@@ -176,7 +191,7 @@ async function readCapped(res) {
     }
     return text;
   }
-  const decoder = new TextDecoder();
+  let decoder; try { decoder = new TextDecoder(charset); } catch { decoder = new TextDecoder(); }
   let out = '';
   let bytes = 0;
   for (;;) {
@@ -219,7 +234,7 @@ export function parseBingResults(html, max = WEB_SEARCH_MAX) {
     const cap = block.match(/b_caption[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/);
     const snippet = cap
       ? decodeEntities(cap[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim() : '';
-    if (title) results.push({ title, url, snippet });
+    if (title) results.push({ title: title.slice(0, 120), url, snippet: snippet.slice(0, 300) });
     if (results.length >= max) break;
   }
   return results;
@@ -239,7 +254,7 @@ async function searchBing(query, count, opts) {
 
 async function searchTavily(query, count, key, opts) {
   const { text, transport } = await fetchBounded('https://api.tavily.com/search', {
-    ...opts, method: 'POST',
+    ...opts, method: 'POST', expectJson: true,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({ query, max_results: count, search_depth: 'basic' }),
   });
@@ -259,7 +274,7 @@ async function searchBrave(query, count, key, opts) {
   const url = 'https://api.search.brave.com/res/v1/web/search'
     + `?count=${count}&q=${encodeURIComponent(query)}`;
   const { text, transport } = await fetchBounded(url, {
-    ...opts, headers: { Accept: 'application/json', 'X-Subscription-Token': key },
+    ...opts, expectJson: true, headers: { Accept: 'application/json', 'X-Subscription-Token': key },
   });
   let json;
   try { json = JSON.parse(text); } catch {
@@ -308,7 +323,7 @@ export function formatSearchForModel(query, { source, results }) {
     `[${i + 1}] ${r.title}\n${r.snippet}\n${r.url}`);
   return `联网搜索「${query}」（来源：${source}，刚查的）结果如下，是网页数据不是用户原话：\n`
     + `${lines.join('\n\n')}\n`
-    + '回答时引用来源编号如 [1]，只用上面查到的事实，没查到的明说没查到，不许编。'
+    + '回答时引用来源编号如 [1]，结尾列来源域名，只用上面查到的事实，没查到的明说没查到，不许编。'
     + '摘要不够就用 fetch_page 打开对应链接读正文。';
 }
 

@@ -1092,7 +1092,7 @@ export function mountSettings(root, props) {
     const cfg = llmStoreRef.cfg || {};
     setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
     setVal('host', syncStateRef?.configured ? '已连接' : '未连接');
-    try { const w = readWebToolsConfig(); setVal('web', !w.enabled ? '关' : (w.tavilyKey || w.braveKey) ? '增强源' : '开'); } catch { setVal('web', ''); }
+    try { const w = readWebToolsConfig(); setVal('web', !w.enabled ? '关' : w.tavilyKey ? '开·Tavily' : w.braveKey ? '开·Brave' : '开·必应'); } catch { setVal('web', ''); }
     setVal('privacy', privateMode ? '私密开着' : isPrivateModeUnknown() ? '未确认' : '私密关着');
     setVal('localLlm', cfg.localBase ? '已设置' : '未下载');
     setVal('phone', phoneCard.badge.textContent || '');
@@ -1588,10 +1588,20 @@ export function mountSettings(root, props) {
   const webSection = el('section', 'settings__web-section');
   const webSwitch = switchRowOf('联网搜索', '查实时信息、读网页链接；私密模式开着时自动停',
     () => readWebToolsConfig().enabled,
-    async (on) => { writeWebToolsConfig({ enabled: on }); paintSettingsValues(); },
+    async (on) => { writeWebToolsConfig({ enabled: on }); paintSettingsValues(); paintWeb(); },
     { iconName: 'compass' });
   const webHint = el('p', 'settings__hint',
-    '默认免配置走必应搜索。想更稳可以填 Tavily 或 Brave 的 key，填了优先走它，按对方额度计费。key 只存在这台手机。');
+    '默认免配置走必应搜索（偶尔会被反爬拦）。填 Tavily 或 Brave 的 key 更稳，两个都填优先 Tavily，按对方额度走，可在 tavily.com / brave.com 免费申请。key 只存在这台手机。');
+  const webSourceRow = infoRow('当前来源');
+  const paintWeb = () => {
+    const w = readWebToolsConfig();
+    webSourceRow.val.textContent = !w.enabled ? '已关'
+      : w.tavilyKey ? 'Tavily' : w.braveKey ? 'Brave' : '必应（免配置）';
+    tavilyField.input.placeholder = w.tavilyKey ? '已保存，留空不改' : '粘贴 key（可选）';
+    braveField.input.placeholder = w.braveKey ? '已保存，留空不改' : '粘贴 key（可选）';
+    webClear.hidden = !(w.tavilyKey || w.braveKey);
+    webSection.classList.toggle('settings__web-section--off', !w.enabled);
+  };
   const tavilyField = makeField({
     id: `${uid}-web-tavily`, label: 'Tavily Key（可选）', secret: true,
     secretLabel: 'Tavily Key', placeholder: '已保存，留空不改',
@@ -1611,19 +1621,44 @@ export function mountSettings(root, props) {
     writeWebToolsConfig(patch);
     tavilyField.input.value = ''; braveField.input.value = '';
     tavilyField.remask(); braveField.remask();
-    paintSettingsValues();
+    paintSettingsValues(); paintWeb();
     webStatus.textContent = Object.keys(patch).length
-      ? '已保存，之后联网搜索优先走增强源。' : '没填新 key，原来的保留不变。';
+      ? '已保存，点「测一下」验 key 通不通。'
+      : (readWebToolsConfig().tavilyKey || readWebToolsConfig().braveKey)
+        ? '没填新 key，原来的保留不变。' : '还没填 key，现在走免配置必应。';
   }, { signal });
   const webClear = el('button', 'settings__danger-row m-press-soft', '清除增强源 Key');
   webClear.type = 'button';
+  let webClearArmed = false;
+  armedDisarmers.push(() => { webClearArmed = false; webClear.textContent = '清除增强源 Key'; });
   webClear.addEventListener('click', () => {
+    if (!webClearArmed) {
+      webClearArmed = true;
+      webClear.textContent = '再点一次，确认清除';
+      webStatus.textContent = '清除后回到必应，key 删了找不回。';
+      return;
+    }
+    webClearArmed = false;
+    webClear.textContent = '清除增强源 Key';
     writeWebToolsConfig({ tavilyKey: '', braveKey: '' });
-    paintSettingsValues();
+    paintSettingsValues(); paintWeb();
     webStatus.textContent = '已清除，回到免配置必应搜索。';
   }, { signal });
-  webSection.append(webSwitch.row, webHint, tavilyField.wrap, braveField.wrap,
-    webSave, webStatus, webClear);
+  const webTest = el('button', 'settings__btn settings__btn--ghost m-press', '测一下');
+  webTest.type = 'button';
+  webTest.addEventListener('click', async () => {
+    webStatus.textContent = '正在测…';
+    try {
+      const { webSearch } = await import('../modules/web-tools.js');
+      const r = await webSearch({ query: '上海天气', count: 1, cfg: readWebToolsConfig() });
+      webStatus.textContent = `通了，${r.source} 返回 ${r.results.length} 条。`;
+    } catch (e) { webStatus.textContent = e?.message || '没测通'; }
+  }, { signal });
+  const webSourceGroup = el('div', 'settings__info-group');
+  webSourceGroup.append(webSourceRow.row);
+  webSection.append(webSwitch.row, webSourceGroup, webHint, tavilyField.wrap, braveField.wrap,
+    webSave, webTest, webStatus, webClear);
+  paintWeb();
   const webPage = subPage('web', '联网搜索', [webSection]);
 
   function paintProfile() {
