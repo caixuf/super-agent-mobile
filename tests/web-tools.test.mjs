@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 const {
   webSearch, fetchPage, parseBingResults, htmlToText,
   assertPublicHttpsUrl, readWebToolsConfig, writeWebToolsConfig,
-  formatSearchForModel, WebToolError,
+  formatSearchForModel, WebToolError, assessSearchResults, queryTerms,
 } = await import('../src/modules/web-tools.js');
 const { TOOL_REGISTRY, validateToolCall, toolPromptSection, createToolLayer } =
   await import('../src/modules/tool-layer.js');
@@ -96,9 +96,11 @@ test('Exa keyless 限流回落必应并明说', async () => {
   };
   const r = await webSearch({ query: '上海天气', cfg: { enabled: true }, fetchImpl });
   assert.equal(r.source, '必应');
-  assert.match(r.fallbackNote, /换了个搜索源/);
+  assert.match(r.fallbackNote, /查得太勤被限住了，换了条路查/);
   assert.ok(!/\bExa\b|必应|Tavily|Brave|供应商/.test(formatSearchForModel('上海天气', r)));
-  assert.equal(r.results.length, 2);
+  // 质量闸：第二条与查询零重叠被剔，只留相关条
+  assert.equal(r.results.length, 1);
+  assert.match(r.results[0].title, /上海天气预报/);
 });
 
 test('填 Bocha key 走博查，summary 进摘要', async () => {
@@ -257,4 +259,50 @@ test('SSRF 尾点绕过拦下 + 跨origin重定向剥鉴权头', async () => {
   await webSearch({ query: 'x', cfg: { enabled: true, tavilyKey: 'tvly-secret' }, fetchImpl });
   assert.equal(seen[0], 'Bearer tvly-secret');
   assert.equal(seen[1], '');
+});
+
+test('质量闸：查天气出 Gmail 页全剔，拟人明说没查到不硬塞', async () => {
+  const junkBing = `<ol id="b_results">
+<li class="b_algo"><div class="b_algoheader"><a href="https://mail.google.com/mail/u/0/">Gmail</a></div>
+<div class="b_caption"><p>Sign in to Gmail</p></div></li>
+<li class="b_algo"><div class="b_algoheader"><a href="https://accounts.google.com/ServiceLogin">Google Accounts</a></div>
+<div class="b_caption"><p>Sign in</p></div></li></ol>`;
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('mcp.exa.ai')) {
+      const body = JSON.parse(init.body);
+      if (body.method === 'initialize') return htmlRes(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }));
+      if (body.method === 'notifications/initialized') return htmlRes('', 202);
+      return htmlRes(JSON.stringify({ jsonrpc: '2.0', id: body.id,
+        error: { code: -32000, message: "You've hit Exa's free MCP rate limit." } }));
+    }
+    return htmlRes(junkBing);
+  };
+  await assert.rejects(
+    webSearch({ query: '上海今天天气怎么样', cfg: { enabled: true }, fetchImpl }),
+    (e) => e.kind === 'empty' && /没查到靠谱的/.test(e.message)
+      && !/Exa|必应|Gmail|供应商/.test(e.message),
+  );
+});
+
+test('质量闸单元：词重叠/垃圾域名/问邮箱本身不误杀', () => {
+  assert.ok(queryTerms('上海今天天气怎么样').includes('上海'));
+  assert.ok(!queryTerms('上海今天天气怎么样').includes('今天'));
+  const mixed = assessSearchResults('上海天气', [
+    { title: '上海天气预报', url: 'https://weather.com.cn/x', snippet: '多云' },
+    { title: 'Gmail', url: 'https://mail.google.com/', snippet: 'Sign in' },
+    { title: '无关页', url: 'https://example.com/z', snippet: '别的' },
+  ], { strict: true });
+  assert.equal(mixed.kept.length, 1);
+  assert.equal(mixed.dropped.length, 2);
+  const asksMail = assessSearchResults('gmail邮箱登录', [
+    { title: 'Gmail 登录', url: 'https://mail.google.com/', snippet: 'gmail' },
+  ], { strict: true });
+  assert.equal(asksMail.kept.length, 1);
+  // 主源非 strict：语义结果零词重叠不误杀，垃圾域名仍剔
+  const semantic = assessSearchResults('英伟达股价', [
+    { title: 'NVIDIA stock price', url: 'https://finance.example.com/nvda', snippet: 'shares rose' },
+    { title: 'Gmail', url: 'https://mail.google.com/', snippet: 'Sign in' },
+  ]);
+  assert.equal(semantic.kept.length, 1);
+  assert.match(semantic.kept[0].title, /NVIDIA/);
 });

@@ -384,6 +384,70 @@ async function searchExa(query, count, cfg, opts) {
   return { source: cfg.exaKey ? 'Exa' : 'Exa（免配置）', results, transport: client.transport };
 }
 
+// ------------------------------------------------------------ 质量闸
+// 降级源（必应抓取）会返回与查询无关的垃圾页（实锤：查天气出
+// Gmail 页），硬塞模型只会编。闸：标题/摘要与查询词重叠才算
+// 相关；登录/邮箱类域名除非查询本身在问它一律剔。主源（Exa
+// 语义/key 源）只剔垃圾域名，不拿词重叠误杀语义结果。
+const QUERY_STOP_BIGRAMS = new Set([
+  '今天', '明天', '昨天', '现在', '最新', '怎么', '什么', '请问',
+  '帮我', '查查', '一下', '多少', '哪里', '是谁', '有没有', '可以',
+  '告诉', '知道', '看看', '这个', '那个', '的是', '了吗', '呢吗',
+]);
+export function queryTerms(query) {
+  const q = String(query || '').toLowerCase();
+  const terms = new Set();
+  for (const w of q.match(/[a-z0-9][a-z0-9.+-]{1,}/g) || []) terms.add(w);
+  for (const run of q.match(/[\u4e00-\u9fff]+/g) || []) {
+    if (run.length <= 3) { if (!QUERY_STOP_BIGRAMS.has(run)) terms.add(run); continue; }
+    for (let i = 0; i + 2 <= run.length; i += 1) {
+      const bg = run.slice(i, i + 2);
+      if (!QUERY_STOP_BIGRAMS.has(bg)) terms.add(bg);
+    }
+  }
+  return [...terms];
+}
+
+const JUNK_HOSTS = [
+  'mail.google.com', 'accounts.google.com', 'outlook.live.com',
+  'login.microsoftonline.com', 'login.yahoo.com', 'mail.yahoo.com',
+  'passport.baidu.com', 'accounts.qq.com',
+];
+function isJunkResult(query, r) {
+  let host = ''; let path = '';
+  try { const u = new URL(r.url); host = u.hostname.toLowerCase(); path = u.pathname.toLowerCase(); } catch { return true; }
+  const q = String(query || '').toLowerCase();
+  const asksIt = q.includes('gmail') || q.includes('邮箱') || q.includes('登录')
+    || q.includes('outlook') || q.includes('yahoo');
+  if (asksIt) return false;
+  if (JUNK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return true;
+  if (/\/(login|signin|sign-in|accounts)(\/|$)/.test(path)) return true;
+  return false;
+}
+
+export function assessSearchResults(query, results, { strict = false } = {}) {
+  const terms = queryTerms(query);
+  const kept = []; const dropped = [];
+  for (const r of results || []) {
+    if (isJunkResult(query, r)) { dropped.push(r); continue; }
+    if (strict && terms.length) {
+      const hay = `${r.title || ''} ${r.snippet || ''} ${r.url || ''}`.toLowerCase();
+      if (!terms.some((t) => hay.includes(t))) { dropped.push(r); continue; }
+    }
+    kept.push(r);
+  }
+  return { kept, dropped };
+}
+
+function gateResults(query, r, { strict = false } = {}) {
+  const { kept } = assessSearchResults(query, r.results, { strict });
+  if (!kept.length) {
+    throw new WebToolError('empty',
+      `我查了，没查到靠谱的「${query}」结果，换个说法或者过会儿再让我查`);
+  }
+  return { ...r, results: kept };
+}
+
 /**
  * 联网搜索。cfg: {enabled, exaKey, tavilyKey, braveKey, bochaKey, privateMode}
  * 链：填 key 源优先（Tavily>Brave>Bocha>Exa key，失败明说）→
@@ -397,15 +461,19 @@ export async function webSearch({ query, count = 5, cfg = {}, fetchImpl, timeout
   guard(cfg);
   const n = Math.min(Math.max(Math.floor(count) || 5, 1), WEB_SEARCH_MAX);
   const opts = { ...outbound(fetchImpl), timeoutMs };
-  if (cfg.tavilyKey) return searchTavily(q, n, cfg.tavilyKey, opts);
-  if (cfg.braveKey) return searchBrave(q, n, cfg.braveKey, opts);
-  if (cfg.bochaKey) return searchBocha(q, n, cfg.bochaKey, opts);
-  if (cfg.exaKey) return searchExa(q, n, cfg, opts);
+  if (cfg.tavilyKey) return gateResults(q, await searchTavily(q, n, cfg.tavilyKey, opts));
+  if (cfg.braveKey) return gateResults(q, await searchBrave(q, n, cfg.braveKey, opts));
+  if (cfg.bochaKey) return gateResults(q, await searchBocha(q, n, cfg.bochaKey, opts));
+  if (cfg.exaKey) return gateResults(q, await searchExa(q, n, cfg, opts));
   try {
-    return await searchExa(q, n, cfg, opts);
+    return gateResults(q, await searchExa(q, n, cfg, opts));
   } catch (exaErr) {
-    const r = await searchBing(q, n, opts);
-    return { ...r, fallbackNote: '换了个搜索源' };
+    const limited = /限流/.test(String(exaErr?.message || ''));
+    const r = gateResults(q, await searchBing(q, n, opts), { strict: true });
+    return {
+      ...r,
+      fallbackNote: limited ? '刚才查得太勤被限住了，换了条路查' : '换了条路查',
+    };
   }
 }
 
