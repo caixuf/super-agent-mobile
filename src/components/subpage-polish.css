@@ -1567,9 +1567,9 @@ p.settings__status-card{margin:14px}
 .settings__web-section{margin:0 14px}
 .settings__web-section .settings__switch-row{background:var(--surface);border-radius:14px;padding:0 14px;border-top:0}
 .settings__web-section .settings__field{background:var(--surface);border-radius:14px;padding:10px 14px;margin-top:10px}
-.settings__web-section .settings__cta{width:100%;margin:14px 0 8px;border-radius:14px;background:#111;color:#fff;min-height:50px}
+.settings__web-section .settings__cta{width:100%;margin:14px 0 8px;border-radius:14px;background:var(--text);color:var(--surface);min-height:50px}
 .settings__web-section .settings__danger-row{width:100%;margin-top:6px}
-.settings__web-section--off .settings__field,.settings__web-section--off .settings__cta{opacity:.45;pointer-events:none}
+.settings__web-section--off .settings__field,.settings__web-section--off .settings__cta{opacity:.45}
 
 /* ===== 设置 R5 必须修（2027-01-02 双席复评 UI8.8顶封/体验8.8）=====
    组头一句禁用提示、暂停钮降权、字母牌区分字、警告独立盒、
