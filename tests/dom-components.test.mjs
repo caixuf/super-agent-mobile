@@ -163,6 +163,29 @@ test('states confirmDialog：危险默认聚焦取消，Esc 归还焦点', async
   assert.equal(document.activeElement, opener, '关闭后焦点归还打开者');
 });
 
+test('states confirmDialog：note 小字行可选渲染，不传不渲染', async () => {
+  freshPhone();
+  const pending = states.confirmDialog({
+    title: '想看我现在的样子吗？', body: '我现在就拍给你看，等我一下下。',
+    note: '生图约 ¥0.143/张', okLabel: '发给我看', cancelLabel: '先不要',
+  });
+  await new Promise(r => setTimeout(r, 0));
+  const dlg = document.body.querySelector('.states-dialog');
+  const note = dlg.querySelector('.states-dialog__note');
+  assert.ok(note, 'note 小字行已渲染');
+  assert.equal(note.textContent, '生图约 ¥0.143/张');
+  assert.match(note.getAttribute('style') || '', /font-size:0\.75rem/);
+  dlg.querySelector('[data-action="ok"]').click();
+  assert.equal(await pending, true);
+
+  const plain = states.confirmDialog({ title: '确认？', body: '正文' });
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(document.body.querySelector('.states-dialog__note'), null,
+    '不传 note 不渲染小字行');
+  document.body.querySelector('.states-dialog [data-action="cancel"]').click();
+  assert.equal(await plain, false);
+});
+
 test('chat-stream 流式增量经 rAF 合并不重建气泡（M10 核心链路）', async () => {
   freshPhone();
   dom.localStorage.clear();

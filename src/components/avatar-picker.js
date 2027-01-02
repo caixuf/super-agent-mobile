@@ -240,10 +240,10 @@ export function mountAvatarPicker(root, props = {}) {
   }
   function feeText() {
     const cap = capability();
-    if (!cap.supported) return cap.reason || '当前供应商不支持生图，可改用上传。';
+    if (!cap.supported) return cap.reason || '现在配的生图服务还不能生图，可改用上传。';
     const cost = deps.estimate(genCount, imageGenCfg());
-    const costTx = Number.isFinite(cost) ? `约 ¥${cost}` : '按供应商计费';
-    return `用你已配置的供应商图像模型生成 ${genCount} 张，${costTx}（1K），图片只存手机本地。`;
+    const costTx = Number.isFinite(cost) ? `约 ¥${cost}` : '费用按你配的生图服务算';
+    return `用你配的生图服务生成 ${genCount} 张，${costTx}，图片只存手机本地。`;
   }
   function paintGen() {
     for (const b of countBtns) {
@@ -257,7 +257,7 @@ export function mountAvatarPicker(root, props = {}) {
     genBtn.disabled = generating || !capability().supported;
     confirmRow.hidden = !confirmArmed || generating;
     if (confirmArmed) {
-      confirmTx.textContent = `${feeText()}确认后立即调用并计费，生成失败以供应商实际扣费为准。`;
+      confirmTx.textContent = `${feeText()}确认后就开始生成。`;
     }
   }
   genBtn.addEventListener('click', () => {
@@ -309,13 +309,13 @@ export function mountAvatarPicker(root, props = {}) {
         const raw = typeof img === 'string' ? img : img?.dataUrl || img?.src || img?.url || '';
         if (raw) srcs.push(await compressGenerated(raw));
       }
-      if (!srcs.length) throw new Error('供应商没返回图片，没存上任何图');
+      if (!srcs.length) throw new Error('图片没生成出来，没存上任何图');
       if (mode === 'user') {
         store.setUserGenerated(srcs[0]);
-        say(`头像已生成并换好${result?.costCny ? `（约 ¥${result.costCny}）` : ''}`, 'ok');
+        say('头像已生成并换好', 'ok');
       } else {
         store.addGenerated(srcs, { prompt, select: false });
-        say(`生成了 ${srcs.length} 张，已存进图集，点一张启用${result?.costCny ? `（约 ¥${result.costCny}）` : ''}`, 'ok');
+        say(`生成了 ${srcs.length} 张，已存进图集，点一张启用`, 'ok');
       }
     } catch (e) {
       say(e?.message || '生成失败，可改用上传', 'error');
@@ -329,13 +329,13 @@ export function mountAvatarPicker(root, props = {}) {
   // 同意硬闸三层：①未勾选同意，上传/生成按钮禁用；②点击生成时
   // 代码复查勾选；③store.setPhotoSource 无 consent:true 拒绝入账。
   // 不提供绕过入口。原图与生成图只存手机本地；生成那一刻照片作
-  // 参考图发给用户自己配置的模型供应商（edits），文案明说。
+  // 参考图发给用户自己配的生图服务（edits），文案明说。
   // 生成图 origin='photo' 标注 AI 生成，可一键彻底删除（原图+生成图）。
   // 多状态一套：idle/thinking/speaking/happy。逐状态单独调用、
   // 每状态 n=1——旧法一条提示词写「四种状态各一张」+ 一次 n=4，
   // 模型把四状态理解成同一画面内容，实测每张都是双人拼图。
   // 拆开后每条提示词只描述一种状态，并明说单人/不拼图。
-  // 总张数仍 4、按张计费，费用不变。
+  // 总张数仍 4，费用不变。
   const PHOTO_GEN_STATES = [
     { id: 'idle', label: '待机微笑', prompt: '待机状态，神情放松，轻轻微笑' },
     { id: 'thinking', label: '思考', prompt: '思考状态，表情若有所思' },
@@ -351,7 +351,7 @@ export function mountAvatarPicker(root, props = {}) {
   const photoIntro = el('p', 'avatar-picker__photo-intro',
     '上传一张照片，生成只属于你的助理形象：多状态图（待机/思考/说话/开心）'
     + ' + 活形象动效，生成图会标注「AI 生成」。原图与生成图只存手机本地，'
-    + '不上传我们的服务器；生成时照片会作为参考图发给你自己配置的模型供应商。'
+    + '不上传我们的服务器；生成时照片会作为参考图发给你配的生图服务。'
     + '随时可一键彻底删除原图与生成图。');
   const consentLabel = el('label', 'avatar-picker__consent');
   const consentCheck = el('input');
@@ -410,12 +410,12 @@ export function mountAvatarPicker(root, props = {}) {
     const cap = capability();
     const cost = deps.estimate(PHOTO_GEN_COUNT, imageGenCfg());
     photoFee.textContent = !cap.supported
-      ? (cap.reason || '当前供应商不支持生图，可改用上传。')
-      : `用你已配置的供应商图像模型生成 ${PHOTO_GEN_COUNT} 张多状态图`
-        + '（四种状态逐张单独调用、每张只画一个状态），'
-        + `${Number.isFinite(cost) ? `约 ¥${cost}` : '按供应商计费'}（1K，`
-        + '总费用与一次生成 4 张相同，不多收费），'
-        + '照片只在生成时作为参考图发给该供应商，图片只存手机本地。';
+      ? (cap.reason || '现在配的生图服务还不能生图，可改用上传。')
+      : `用你配的生图服务生成 ${PHOTO_GEN_COUNT} 张多状态图`
+        + '（四种状态逐张生成、每张只画一个状态），'
+        + `${Number.isFinite(cost) ? `约 ¥${cost}` : '费用按你配的生图服务算'}`
+        + '（和一次生成 4 张一样，不多花钱），'
+        + '照片只在生成时作为参考图发过去，图片只存手机本地。';
     photoGenBtn.disabled = !consented || !photo || photoGenerating || !cap.supported;
     photoGenBtn.textContent = photoGenerating ? '生成中…（可能要等一会儿）'
       : !consented ? '勾选同意确认后才能生成'
@@ -423,8 +423,7 @@ export function mountAvatarPicker(root, props = {}) {
           : `生成多状态形象（${PHOTO_GEN_COUNT} 张）`;
     photoConfirmRow.hidden = !photoConfirmArmed || photoGenerating;
     if (photoConfirmArmed) {
-      photoConfirmTx.textContent = `${photoFee.textContent}确认后立即调用并计费，`
-        + '生成失败以供应商实际扣费为准。';
+      photoConfirmTx.textContent = `${photoFee.textContent}确认后就开始生成。`;
     }
     photoDeleteBtn.hidden = !(photo || hasPhotoGen);
     photoDeleteBtn.textContent = photoDeleteArmed
@@ -482,8 +481,8 @@ export function mountAvatarPicker(root, props = {}) {
       let failedState = null;
       let failure = null;
       // 逐状态单独调用、每状态 n=1（防拼图，见 PHOTO_GEN_STATES）。
-      // 顺序调用：某个状态失败就停，不再继续扣后面的费；已生成
-      // 的是付过费的图，必须保存，不能整批丢弃。
+      // 顺序生成：某个状态失败就停，不再继续生成后面的；已生成
+      // 的图必须保存，不能整批丢弃。
       for (const [i, state] of PHOTO_GEN_STATES.entries()) {
         say(`正在按照片逐张生成多状态形象：第 ${i + 1}/${PHOTO_GEN_COUNT} 张`
           + `（${state.label}），图片回来后自动存进图集…`, 'busy');
@@ -501,7 +500,7 @@ export function mountAvatarPicker(root, props = {}) {
           const img = images[0];
           const raw = typeof img === 'string' ? img
             : img?.dataUrl || img?.src || img?.url || '';
-          if (!raw) throw new Error('供应商没返回图片');
+          if (!raw) throw new Error('图片没生成出来');
           // eslint-disable-next-line no-await-in-loop
           const src = await compressGenerated(raw);
           if (!src) throw new Error('生成的图片没处理成');
@@ -516,17 +515,16 @@ export function mountAvatarPicker(root, props = {}) {
       }
       totalCost = Math.round(totalCost * 1000) / 1000;
       if (!srcs.length) {
-        throw failure || new Error('供应商没返回图片，没存上任何图');
+        throw failure || new Error('图片没生成出来，没存上任何图');
       }
       store.addGenerated(srcs, { prompt: basePrompt, select: true, origin: 'photo' });
       if (failure) {
         say(`已生成 ${srcs.length}/${PHOTO_GEN_COUNT} 张并保存启用（AI 生成），`
           + `「${failedState.label}」没生成成：${failure?.message || '生成失败'}。`
-          + '已停下、后面的状态没有继续调用计费，可稍后重新生成补齐'
+          + '已停下、后面的状态没有继续生成，可稍后重新生成补齐'
           + `${totalCost ? `，本次约 ¥${totalCost}` : ''}`, 'error');
       } else {
-        say(`已生成 ${srcs.length} 张她的形象并启用（AI 生成，活形象动效已开）`
-          + `${totalCost ? `，约 ¥${totalCost}` : ''}`, 'ok');
+        say(`已生成 ${srcs.length} 张她的形象并启用（AI 生成，活形象动效已开）`, 'ok');
       }
     } catch (e) {
       say(e?.message || '生成失败，照片原图还在本地，可重试或彻底删除', 'error');
@@ -757,7 +755,7 @@ export function mountAvatarPicker(root, props = {}) {
   rows.setAttribute('aria-label', mode === 'user' ? '头像操作' : '形象操作');
   rows.append(
     actionRow('image', '上传图片', '方裁压缩后只存手机本地', () => fileInput.click()),
-    actionRow('sparkles', 'AI 生成她的形象', '用你的模型 API，费用确认后才生成', () => {
+    actionRow('sparkles', 'AI 生成她的形象', '用你配的模型，确认后才生成', () => {
       genSection.hidden = !genSection.hidden;
       if (!genSection.hidden) {
         if (!promptInput.value.trim()) {
@@ -1365,7 +1363,7 @@ export function mountAvatarPicker(root, props = {}) {
         const raw = typeof img === 'string' ? img : img?.dataUrl || img?.src || img?.url || '';
         if (raw) srcs.push(await compressGenerated(raw));
       }
-      if (!srcs.length) throw new Error('供应商没返回图片，她还没来成');
+      if (!srcs.length) throw new Error('图片没生成出来，她还没来成');
       createState.candidates = srcs;
       createState.selected = 0;
       say(`生成了 ${srcs.length} 张，选一张最像她的`, 'ok');

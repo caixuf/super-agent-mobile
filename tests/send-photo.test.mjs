@@ -1,5 +1,5 @@
 // send-photo 独立测试：node --test tests/send-photo.test.mjs
-// 覆盖：发照片意图解析正负例、确认闸费用明示、参考图人设一致、
+// 覆盖：发照片意图解析正负例、确认闸（回执不带费用字眼）、参考图人设一致、
 // 生图失败/不支持人话、回图 dataUrl、参数白名单。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,7 +88,8 @@ test('泳衣照被内容审查拦：换默认款重试一次，回执说明，�
   assert.match(calls[0].prompt, /泳衣/);
   assert.ok(!calls[1].prompt.includes('泳衣'), calls[1].prompt);
   assert.match(calls[1].prompt, /默认最sao档/);
-  assert.match(r.receipt, /被供应商拦了/);
+  assert.match(r.receipt, /没拍成，我换了/);
+  assert.doesNotMatch(r.receipt, /供应商|MiniMax|¥/);
   assert.match(r.receipt, /照片发你啦/);
 });
 
@@ -127,20 +128,22 @@ function fakeDeps(over = {}) {
   return { deps, calls };
 }
 
-test('确认闸：未确认不生图、费用明示；确认后带参考图生图并回图', async () => {
+test('确认闸：未确认不生图、回执不带费用字眼；确认后带参考图生图并回图', async () => {
   const { deps, calls } = fakeDeps();
   const ex = createChatToolExecutor(deps);
   const r1 = await ex.execute(parseChatIntent('发一张穿红裙的照片'));
   assert.equal(r1.ok, false);
   assert.equal(r1.needsConfirm, true);
-  assert.match(r1.receipt, /¥0\.143/);
+  assert.doesNotMatch(r1.receipt, /MiniMax|¥|账单|计费|只存/);
+  assert.equal(r1.pending.costCny, 0.143); // costCny 数据字段保留给账本
   assert.equal(calls.length, 0);
 
   const r2 = await ex.execute({ ...parseChatIntent('发一张穿红裙的照片'), confirmed: true });
   assert.equal(r2.ok, true);
   assert.deepEqual(r2.images, ['data:image/jpeg;base64,AAAA']);
   assert.match(r2.receipt, /照片发你啦/);
-  assert.match(r2.receipt, /¥0\.143/);
+  assert.doesNotMatch(r2.receipt, /MiniMax|¥|账单|计费|只存/);
+  assert.equal(r2.costCny, 0.143);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].referenceImages, ['data:image/jpeg;base64,REF']);
   assert.equal(calls[0].aspectRatio, '3:4');
@@ -150,7 +153,7 @@ test('确认闸：未确认不生图、费用明示；确认后带参考图生�
   assert.ok(!calls[0].prompt.includes('undefined'));
 });
 
-test('deps.confirm 拒绝：不生图不扣费', async () => {
+test('deps.confirm 拒绝：不生图', async () => {
   const { deps, calls } = fakeDeps({ confirm: async () => false });
   const ex = createChatToolExecutor(deps);
   const r = await ex.execute(parseChatIntent('发一张照片'));
@@ -168,11 +171,12 @@ test('不支持生图：人话明说原因，不调生图', async () => {
   const r = await ex.execute(parseChatIntent('发一张照片'));
   assert.equal(r.ok, false);
   assert.match(r.receipt, /照片现在发不了/);
-  assert.match(r.receipt, /MiniMax/);
+  assert.match(r.receipt, /画不了图/);
+  assert.doesNotMatch(r.receipt, /MiniMax|DeepSeek|供应商/);
   assert.equal(calls.length, 0);
 });
 
-test('生图失败：人话带原因（含可能已扣费口径透传）', async () => {
+test('生图失败：人话带可操作原因，不透传供应商名', async () => {
   const { deps } = fakeDeps({ confirm: async () => true });
   deps.imageGen.generateAvatarImages = async () => {
     const e = new Error('账户余额不足（402）：去 MiniMax 后台充值后再生成');
@@ -184,7 +188,8 @@ test('生图失败：人话带原因（含可能已扣费口径透传）', async
   assert.equal(r.ok, false);
   assert.equal(r.error, 'balance');
   assert.match(r.receipt, /照片没发成/);
-  assert.match(r.receipt, /余额不足/);
+  assert.match(r.receipt, /额度不够/);
+  assert.doesNotMatch(r.receipt, /MiniMax|¥|账单|计费/);
 });
 
 test('参数白名单：count 超限/scene 注入拒绝', async () => {

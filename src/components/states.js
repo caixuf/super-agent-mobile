@@ -2,7 +2,8 @@
 //
 // 契约（docs/frontend-components-contract.md §3 C12）：
 //   toast(msg, {type, actionLabel, onAction, timeout})
-//   confirmDialog({title, body, okLabel, cancelLabel, danger}) -> Promise<boolean>
+//   confirmDialog({title, body, note, okLabel, cancelLabel, danger}) -> Promise<boolean>
+//   note：可选小字行（灰色小号，如费用），不抢正文。
 //   renderEmpty(el, props) / renderSkeleton(el, {rows, variant}) / renderError(el, {msg, onRetry})
 // 另补：showErrBar / hideErrBar（全局错误条）、mountInlineConfirm（卡内确认条）。
 // 离线提示由 app-shell modeBar 单份呈现，旧 offline banner 零调用已删（R2 M4 死代码）。
@@ -271,7 +272,8 @@ function dismissToast(entry) {
 }
 
 // ---------------------------------------------------------------- confirm dialog
-// confirmDialog({title, body, okLabel, cancelLabel, danger, icon}) -> Promise<boolean>
+// confirmDialog({title, body, note, okLabel, cancelLabel, danger, icon}) -> Promise<boolean>
+// note 可选：正文下方一行灰色小字（如「生图约 ¥0.143/张」），费用透明但不出戏。
 // Esc / 点遮罩 / 取消 -> false；确认 -> true。并发调用排队串行，避免叠两个模态。
 let dialogChain = Promise.resolve();
 export function confirmDialog(props = {}) {
@@ -282,7 +284,7 @@ export function confirmDialog(props = {}) {
 }
 
 function openConfirm({
-  title = '确认', body = '', okLabel = '确认', cancelLabel = '取消',
+  title = '确认', body = '', note = '', okLabel = '确认', cancelLabel = '取消',
   danger = false, icon: iconName = '',
 } = {}) {
   return new Promise((resolve) => {
@@ -297,6 +299,7 @@ function openConfirm({
         ${iconName || danger ? `<span class="states-dialog__medal${danger ? ' is-danger' : ''}" aria-hidden="true">${icon(iconName || 'alert-triangle', { size: 26, strokeWidth: 1.8 })}</span>` : ''}
         <h3 class="states-dialog__title" id="${titleId}"></h3>
         ${body ? `<p class="states-dialog__body" id="${titleId}-body"></p>` : ''}
+        ${note ? `<p class="states-dialog__note" style="margin:0;color:var(--muted);font-size:0.75rem;line-height:1.5;opacity:0.75"></p>` : ''}
         <div class="states-dialog__actions">
           ${button({ label: cancelLabel, variant: 'ghost', dataAction: 'cancel' })}
           ${button({ label: okLabel, variant: danger ? 'danger' : 'primary', dataAction: 'ok' })}
@@ -304,6 +307,7 @@ function openConfirm({
       </div>`;
     dlg.querySelector('.states-dialog__title').textContent = title;
     if (body) dlg.querySelector('.states-dialog__body').textContent = body;
+    if (note) dlg.querySelector('.states-dialog__note').textContent = note;
     document.body.append(dlg);
 
     let settled = false;

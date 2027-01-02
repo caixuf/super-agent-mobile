@@ -406,10 +406,8 @@ export function mountChatStream(el, props = {}) {
         id, src: deps.visionStore.get(id)?.dataUrl || null,
       })),
       webWidgets: m.webWidgets || [],
-      onDeleteImage: (id) => {
-        deps.visionStore.remove(id);
-        for (const msg of messages) syncView(msg);
-      },
+      // 删本地图不挂气泡常驻钮：走长按菜单「删除」（见
+      // openMessageMenu，连本地图片仓一起删、撤销可恢复）。
     };
   }
 
@@ -792,10 +790,40 @@ export function mountChatStream(el, props = {}) {
     }
     item('trash', '删除', () => {
       const idx = messages.indexOf(m);
+      // 照片消息删除连本地图片仓一起删（原气泡常驻删除钮的
+      // 能力收进这里）：只删没被别的消息引用的图（重试引用
+      // 也算），先快照 dataUrl，撤销时重新入仓并换新 id，
+      // 撤销回来的照片不许变「已清理」占位。
+      const referencedElsewhere = new Set();
+      for (const msg of messages) {
+        if (msg === m) continue;
+        for (const id of [...(msg.imageIds || []), ...(msg.retryImageIds || [])]) {
+          referencedElsewhere.add(id);
+        }
+      }
+      const removedImages = [];
+      for (const id of new Set([...(m.imageIds || []), ...(m.retryImageIds || [])])) {
+        if (referencedElsewhere.has(id)) continue;
+        const dataUrl = deps.visionStore.get(id)?.dataUrl;
+        if (dataUrl && deps.visionStore.remove(id)) {
+          removedImages.push({ id, dataUrl });
+        }
+      }
       removeMessage(m.id);
       notify('已删除这条', {
         type: 'success', actionLabel: '撤销',
         onAction: () => {
+          if (removedImages.length) {
+            const remap = new Map();
+            for (const { id, dataUrl } of removedImages) {
+              try { remap.set(id, deps.visionStore.put(dataUrl).id); }
+              catch { /* 仓满恢复不了：气泡明说已清理，不假装 */ }
+            }
+            if (remap.size) {
+              m.imageIds = (m.imageIds || []).map((id) => remap.get(id) || id);
+              m.retryImageIds = (m.retryImageIds || []).map((id) => remap.get(id) || id);
+            }
+          }
           messages.splice(Math.min(idx, messages.length), 0, m);
           renderAll(); save(true);
         },
@@ -1254,7 +1282,7 @@ export function mountChatStream(el, props = {}) {
           }
           assistantReply(String(receipt.text || '')
             + (saveFailed && !imageIds.length
-              ? '（照片生成了但没存进手机本地存储，删点旧图再让我发一次。）' : ''),
+              ? '（照片生成了但没存进手机本地存储，长按旧照片删除后再让我发一次。）' : ''),
           { imageIds, personaDraftId: receipt.personaDraft?.draftId || '', webWidgets: receipt.webWidgets || [] });
           return;
         }
@@ -1387,7 +1415,7 @@ export function mountChatStream(el, props = {}) {
     // 3) 未填 key：回执 / 本地记忆直答 / 引导，状态明说
     if (imageIds.length && !state.llmConfigured) {
       assistantReply('图我收到了，存在手机本地了。识图要走你配置的视觉模型——先去「我的 → 模型 API」填好 key，回来点重试我就能看图了。',
-        { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地，可在气泡里删除' });
+        { status: 'error', retryText: userText, retryImageIds: imageIds, footnote: '图片已存手机本地，长按这条可删除' });
       return;
     }
     // 本地兜底已开启且非私密暂停、无图：未配云端也放行，传输层
@@ -1759,7 +1787,7 @@ export function mountChatStream(el, props = {}) {
         }
         if (ids.length) out.imageIds = [...(out.imageIds || []), ...ids];
         if (saveFailed && !ids.length) {
-          out.text = `${out.text}（图画好了但没存进手机本地存储，删点旧图再让我画一次。）`;
+          out.text = `${out.text}（图画好了但没存进手机本地存储，长按旧照片删除后再让我画一次。）`;
         }
       }
       if (toolWebWidgets.length) {
