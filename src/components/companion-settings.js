@@ -72,6 +72,19 @@ const pausedNow = () => {
   } catch { return false; }
 };
 const PAUSED_SAY = '开关开了，但今天已暂停，明天恢复；想今天就来点上面「恢复今天的主动」';
+// 主动惦记节奏现读真值（R6 体验）：插件改过 cap/间隔后与通知页
+// 同账，不写死 3 条/2 小时。读不到返回空，文案不编数字。
+const carePace = () => {
+  try {
+    const cs = care.settings();
+    if (!Number.isFinite(cs.dailyCap) || !Number.isFinite(cs.minGapMs)) return null;
+    const gapH = cs.minGapMs / 3600000;
+    const gap = gapH >= 1
+      ? `${Number.isInteger(gapH) ? gapH : gapH.toFixed(1)} 小时`
+      : `${Math.round(cs.minGapMs / 60000)} 分钟`;
+    return { cap: cs.dailyCap, gap };
+  } catch { return null; }
+};
 // 设计稿 v2 屏4：分组灰标题 + 节奏行（晚安/早安普通列表行，
 // 右值是真静默时段；晚安点按走 onGoodnight，设置页底部入口已删）。
 const groupTitle = (text, anchor = '') => {
@@ -178,8 +191,10 @@ careRows.append(
         }
       }
       care.updateSettings({ enabled: on });
+      const pace = carePace();
       say(on
-        ? (pausedNow() ? PAUSED_SAY : '好，她会惦记你了：深夜静默、每天最多 3 条')
+        ? (pausedNow() ? PAUSED_SAY
+          : `好，她会惦记你了：深夜静默${pace ? `、每天最多 ${pace.cap} 条` : ''}`)
         : '已关，她不会主动打扰', 'ok');
     }, { master: true }),
   groupHint(() => care.settings().enabled,
@@ -373,12 +388,19 @@ pauseBtn.addEventListener('click', async () => {
 }
 paintLedger();
 wrap.append(pauseBtn, ledgerLine, careRows);
-wrap.append(el('p', 'avatar-picker__hint',
-  '主动通知每天最多 3 条，间隔至少 2 小时。'));
+const paceHint = el('p', 'avatar-picker__hint', '');
+const paintPaceHint = () => {
+  const pace = carePace();
+  paceHint.textContent = pace
+    ? `主动惦记每天最多 ${pace.cap} 条，间隔至少 ${pace.gap}。`
+    : '主动惦记有每天上限和间隔，深夜静默。';
+};
+paintPaceHint();
+wrap.append(paceHint);
 
   return {
     el: wrap,
-    refresh() { for (const paint of togglePaints) paint(); paintLedger(); },
+    refresh() { for (const paint of togglePaints) paint(); paintLedger(); paintPaceHint(); },
     // 通知页指路直达分组（R4 体验）：滚到组标题，不让用户翻页找
     scrollToGroup(anchor) {
       const target = wrap.querySelector(`[data-companion-group="${anchor}"]`);

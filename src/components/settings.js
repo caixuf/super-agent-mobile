@@ -400,7 +400,7 @@ export function mountSettings(root, props) {
   // Key → 模型列表 → 模型名 → 保存并测试/测试/清除 → 状态反馈。
   providerSection.detailHead.querySelector('.settings__provider-head-top').append(llmCard.badge);
   const llmBtnNote = el('p', 'settings__hint settings__btn-note',
-    '「保存并测试」存下这份配置再测；「测试连接」只测当前填的，不保存。');
+    '「保存并测试」存下再测；「测试连接」只测不存。');
   llmCard.card.replaceChildren(providerSection.detailHead,
     providerSection.detailSaved,
     llmBase.wrap, llmKey.wrap,
@@ -663,12 +663,21 @@ export function mountSettings(root, props) {
       : '还没连主机，这条不发生。';
   }
   let syncStateRef = null;
+  // 连接主机右值三态（R6 体验）：已连接只认真探活（connectState
+  // connected，与抽屉同口径），配过没连上老实报已配置未连接，
+  // 不把「已配置」借「已连接」的名。账号页与设置菜单共用一份。
+  const hostStateText = () => {
+    if (p.connectState === 'connected') return '已连接';
+    const configured = !!syncStateRef?.configured
+      || ['connecting', 'offline', 'auth-failed'].includes(p.connectState);
+    return configured ? '已配置未连接' : '未配置';
+  };
   // 私密反馈单源（R4 双席）：人话一遍、成功自动收、警告按当前
   // 状态派生——跨页关掉/设好本地模型后旧盒子不许还挂着说假话。
   const privateBoxTimers = new WeakMap();
   const PRIVATE_WARN = {
     kind: 'warn', title: '没设本地模型，聊天现在发不出去',
-    detail: '去「本地模型」设好就能聊；她不会偷偷走外面的服务。',
+    detail: '去「本地模型」设好就能聊，不会偷走远程。',
   };
   function armPrivateBoxAutoHide(box, kind) {
     const old = privateBoxTimers.get(box);
@@ -1171,7 +1180,7 @@ export function mountSettings(root, props) {
     } catch { setVal('companion', ''); }
     const cfg = llmStoreRef.cfg || {};
     setVal('model', cfg.model || (llmStateRef?.configured ? '已配置' : '未配置'));
-    setVal('host', syncStateRef?.configured ? '已连接' : '未连接');
+    setVal('host', hostStateText());
     setVal('privacy', privateMode ? '私密开着' : isPrivateModeUnknown() ? '未确认' : '私密关着');
     setVal('localLlm', cfg.localBase ? '已设置' : '未下载');
     setVal('phone', phoneCard.badge.textContent || '');
@@ -1185,7 +1194,13 @@ export function mountSettings(root, props) {
       setVal('emotion', emotion.snapshot(a.presetId || 'xiaotao').moodLabel || '');
     } catch { setVal('emotion', ''); }
     try { setVal('storage', fmtStorage(storageTotal())); } catch { setVal('storage', ''); }
-    try { setVal('notify', createProactive().settings().enabled ? '主动开' : '主动关'); } catch { setVal('notify', ''); }
+    // 主页右值与通知页同口径（R6 UI）：两闸分开报，不用一个
+    // 「主动关」盖住问候还开着，点进去对不上账。
+    try {
+      const careOn = createProactive().settings().enabled;
+      const greetOn = createGreeting().settings().enabled;
+      setVal('notify', `惦记${careOn ? '开' : '关'} · 问候${greetOn ? '开' : '关'}`);
+    } catch { setVal('notify', ''); }
     try { setVal('account', avatarStore.currentUser().name || ''); } catch { setVal('account', ''); }
     try { updateSection.version?.().then((v) => { if (v) setVal('about', `v${v}`); }).catch(() => {}); } catch { /* 更新区未装配 */ }
   };
@@ -1576,7 +1591,7 @@ export function mountSettings(root, props) {
     } catch { accountStorageRow.value.hidden = true; }
     accountLocalRow.value.textContent = cfg.localBase ? '已设置' : '未设置';
     accountLocalRow.value.hidden = false;
-    accountHostRow.value.textContent = syncStateRef?.configured ? '已连接' : '未连接';
+    accountHostRow.value.textContent = hostStateText();
     accountHostRow.value.hidden = false;
   };
   const accountPage = subPage('account', '账号与安全', [accountSection]);
@@ -1622,12 +1637,14 @@ export function mountSettings(root, props) {
   const notifyCareGroup = el('nav', 'settings__entries');
   notifyCareGroup.append(notifyCareRow.btn, notifyGreetingRow.btn,
     notifySecretaryRow.btn);
+  // 三行只报主动惦记（care）一套的节奏（R6 体验）：行面+组题
+  // 双标作用域，不冒充全 App 规矩（问候上限/静默是另一套账）。
   // 深夜静默带图标牌（R5 UI）：标题左缘与上方图标行同一竖线
-  const notifyQuiet = infoRow('深夜静默');
+  const notifyQuiet = infoRow('惦记深夜静默');
   notifyQuiet.row.insertBefore(chipOf('clock', 'settings__entry-chip'), notifyQuiet.row.firstChild);
-  const notifyCap = infoRow('每天最多');
+  const notifyCap = infoRow('惦记每天最多');
   notifyCap.row.insertBefore(chipOf('bell-off', 'settings__entry-chip'), notifyCap.row.firstChild);
-  const notifyGap = infoRow('两次间隔至少');
+  const notifyGap = infoRow('惦记两次间隔至少');
   notifyGap.row.insertBefore(chipOf('refresh', 'settings__entry-chip'), notifyGap.row.firstChild);
   const notifyQuietGroup = el('div', 'settings__info-group');
   notifyQuietGroup.append(notifyQuiet.row, notifyCap.row, notifyGap.row);
@@ -1636,7 +1653,7 @@ export function mountSettings(root, props) {
     el('h3', 'settings__group-title', '系统通知'), notifyPermGroup,
     notifyPermHint,
     el('h3', 'settings__group-title', '她主动找你'), notifyCareGroup,
-    el('h3', 'settings__group-title', '安静时段'), notifyQuietGroup,
+    el('h3', 'settings__group-title', '主动惦记的节奏'), notifyQuietGroup,
     // 脚注收一行（R5 UI）
     el('p', 'settings__hint', '细项在陪伴设置里调，提醒在贴身秘书里管。'));
   paintNotify = () => {
@@ -1872,6 +1889,8 @@ export function mountSettings(root, props) {
   return {
     update(nextProps) {
       const next = nextProps || {};
+      const hostChanged = 'connectState' in next
+        && next.connectState !== p.connectState;
       p = { ...p, ...next };
       if (next.theme && next.theme !== theme) applyTheme(next.theme, false);
       if (typeof next.privateMode === 'boolean' && next.privateMode !== privateMode) {
@@ -1895,6 +1914,8 @@ export function mountSettings(root, props) {
       syncState.adoptStore(next.sync);
       renderStorageSub();
       paintProfile();
+      // 主机连上/掉线时右值即时跟上（R6 三态），不等人退出重进
+      if (hostChanged) { paintSettingsValues(); paintAccount(); }
     },
     destroy() {
       if (globalThis.__saOpenMeView === openMeView) delete globalThis.__saOpenMeView;

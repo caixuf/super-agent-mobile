@@ -109,8 +109,8 @@ test('R3-3 主机只说一遍、模型空态不复读、key 隐私一遍、测�
     '空态脚行收起');
   const values = [...model.querySelectorAll('.settings__provider-value')]
     .map((v) => v.textContent);
-  assert.ok(values.length >= 9 && values.every((v) => v === ''),
-    `供应商行右值全空不复读：${JSON.stringify(values)}`);
+  assert.ok(values.length >= 9 && values.every((v) => v === '未配置'),
+    `供应商行右值全报未配置（R6 UI）：${JSON.stringify(values)}`);
   root.querySelector('[data-provider-id="minimax-cn"]').click();
   const detail = root.querySelector('.settings__model-detail');
   assert.equal((detail.textContent.match(/只存/g) || []).length, 1,
@@ -176,7 +176,7 @@ test('R3-5 主页右值未X一式、显示组与外观行不重名', async () =>
     .querySelector('.settings__entry-value').textContent;
   assert.equal(val('模型 API'), '未配置');
   assert.equal(val('本地模型'), '未下载');
-  assert.equal(val('连接主机'), '未连接');
+  assert.equal(val('连接主机'), '未配置'); // R6 三态：没配过报未配置
   assert.equal(val('操控手机'), '未开启');
   assert.equal(val('数据与私密'), '私密关着');
   const titles = [...root.querySelector('.settings__settings-page')

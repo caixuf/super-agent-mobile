@@ -100,13 +100,13 @@ test('列表页：状态卡一眼清 + 常用/国内/国际/自定义分组行�
   assert.equal(saved.length, 1);
   assert.doesNotMatch(saved[0].textContent, /当前使用|MiniMax-M4/);
   assert.match(saved[0].textContent, /deepseek-flash/);
-  // 行右值：当前家打勾，已保存家=保存的模型，没配留空（R3 去复读）
+  // 行右值：当前家打勾+当前，已保存家=保存的模型，没配=未配置（R6 UI）
   const rowVal = (id) => root.querySelector(`[data-provider-id="${id}"] .settings__provider-value`);
   assert.ok(rowVal('minimax-cn').querySelector('svg'), '当前家只打勾去重，模型名在状态卡');
   assert.equal(rowVal('minimax-cn').dataset.kind, 'current');
   assert.match(rowVal('deepseek').textContent, /deepseek-flash/);
   assert.equal(rowVal('deepseek').dataset.kind, 'saved');
-  assert.equal(rowVal('openai').textContent, '', '没配过的行右值留空');
+  assert.equal(rowVal('openai').textContent, '未配置', '没配过的行明说未配置（R6 UI）');
   // 黄牌全清：整个列表页无「未实测」
   assert.doesNotMatch(root.querySelector('.settings__provider-list').textContent, /未实测/);
   assert.doesNotMatch(card.textContent, /未实测/);

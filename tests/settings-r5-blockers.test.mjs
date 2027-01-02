@@ -202,7 +202,7 @@ test('R5-5 空白补真内容，脚注收一行', async () => {
   assert.match(rowByTitle(account, '本地模型')
     .querySelector('.settings__entry-value').textContent, /未设置/);
   assert.match(rowByTitle(account, '连接主机')
-    .querySelector('.settings__entry-value').textContent, /未连接/);
+    .querySelector('.settings__entry-value').textContent, /未配置/);
   const foot = [...account.querySelectorAll('.settings__hint')].at(-1);
   assert.equal(foot.textContent, '小桃没有账号和密码，数据只存这台手机。');
   assert.ok(foot.textContent.length <= 20, '账号脚注一行');
@@ -261,7 +261,7 @@ test('R5-7 两钮语义分清、字母牌全表不撞、副标题去孤字', asy
   root.querySelector('[data-provider-id="minimax-cn"]').click();
   const detail = root.querySelector('.settings__model-detail');
   assert.match(detail.textContent,
-    /「保存并测试」存下这份配置再测；「测试连接」只测当前填的，不保存。/,
+    /「保存并测试」存下再测；「测试连接」只测不存。/,
     '两钮增量语义明说');
   assert.match(detail.querySelector('.settings__provider-head-sub').textContent,
     /国内 · Anthropic 兼容/, '页头中段不空');

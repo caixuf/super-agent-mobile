@@ -771,12 +771,15 @@ export function mountProviderSection(deps) {
       row.value.replaceChildren();
       if (isCurrent) {
         // 当前模型名已在顶部状态卡+常用组说过，这里只打勾去重。
-        row.value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }));
+        row.value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }),
+          document.createTextNode('当前'));
       } else if (saved) {
         row.value.append(document.createTextNode(`已保存 · ${saved.model}`));
+      } else {
+        // 每行给状态右值（R6 UI）：没配过明说未配置，不靠整列
+        // 空白猜；当前打勾/已保存模型名与之同列可扫。
+        row.value.append(document.createTextNode('未配置'));
       }
-      // 没配过的行不报「未配置」（R3：整列复读）——右值只报
-      // 当前/已保存，空着就是没配。
       row.value.dataset.kind = isCurrent ? 'current' : saved ? 'saved' : 'none';
     }
   }
