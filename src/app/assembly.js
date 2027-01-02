@@ -37,6 +37,10 @@ import {
   generateAvatarImages, estimateAvatarSetCost, imageGenCapability,
 } from '../modules/image-gen.js';
 import { createToolLayer, deriveAvatarState } from '../modules/tool-layer.js';
+import {
+  webSearch, fetchPage, readWebToolsConfig,
+  formatSearchForModel, formatPageForModel,
+} from '../modules/web-tools.js';
 import { lineGen, pickRecentHook, hookLedger } from '../modules/line-gen.js';
 import { aliveHook, lifeNowFor } from '../modules/alive.js';
 import { presenceLine } from '../modules/chat-friend.js';
@@ -982,9 +986,41 @@ export function createAssembly(ctx) {
   phoneNative?.addListener?.('emergencyStop', () => phoneControl.emergencyStop());
   // 会话开启入口挂全局供设置页/聊天驱动调用（显式会话，用户同意后开）。
   globalThis.__xiaotaoPhoneControl = phoneControl;
+  // 内置联网工具（web_search/fetch_page）：手机直连出站，配置
+  // 现读 localStorage（设置页改完即生效）；私密闸 tool-layer
+  // 统一拦，这里再把 privateMode 喂给 web-tools 双守。
+  const webTools = {
+    async execute(name, args) {
+      const cfg = { ...readWebToolsConfig(), privateMode: llm.memoryWritePaused === true };
+      try {
+        if (name === 'web_search') {
+          const r = await webSearch({ query: args.query, count: args.count, cfg });
+          return {
+            ok: true, results: r.results, source: r.source,
+            forModel: formatSearchForModel(args.query, r),
+            human: `联网查了「${args.query}」，${r.source} 返回 ${r.results.length} 条。`,
+          };
+        }
+        const page = await fetchPage({ url: args.url, cfg });
+        return {
+          ok: true, title: page.title, finalUrl: page.finalUrl,
+          forModel: formatPageForModel(page),
+          human: `读了网页「${page.title || args.url}」。`,
+        };
+      } catch (e) {
+        const msg = String(e?.message || e || '联网失败');
+        return {
+          ok: false, error: e?.kind || 'web-tool-failed',
+          forModel: `联网没查成：${msg}。如实告诉用户，不要假装查过、不要编结果。`,
+          human: msg,
+        };
+      }
+    },
+  };
   const toolLayer = createToolLayer({
     connect,
     phoneControl,
+    webTools,
     personaName: () => avatarStore.currentAssistant().name, // 主题解绑：台词名跟形象不跟皮肤
     personaId: () => avatarStore.currentAssistant().presetId,
     personaMode: () => avatarStore.getIntimacy(),

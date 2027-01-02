@@ -1563,3 +1563,10 @@ p.settings__status-card{margin:14px}
   transform:rotate(90deg)}
 /* 2 供应商详情头：名字只在导航标题，徽章靠右与字母牌分开 */
 .settings__provider-head-top .settings__badge{margin-left:auto}
+/* 联网搜索子页（设计稿v2口径：白面组+14内缩） */
+.settings__web-section{margin:0 14px}
+.settings__web-section .settings__switch-row{background:var(--surface);border-radius:14px;padding:0 14px;border-top:0}
+.settings__web-section .settings__field{background:var(--surface);border-radius:14px;padding:10px 14px;margin-top:10px}
+.settings__web-section .settings__cta{width:100%;margin:14px 0 8px;border-radius:14px;background:#111;color:#fff;min-height:50px}
+.settings__web-section .settings__danger-row{width:100%;margin-top:6px}
+.settings__web-section--off .settings__field,.settings__web-section--off .settings__cta{opacity:.45;pointer-events:none}
