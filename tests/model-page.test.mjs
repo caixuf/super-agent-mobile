@@ -83,8 +83,14 @@ test('列表页：状态卡一眼清 + 常用/国内/国际/自定义分组行�
   assert.match(card.textContent, /已配置/);
   assert.doesNotMatch(card.textContent, /已连接/);
   assert.ok(btnByText(root, '测一下'), '状态卡有测试钮');
-  // 分组标题与行数（16 家全在，region 归类）
-  const titles = root.querySelectorAll('.settings__group-title')
+  // 分组标题与行数（16 家全在，region 归类）。作用域收模型页内：
+  // 设置子页重设计后菜单/陪伴等页也有同类分组标题，同在 DOM。
+  const titles = [
+    ...root.querySelector('.settings__saved-models')
+      .querySelectorAll('.settings__group-title'),
+    ...root.querySelector('.settings__provider-list')
+      .querySelectorAll('.settings__group-title'),
+  ]
     .filter((e) => e.textContent !== '这家已保存的')
     .map((e) => e.textContent);
   assert.deepEqual(titles, ['常用', '国内', '国际', '自定义']);
