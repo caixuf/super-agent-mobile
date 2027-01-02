@@ -149,7 +149,8 @@ test('拦截预案：被拦换下一款再出并在回执说明，不原样重�
   assert.equal(calls.length, 2);
   assert.notEqual(calls[0].prompt, calls[1].prompt);
   assert.ok(calls[1].prompt.includes(SAO_OUTFIT_ROTATION[1].label));
-  assert.match(r.receipt, /被供应商拦了，我换了/);
+  assert.match(r.receipt, /没拍成，我换了/);
+  assert.doesNotMatch(r.receipt, /供应商|MiniMax|¥/);
   // 纯函数预案：换场景指令被拦换场景不换款
   const fb = interceptionFallback({ outfitIndex: 2, sceneIndex: 0 }, 'next-scene');
   assert.equal(fb.outfitIndex, 2);

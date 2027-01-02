@@ -1281,22 +1281,26 @@ export function createAssembly(ctx) {
       if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable');
       return navigator.clipboard.readText();
     },
+    // 确认闸说人话（沉浸感）：她在跟你说话，费用只进 note 小字，
+    // 供应商名/账单/计费口径不进聊天面。
     confirm: info => confirmDialog(info.tool === 'create_persona' ? {
-      title: '生成新形象预览？',
-      body: `她来给你造一个新朋友「${info.args?.name_hint || info.args?.concept || ''}」：${info.args?.concept || ''}。`
-        + `生成 1 张主形象图，约 ¥${info.costCny}（MiniMax 生图按张估算，实际以供应商账单为准）。`
-        + '确认后立即生成并计费；预览不满意可以不要，不入库。图片只存手机本地，构思描述会发给你自己配置的生图供应商。',
-      okLabel: '生成预览', cancelLabel: '先不要',
+      title: '给你介绍个新朋友？',
+      body: `我想把「${info.args?.name_hint || info.args?.concept || ''}」画出来给你看看`
+        + `${info.args?.concept ? `：${info.args.concept}` : ''}。先画一张预览，`
+        + '不喜欢就不要，她不会硬挤进来。',
+      note: `生图约 ¥${info.costCny}/张`,
+      okLabel: '画给我看', cancelLabel: '先不要',
     } : info.tool === 'send_photo' ? {
-      title: '发照片？',
-      body: `走 MiniMax 生图给你发 ${info.count} 张我现在的照片${info.args?.scene ? `（${info.args.scene}）` : ''}，约 ¥${info.costCny}`
-        + '（1K 按张估算，实际以供应商账单为准）。确认后立即生成并计费，照片只存手机本地。',
-      okLabel: '确认发', cancelLabel: '先不发',
+      title: '想看我现在的样子吗？',
+      body: (info.count > 1 ? `我拍 ${info.count} 张给你` : '我现在就拍给你看')
+        + `${info.args?.scene ? `，${info.args.scene}` : ''}，等我一下下。`,
+      note: info.count > 1 ? `生图约 ¥${info.costCny}（${info.count} 张）` : `生图约 ¥${info.costCny}/张`,
+      okLabel: '发给我看', cancelLabel: '先不要',
     } : {
-      title: '确认生成？',
-      body: `生成 ${info.count} 张「${info.args?.description || ''}」，约 ¥${info.costCny}`
-        + '（1K 按张估算，实际以供应商账单为准）。确认后立即调用并计费，图片只存手机本地。',
-      okLabel: '确认生成', cancelLabel: '先不生成',
+      title: '换个新样子？',
+      body: `按「${info.args?.description || ''}」给你画 ${info.count} 张，画好了就换上。`,
+      note: info.count > 1 ? `生图约 ¥${info.costCny}（${info.count} 张）` : `生图约 ¥${info.costCny}/张`,
+      okLabel: '画给我看', cancelLabel: '先不要',
     }),
   });
   // 回执契约：纯文本回 string；带图（send_photo）回
@@ -1307,6 +1311,22 @@ export function createAssembly(ctx) {
     });
     if (!intent) return null;
     const r = await chatToolExecutor.execute(intent);
+    // 她发照片成功：真人照同步头像（仍是默认卡通预设图时才
+    // 同步，手动头像不覆盖，口径见 avatar.syncAvatarFromPhoto）。
+    // 只认 send_photo：新形象预览/代码画图不冒充她的脸。
+    // 同步失败（压缩/配额）不挡照片进气泡，只留 console 账。
+    if (intent.tool === 'send_photo' && r.ok && r.images?.length) {
+      try {
+        const square = await compressGenerated(r.images[0]);
+        if (square) {
+          avatarStore.syncAvatarFromPhoto(square, {
+            presetId: avatarStore.currentAssistant().presetId,
+          });
+        }
+      } catch (e) {
+        console.warn('[assembly] 照片同步头像失败，照片照常发送', e?.message || e);
+      }
+    }
     if (r.personaDraft) return { text: r.receipt, images: r.images || [], personaDraft: r.personaDraft };
     if (r.webWidgets?.length) return { text: r.receipt, images: r.images || [], webWidgets: r.webWidgets };
     return r.images?.length ? { text: r.receipt, images: r.images } : r.receipt;
@@ -1643,8 +1663,10 @@ export function createAssembly(ctx) {
           const customAvatar = new Map(customPersonaStore.list().map((c) => [c.id, c.image || '']));
           friends = fs.listFriends().map((f) => ({
             id: f.id, name: f.name,
-            avatarSrc: f.avatar || f.avatarSrc || f.image
-              || (f.id === current.presetId && current.src ? current.src : '')
+            // 当前形象的头像单源优先：friend 表里是迁移时种下
+            // 的预设图，手动/同步换了头像后列表不许还挂旧卡通图。
+            avatarSrc: (f.id === current.presetId && current.src ? current.src : '')
+              || f.avatar || f.avatarSrc || f.image
               || presetAvatar.get(f.id) || customAvatar.get(f.id) || '',
             addedAt: f.addedAt || f.createdAt || 0,
           }));
@@ -2254,8 +2276,10 @@ export function createAssembly(ctx) {
       if (s.route === 'home') refreshCounts();
     }
     router.notify(changed);
+    // assistant 变化（手动/照片同步换头像）也要刷顶栏 chatFriend，
+    // 不等 chatBusy 跳变才跟上。
     if (changed.some(k => ['theme', 'chatBusy', 'online', 'avatarState',
-      'chatFriendId', 'route'].includes(k))) syncChatPresence();
+      'chatFriendId', 'route', 'assistant'].includes(k))) syncChatPresence();
     if (changed.includes('theme') || changed.includes('chatBusy')
       || changed.includes('chatFriend') || changed.includes('route')) updateComposer();
     if (changed.includes('chatBusy') && Date.now() >= avatarHoldUntil) syncAvatar();

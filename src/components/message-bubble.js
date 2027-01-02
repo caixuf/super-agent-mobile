@@ -80,8 +80,11 @@ export function mountMessageBubble(el, props = {}) {
     capsuleCard: props.capsuleCard || null,
     sendState: props.sendState || '',
   };
-  let { onRetry, onCopy, onFootnote, onDeleteImage, onSpeak,
+  let { onRetry, onCopy, onFootnote, onSpeak,
     onLongPress, onPlayVoice, onSendRetry } = props;
+  // 长按出菜单后松手会补发一次 click：图片 click 看大图须吞掉
+  // 这一次，否则菜单和大图叠着出（照片长按删除被大图盖住）。
+  let suppressImageClick = false;
   let voicePlaying = false;
   let voicePlayedSec = 0;
   let voiceTimer = 0;
@@ -371,7 +374,8 @@ export function mountMessageBubble(el, props = {}) {
           .forEach((pre) => bindScrollFade(pre, 'x'));
       } else textSpan.textContent = state.text;
     }
-    // 多模态识图（P0-②）：用户发的图在气泡内展示，本地存储可删；
+    // 照片气泡（用户发图/她发照片同仓）：图上不挂常驻删除钮
+    // （真机实锤出戏），删本地图走长按菜单的「删除」；
     // 已删/淘汰的图明说，不留破图。
     const imgKey = state.images.map((i) => `${i.id}:${i.src ? 1 : 0}`).join(',');
     if (imgKey !== render._imgKey) {
@@ -384,10 +388,14 @@ export function mountMessageBubble(el, props = {}) {
         if (im.src) {
           const img = document.createElement('img');
           img.src = im.src;
-          img.alt = '我发送的图片';
+          img.alt = state.role === 'user' ? '我发送的图片' : '她发来的照片';
           img.loading = 'lazy';
           img.title = '点开看大图';
+          img.draggable = false;
+          // 长按只出消息菜单，不弹系统图片菜单/保存图层
+          img.addEventListener('contextmenu', (e) => e.preventDefault());
           img.addEventListener('click', () => {
+            if (suppressImageClick) { suppressImageClick = false; return; }
             const overlay = document.createElement('div');
             overlay.className = 'message-bubble__lightbox';
             const big = document.createElement('img');
@@ -397,15 +405,6 @@ export function mountMessageBubble(el, props = {}) {
             document.body.append(overlay);
           });
           wrap.append(img);
-          if (onDeleteImage) {
-            const del = document.createElement('button');
-            del.type = 'button';
-            del.className = 'message-bubble__image-del';
-            del.textContent = '删除';
-            del.setAttribute('aria-label', '删除这张本地图片');
-            del.addEventListener('click', () => onDeleteImage(im.id));
-            wrap.append(del);
-          }
         } else {
           wrap.classList.add('is-gone');
           wrap.textContent = '图片已清理（已删除或自动淘汰）';
@@ -675,13 +674,16 @@ export function mountMessageBubble(el, props = {}) {
   bubble.addEventListener('pointerdown', (e) => {
     // 代码区横滚/选字/点复制不触发长按显现 meta
     if (e.target?.closest?.('.md-codeblock')) return;
+    suppressImageClick = false; // 新一次按压重新判定
     clearPress();
     pressTimer = setTimeout(() => {
       markSpeakHintSeen(); // 学会了，首次提示永久消失
       pressTimer = 0;
       // 长按菜单（屏 10）优先；无回调回落显 meta（旧口径）
-      if (onLongPress) onLongPress();
-      else el.classList.toggle('is-meta-open');
+      if (onLongPress) {
+        suppressImageClick = true; // 松手补发的 click 不开大图
+        onLongPress();
+      } else el.classList.toggle('is-meta-open');
     }, 450);
   });
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) {
@@ -711,7 +713,6 @@ export function mountMessageBubble(el, props = {}) {
       if (next.onSpeak !== undefined) onSpeak = next.onSpeak;
       if (next.images !== undefined) state.images = Array.isArray(next.images) ? next.images : [];
       if (next.webWidgets !== undefined) state.webWidgets = normalizeWidgets(next.webWidgets);
-      if (next.onDeleteImage !== undefined) onDeleteImage = next.onDeleteImage;
       if (next.quote !== undefined) state.quote = next.quote || null;
       if (next.voice !== undefined) state.voice = next.voice || null;
       if (next.kind !== undefined) state.kind = next.kind || '';

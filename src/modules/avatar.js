@@ -457,6 +457,32 @@ export function createAvatarStore({ storage, now = () => Date.now() } = {}) {
       if (!state.generated.some(g => g.id === id)) throw new Error('这张生成图不在图集里了');
       return commit({ ...state, assistantKind: 'generated', generatedId: id });
     },
+    // send_photo 真人照同步头像（2027-01-02 真机：卡通头像与
+    // 真人照片不一致出戏）。取舍：只在当前形象仍是默认预设图
+    // （assistantKind='preset'）时把她发来的照片方裁后入生成
+    // 图集并启用，之后头像/顶栏/列表与照片同脸，下次生图锚点
+    // 也以这张真人脸为 canonical。用户手动上传（custom）或
+    // 已点选/生成启用（generated）的头像绝不覆盖——同步成功
+    // 后 kind 变 generated，后续照片也不再换头像，头像稳定。
+    // 生成图集只属于当前形象：照片 persona 不是当前形象时不
+    // 同步（防把她的脸挂到别人头上）；自定义好友主图本身就是
+    // 真人形象图，不同步。preset 无「手动选回卡通」标记，
+    // 切回预设后再发照片会再次同步（已知取舍）。
+    syncAvatarFromPhoto(src, { presetId = state.presetId } = {}) {
+      if (presetId !== state.presetId) {
+        return { synced: false, reason: 'not-current' };
+      }
+      if (isCustomPersonaId(state.presetId)) {
+        return { synced: false, reason: 'custom-persona' };
+      }
+      if (state.assistantKind !== 'preset') {
+        return { synced: false, reason: 'manual-avatar' };
+      }
+      const ids = api.addGenerated([src], {
+        prompt: '她发来的照片同步头像', select: true,
+      });
+      return { synced: true, generatedId: ids[0] };
+    },
     removeGenerated(id) {
       const generated = state.generated.filter(g => g.id !== id);
       const wasActive = state.assistantKind === 'generated' && state.generatedId === id;

@@ -361,7 +361,7 @@ export function mountMoments(root, props = {}) {
     const ok = p.confirmDlg
       ? await p.confirmDlg({
         title: `让${p.name}发一条动态？`,
-        body: '她会自己想内容发一条，可能带配图，按你配的模型计费。',
+        body: '她会自己想内容发一条，可能带配图，用的是你配的模型。',
         okLabel: '发一条', cancelLabel: '先不',
       })
       : true;
@@ -398,7 +398,7 @@ export function mountMoments(root, props = {}) {
   render();
 
   return {
-    // 相机入口（波5 修复）：先给选择（我发/让她发），不一键计费
+    // 相机入口（波5 修复）：先给选择（我发/让她发），不一键生成
     openPostMenu() {
       if (busyHer) { p.toast(`${p.name}正在发一条，稍等一下`); return; }
       composingMine = false;

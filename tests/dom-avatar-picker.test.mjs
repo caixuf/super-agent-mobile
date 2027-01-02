@@ -77,7 +77,9 @@ test('AI 生成：费用明示确认后才调用，候选入图集点选启用',
   root.querySelector('.avatar-picker__gen-btn').click();
   assert.equal(calls, 0, '未确认费用绝不调用生成');
   assert.equal(root.querySelector('.avatar-picker__confirm').hidden, false);
-  assert.match(root.querySelector('.avatar-picker__confirm-tx').textContent, /计费/);
+  assert.match(root.querySelector('.avatar-picker__confirm-tx').textContent, /确认后就开始生成/);
+  assert.doesNotMatch(root.querySelector('.avatar-picker__confirm-tx').textContent,
+    /账单|计费|供应商/, '确认条不说技术账话');
   root.querySelector('.avatar-picker__confirm-yes').click();
   await tick(); await tick();
   assert.equal(calls, 1);
@@ -193,11 +195,11 @@ test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI
   genBtn.click();
   assert.equal(calls, 0, '未确认费用绝不调用');
   assert.match(section.querySelector('.avatar-picker__confirm-tx').textContent,
-    /逐张单独调用/);
+    /逐张生成/);
   assert.match(section.querySelector('.avatar-picker__confirm-tx').textContent,
     /约 ¥0\.572/);
   assert.match(section.querySelector('.avatar-picker__confirm-tx').textContent,
-    /总费用与一次生成 4 张相同，不多收费/);
+    /和一次生成 4 张一样，不多花钱/);
   section.querySelector('.avatar-picker__confirm-yes').click();
   for (let i = 0; i < 16; i++) await tick();
   assert.equal(calls, 4, '四种状态四次单独调用');
@@ -216,7 +218,9 @@ test('照片生成：同意硬闸未勾选禁用、勾选后上传生成标注AI
   });
   assert.equal(store.getState().generated.filter(g => g.origin === 'photo').length, 4);
   assert.match(root.querySelector('.avatar-picker__status').textContent,
-    /已生成 4 张.*约 ¥0\.572/);
+    /已生成 4 张/);
+  assert.doesNotMatch(root.querySelector('.avatar-picker__status').textContent,
+    /¥/, '成功回执不带金额');
   assert.equal(store.currentAssistant().kind, 'generated');
   assert.equal(store.currentAssistant().photoGenerated, true);
   assert.match(root.querySelector('.avatar-picker__status').textContent, /已生成 4 张/);

@@ -1,6 +1,6 @@
 // chat-tools 独立测试：node --test tests/chat-tools.test.mjs
 // 覆盖：意图解析正负例矩阵（疑问/否定/引用/假设/过去叙述不触发）、
-// 白名单越权拒绝、参数校验、生成确认闸（未确认不调生图、费用明示）、
+// 白名单越权拒绝、参数校验、生成确认闸（未确认不调生图、回执不带费用字眼）、
 // 回执人设语气、未接线不假成功、生成失败明说。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -211,7 +211,7 @@ test('多余参数不透传给 dep', async () => {
   assert.deepEqual(calls, [['setPreset', 'lanjie'], ['setPersona', 'lanjie']]);
 });
 
-test('生成确认闸：未确认不调生图、明示费用；确认后才生成并应用', async () => {
+test('生成确认闸：未确认不调生图、回执不带费用字眼；确认后才生成并应用', async () => {
   const { deps, calls } = fakeDeps();
   const ex = createChatToolExecutor(deps);
   const intent = parseChatIntent('生成一个红裙形象');
@@ -219,7 +219,7 @@ test('生成确认闸：未确认不调生图、明示费用；确认后才生�
   const ask = await ex.execute(intent);
   assert.equal(ask.ok, false);
   assert.equal(ask.needsConfirm, true);
-  assert.match(ask.receipt, /¥0\.572/); // 4 张 × 0.143
+  assert.doesNotMatch(ask.receipt, /MiniMax|¥|账单|计费/); // 费用只进确认弹窗小字
   assert.match(ask.receipt, /确认生成吗/);
   assert.equal(ask.pending.costCny, 0.572);
   assert.deepEqual(calls, []); // 生图没被调用
@@ -234,7 +234,7 @@ test('生成确认闸：未确认不调生图、明示费用；确认后才生�
   assert.equal(done.costCny, 0.572);
 });
 
-test('生成确认闸：注入 confirm 时当场问，拒绝不花钱', async () => {
+test('生成确认闸：注入 confirm 时当场问，拒绝不生成', async () => {
   const seen = [];
   const { deps, calls } = fakeDeps({ confirm: async (info) => { seen.push(info); return false; } });
   const ex = createChatToolExecutor(deps);
@@ -251,13 +251,14 @@ test('生成确认闸：注入 confirm 时当场问，拒绝不花钱', async ()
   assert.deepEqual(yes.calls.map((c) => c[0]), ['generate', 'setUserAvatar']);
 });
 
-test('生成：供应商不支持 / 生成失败 / 未接线都明说不假成功', async () => {
+test('生成：配置不支持 / 生成失败 / 未接线都明说不假成功（人话不带供应商名）', async () => {
   // 能力不支持：确认前就拦
   let { deps, calls } = fakeDeps();
   deps.imageGen.capability = () => ({ supported: false, reason: '这家不能生图' });
   let r = await createChatToolExecutor(deps).execute(parseChatIntent('生成一个红裙形象'));
   assert.equal(r.ok, false);
-  assert.match(r.receipt, /这家不能生图/);
+  assert.match(r.receipt, /画不了图/);
+  assert.doesNotMatch(r.receipt, /MiniMax|¥|账单|计费/);
   assert.deepEqual(calls, []);
 
   // 生成抛错（线 B ImageGenError 形态）
@@ -269,7 +270,8 @@ test('生成：供应商不支持 / 生成失败 / 未接线都明说不假成�
     .execute({ ...parseChatIntent('生成一个红裙形象'), confirmed: true });
   assert.equal(r.ok, false);
   assert.equal(r.error, 'balance');
-  assert.match(r.receipt, /余额不足/);
+  assert.match(r.receipt, /额度不够/);
+  assert.doesNotMatch(r.receipt, /MiniMax|¥|账单|计费/);
 
   // 图生成了但 setCustom 未接线：明说已生成、别重复生成
   ({ deps, calls } = fakeDeps());

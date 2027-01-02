@@ -667,6 +667,57 @@ function receipt(deps, core, { personaId, mode } = {}) {
   return `${open}${core}${close}`;
 }
 
+// 聊天面沉浸（2027-01-02 用户实锤）：回执是她在说话，供应商名/
+// 价格/账单口径不进气泡；费用只在确认弹窗 note 小字里（assembly），
+// costCny 数据字段照留给账本。上游失败文案先过这里翻译成人话，
+// 可操作信息保留（额度不够/去设置检查），供应商名不透传。
+function humanReason(raw, kind = '') {
+  const msg = String(raw || '');
+  if (kind === 'balance' || /余额不足|额度不足|insufficient_balance|\b402\b/.test(msg)) {
+    return '额度不够啦，去「我的 → 模型 API」看看生图额度，补好再喊我';
+  }
+  if (kind === 'rate-limit' || /限流|\b429\b/.test(msg)) {
+    return '我这边有点忙不过来，等一分钟再喊我试试';
+  }
+  if (kind === 'auth' || kind === 'no-key' || /key 被拒绝|还没填 key|\b401\b/.test(msg)) {
+    return '生图还没配好，去「我的 → 模型 API」检查一下 key，配好再喊我';
+  }
+  if (kind === 'not-supported' || /画不了图|没有生图接口|不支持生图|不能生图/.test(msg)) {
+    return '现在这套配置还画不了图，去「我的 → 模型 API」换一套能生图的配置再喊我';
+  }
+  if (kind === 'private' || /私密模式/.test(msg)) {
+    return '私密模式开着，我没把描述发出去，关掉后再喊我';
+  }
+  if (kind === 'timeout' || kind === 'aborted' || /超时/.test(msg)) {
+    return '等太久啦，这张可能还在路上，先别重复喊我，过会儿再看看';
+  }
+  if (kind === 'network' || /连不上|网络/.test(msg)) {
+    return '网络没接上，检查一下网络再喊我，先别急着重复';
+  }
+  if (kind === 'content' || /拒绝了.*请求|内容审查|被拦/.test(msg)) {
+    return '刚才那个样子没拍成，换个日常点的场景再跟我说';
+  }
+  if (kind === 'download' || /下载失败/.test(msg)) {
+    return '图画好了但没传回来，检查一下网络再喊我';
+  }
+  if (kind === 'server' || kind === 'http' || /服务出错/.test(msg)) {
+    return '那边临时出了点问题，过会儿再喊我试试，先别重复';
+  }
+  const clean = msg
+    .replace(/MiniMax|OpenDesign|DeepSeek/gi, '')
+    .replace(/（[^）]*(?:¥|账单|计费|扣费|只存[^）]*本地)[^）]*）/g, '')
+    .replace(/约?\s*¥[\d.]+/g, '')
+    .replace(/供应商账单|供应商|账单|计费|扣费/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[：:，,。\s]+|[：:，,\s]+$/g, '');
+  return clean || '刚才没弄好，再跟我说一次试试';
+}
+
+// 拦截预案 note（image-preset）带「被供应商拦了」，进气泡前换人话。
+function cleanIntercept(note) {
+  return String(note || '').replace('被供应商拦了', '没拍成');
+}
+
 function personaName(id) {
   return PERSONAS[id]?.name || PRESET_NAMES[id] || id;
 }
@@ -734,7 +785,7 @@ export function createChatToolExecutor(deps = {}) {
       let cap = null;
       try { cap = capability(cfg); } catch { cap = null; }
       if (cap && cap.supported === false) {
-        return fail('not-supported', receipt(deps, `现在还生成不了${what}：${String(cap.reason || '当前供应商不支持生图').slice(0, 120)}`));
+        return fail('not-supported', receipt(deps, `现在还生成不了${what}：${humanReason(cap.reason || '不支持生图', 'not-supported')}`));
       }
     }
     const costCny = estimate(args.count, cfg);
@@ -745,12 +796,12 @@ export function createChatToolExecutor(deps = {}) {
         let yes = false;
         try { yes = await deps.confirm(info); } catch { yes = false; }
         if (!yes) {
-          return fail('cancelled', receipt(deps, `好，那就不生成了，一分钱没花。想好了再跟我说。`),
+          return fail('cancelled', receipt(deps, '好，那就不生成啦。想好了再跟我说。'),
             { cancelled: true });
         }
       } else {
         return fail('needs-confirm',
-          receipt(deps, `生成 ${args.count} 张「${args.description}」${what}，约 ¥${costCny}（按张估算，实际以供应商账单为准）。确认生成吗？`),
+          receipt(deps, `给你画 ${args.count} 张「${args.description}」${what}，确认生成吗？`),
           { needsConfirm: true, pending: { tool, args, count: args.count, costCny } });
       }
     }
@@ -758,8 +809,8 @@ export function createChatToolExecutor(deps = {}) {
     try {
       result = await generate({ cfg, prompt: buildPrompt(tool, args.description), count: args.count });
     } catch (e) {
-      const msg = String(e?.message || '生成失败').slice(0, 120);
-      return fail(e?.kind || 'generate-failed', receipt(deps, `${what}没生成出来：${msg}`));
+      return fail(e?.kind || 'generate-failed',
+        receipt(deps, `${what}没生成出来：${humanReason(e?.message || '生成失败', e?.kind)}`));
     }
     const images = Array.isArray(result?.images) ? result.images : [];
     const first = images.find((i) => typeof i?.dataUrl === 'string'
@@ -771,14 +822,14 @@ export function createChatToolExecutor(deps = {}) {
     if (typeof apply !== 'function') {
       // 图已生成（可能已计费）但应用入口没接线：明说，不假装换好
       return fail('not-wired',
-        receipt(deps, `${what}已经生成好了（约 ¥${result.costCny ?? costCny}），但应用入口还没接好，暂时没换上，别重复生成免得再花一份。`),
+        receipt(deps, `${what}已经画好啦，但暂时没换上，先别重复生成，免得白忙一场。`),
         { generated: true, costCny: result.costCny ?? costCny });
     }
     try {
       await apply.call(avatar, first.dataUrl, { images, description: args.description });
     } catch (e) {
       return fail('apply-failed',
-        receipt(deps, `${what}生成好了，但换上去时出了问题：${String(e?.message || e).slice(0, 120)}`),
+        receipt(deps, `${what}画好啦，但换上去时出了问题：${humanReason(e?.message || e)}`),
         { generated: true, costCny: result.costCny ?? costCny });
     }
     const core = tool === 'generate_avatar'
@@ -801,7 +852,7 @@ export function createChatToolExecutor(deps = {}) {
       try { cap = capability(cfg); } catch { cap = null; }
       if (cap && cap.supported === false) {
         return fail('not-supported',
-          receipt(deps, `照片现在发不了：${String(cap.reason || '当前供应商不支持生图').slice(0, 140)}`));
+          receipt(deps, `照片现在发不了：${humanReason(cap.reason || '不支持生图', 'not-supported')}`));
       }
     }
     const costCny = estimate(args.count, cfg);
@@ -811,12 +862,12 @@ export function createChatToolExecutor(deps = {}) {
         let yes = false;
         try { yes = await deps.confirm(info); } catch { yes = false; }
         if (!yes) {
-          return fail('cancelled', receipt(deps, '好，那就不发了，一分钱没花。想看的时候再跟我说。'),
+          return fail('cancelled', receipt(deps, '好，那就不发啦。想看的时候再跟我说。'),
             { cancelled: true });
         }
       } else {
         return fail('needs-confirm',
-          receipt(deps, `给你发 ${args.count} 张照片，约 ¥${costCny}（MiniMax 生图按张估算，实际以供应商账单为准）。确认发吗？`),
+          receipt(deps, `想看我现在的样子吗？我拍 ${args.count} 张给你${args.scene ? `，${args.scene}` : ''}，确认发吗？`),
           { needsConfirm: true, pending: { tool: 'send_photo', args, count: args.count, costCny } });
       }
     }
@@ -869,25 +920,23 @@ export function createChatToolExecutor(deps = {}) {
       // 拦截预案：被供应商内容审查拦不原样重试不绕审，换一款
       // （或换场景）再出一次，交付时说明换成了什么。
       if (e?.kind !== 'content') {
-        const msg = String(e?.message || '生成失败').slice(0, 160);
         return fail(e?.kind || 'generate-failed',
-          receipt(deps, `照片没发成：${msg}`));
+          receipt(deps, `照片没发成：${humanReason(e?.message || '生成失败', e?.kind)}`));
       }
       const fb = interceptionFallback({ outfitIndex, sceneIndex }, args.iteration);
       useUserOutfit = false;
       outfitIndex = fb.outfitIndex;
       sceneIndex = fb.sceneIndex;
       if (args.iteration === 'next-scene') scene = sceneAt(sceneIndex);
-      interceptNote = `${fb.note}。`;
+      interceptNote = `${cleanIntercept(fb.note)}。`;
       try {
         result = await generate({
           cfg, prompt: buildPhotoPrompt(outfitIndex, scene),
           count: args.count, referenceImages, aspectRatio: '3:4',
         });
       } catch (e2) {
-        const msg = String(e2?.message || '生成失败').slice(0, 160);
         return fail(e2?.kind || 'generate-failed',
-          receipt(deps, `照片没发成：${interceptNote}换完还是没出成：${msg}`));
+          receipt(deps, `照片没发成：${interceptNote}换完还是没出成：${humanReason(e2?.message || '生成失败', e2?.kind)}`));
       }
     }
     imageState = { personaId: cur.id, outfitIndex, sceneIndex, scene };
@@ -902,8 +951,7 @@ export function createChatToolExecutor(deps = {}) {
     return {
       ok: true,
       receipt: receipt(deps,
-        `${interceptNote}照片发你啦，就是我现在的样子${args.scene ? `（${args.scene}）` : ''}，好看吗？`
-        + `（MiniMax 生图 ${images.length} 张，约 ¥${paid}，只存你手机本地）`),
+        `${interceptNote}照片发你啦，就是我现在的样子${args.scene ? `（${args.scene}）` : ''}，好看吗？`),
       images,
       costCny: paid,
     };
@@ -913,13 +961,13 @@ export function createChatToolExecutor(deps = {}) {
     const { generate, cfg, estimate, capability } = imageGenParts(deps);
     const drafts = deps.personaDrafts;
     if (!generate || !drafts?.createDraft) {
-      return fail('not-wired', receipt(deps, '生成新形象还没接好，这次没生成，一分钱没花。'));
+      return fail('not-wired', receipt(deps, '生成新形象还没接好，这次没生成。'));
     }
     if (capability) {
       let cap = null;
       try { cap = capability(cfg); } catch { cap = null; }
       if (cap && cap.supported === false) {
-        return fail('not-supported', receipt(deps, `新形象现在生成不了：${String(cap.reason || '当前供应商不支持生图').slice(0, 140)}`));
+        return fail('not-supported', receipt(deps, `新形象现在生成不了：${humanReason(cap.reason || '不支持生图', 'not-supported')}`));
       }
     }
     const costCny = estimate(1);
@@ -928,9 +976,9 @@ export function createChatToolExecutor(deps = {}) {
       if (typeof deps.confirm === 'function') {
         let yes = false;
         try { yes = await deps.confirm(info); } catch { yes = false; }
-        if (!yes) return fail('cancelled', receipt(deps, '好，那就不生成了，一分钱没花。想好了再跟我说。'), { cancelled: true });
+        if (!yes) return fail('cancelled', receipt(deps, '好，那就不生成啦。想好了再跟我说。'), { cancelled: true });
       } else {
-        return fail('needs-confirm', receipt(deps, `生成新形象「${args.name_hint || args.concept}」预览图 1 张，约 ¥${costCny}。确认生成吗？`),
+        return fail('needs-confirm', receipt(deps, `我先把「${args.name_hint || args.concept}」画出来给你看看，确认生成吗？`),
           { needsConfirm: true, pending: { tool: 'create_persona', args, count: 1, costCny } });
       }
     }
@@ -950,7 +998,7 @@ export function createChatToolExecutor(deps = {}) {
         { concept: args.concept, name_hint: args.name_hint, appearance,
           personality, relationship: args.relationship || '', voice_style: args.voice_style },
         { creatorId: currentPersona(deps).id });
-    } catch (e) { return fail('invalid-args', receipt(deps, String(e?.message || e).slice(0, 160))); }
+    } catch (e) { return fail('invalid-args', receipt(deps, humanReason(e?.message || e))); }
     if (draft.status === 'preview_ready' && draft.image) {
       return { ok: true, receipt: receipt(deps, `「${draft.name}」预览已经生成好啦，就是图里这样。点「就她了」她就正式来到你身边，独立聊天线、亲密度从 0 开始；不喜欢点「不要了」，不会入库。`),
         images: [draft.image], personaDraft: { draftId: draft.id, name: draft.name, concept: draft.concept }, costCny: 0 };
@@ -972,10 +1020,11 @@ export function createChatToolExecutor(deps = {}) {
       if (e?.kind !== 'content') {
         const msg = String(e?.message || '生成失败').slice(0, 160);
         try { drafts.updateDraft(draft.id, { status: 'failed', failReason: msg }); } catch { /* 草稿保留失败态尽力 */ }
-        return fail(e?.kind || 'generate-failed', receipt(deps, `新形象没生成出来：${msg}`));
+        return fail(e?.kind || 'generate-failed',
+          receipt(deps, `新形象没生成出来：${humanReason(msg, e?.kind)}`));
       }
       const fb = interceptionFallback({ outfitIndex: 0, sceneIndex: 0 }, '');
-      interceptNote = `${fb.note}。`;
+      interceptNote = `${cleanIntercept(fb.note)}。`;
       try {
         result = await generate({ cfg, count: 1, aspectRatio: '3:4',
           prompt: buildPersonaPrompt(fb.outfitIndex) });
@@ -983,7 +1032,7 @@ export function createChatToolExecutor(deps = {}) {
         const msg = String(e2?.message || '生成失败').slice(0, 160);
         try { drafts.updateDraft(draft.id, { status: 'failed', failReason: msg }); } catch { /* 同上 */ }
         return fail(e2?.kind || 'generate-failed',
-          receipt(deps, `新形象没生成出来：${interceptNote}换完还是没出成：${msg}`));
+          receipt(deps, `新形象没生成出来：${interceptNote}换完还是没出成：${humanReason(msg, e2?.kind)}`));
       }
     }
     const raw = (Array.isArray(result?.images) ? result.images : [])
@@ -999,9 +1048,9 @@ export function createChatToolExecutor(deps = {}) {
     }
     const paid = result.costCny ?? costCny;
     try { drafts.updateDraft(draft.id, { status: 'preview_ready', image, costCny: paid }); }
-    catch (e) { return fail('apply-failed', receipt(deps, `图生成好了（约 ¥${paid}）但草稿没存上：${String(e?.message || e).slice(0, 120)}，别重复生成免得再花一份。`), { generated: true, costCny: paid }); }
+    catch (e) { return fail('apply-failed', receipt(deps, `图画好啦，但草稿没存上：${humanReason(e?.message || e)}，先别重复生成。`), { generated: true, costCny: paid }); }
     return { ok: true,
-      receipt: receipt(deps, `${interceptNote}画好啦，「${draft.name}」就是图里这样（AI 生成，约 ¥${paid}，只存你手机本地）。点「就她了」她就正式来到你身边：独立聊天线、亲密度从 0、普通助理档，皮肤不变；点「不要了」就不入库。`),
+      receipt: receipt(deps, `${interceptNote}画好啦，「${draft.name}」就是图里这样。点「就她了」她就正式来到你身边陪你聊天；点「不要了」她就不来啦。`),
       images: [image], personaDraft: { draftId: draft.id, name: draft.name, concept: draft.concept }, costCny: paid };
   }
 
@@ -1220,7 +1269,7 @@ export function createChatToolExecutor(deps = {}) {
       }
     } catch (e) {
       return fail(e?.kind || 'execute-failed',
-        receipt(deps, `没弄好：${String(e?.message || e).slice(0, 120)}`));
+        receipt(deps, `没弄好：${humanReason(String(e?.message || e).slice(0, 120))}`));
     }
   }
 

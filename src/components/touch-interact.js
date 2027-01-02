@@ -332,7 +332,7 @@ export function mountTouchInteract(root, props) {
     return { ...coverRect(r.width, r.height, iw, ih), stage: r };
   }
   let outfitBusy = false;
-  // 成人道具透明贴图叠加，不进组合图键、不触发生成零扣费；可选生成组合图才走确认卡缓存
+  // 成人道具透明贴图叠加，不进组合图键、不触发生成；可选生成组合图才走确认卡缓存
   const comboKey = () => {
     const propId = localStorage.getItem(`sa_touch_prop_${personaId()}`) || 'none';
     return `${currentOutfit(localStorage, personaId())}|${localStorage.getItem(`sa_touch_scene_${personaId()}`) || 'bedroom'}|${propById(propId)?.overlay ? 'none' : propId}`;
@@ -361,13 +361,13 @@ export function mountTouchInteract(root, props) {
       c.addEventListener('click', () => void pickWardrobe(o));
       outfitBar.append(c);
     }
-    // 组合图缓存可查可清 + 造型八视角生成（确认卡扣费先行，缓存后零生成）
+    // 组合图缓存可查可清 + 造型八视角生成（确认卡先行，缓存后零生成）
     const stats = wardrobeCacheStats(localStorage);
     const cacheChip = el('button', 'touch__chip', `缓存 ${stats.count} 张 ${(stats.bytes / 1048576).toFixed(1)}MB · 清除`);
     cacheChip.type = 'button';
     cacheChip.addEventListener('click', async () => {
       const ok = p.confirmDlg ? await p.confirmDlg({
-        title: '清除换装缓存？', body: `已缓存 ${stats.count} 张组合图（上限 ${stats.maxEntries} 张/${(stats.maxBytes / 1048576).toFixed(1)}MB，超限自动淘汰最久未用）。清除后重新选组合要重新生成扣费。`,
+        title: '清除换装缓存？', body: `已缓存 ${stats.count} 张组合图（上限 ${stats.maxEntries} 张/${(stats.maxBytes / 1048576).toFixed(1)}MB，超限自动淘汰最久未用）。清除后重新选这套要重新生成，到时候会再跟你确认。`,
         okLabel: '清除', cancelLabel: '保留',
       }) : true;
       if (ok) { clearWardrobeCache(localStorage, personaId()); setBubble('缓存清啦，记忆好感都还在。', 'notice'); paintOutfits(); }
@@ -384,7 +384,7 @@ export function mountTouchInteract(root, props) {
     if (typeof p.generateOutfitViews !== 'function') { setBubble('八视角生成还没接上。', 'error'); return; }
     const ok = p.confirmDlg ? await p.confirmDlg({
       title: '生成这个造型的八视角？',
-      body: '生成 8 张视角图约 ¥1.29（按张估算，实际以供应商账单为准），生成后按造型缓存，环绕零扣费；未生成时走单图 2.5D+自动热区。',
+      body: '生成 8 张视角图，约 ¥1.29。生成后就存下来，之后转着看不用再生成；没生成时先用单张图陪你。',
       okLabel: '生成', cancelLabel: '先不',
     }) : true;
     if (!ok) return;
@@ -400,7 +400,7 @@ export function mountTouchInteract(root, props) {
       if (saved >= 8) {
         setStageImage(views.front);
         setBubble('八视角好啦，拖着我转圈看。', 'notice');
-      } else setBubble(`只生成了 ${saved}/8 张，先单图陪你，缓存里的不重复扣费。`, 'error');
+      } else setBubble(`只生成了 ${saved}/8 张，先单图陪你，存好的不会重复生成。`, 'error');
     } catch (e) {
       setBubble(`没生成成：${e?.message || e}`, 'error');
     } finally { outfitBusy = false; paintOutfits(); setWardrobeOpen(false); }
@@ -443,7 +443,7 @@ export function mountTouchInteract(root, props) {
     }
     if (typeof p.generateOutfit !== 'function') { setBubble('生图还没接上，换不了。', 'error'); paintOutfits(); return; }
     const ok = p.confirmDlg
-      ? await p.confirmDlg({ title: `换上「${o.label}」`, body: '生成一张新图，约 ¥0.143，锁脸同姿势。', okLabel: '生成', cancelLabel: '先不' })
+      ? await p.confirmDlg({ title: `换上「${o.label}」`, body: '生成一张新图，约 ¥0.143，还是她的样子。', okLabel: '生成', cancelLabel: '先不' })
       : true;
     if (!ok) { paintOutfits(); return; }
     outfitBusy = true; paintOutfits();
