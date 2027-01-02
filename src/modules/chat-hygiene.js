@@ -168,8 +168,21 @@ return s;
 }
 
 /** 助理回复定稿卫生：剥舞台指示 + 仿写回执标记 + 复读去重。 */
+/**
+* 剥搜索引用出戏面：[1][4] 编号、结尾「来源：域名、域名」长列表
+* （2027-01-02 真机实锤）。来源改气泡下可点小芯片展示，
+* 正文只留她的话。判据窄：纯数字方括号、来源后跟域名串才剥。
+*/
+export function stripSearchCitations(text) {
+return String(text ?? '')
+.replace(/(?:^|\n)[^\n]{0,12}来源\s*[:：]\s*(?:[a-z0-9-]+\.)+[a-z]{2,}[^\n]*$/gim, '')
+.replace(/(?:\s*\[\d{1,2}\])+(?=\s|$|[，。！？、；：,.!?])/g, '')
+.replace(/[ \t]{2,}/g, ' ')
+.trim();
+}
+
 export function cleanAssistantText(text) {
-return dedupeRepeatedText(stripFakeReceiptMarks(stripStageDirections(text)));
+return dedupeRepeatedText(stripSearchCitations(stripFakeReceiptMarks(stripStageDirections(text))));
 }
 
 function bigramSet(s) {

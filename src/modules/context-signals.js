@@ -228,6 +228,49 @@ export function timeContext(now = Date.now()) {
   };
 }
 
+const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+/** 当前日期人话（2027年1月2日星期六）。时钟单源：聊天/主动/搜索共用。 */
+export function dateLabel(now = Date.now()) {
+  const d = new Date(Number.isFinite(now) ? now : Date.now());
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日${WEEKDAYS[d.getDay()]}`;
+}
+
+function gapLabel(now, lastChatAt) {
+  if (!Number.isFinite(lastChatAt) || lastChatAt <= 0 || now <= lastChatAt) return '';
+  const mins = Math.round((now - lastChatAt) / 60e3);
+  if (mins < 5) return '';
+  const a = new Date(lastChatAt); const b = new Date(now);
+  const sameDay = a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const yest = new Date(b.getFullYear(), b.getMonth(), b.getDate() - 1);
+  const isYest = a.getFullYear() === yest.getFullYear() && a.getMonth() === yest.getMonth() && a.getDate() === yest.getDate();
+  if (isYest) return '你们上一条是昨天聊的，隔了一夜';
+  if (!sameDay) return `你们上次聊天是${a.getMonth() + 1}月${a.getDate()}日，隔了几天`;
+  if (mins < 60) return `距上一条约${mins}分钟`;
+  const h = Math.round(mins / 60 * 10) / 10;
+  return `距上一条约${h % 1 ? h : Math.floor(h)}小时`;
+}
+
+/**
+ * 时间观念注入（每轮系统提示必带，不依赖情境开关/私密模式——
+ * 时钟是本地事实）。拟人：知道几点、隔了多久、今天星期几，
+ * 但不机械报时、不每句提时间。搜索/新闻新旧以此日期为准。
+ */
+export function nowGuide(now = Date.now(), { lastChatAt = 0 } = {}) {
+  const at = Number.isFinite(now) ? now : Date.now();
+  const d = new Date(at);
+  const tc = timeContext(at);
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { tz = ''; }
+  const hh = d.getHours(); const mm = String(d.getMinutes()).padStart(2, '0');
+  const gap = gapLabel(at, lastChatAt);
+  return `\n现在是${dateLabel(at)}${tc.label}${hh}:${mm}${tz ? `（${tz}）` : ''}。`
+    + (gap ? `${gap}。` : '')
+    + '你有时间观念：聊到今天/昨天/最近/最新、问候、晚安、日程、新闻新旧都以这个时间为准，'
+    + '隔了很久就自然惦记一句、深夜就催睡、饭点就问吃没吃；但不要机械报时、不要每句都提时间。'
+    + '你的知识有截止日期，截止之后的事不知道就联网查，查到的旧闻要明说时间、不许冒充最新。';
+}
+
 /**
  * 下一个可触发时段窗口的开始时刻（原生预约用）。
  * 默认不含 late-night（催睡信号单独预约，不抢槽）与 dawn
