@@ -131,18 +131,22 @@ test('R3-4 账号页：私密行图标牌对齐、头像灰阶、数据组、私
     '预设头像灰阶去红棕');
   assert.match(account.textContent, /数据与私密/);
   assert.match(account.textContent, /本地数据/);
-  assert.match(row.textContent, /没设本地模型时聊天会停/, '拨之前明说后果');
+  assert.match(row.textContent, /没设会停聊/, '拨之前明说后果（R5 去孤字）');
   sw.click();
   await tick();
-  const box = account.querySelector('.settings__account-status');
-  assert.equal(box.hidden, false, '成功反馈写账号页本页');
-  // R4：警告盒人话一遍，副标题不再复读后果
+  // R5：警告独立盒 + 反馈盒并存，互不顶掉
+  const box = account.querySelector('.settings__private-warn');
+  assert.equal(box.hidden, false, '警告写账号页本页');
   assert.match(box.textContent, /没设本地模型，聊天现在发不出去/, '后果明说');
   assert.doesNotMatch(box.textContent, /派单|端点|拒绝发送/, '内部账清零');
   assert.doesNotMatch(row.textContent, /聊天现在发不出去/, '副文案不复读');
+  const fb = [...account.querySelectorAll('.settings__account-status')]
+    .find((b) => !b.classList.contains('settings__private-warn'));
+  assert.equal(fb.hidden, false, '成功反馈写账号页本页');
   sw.click();
   await tick();
-  assert.match(box.textContent, /私密模式已关闭/);
+  assert.match(fb.textContent, /私密模式已关闭/);
+  assert.equal(box.hidden, true, '私密关后警告收起');
   h.destroy?.();
 });
 
@@ -157,7 +161,8 @@ test('R3-4b 账号页私密拨失败：失败原因写本页，开关不动', as
   const sw = account.querySelector('[aria-label="私密模式"]');
   sw.click();
   await tick();
-  const box = account.querySelector('.settings__account-status');
+  const box = [...account.querySelectorAll('.settings__account-status')]
+    .find((b) => !b.classList.contains('settings__private-warn'));
   assert.equal(box.hidden, false, '失败反馈写账号页本页');
   assert.match(box.textContent, /私密模式没切成/);
   assert.equal(sw.getAttribute('aria-checked'), 'false', '开关状态不变');

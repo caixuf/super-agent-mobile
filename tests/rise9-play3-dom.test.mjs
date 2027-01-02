@@ -56,8 +56,8 @@ test('未读账攒在被冷落形象名下（通讯录不挂徽标） + 设置�
   openCompanion(root);
   // 表面文案去游戏化：只说基础阈值+聊得越久越惦记，
   // 亲密度档位阈值（15/10 分钟、5/4 小时）留在模块逻辑里不上表面
-  assert.match(careRow(root, '沉默时她先开口').textContent, /25 分钟.*聊得越久她越惦记你.*深夜 23 点后静默/);
-  assert.match(careRow(root, '久未聊想念').textContent, /8 小时.*聊得越久她越早惦记你/);
+  assert.match(careRow(root, '沉默时她先开口').textContent, /25 分钟.*越聊越惦记.*深夜静默/);
+  assert.match(careRow(root, '久未聊想念').textContent, /8 小时.*越聊越早惦记/);
   // 被冷落开关默认开、点关落盘（R2 依赖置灰：主开关关时子开关
   // 不可拨，先开主开关再验子开关落盘）
   const masterRow = careRow(root, '让她主动惦记我');
@@ -65,7 +65,7 @@ test('未读账攒在被冷落形象名下（通讯录不挂徽标） + 设置�
   await tick();
   const haremRow = careRow(root, '被冷落的她也会惦记你');
   assert.ok(haremRow, '后宫主动开关存在');
-  assert.match(haremRow.textContent, /至少 12 小时没聊.*共用每天上限/);
+  assert.match(haremRow.textContent, /12 小时没聊.*共用上限/);
   assert.equal(haremRow.getAttribute('aria-checked'), 'true');
   haremRow.click();
   await tick();
@@ -89,7 +89,7 @@ test('出声试听：tts-manual 时试听照念但明说主动开口只出文字
   mountAvatarPicker(root, { mode: 'assistant', theme: 'xiaotao', store });
   openCompanion(root);
   const speakRow = careRow(root, '主动开口时出声');
-  assert.match(speakRow.textContent, /手动档不出声，卡片会明说/);
+  assert.match(speakRow.textContent, /打开先试听一句；手动档只出文字/);
   speakRow.click();
   await tick(); await tick();
   assert.equal(spoken.length, 1, '试听真念了一句');

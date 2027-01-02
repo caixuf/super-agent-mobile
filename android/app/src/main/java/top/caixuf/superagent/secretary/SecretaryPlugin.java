@@ -167,6 +167,15 @@ public class SecretaryPlugin extends Plugin {
                 .edit().putBoolean(id, true).apply();
     }
 
+    /** 通知真状态（R5 体验）：运行时权限 + App 通知总开关都要开，
+     *  用户在系统里关掉总开关时不许再报 granted（Android <33 同理）。 */
+    private boolean notificationsGranted() {
+        boolean runtime = Build.VERSION.SDK_INT < 33
+                || granted(Manifest.permission.POST_NOTIFICATIONS);
+        return runtime
+                && NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+    }
+
     private boolean listenerEnabled() {
         return NotificationManagerCompat.getEnabledListenerPackages(getContext())
                 .contains(getContext().getPackageName());
@@ -175,8 +184,7 @@ public class SecretaryPlugin extends Plugin {
     @PluginMethod
     public void permissionStatus(PluginCall call) {
         JSObject r = new JSObject();
-        r.put("notifications", Build.VERSION.SDK_INT < 33
-                || granted(Manifest.permission.POST_NOTIFICATIONS) ? "granted" : "denied");
+        r.put("notifications", notificationsGranted() ? "granted" : "denied");
         r.put("exact-alarm", SecretaryScheduler.canExact(getContext()) ? "granted" : "denied");
         r.put("microphone", runtimeStatus("microphone", Manifest.permission.RECORD_AUDIO));
         r.put("camera", runtimeStatus("camera", Manifest.permission.CAMERA));
@@ -213,7 +221,10 @@ public class SecretaryPlugin extends Plugin {
                 return;
             }
             case "notifications":
-                if (Build.VERSION.SDK_INT < 33) { resolveStatus(call, "granted"); return; }
+                if (Build.VERSION.SDK_INT < 33) {
+                    resolveStatus(call, notificationsGranted() ? "granted" : "denied");
+                    return;
+                }
                 requestPermissionForAlias("notifications", call, "permissionCallback");
                 return;
             case "microphone":
@@ -257,8 +268,7 @@ public class SecretaryPlugin extends Plugin {
         // 复用 permissionStatus 的判定口径
         boolean ok;
         switch (id) {
-            case "notifications": ok = Build.VERSION.SDK_INT < 33
-                    || granted(Manifest.permission.POST_NOTIFICATIONS); break;
+            case "notifications": ok = notificationsGranted(); break;
             case "location": ok = granted(Manifest.permission.ACCESS_FINE_LOCATION)
                     || granted(Manifest.permission.ACCESS_COARSE_LOCATION); break;
             case "location-background":
