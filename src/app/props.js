@@ -389,6 +389,10 @@ export function createProps(ctx) {
       case 'discover': return { ...base, onGoto: cb.goto, onSearch };
       case 'moments': return {
         ...base, moments, personaMap: momentsPersonaMap(), toast: cb.toast, confirmDlg,
+        // 封面身份接线（2027-01-02 真机实锤）：漏传时 moments normalize
+        // 回落 userName='老李'/userAvatarSrc=''，封面永远「老」字牌，
+        // 用户换了真实头像也不显示。与 chat 路由同源 s.user。
+        userAvatarSrc: s.user?.src || '', userName: s.user?.name || '',
         privateMode: !!s.privateMode, onCountsChange: cb.refreshAll,
       };
       case 'touch': return {
@@ -420,7 +424,7 @@ export const ROUTE_DEPS = {
   connect: ['theme', 'counts', 'online', 'connectState', 'hostPending', 'syncConfigured', 'assistant'],
   avatar: ['theme', 'assistant', 'intimacy', 'llmConfigured', 'privateMode'],
   'user-avatar': ['theme', 'user', 'llmConfigured', 'privateMode'],
-  moments: ['theme', 'assistant', 'intimacy', 'privateMode'],
+  moments: ['theme', 'assistant', 'intimacy', 'privateMode', 'user'],
   discover: ['theme', 'counts'],
   touch: ['theme', 'assistant', 'intimacy', 'privateMode'],
 };

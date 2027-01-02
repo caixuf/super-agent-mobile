@@ -367,3 +367,21 @@ test('R2 N4: secretaryProps notifications.updatedAt 取真源时间不恒脏', (
   assert.equal(propsFor('secretary').snapshot.notifications.updatedAt, 12345);
   assert.equal(propsFor('secretary').snapshot.notifications.updatedAt, 12345, '签名稳定');
 });
+
+test('moments props 封面身份接线：userAvatarSrc/userName 随 s.user 变（2027-01-02 真机「老」字牌回归）', () => {
+  const ctx = fakeCtx({ moments: {} });
+  ctx.store.set({ user: { src: 'data:image/png;base64,AAA', name: '龙飞' } });
+  const propsFor = createProps(ctx);
+  const p1 = propsFor('moments');
+  assert.equal(p1.userAvatarSrc, 'data:image/png;base64,AAA');
+  assert.equal(p1.userName, '龙飞');
+  ctx.store.set({ user: { src: 'data:image/png;base64,BBB', name: 'caixuf' } });
+  const p2 = propsFor('moments');
+  assert.equal(p2.userAvatarSrc, 'data:image/png;base64,BBB', '换头像后 props 跟着变');
+  assert.equal(p2.userName, 'caixuf');
+  assert.ok(ROUTE_DEPS.moments.includes('user'), '签名表含 user，头像变更触发刷新');
+  ctx.store.set({ user: null });
+  const p3 = propsFor('moments');
+  assert.equal(p3.userAvatarSrc, '');
+  assert.equal(p3.userName, '');
+});
