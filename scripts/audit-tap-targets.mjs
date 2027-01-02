@@ -171,6 +171,7 @@ const ALLOWLIST = new Map([
   ['.settings__pack-summary', '插件包状态/预览文案 p，不可点（summary 词尾误判）'],
   ['.settings__flow-row', '数据流向展示行容器 div，不可点'],
   ['.settings__preset-row', '供应商预设按钮行容器 div，热区在 __preset-btn'],
+  ['.settings__saved-row', '已保存模型行容器 div，热区在 __saved-main/__saved-del（均 56 高）'],
   ['.settings__storage-row', '存储信息展示行 div，不可点'],
   ['.settings__sync-summary', '同步状态文案 p，不可点（summary 词尾误判）'],
   ['.settings__theme-thumb', '主题预览图 img，热区在 __theme-opt'],

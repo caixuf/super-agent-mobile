@@ -65,7 +65,9 @@ export function mountProviderSection(deps) {
   const savedRows = el('div', 'settings__provider-rows');
   savedRows.setAttribute('role', 'group');
   savedRows.setAttribute('aria-label', '已保存的模型，点选切换');
-  savedSection.append(savedTitle, savedRows);
+  savedSection.append(savedTitle, savedRows,
+    el('p', 'settings__saved-note',
+      '当前用的带对勾；删除点行尾垃圾桶，先确认再删，它的 key 一起删。'));
   // 详情页里这家的已保存条目（切换/删 key 与常用组同账）
   const detailSaved = el('div', 'settings__detail-saved');
   detailSaved.hidden = true;
@@ -86,7 +88,9 @@ export function mountProviderSection(deps) {
     const value = el('span', 'settings__provider-value');
     if (p.current) value.append(iconEl('check', { className: 'settings__icon settings__provider-mark' }));
     value.append(document.createTextNode(p.current ? '当前使用' : '点选切换'));
-    main.append(letterTile(p.sub || p.model), tx, value);
+    const vendor = providerById(p.providerId)?.label || '';
+    main.append(letterTile(
+      vendor && !vendor.startsWith('自定义') ? vendor : p.model), tx, value);
     main.addEventListener('click', async () => {
       if (p.current) return;
       try {

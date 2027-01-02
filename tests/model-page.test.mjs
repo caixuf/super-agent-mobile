@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, buildPhone } from './dom-shim.mjs';
+import { readFileSync } from 'node:fs';
 
 const dom = installDom();
 const { document } = dom;
@@ -203,4 +204,18 @@ test('状态卡测一下：已配置真测并回状态，未配置进详情', as
     .some((v) => !v.hidden && v.querySelector('.settings__provider-head'));
   assert.ok(detailVisible, '未配置点测一下进详情填 key');
   settings2.destroy();
+});
+
+test('删除钮行尾对齐钉子 + 配色克制（设计稿 v2）', () => {
+  const css = readFileSync(
+    new URL('../src/components/settings.css', import.meta.url), 'utf8');
+  // 悬空根因回归：JS 行类名 saved-row 必须有 flex，旧误名 saved-line 不许回潮
+  assert.match(css, /\.settings__saved-row\{display:flex/);
+  assert.doesNotMatch(css, /saved-line/);
+  // 图标牌浅灰、当前家黑牌、主钮黑底、测一下白描边：无大块桃粉/红胶囊
+  assert.doesNotMatch(css, /\.settings__provider-tile\{[^}]*accent-soft/);
+  assert.match(css, /data-current="true"\] \.settings__provider-tile\{\s*background:var\(--st-text\)/);
+  assert.match(css, /\.settings__model-detail \.settings__btn--primary\{\s*background:var\(--st-text\)/);
+  assert.doesNotMatch(css, /\.settings__model-test-btn\{[^}]*accent-soft/);
+  assert.doesNotMatch(css, /\.settings__saved-confirm\{[^}]*danger-soft/);
 });
