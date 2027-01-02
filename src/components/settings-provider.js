@@ -68,8 +68,7 @@ export function mountProviderSection(deps) {
   savedRows.setAttribute('role', 'group');
   savedRows.setAttribute('aria-label', '已保存的模型，点选切换');
   savedSection.append(savedTitle, savedRows,
-    el('p', 'settings__saved-note',
-      '点行切换；垃圾桶删已保存的，它的 key 一起删。'));
+    el('p', 'settings__saved-note', '点行切换，垃圾桶删除（key 一起删）。'));
   // 详情页里这家的已保存条目（切换/删 key 与常用组同账）
   const detailSaved = el('div', 'settings__detail-saved');
   detailSaved.hidden = true;
@@ -166,8 +165,11 @@ export function mountProviderSection(deps) {
   function refreshProfiles() {
     let list = [];
     try { list = getStore().profiles || []; } catch { list = []; }
-    savedSection.hidden = !list.length;
-    savedRows.replaceChildren(...list.map((p) => profileRow(p)));
+    // 三重复去重（R2 UI）：当前在用的已在顶部状态卡完整报过，
+    // 常用组只列可切换的已保存，不再复读一遍「当前使用」。
+    const switchable = list.filter((p) => !p.current);
+    savedSection.hidden = !switchable.length;
+    savedRows.replaceChildren(...switchable.map((p) => profileRow(p)));
     // 详情页只列当前这家的已保存条目
     const mine = list.filter((p) => providerById(p.providerId)?.id === pendingPresetId);
     detailSaved.hidden = !mine.length;
@@ -215,22 +217,30 @@ export function mountProviderSection(deps) {
     detailTile.textContent = TILE_LETTER[String(provider.label || '').trim()]
       || String(provider.label || '?').trim().charAt(0).toUpperCase();
     detailName.textContent = provider.label;
-    detailNote.textContent = provider.note || '';
-    detailNote.hidden = !provider.note;
-    detailVerified.textContent = provider.source === 'custom'
+    // 说明砍半（R2 UI）：note 只取首句（画图/额度等第二句不上屏），
+    // 实测状态并进同一段，不再三行说明墙。
+    const sentences = String(provider.note || '').split('。').filter(Boolean);
+    const kept = sentences.filter((s, i) => i === 0 || s.startsWith('注意'));
+    const note = kept.length ? `${kept.join('。')}。` : '';
+    const verified = provider.source === 'custom'
       ? ''
       : provider.verified
-        ? '这家我们测过，填上就能用。'
-        : '这家还没测过；列表拉不到时手填模型名也能用。';
-    detailVerified.hidden = !detailVerified.textContent;
+        ? '这家测过，填上就能用。'
+        : '这家还没测过，列表拉不到时手填模型名也能用。';
+    detailNote.textContent = [note, verified, 'key 只存这台手机。'].filter(Boolean).join('');
+    detailNote.hidden = !detailNote.textContent;
+    detailVerified.textContent = '';
+    detailVerified.hidden = true;
+    deps.onProviderHeadChange?.(provider);
   }
-  // 地址 hint 按协议对口（CORS 修复轮小问题）：Anthropic 预设下
-  // 不写 OpenAI 兼容口径，反之亦然。
+  // 地址 hint 不再叠说明（R2 说明砍半）：预填值自明。
   const updateBaseHint = () => {
     if (!llmBase.hintEl) return;
-    llmBase.hintEl.textContent = '已按这家预填好，一般不用改。';
+    llmBase.hintEl.textContent = '';
+    llmBase.hintEl.hidden = true;
   };
   let keyTypedForProvider = ''; // 当前 key 框内容是为哪家填的（切家作废）
+  let modelTypedForProvider = ''; // 模型名手填归属（进别家不串家）
   let discoveryAbort = null; // 在途发现可取消（切供应商/销毁）
   for (const provider of PROVIDERS) {
     const btn = el('button', 'settings__provider-row m-press-soft');
@@ -264,17 +274,55 @@ export function mountProviderSection(deps) {
       const savedCfg = getStore().cfg || {};
       const isCurrentSaved = providerById(savedCfg.providerId || savedCfg.presetId)?.id === provider.id
         && !!savedCfg.base;
+      let savedProfile = null;
+      try {
+        savedProfile = (getStore().profiles || [])
+          .find((x) => providerById(x.providerId)?.id === provider.id) || null;
+      } catch { savedProfile = null; }
       let baseCleared = false;
-      if (provider.base) llmBase.input.value = provider.base;
-      else if (isCurrentSaved) llmBase.input.value = savedCfg.base;
-      else if (provider.source === 'custom') {
-        // 切自定义不清地址会把上一家地址挂在自定义名下误存（R5 P2）：
-        // 当前地址若是某家预设的继承值就清空明说；用户自己手填的
-        // 独有地址保留，不误伤。
-        const cur = llmBase.input.value.trim().replace(/\/+$/, '');
-        const inherited = cur && PROVIDERS.some((q) => q.base
-          && q.base.replace(/\/+$/, '') === cur);
-        if (inherited) { llmBase.input.value = ''; baseCleared = true; }
+      if (isCurrentSaved) {
+        llmBase.input.value = savedCfg.base;
+        // 不是为这家手填的模型名不串进来（浏览别家留下的回填值）
+        if (modelTypedForProvider !== provider.id) {
+          llmModel.input.value = savedCfg.model || '';
+        }
+      } else if (savedProfile) {
+        // 这家保存过：表单回填这家的地址/模型，不串当前家的
+        llmBase.input.value = savedProfile.base || provider.base || llmBase.input.value;
+        if (modelTypedForProvider !== provider.id) {
+          llmModel.input.value = savedProfile.model || '';
+        }
+      } else {
+        if (provider.base) llmBase.input.value = provider.base;
+        else if (provider.source === 'custom') {
+          // 切自定义不清地址会把上一家地址挂在自定义名下误存（R5 P2）：
+          // 当前地址若是某家预设的继承值就清空明说；用户自己手填的
+          // 独有地址保留，不误伤。
+          const cur = llmBase.input.value.trim().replace(/\/+$/, '');
+          const strip = (v) => String(v || '').trim().replace(/\/+$/, '');
+          const inherited = cur && (PROVIDERS.some((q) => q.base
+            && strip(q.base) === cur)
+            || (savedCfg.base && strip(savedCfg.base) === cur
+              && providerById(savedCfg.providerId || savedCfg.presetId)?.id !== provider.id)
+            || (getStore().profiles || []).some((x) => strip(x.base) === cur
+              && providerById(x.providerId)?.id !== provider.id));
+          if (inherited) { llmBase.input.value = ''; baseCleared = true; }
+        }
+        // 模型名串家修（R2 体验）：没配过这家，模型框里不许挂着
+        // 别家的模型名冒充这家的；用户为这家手填的草稿保留。
+        const curModel = llmModel.input.value.trim();
+        let knownOtherModel = curModel
+          && curModel === String(savedCfg.model || '').trim();
+        if (curModel && !knownOtherModel) {
+          try {
+            knownOtherModel = (getStore().profiles || [])
+              .some((x) => x.model === curModel
+                && providerById(x.providerId)?.id !== provider.id);
+          } catch { /* profiles 读不到按未知处理 */ }
+        }
+        if (modelTypedForProvider !== provider.id && knownOtherModel) {
+          llmModel.input.value = '';
+        }
       }
       // key 占位与绑定口径一致（R4 P 自查）：切到与已存 key 不同
       // origin 的供应商时，「已保存，留空不改」会误导以为旧 key
@@ -286,30 +334,28 @@ export function mountProviderSection(deps) {
         llmKey.input.placeholder = withheld
           ? '填这家的 key（旧 key 不会带过来）'
           : cfg.key ? '已保存，留空不改' : '粘贴你的 API Key';
+        // 占位已说清，hint 不再复读同一句（R2 说明砍半）
         if (llmKey.hintEl) {
-          llmKey.hintEl.textContent = withheld
-            ? '旧 key 不会带过来，填这家的 key。'
-            : cfg.key
-              ? '已保存，留空不改；填新值则替换。'
-              : '只存这台手机。';
+          llmKey.hintEl.textContent = '';
+          llmKey.hintEl.hidden = true;
         }
       }
       llmBase.setError(''); llmModel.setError('');
-      const switched = prevProviderId && prevProviderId !== provider.id;
+      // 预填定基线：进门不算改动，不误报未保存（R2 体验）
+      deps.onEnterProviderForm?.(isCurrentSaved);
       setStatus(statusBox, isCurrentSaved && !keyCleared && !baseCleared
-        ? {
-          kind: 'info', title: `当前用的就是 ${provider.label}`,
-          detail: '想换模型或 key，改完点「保存并测试」。',
-        }
+        ? { kind: 'info', title: `当前用的就是 ${provider.label}` }
         : {
-          kind: 'info', title: `已选供应商：${provider.label}`,
+          kind: 'info', title: `已选 ${provider.label}`,
           detail: baseCleared
             ? '上一家的地址已清空，填你自己的地址。'
             : keyCleared
               ? '刚才为上一家填的 key 已清空，不会发给这家。'
-              : switched && !llmKey.input.value.trim()
-                ? '已保存的旧 key 不会发给这家；粘上这家的 key，模型列表会自动出现。'
-                : '粘上 key，模型列表会自动出现。',
+              : savedProfile
+                ? '这家保存过，点上面一行就能整套切换。'
+                : savedCfg.key
+                  ? '已保存的旧 key 不会发给这家；粘上这家的 key，模型列表会自动出现。'
+                  : '粘上这家的 key，模型列表会自动出现。',
         });
       refreshProfiles(); // 详情页「这家已保存的」随当前家刷新
       deps.onOpenProvider?.(provider);
@@ -322,8 +368,10 @@ export function mountProviderSection(deps) {
     providerRows[provider.id] = { btn, value: rowValue };
     (groupRows[provider.region] || groupRows.custom).append(btn);
   }
-  const presetHint = el('p', 'settings__hint',
-    '粘上 key 后模型列表会自动出现，点选即可。');
+  // 说明砍半（R2 UI）：粘 key 出列表已在进门状态里说过，
+  // 不再单独挂一行；元素保留供 handle 契约兼容。
+  const presetHint = el('p', 'settings__hint', '');
+  presetHint.hidden = true;
   // 上游模型列表面板：点选/刷新/缓存时间戳/过期明说
   const modelPanel = el('div', 'settings__model-panel');
   modelPanel.hidden = true;
@@ -385,21 +433,27 @@ export function mountProviderSection(deps) {
     // 与 meta「旧列表」文案同口径，不冒充刚拉到的。
     modelListEl.classList.toggle('settings__model-list--stale', stale);
     modelListEl.replaceChildren(...models.map((name) => {
-      const btn = el('button', 'settings__preset-btn settings__model-btn', name);
+      // 列表行+桃粉对勾（R2 UI），不再胶囊 chips 墙
+      const btn = el('button', 'settings__model-btn settings__model-row');
       btn.type = 'button';
       btn.dataset.model = name;
+      const nameEl = el('span', 'settings__model-row-name', name);
+      const check = el('span', 'settings__model-row-check');
+      check.append(iconEl('check', { className: 'settings__icon' }));
+      btn.append(nameEl, check);
       const on = llmModel.input.value.trim() === name;
       btn.dataset.on = String(on);
       btn.setAttribute('aria-pressed', String(on));
       btn.addEventListener('click', () => {
         llmModel.input.value = name;
+        modelTypedForProvider = pendingPresetId;
         llmModel.setError('');
         for (const b of modelListEl.children) {
           const sel = b.dataset.model === name;
           b.dataset.on = String(sel);
           b.setAttribute('aria-pressed', String(sel));
         }
-        modelMeta.textContent = `已改选 ${name}（保存后生效）；点「刷新列表」可更新模型列表。`;
+        modelMeta.textContent = `已改选 ${name}，保存后生效。`;
         setStatus(statusBox, {
           kind: 'info', title: `已选模型：${name}`,
           detail: '点「保存并测试」生效。',
@@ -431,10 +485,9 @@ export function mountProviderSection(deps) {
         modelMeta.textContent = '';
         return;
       }
-    const when = fmtCacheTime(cached.fetchedAt);
       renderModelList(cached.models, cached.stale
-        ? '这是上次拉到的列表，可能旧了；点「刷新列表」更新。'
-        : '点选即可；想更新点「刷新列表」。',
+        ? '上次拉到的列表，可能旧了。'
+        : '',
         { stale: !!cached.stale });
     } catch { /* 缓存读不到就不展示，不炸屏、不编列表 */ }
   }
@@ -569,7 +622,7 @@ export function mountProviderSection(deps) {
         });
       } else {
         renderModelList(result.models,
-          `共 ${result.models.length} 个模型。${reason}。`);
+          `共 ${result.models.length} 个模型${reason ? `。${reason}` : ''}。`);
         setStatus(statusBox, {
           kind: 'ok',
           title: `模型列表已出现 · 共 ${result.models.length} 个`,
@@ -644,6 +697,9 @@ export function mountProviderSection(deps) {
   }, { signal });
   // 填 key 后自动发现（防抖 900ms，hint 已明说会出站）：选了供应商才
   // 自动拉；key 归属记录切家作废；boundOrigin 捕获填写当刻 origin 验绑定。
+  llmModel.input.addEventListener('input', () => {
+    if (pendingPresetId) modelTypedForProvider = pendingPresetId;
+  }, { signal });
   llmKey.input.addEventListener('input', () => {
     cancelInflightDiscovery();
     if (pendingPresetId) keyTypedForProvider = pendingPresetId;

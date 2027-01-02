@@ -1106,8 +1106,8 @@ export function formatProactiveLedger(ledger, at = Date.now(), { quiet: showQuie
     ? `${String(ledger.quietStart).padStart(2, '0')}:00–${String(ledger.quietEnd).padStart(2, '0')}:00 静默` : '';
   if (ledger.pausedToday) return '主动通知今天已暂停';
   const next = ledger.nextEarliestAt === null ? ''
-    : ledger.nextEarliestAt <= at ? '现在就可能发'
-      : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再发`;
+    : ledger.nextEarliestAt <= at + 5 * 60000 ? '现在就可能发'
+      : `下次最早${humanTime(ledger.nextEarliestAt, at)}发通知`;
   const today = ledger.sentToday > 0
     ? `主动通知今天发了 ${ledger.sentToday} 条` : '主动通知开着，今天还没发';
   return [today, next,

@@ -187,7 +187,7 @@ test('settings 表单顺序+缓存中文时间戳+发现失败英文收详情', 
   walk(root);
   assert.deepEqual(order, ['base', 'key', 'panel', 'model']);
   // 缓存时间戳中文格式
-  assert.match(root.textContent, /点选即可；想更新点「刷新列表」/, '缓存 meta 人话无内部账');
+  assert.doesNotMatch(root.textContent, /点选即可/, '说明砍半：缓存 meta 不再复读点选');
   assert.doesNotMatch(root.textContent, /12\/21\/2026/);
   // 刷新失败：英文原文只在技术详情折叠里，屏面人话+方向「下面」
   const refreshBtn = root.querySelector('.settings__model-refresh');

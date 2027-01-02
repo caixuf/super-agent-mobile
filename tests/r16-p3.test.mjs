@@ -141,7 +141,7 @@ test('P3-3 llm.transport getter 与 settings 测试结果通道标签接线', as
 });
 
 // ---- ② 连接中心 UI 呈现 transport
-test('P3-2 连接中心健康卡呈现出站通道（web-fetch 明说 CORS）', async () => {
+test('P3-2 连接中心健康卡连接方式人话（内部账不上屏）', async () => {
   const dom = installDom();
   const { document } = dom;
   document.body.replaceChildren();
@@ -156,8 +156,9 @@ test('P3-2 连接中心健康卡呈现出站通道（web-fetch 明说 CORS）', 
     tasks: [], needYou: [],
     onDispatch: async () => {}, onDisconnect() {}, onForgetHost() {},
   });
-  assert.match(el.textContent, /出站通道：网页请求（受 CORS 约束）/,
-    '飞书/回落模式界面明说仍受 CORS 约束，不只藏 API 面');
+  assert.match(el.textContent, /走网页方式连主机，可能被浏览器拦下/,
+    '回落模式人话明说可能被拦，不露 CORS 内部账');
+  assert.doesNotMatch(el.textContent, /CORS|出站通道|原生桥|健康度|项正常/);
   assert.ok(el.querySelector('[data-transport="web-fetch"]'));
   handle.update({
     theme: 'xiaotao', status: 'connected', tier: 'home',
@@ -167,7 +168,7 @@ test('P3-2 连接中心健康卡呈现出站通道（web-fetch 明说 CORS）', 
     tasks: [], needYou: [],
     onDispatch: async () => {}, onDisconnect() {}, onForgetHost() {},
   });
-  assert.match(el.textContent, /出站通道：原生桥（不受 CORS 约束）/);
+  assert.match(el.textContent, /和主机直连，不受网页限制/);
   handle.destroy();
   // props 装配真传 transport（非组件特供）
   assert.match(read('src/app/props.js'), /transport: h\.transport/);

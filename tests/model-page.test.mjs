@@ -95,11 +95,11 @@ test('列表页：状态卡一眼清 + 常用/国内/国际/自定义分组行�
     .map((e) => e.textContent);
   assert.deepEqual(titles, ['常用', '国内', '国际', '自定义']);
   assert.equal(root.querySelectorAll('.settings__provider-row').length, 16);
-  // 常用组：已保存两条，当前标记
+  // 常用组三重复去重（R2）：当前在用的只在状态卡报，常用只列可切换
   const saved = root.querySelector('.settings__saved-models').querySelectorAll('.settings__saved-main');
-  assert.equal(saved.length, 2);
-  assert.match(saved[0].textContent, /当前使用/);
-  assert.match(saved[1].textContent, /deepseek-flash/);
+  assert.equal(saved.length, 1);
+  assert.doesNotMatch(saved[0].textContent, /当前使用|MiniMax-M4/);
+  assert.match(saved[0].textContent, /deepseek-flash/);
   // 行右值：当前家=当前模型，已保存家=保存的模型，没配=未配置
   const rowVal = (id) => root.querySelector(`[data-provider-id="${id}"] .settings__provider-value`);
   assert.ok(rowVal('minimax-cn').querySelector('svg'), '当前家只打勾去重，模型名在状态卡');
@@ -144,8 +144,10 @@ test('点行进详情：详情头 note+实测一句，表单预填，保存并�
       .find((v) => !v.hidden && v.querySelector('.settings__provider-head'));
   assert.ok(detail && !detail.hidden, '详情子页可见');
   assert.match(root.querySelector('.settings__provider-head-name').textContent, /DeepSeek/);
-  assert.match(root.querySelector('.settings__provider-head-verified').textContent,
-    /这家我们测过/);
+  // 说明砍半（R2）：note 首句+实测并一段，不再单独一行
+  assert.match(root.querySelector('.settings__provider-head-note').textContent,
+    /这家测过，填上就能用/);
+  assert.equal(root.querySelector('.settings__provider-head-verified').textContent, '');
   const byId = (suf) => root.querySelectorAll('.prim-field__input')
     .find((i) => i.id.endsWith(suf));
   assert.equal(byId('-llm-base').value, 'https://api.deepseek.com/anthropic',

@@ -67,7 +67,8 @@ test('R4 P0 settings 点供应商行不带旧 key 自动发现；列表无未实
   assert.doesNotMatch(mmBtn.textContent, /未实测/);
   kimiBtn.click();
   await tick();
-  assert.match(root.querySelector('.settings__provider-head-verified').textContent,
+  // 说明砍半（R2）：实测状态并进 note 一段
+  assert.match(root.querySelector('.settings__provider-head-note').textContent,
     /这家还没测过/);
   assert.doesNotMatch(root.querySelector('.settings__provider-list').textContent, /未实测/);
   // 点 DeepSeek：base 切过去，但不触发发现、旧 key 不出站，明说

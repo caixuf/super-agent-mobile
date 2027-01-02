@@ -371,7 +371,7 @@ test('R5R P2 短 key 粘入提示、切自定义清继承地址、放弃修改�
   // 切自定义：继承的 DeepSeek 预设地址清空明说
   root.querySelector('[data-provider-id="deepseek"]').click();
   await tick(30);
-  assert.equal(baseInput.value, 'https://api.deepseek.com/anthropic');
+  assert.equal(baseInput.value, 'https://api.deepseek.com/v1', '已保存地址不被预设覆盖');
   root.querySelector('[data-provider-id="custom-openai"]').click();
   await tick(30);
   assert.equal(baseInput.value, '', '上一家地址不挂自定义名下');

@@ -9,7 +9,6 @@
 // 安全：已存 token 永不进本件文案，字段占位只留 data-field-mount。
 
 import { esc, icon, badge, spinner, fmtWhen } from './primitives.js';
-import { transportLabel } from '../modules/native-http.js';
 
 // M4 收敛：连接域图标已收编进 C14 primitives 注册表，本地表删除。
 function xicon(name, size = 20) {
@@ -409,7 +408,7 @@ export function renderHealth(ctx, st) {
         : checks.some((c) => c.state === 'warn')
           ? { label: '能用，有提醒', tone: 'warn' }
           : checks.length
-            ? { label: '健康', tone: 'ok' }
+            ? { label: '连接健康', tone: 'ok' }
             : null;
   const stale = st !== 'connected';
   const checked = fmtWhen(h.lastCheckedAt);
@@ -432,7 +431,7 @@ export function renderHealth(ctx, st) {
       </div>
       <span class="connect__kind-tag">${esc(ADDRESS_KINDS[k].label)}${p.tier === 'cloud' ? ' · 二档' : p.tier === 'home' ? ' · 一档' : ''}</span>
     </div>
-    ${grade ? `<p class="connect__grade connect__grade--${grade.tone}">${xicon(grade.tone === 'ok' ? 'check-circle' : 'alert-triangle', 16)}<span>健康度：${esc(grade.label)}${checks.length ? `（${checks.filter((c) => c.state === 'ok').length}/${checks.length} 项正常）` : ''}</span></p>` : ''}
+    ${grade ? `<p class="connect__grade connect__grade--${grade.tone}">${xicon(grade.tone === 'ok' ? 'check-circle' : 'alert-triangle', 16)}<span>${esc(grade.label)}</span></p>` : ''}
     ${stale && (metrics.length || checks.length) ? `<p class="connect__note">${xicon('clock', 14)} 下面是上次连上时的检查结果，不是现在的实时状态。</p>` : ''}
     ${
       metrics.length
@@ -445,7 +444,7 @@ export function renderHealth(ctx, st) {
     </div>`
         : `<p class="connect__note">还没做过健康检查，点下面测一次，连通、鉴权、延迟一次看清。</p>`
     }
-    ${h.transport ? `<p class="connect__note connect__transport" data-transport="${esc(h.transport)}">${xicon(h.transport === 'native-bridge' ? 'check-circle' : 'alert-triangle', 14)} 出站通道：${esc(transportLabel(h.transport))}${h.transport === 'web-fetch' ? '——桥不可用或飞书 session cookie 模式下会这样，连不上时先核对主机 CORS，或改 token 配对走原生桥' : ''}。</p>` : ''}
+    ${h.transport ? `<p class="connect__note connect__transport" data-transport="${esc(h.transport)}">${xicon(h.transport === 'native-bridge' ? 'check-circle' : 'alert-triangle', 14)} ${h.transport === 'native-bridge' ? '和主机直连，不受网页限制。' : h.transport === 'web-fetch' ? '现在走网页方式连主机，可能被浏览器拦下；连不上时重新配对一次通常能好。' : '连接方式还没确认。'}</p>` : ''}
     ${
       checks.length
         ? `<ul class="connect__checks">${checks
@@ -469,9 +468,9 @@ export function renderHealth(ctx, st) {
             .join('')}</ul>`
         : ''
     }
-    ${st !== 'connected' && h.nextRetryAt ? `<p class="connect__note">${xicon('refresh', 14)} 断连自动重连中（退避），下次重试 ${esc(fmtWhen(h.nextRetryAt) || '稍后')}${h.failures ? `，已连续失败 ${esc(String(h.failures))} 次` : ''}；也可以点重新连接立即试。</p>` : ''}
+    ${st !== 'connected' && h.nextRetryAt ? `<p class="connect__note">${xicon('refresh', 14)} 正在自动重连，下次重试 ${esc(fmtWhen(h.nextRetryAt) || '稍后')}；也可以点重新连接立即试。</p>` : ''}
     ${p.syncStatus ? `<p class="connect__note connect__sync-status">${xicon('refresh', 14)} 记忆同步：${p.syncStatus.configured
-      ? `待同步 ${esc(String(p.syncStatus.queue ?? '—'))} 条 · 上次同步 ${esc(fmtWhen(p.syncStatus.lastSyncAt) || '还没同步过')}${p.syncStatus.authBlocked ? ' · 鉴权被拒已停队，重新配对后恢复' : ''}${p.syncStatus.endpoint && p.syncStatus.endpoint !== 'ready' ? ` · 同步端点 ${esc(String(p.syncStatus.endpoint))}（后端增量同步未就绪时队列本地留存，不假装已同步）` : ''}`
+      ? `待同步 ${esc(String(p.syncStatus.queue ?? '—'))} 条 · 上次同步 ${esc(fmtWhen(p.syncStatus.lastSyncAt) || '还没同步过')}${p.syncStatus.authBlocked ? ' · 登录已失效，重新配对后恢复' : ''}${p.syncStatus.endpoint && p.syncStatus.endpoint !== 'ready' ? ` · 还没同步出去，先存在手机里` : ''}`
       : '未连接主机，记忆只存手机本地'}。</p>` : ''}
     ${p.error && st === 'connected' ? warnNote(p.error) : ''}
     <div class="connect__row-actions">

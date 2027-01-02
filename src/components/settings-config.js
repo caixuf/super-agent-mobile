@@ -117,36 +117,56 @@ export function createConfigState(kind, deps) {
     kind, isLlm, ui, btns, fields,
     store: (isLlm ? getProps().llm : getProps().sync) || (isLlm ? defaultLlm : defaultSync),
     snapshot: { base: '', model: '', hasSecret: false, protocol: 'openai', presetId: '' },
+    // 表单基线（R2 体验）：进供应商详情的预填值是基线不是改动，
+    // dirty 对基线比——浏览别家不误报「有未保存修改」。基线默认
+    // =已保存快照，进别家详情时由 provider 区重定。
+    formBaseline: { base: '', model: '', protocol: 'openai' },
     testing: false, lastTest: null, inflight: null,
     get configured() {
       return isLlm
         ? !!(this.snapshot.base && this.snapshot.model && this.snapshot.hasSecret)
         : !!this.snapshot.base;
     },
+    // 当前表单基线就是已保存配置本身（没在浏览别家）
+    get formIsSavedConfig() {
+      return this.formBaseline.base === this.snapshot.base
+        && this.formBaseline.model === this.snapshot.model
+        && this.formBaseline.protocol === this.snapshot.protocol;
+    },
     get dirty() {
-      if (fields.base.input.value.trim().replace(/\/+$/, '') !== this.snapshot.base) return true;
-      if (isLlm && fields.model.input.value.trim() !== this.snapshot.model) return true;
-      if (isLlm && providerSection.protocol !== this.snapshot.protocol) return true;
+      if (fields.base.input.value.trim().replace(/\/+$/, '') !== this.formBaseline.base) return true;
+      if (isLlm && fields.model.input.value.trim() !== this.formBaseline.model) return true;
+      if (isLlm && providerSection.protocol !== this.formBaseline.protocol) return true;
       return fields.secret.input.value.trim().length > 0;
     },
+  };
+  state.setFormBaseline = ({ fromSnapshot = false } = {}) => {
+    state.formBaseline = fromSnapshot
+      ? { base: state.snapshot.base, model: state.snapshot.model,
+          protocol: state.snapshot.protocol }
+      : { base: fields.base.input.value.trim().replace(/\/+$/, ''),
+          model: isLlm ? fields.model.input.value.trim() : '',
+          protocol: isLlm ? providerSection.protocol : 'openai' };
   };
 
   let saving = false; // 保存进行中（refresh 禁用按钮、保存期编辑保留）
   function refresh() {
     const { badge } = ui;
     if (state.testing) setBadge(badge, 'busy', '测试中…');
-    else if (state.dirty && state.lastTest?.ok) setBadge(badge, 'warn', '连接通了 · 未保存');
+    else if (state.dirty && state.lastTest?.ok && state.formIsSavedConfig) setBadge(badge, 'warn', '连接通了 · 未保存');
     else if (state.dirty) setBadge(badge, 'warn', '有未保存修改');
+    else if (!state.formIsSavedConfig) setBadge(badge, 'info', '还没切换到这家');
     else if (state.lastTest?.ok) setBadge(badge, 'ok', `已连接 · ${state.lastTest.at}`);
     else if (state.lastTest) setBadge(badge, 'error', `连接失败 · ${state.lastTest.label}`);
     else if (state.configured) setBadge(badge, 'info', '已配置');
     else if (state.snapshot.base || state.snapshot.hasSecret) setBadge(badge, 'warn', '配置不完整');
     else setBadge(badge, 'muted', isLlm ? '未配置' : '未配置 · 独立运行');
 
-    btns.saveBtn.disabled = saving || state.testing || (!state.dirty && state.configured);
+    const savedForm = !state.dirty && state.configured && state.formIsSavedConfig;
+    btns.saveBtn.disabled = saving || state.testing || savedForm;
     btns.saveBtn.textContent = saving
       ? '保存中…'
-      : !state.dirty && state.configured
+      : savedForm
         ? '已保存'
         : (isLlm ? '保存并测试' : '保存同步配置');
     btns.testBtn.disabled = saving || state.testing;
@@ -194,6 +214,7 @@ export function createConfigState(kind, deps) {
     }
     fields.base.input.value = state.snapshot.base;
     if (isLlm) fields.model.input.value = state.snapshot.model;
+    state.setFormBaseline({ fromSnapshot: true });
     fields.secret.input.value = '';
     fields.secret.remask();
     fields.secret.syncSecretBtns();
@@ -208,11 +229,12 @@ export function createConfigState(kind, deps) {
         : (isLlm ? '粘贴你的 API Key' : '留空则不带鉴权');
     fields.secret.hintEl.textContent = orphanSecret
       ? `已保存的${S.secretGap}没有绑定${S.boundAddr}（旧配置不完整）：留空不能保存也不能测试，重新填${S.refill}；若就是${S.same}，先点「清除」清掉旧配置再填。`
-      : state.snapshot.hasSecret
-        ? '已保存，留空不改；填新值则替换。'
-        : isLlm
-          ? '只存这台手机。'
+      : isLlm
+        ? '' // 占位已说清（已保存留空不改/粘贴），不再叠一行说明
+        : state.snapshot.hasSecret
+          ? '已保存，留空不改；填新值则替换。'
           : '主机开了鉴权才需要填；只存这台手机。';
+    fields.secret.hintEl.hidden = !fields.secret.hintEl.textContent;
     for (const f of Object.values(fields)) f.setError('');
     btns.confirm.hidden = true;
     if (!keepStatus) {
@@ -254,7 +276,9 @@ export function createConfigState(kind, deps) {
   // 门面：外部换 store（update 路径）——同引用/编辑中不采纳，
   // 不冲掉正在填的内容；采纳后回填表单。返回是否采纳。
   state.adoptStore = (nextStore) => {
-    if (!nextStore || nextStore === state.store || state.dirty) return false;
+    // 编辑中或正在浏览别家详情（基线≠已保存）都不采纳，不冲表单
+    if (!nextStore || nextStore === state.store || state.dirty
+      || !state.formIsSavedConfig) return false;
     state.store = nextStore;
     fillFromStore();
     return true;
@@ -507,7 +531,7 @@ export function createConfigState(kind, deps) {
       refresh();
       return;
     }
-    const wasDirty = state.dirty;
+    const wasDirty = state.dirty || !state.formIsSavedConfig;
     state.testing = true;
     refresh();
     setStatus(ui.status, {

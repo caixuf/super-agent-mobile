@@ -27,6 +27,7 @@ function fakeLlm(cfg, extra = {}) {
     ...extra,
   };
 }
+const tick = (ms) => new Promise((r) => setTimeout(r, ms));
 const CONFIGURED = {
   base: 'https://api.example.com/v1', key: 'saved-key-123456',
   model: 'mock-1', protocol: 'openai',
@@ -70,7 +71,7 @@ test('我的表面微信式：资料行+六入口分组，亲密度不上表面'
   settings.destroy();
 });
 
-test('核心入口 goto：朋友圈/收藏/秘书走路由，设置进二级页再进详情', () => {
+test('核心入口 goto：朋友圈/收藏/秘书走路由，设置进二级页再进详情', async () => {
   const routes = [];
   const { root, settings } = mountMe({ onGoto: (r) => routes.push(r) });
   entryByTitle(root, '朋友圈').click();
@@ -93,9 +94,13 @@ test('核心入口 goto：朋友圈/收藏/秘书走路由，设置进二级页�
   assert.deepEqual(visibleViews(root), ['设置']);
   entryByTitle(root, '模型 API').click();
   assert.deepEqual(visibleViews(root), ['模型 API']);
+  root.querySelector('[data-provider-id="deepseek"]').click();
+  await tick(30);
   assert.match(visibleSubpage(root).textContent,
     /key 只存这台手机/, '供应商表单只在模型详情页');
-  // 返回链：详情 → 设置 → 我的
+  // 返回链：供应商详情 → 模型 API → 设置 → 我的
+  document.dispatchEvent({ type: 'sa:subview-back' });
+  assert.deepEqual(visibleViews(root), ['模型 API']);
   document.dispatchEvent({ type: 'sa:subview-back' });
   assert.deepEqual(visibleViews(root), ['设置']);
   document.dispatchEvent({ type: 'sa:subview-back' });

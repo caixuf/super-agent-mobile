@@ -82,13 +82,13 @@ careRows.append(
       greeting.updateSettings({ silence: on });
       say(on ? '好，冷场了她会先开口' : '已关，沉默时她不再主动开口', 'ok');
     }),
-  careToggle('情绪高点主动发', '她情绪上来时主动跟你说一句',
+  careToggle('情绪高点她先开口', '在 App 里主动跟你说一句',
     () => greeting.settings().emotion,
     (on) => {
       greeting.updateSettings({ emotion: on });
       say(on ? '好，她情绪上来会主动找你' : '已关，她不再因情绪主动开口', 'ok');
     }),
-  careToggle('饭点下班关心你', '饭点、下班时主动关心一句',
+  careToggle('饭点下班她先开口', '在 App 里关心一句',
     () => greeting.settings().timeContext,
     (on) => {
       greeting.updateSettings({ timeContext: on });
@@ -152,21 +152,25 @@ careRows.append(
     (on) => {
       care.updateSettings({ haremIdle: on });
       say(on ? '好，被冷落的她久了也会惦记你（共用每天上限）' : '已关，只有正在聊的好友会主动找你', 'ok');
-    }),
+    },
+    { dependsOn: () => care.settings().enabled }),
   careToggle('久未聊想念', '超过 8 小时没聊问候一句，聊得越久她越早惦记你',
     () => care.settings().signals.idle,
-    (on) => care.updateSettings({ signals: { idle: on } })),
+    (on) => care.updateSettings({ signals: { idle: on } }),
+    { dependsOn: () => care.settings().enabled }),
   careToggle('提醒与任务报信', '提醒到点、后台任务办完时报信',
     () => care.settings().signals.reminder && care.settings().signals.task,
-    (on) => care.updateSettings({ signals: { reminder: on, task: on } })),
+    (on) => care.updateSettings({ signals: { reminder: on, task: on } }),
+    { dependsOn: () => care.settings().enabled }),
   careToggle('深夜催睡', '22:30 后还聊着时催你休息',
     () => care.settings().signals['late-night'],
-    (on) => care.updateSettings({ signals: { 'late-night': on } })),
-  careToggle('情绪高点发通知', '不在 App 里时也发一条找你',
+    (on) => care.updateSettings({ signals: { 'late-night': on } }),
+    { dependsOn: () => care.settings().enabled }),
+  careToggle('情绪高点发系统通知', '不在 App 里时，弹一条通知找你',
     () => care.settings().signals.emotion,
     (on) => care.updateSettings({ signals: { emotion: on } }),
     { dependsOn: () => care.settings().enabled }),
-  careToggle('饭点下班发通知', '不在 App 里时，饭点下班发通知',
+  careToggle('饭点下班发系统通知', '不在 App 里时，饭点下班弹通知',
     () => care.settings().signals['time-context'],
     (on) => care.updateSettings({ signals: { 'time-context': on } }),
     { dependsOn: () => care.settings().enabled }),
@@ -189,7 +193,8 @@ careRows.append(
       }
       care.updateSettings({ signals: { calendar: on } });
       say(on ? '好，下一场日程会提前叫你' : '已关，她不再看日程', 'ok');
-    }),
+    },
+    { dependsOn: () => care.settings().enabled }),
   careToggle('帮我留意重要短信', '快递、账单短信提醒你看，正文不上传',
     () => care.settings().signals.sms,
     async (on) => {
@@ -198,7 +203,8 @@ careRows.append(
       }
       care.updateSettings({ signals: { sms: on } });
       say(on ? '好，有快递或重要短信我提醒你' : '已关，她不再看短信', 'ok');
-    }),
+    },
+    { dependsOn: () => care.settings().enabled }),
   careToggle('出门前说天气', '下雨降温提前说，只用粗位置',
     () => care.settings().signals.weather,
     async (on) => {
@@ -207,13 +213,15 @@ careRows.append(
       }
       care.updateSettings({ signals: { weather: on } });
       say(on ? '好，下雨降温我提前说' : '已关，不再报天气', 'ok');
-    }),
+    },
+    { dependsOn: () => care.settings().enabled }),
   careToggle('到家跟我打招呼', '判断到家/出门，不记轨迹',
     () => care.settings().signals.place,
     (on) => {
       care.updateSettings({ signals: { place: on } });
       say(on ? '好，到家出门我招呼你（先在秘书里设好位置提醒）' : '已关', 'ok');
-    }),
+    },
+    { dependsOn: () => care.settings().enabled }),
 );
 // 暂停/恢复 + 频率账提关怀区顶部（先看到能不能停、今天几次，
 // 再往下是分项开关）。暂停走装配层同一通路事件：世代作废在途

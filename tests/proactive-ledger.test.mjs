@@ -39,7 +39,7 @@ test('greeting 账本：次数/上限/最早下次/静默一行人话', () => {
   const line = formatGreetingLedger(led, at(14, 10));
   assert.match(line, /今天她主动找过你 1 次/);
   assert.doesNotMatch(line, /1\/6/, '内部账不上屏');
-  assert.match(line, /最早 今天 14:45 后再开口/);
+  assert.match(line, /下次最早今天 14:45开口/);
   assert.match(line, /深夜 23:00–07:00 不打扰/);
   // 别的 bot 账独立，不串
   assert.equal(g.ledger('lanjie', at(14, 10)).countToday, 0);
@@ -93,7 +93,7 @@ test('proactive 账本+暂停：通知次数/上限/最早下次，暂停不发�
   assert.equal(led.dailyCap, 3);
   assert.equal(led.nextEarliestAt, at(20)); // 最小间隔 2 小时
   assert.match(formatProactiveLedger(led, at(18, 30)), /主动通知今天发了 1 条/);
-  assert.match(formatProactiveLedger(led, at(18, 30)), /最早 今天 20:00 后再发/);
+  assert.match(formatProactiveLedger(led, at(18, 30)), /下次最早今天 20:00发通知/);
 
   p.pauseToday(at(19));
   const blocked = await p.evaluate({

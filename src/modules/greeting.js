@@ -572,8 +572,8 @@ export function formatGreetingLedger(ledger, at = Date.now(), { short = false } 
     return `今天已暂停主动，明天 ${String(ledger.quietEnd).padStart(2, '0')}:00 后恢复`;
   }
   const next = ledger.nextEarliestAt === null ? ''
-    : ledger.nextEarliestAt <= at ? '现在就可能开口'
-      : `最早 ${humanTime(ledger.nextEarliestAt, at)} 后再开口`;
+    : ledger.nextEarliestAt <= at + 5 * 60000 ? '现在就可能开口'
+      : `下次最早${humanTime(ledger.nextEarliestAt, at)}开口`;
   const today = ledger.countToday > 0
     ? `今天她主动找过你 ${ledger.countToday} 次` : '今天她还没主动找你';
   return [today, next, `深夜 ${quiet.replace(' 静默', '')} 不打扰`]

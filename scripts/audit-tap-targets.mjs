@@ -146,6 +146,7 @@ const ALLOWLIST = new Map([
   ['.states-inline-confirm__row', '确认按钮行容器'],
   ['.tasks__item', '待办条目容器，热区在内部按钮'],
   ['.settings__theme-check', '主题选中徽标，不可点，热区在 __theme-opt'],
+  ['.settings__model-row-check', '模型选中徽标，不可点，热区在 __model-row'],
   // R16 盲区 50 类名逐一处置（末词入判后误判面）：真按钮
   // （drawer-row/chip/close、mode-seg、guide-cta、pop-item、
   // dispatch-send、manual-toggle、prim-chip、sec-back/check/
